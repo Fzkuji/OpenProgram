@@ -234,8 +234,8 @@ export function BackupSettings() {
         <SettingsRow
           label={text("Automatic backup", "自动备份")}
           description={text(
-            `Made while OpenProgram runs, without keys. The newest ${page?.automatic_kept ?? 5} are kept. One that fails is tried again after six hours.`,
-            `OpenProgram 运行时自动创建，不含密钥，只保留最新的 ${page?.automatic_kept ?? 5} 份。失败后六小时再试。`,
+            `Made when no task is running, without keys. The newest ${page?.automatic_kept ?? 2} are kept. One that fails is tried again after six hours.`,
+            `在没有任务运行时自动创建，不含密钥，只保留最新的 ${page?.automatic_kept ?? 2} 份。失败后六小时再试。`,
           )}
         >
           {page ? (

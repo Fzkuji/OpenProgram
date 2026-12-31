@@ -18,7 +18,9 @@ The commit's files become one commit on the App's own line of history
 (``~/.openprogram/runtime/repo``, branch ``local``) and take the way of an official
 update: the version is built beside the running one, tried (or smoke-probed with
 ``--fast``/``--skip-trial``), switched to, watched for the observation window,
-and taken back by itself when it does not serve. Only the version store is
+and taken back by itself when it does not serve. The last lines say what got
+worse in the self check (``doctor``) and which checks did not pass without
+stopping the update. Only the version store is
 written; the App bundle and its signature stay. The next official release
 replaces these changes or carries them over.
 """
@@ -149,6 +151,7 @@ def install(
 
     started = time.monotonic()
     live_announced = False
+    findings: list[str] = []
 
     def on_progress(stage: str, current: int, total: int) -> None:
         nonlocal live_announced
@@ -164,9 +167,15 @@ def install(
         def _trial_shell(self):
             return None  # The trial opens no App window on the user's screen.
 
+        def note_recovery(self, line: str) -> None:
+            super().note_recovery(line)
+            findings.append(line.partition(": ")[2] or line)  # Without the id of the update.
+
         def trial(self, record, version: str) -> dict:
             if not skip_trial:
-                return super().trial(record, version)
+                report = super().trial(record, version)
+                findings.extend(report["notes"])
+                return report
             try:
                 _smoke_probe(self.layout, version)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -258,6 +267,11 @@ def install(
         f"The App runs {pointer.read_or_recover(layout).version} in {total_elapsed:.1f}s"
         + ("" if verdict.passed else f". Not installed: {verdict.reason}")
     )
+    # They do not stop the update of a version somebody else released, but the change that made something worse is here.
+    if findings:
+        say("What the checks found:")
+        for finding in findings:
+            say(f"  {finding}")
     host.retention()
     take_next(store)
     return 0 if verdict.passed else 1
@@ -269,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         return install(args.install, observe=args.observe, skip_trial=args.skip_trial)
     fields = dict(line.partition("=")[::2] for line in (STORE / "current").read_text(encoding="utf-8").splitlines())
     python = STORE / "versions" / fields["version"] / "venv" / "bin" / "python"
+    subprocess.run(["sh", str(HERE / "scripts/git-hooks/install.sh")], check=False)
     carry_started = time.monotonic()
     commit = carry_over(args.ref)
     say(f"Prepared {commit[:12]} from {args.ref} in {time.monotonic() - carry_started:.1f}s")

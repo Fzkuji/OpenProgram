@@ -14,10 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 from weakref import WeakKeyDictionary
 
-from openprogram.host._platform import locking
 from openprogram.state.memory.backend import MemoryWriteFailureCode
-from openprogram.host._platform.atomic_file import atomic_write_text
 
+from .._io import atomic_write, file_lock as _io_file_lock
 from ..workspace_layout import runtime_dir
 
 if TYPE_CHECKING:
@@ -47,13 +46,13 @@ def _normalize_reason_code(value: object) -> str:
 @contextmanager
 def _status_file_lock(path: Path) -> Iterator[None]:
     """Serialize status read-modify-write across OpenProgram processes."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".json.lock").open("a+b") as handle:
-        locking.flock(handle.fileno(), locking.LOCK_EX)
-        try:
-            yield
-        finally:
-            locking.flock(handle.fileno(), locking.LOCK_UN)
+    with _io_file_lock(
+        path.with_suffix(".json.lock"),
+        timeout_s=10.0,
+        mode=0o600,
+        reentrant=True,
+    ):
+        yield
 
 
 class _WriterStatusStore:
@@ -107,14 +106,14 @@ class _WriterStatusStore:
         }
 
     def _save(self, payload: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(
+        atomic_write(
             self.path,
             json.dumps(
                 {"version": STATUS_SCHEMA_VERSION, **payload},
                 ensure_ascii=False,
                 indent=2,
             ) + "\n",
+            mode=0o600,
         )
 
     def record_success(self) -> None:
@@ -259,13 +258,40 @@ _MISSING_SETTLED_SECONDS = 60.0
 
 
 def _read_waiting_groups(
-    session_store: Any, reading: _Reading,
+    session_store: Any,
+    reading: _Reading,
+    *,
+    wait_s: float | None = None,
 ) -> tuple[dict[str, list | None], bool]:
     ids = [
         session_id for session in session_store.list_sessions(limit=10**9, include_archived=True, with_record=True)
         if (session_id := str(session.get("id") or "").strip())
     ]
-    facts = session_store.facts_for(ids, wait=_FACTS_WAIT_SECONDS)
+    if wait_s is None:
+        facts = session_store.facts_for(ids, wait=_FACTS_WAIT_SECONDS)
+    else:
+        budget = max(0.0, float(wait_s))
+        deadline = time.monotonic() + budget
+        facts = dict(session_store.facts_for(ids, wait=min(_FACTS_WAIT_SECONDS, budget)))
+        missing = [sid for sid in ids if facts.get(sid) is None]
+        while missing and time.monotonic() < deadline:
+            remaining = max(0.0, deadline - time.monotonic())
+            step_wait = min(1.0, remaining)
+            if step_wait <= 0.0:
+                break
+            refreshed = session_store.facts_for(missing, wait=step_wait)
+            progressed = False
+            next_missing: list[str] = []
+            for sid in missing:
+                val = refreshed.get(sid)
+                if val is not None:
+                    facts[sid] = val
+                    progressed = True
+                else:
+                    next_missing.append(sid)
+            missing = next_missing
+            if not progressed:
+                break
     if not reading.complete:
         now = time.monotonic()
         found = {session_id for session_id, known in facts.items() if known is not None}
@@ -274,11 +300,16 @@ def _read_waiting_groups(
         reading.known |= found
         reading.missing = {session_id: since.get(session_id, now)
                            for session_id in facts if session_id not in reading.known}
-        reading.complete = all(now - at >= _MISSING_SETTLED_SECONDS for at in reading.missing.values())
+        reading.complete = (
+            not reading.missing
+            or all(now - at >= _MISSING_SETTLED_SECONDS for at in reading.missing.values())
+        )
     return {session_id: known and known["memory"] for session_id, known in facts.items()}, reading.complete
 
 
-def _waiting_groups(session_store: Any) -> tuple[dict[str, list | None], bool]:
+def _waiting_groups(
+    session_store: Any, *, wait_s: float | None = None,
+) -> tuple[dict[str, list | None], bool]:
     """The waiting turns of every conversation by their stored groups, and
     whether every conversation has been worked out once.
 
@@ -293,7 +324,7 @@ def _waiting_groups(session_store: Any) -> tuple[dict[str, list | None], bool]:
     if running is not None:
         return running.result()
     try:
-        mine.set_result(_read_waiting_groups(session_store, reading))
+        mine.set_result(_read_waiting_groups(session_store, reading, wait_s=wait_s))
     except BaseException as exc:
         mine.set_exception(exc)
         raise
@@ -304,17 +335,17 @@ def _waiting_groups(session_store: Any) -> tuple[dict[str, list | None], bool]:
 
 
 def pending_turn_count(
-    memory_dir: Path, session_store: Any | None = None,
+    memory_dir: Path,
+    session_store: Any | None = None,
+    *,
+    wait_s: float | None = None,
 ) -> tuple[int | None, int]:
     """Citable chat turns without this workspace's marker, and how many
     conversations the number leaves out because theirs is not known.
 
-    The current branch and every branch that is not archived are considered,
-    as in forced idle writing; a turn on several counts once. The number comes
-    from the facts stored beside each conversation, so none is opened here;
-    the settings are applied now and in the caller's execution
-    (``waiting_turns.waiting_counts``). None until every conversation has been
-    worked out once: a number that grows while they are read says nothing.
+    Pass ``wait_s`` (e.g. ``5.0`` from cold CLI status calls) to spend up to
+    ``wait_s`` seconds warming missing conversation facts before reporting,
+    returning an accurate count instead of ``None`` on a cold process.
     """
     if session_store is None:
         from openprogram.state.store.current import current_store
@@ -322,10 +353,14 @@ def pending_turn_count(
         session_store = current_store()
     from ..waiting_turns import waiting_counts
 
-    groups, complete = _waiting_groups(session_store)
+    groups, complete = _waiting_groups(session_store, wait_s=wait_s)
     counts = waiting_counts(groups, _existing_workspace_id(Path(memory_dir))).values()
     unknown = sum(count is None for count in counts)
-    return (sum(filter(None, counts)) if complete else None), unknown
+    if complete:
+        return sum(filter(None, counts)), unknown
+    if wait_s is not None and any(count is not None for count in counts):
+        return sum(filter(None, counts)), unknown
+    return None, unknown
 
 
 def retry_summary(memory_dir: Path) -> dict[str, Any]:
@@ -364,12 +399,19 @@ def retry_summary(memory_dir: Path) -> dict[str, Any]:
     }
 
 
-def status(memory_dir: Path, *, topics: TopicTree | None = None) -> dict[str, Any]:
+def status(
+    memory_dir: Path,
+    *,
+    topics: TopicTree | None = None,
+    wait_s: float | None = None,
+) -> dict[str, Any]:
     """The writer's health. ``topics`` is the memory's Topic tree when the
     caller has just read it."""
     result = _WriterStatusStore(memory_dir).load()
     try:
-        result["pending_turns"], unknown = pending_turn_count(memory_dir)
+        result["pending_turns"], unknown = pending_turn_count(
+            memory_dir, wait_s=wait_s,
+        )
     except Exception as exc:  # noqa: BLE001 - status remains queryable
         logger.debug("memory pending count unavailable: %s", exc)
         result["pending_turns"], unknown = None, 0

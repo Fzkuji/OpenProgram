@@ -1,4 +1,4 @@
-"""Dispatch one frozen verifier Job after the supervisor releases system gates."""
+"""Admit an update's frozen verifier Job, and finish updates when the worker starts."""
 
 from __future__ import annotations
 
@@ -54,7 +54,6 @@ def _check_gate(record) -> None:
 def require_verifier_execution(*, session_id, spawn_caller, **inputs) -> None:
     """Check restored Jobs at execution, not only at startup admission."""
     from openprogram.runtime.execution.run_control import get_current_execution_id
-    from .commit_intent import commit_pending
 
     store = SelfUpdateStore()
     with store._locked():
@@ -63,8 +62,6 @@ def require_verifier_execution(*, session_id, spawn_caller, **inputs) -> None:
             raise ValueError("verifier execution requires an active update in trial or verifying")
         if load_rollback_intent(store, record) is not None:
             raise ValueError("verifier execution is forbidden during rollback")
-        if commit_pending(store, record):
-            raise ValueError("verifier execution is forbidden during commit")
         _check_gate(record)
         dispatch = record.state.dispatch
         job_id = f"self-update:{record.request.update_id}:verify:{record.state.attempt}"
@@ -94,24 +91,18 @@ def require_verifier_execution(*, session_id, spawn_caller, **inputs) -> None:
 def recover_pending_updates() -> bool:
     """Return whether ordinary Scheduler startup may proceed.
 
-    Web must already be serving: the installer waits for health before the
-    external supervisor can write VERIFYING with its system-gate receipt.
-    No App mutation or ordinary Scheduler task is performed here.
+    The installed version's controller owns an unfinished update; the worker
+    only restarts it, or records a rollback the launcher made alone. No
+    ordinary Scheduler task is performed here.
     """
-    from ..delivery.launcher import launch_supervisor
-    from .commit_intent import commit_pending
-    from .rollback_intent import RECOVERY_SECONDS
     from .maintenance import load_maintenance
-    from ..repair.owner_repair import load_repair
-    from ..repair.owner_repair import read_result
-    from ..repair.owner_repair import cleanup_error
+    from . import switch
 
     store = SelfUpdateStore()
     record = None
     try:
         from ..repair.next_candidate import dispatch_pending as dispatch_next
         dispatch_next()
-        started = time.time()
         with store._locked():
             record = store._load_active_unlocked()
             marker = load_maintenance(store)
@@ -119,111 +110,21 @@ def recover_pending_updates() -> bool:
                 if record is not None and record.request.update_id != marker["update_id"]:
                     raise ValueError("maintenance conflicts with the active update")
                 record = store._load_unlocked(marker["update_id"])
+            if record is not None and not switch.owns(record):
+                store.retire_unlocked(record)
+                record = None
+        from ..repair.diagnosis import dispatch_pending
         if record is None:
-            from ..repair.diagnosis import dispatch_pending
             dispatch_pending()
             from ..repair.source_repair import dispatch_pending as dispatch_repair
             dispatch_repair()
-            from .switch import reconcile_at_start
-            reconcile_at_start(store, None)
-            return True
-        from . import switch
-        if switch.owns(record):
-            # The old version's controller owns this update; the worker only
-            # restarts it, or records a rollback the launcher made alone.
+            switch.reconcile_at_start(store, None)
+        else:
             switch.reconcile_at_start(store, record)
-            from ..repair.diagnosis import dispatch_pending
             dispatch_pending()
-            return True
-        from . import dev_deploy
-        if dev_deploy.owns(record):
-            # Its controller works outside this worker and restarts it on
-            # purpose; turns keep running on whichever code is installed.
-            dev_deploy.ensure_running(store, record)
-            return True
-        repair = load_repair(store, record)
-        if record.state.phase is UpdatePhase.NEEDS_MANUAL_RECOVERY and repair is None:
-            return False
-        launch_supervisor(record.request.update_id, resume=True)
-        record = store.load(record.request.update_id)
-        if record.state.phase in {
-            UpdatePhase.PREPARING, UpdatePhase.BUILDING, UpdatePhase.READY,
-        }:
-            error_path = store.root / record.request.update_id / f"startup-error-{record.state.attempt}.json"
-            return not (error_path.exists() or error_path.is_symlink())
-        deadline = time.monotonic() + min(
-            _STARTUP_SECONDS,
-            max(0, record.request.created_at + record.request.timeout_seconds - time.time()),
-        )
-        rollback_deadline = None
-        commit_deadline = time.monotonic() + RECOVERY_SECONDS
-        repair_deadline = time.monotonic() + max(0, repair["deadline"] - time.time()) if repair else None
-        while True:
-            record = store.load(record.request.update_id)
-            if repair is not None:
-                if load_repair(store, record) != repair:
-                    raise ValueError("owner repair changed during startup")
-                result = read_result(store, repair)
-                if cleanup_error(store, repair) is not None or (result is not None and result["status"] == "failed"):
-                    return False
-                if result is not None and load_maintenance(store) is None:
-                    return True
-                if time.monotonic() >= repair_deadline:
-                    raise ValueError("owner repair startup handoff timed out")
-                time.sleep(0.1)
-                continue
-            if record.state.phase in TERMINAL_PHASES:
-                if record.state.phase is UpdatePhase.NEEDS_MANUAL_RECOVERY:
-                    return False
-                marker = load_maintenance(store)
-                if marker is None:
-                    from ..repair.diagnosis import dispatch_pending
-                    dispatch_pending()
-                    from ..repair.source_repair import dispatch_pending as dispatch_repair
-                    dispatch_repair()
-                    return True
-                if marker["update_id"] != record.request.update_id:
-                    raise ValueError("terminal maintenance owner changed")
-                error_path = store.root / record.request.update_id / f"maintenance-error-{record.state.attempt}.json"
-                if error_path.exists() or error_path.is_symlink():
-                    from ..verification.verification_channel import _read
-                    if _read(error_path).get("at", 0) >= started:
-                        return False
-                if time.monotonic() >= commit_deadline:
-                    raise ValueError("terminal maintenance cleanup timed out")
-                time.sleep(0.1)
-                continue
-            intent = load_rollback_intent(store, record)
-            if intent is not None:
-                if rollback_deadline is None:
-                    rollback_deadline = time.monotonic() + max(0, intent["deadline"] - time.time())
-                if time.monotonic() >= rollback_deadline:
-                    raise ValueError("startup rollback handoff timed out")
-                # Both candidate and restored workers wait for the controller's
-                # fresh old-version checks, even after a candidate startup error.
-                time.sleep(0.1)
-                continue
-            if commit_pending(store, record):
-                if time.monotonic() >= commit_deadline:
-                    raise ValueError("startup commit reconciliation timed out")
-                time.sleep(0.1)
-                continue
-            if time.monotonic() >= deadline:
-                raise ValueError("startup verification handoff timed out")
-            error_path = store.root / record.request.update_id / f"startup-error-{record.state.attempt}.json"
-            if error_path.exists() or error_path.is_symlink():
-                return False
-            if record.state.phase is UpdatePhase.ACTIVATING:
-                time.sleep(0.1)
-                continue
-            if record.state.phase not in VERIFIER_PHASES:
-                raise ValueError("unexpected startup update phase")
-            if _admit_verifier(store, record):
-                return True
-            time.sleep(0.1)
-            continue
+        return True
     except Exception as exc:
-        _log.error("Self-update startup verification failed: %s", type(exc).__name__)
+        _log.error("Self-update startup recovery failed: %s", type(exc).__name__)
         if record is not None:
             try:
                 with store._locked():
@@ -272,7 +173,7 @@ def _admit_verifier(store, record) -> bool:
             raise ValueError("verification phase changed before admission")
         if dispatch.generation != claim.generation or dispatch.lease_until <= time.time():
             return False
-        # Serialize admission with supervisor rollback. spawn_job does
+        # Serialize admission with a rollback. spawn_job does
         # not wait for execution; its turn admission resumes on unlock.
         _check_gate(current)
         runner.spawn_job(
@@ -304,27 +205,10 @@ def _dispatch_trial_verifier(update_id: str) -> bool:
 
 
 def dispatch_hot_update(update_id: str) -> bool:
-    """Run startup dispatch for a hot-swapped update in this running worker.
-
-    A worker restart admits the verifier, or after a rollback the diagnosis,
-    from startup recovery. A hot swap keeps the worker, so the supervisor asks
-    for the same dispatch once it has published the phase that needs it.
-    """
-    from ..delivery.activation import load_plan
-
-    store = SelfUpdateStore()
-    record = store.load(update_id)
-    if record.state.phase is UpdatePhase.TRIAL:
-        return _dispatch_trial_verifier(update_id)
-    plan = load_plan(store.root / update_id)
-    if plan is None or plan.restart != "hot":
-        raise ValueError("update does not keep the running worker")
-    active = store.load_active()
-    if active is not None and active.request.update_id != update_id:
-        raise ValueError("another self-update is active")
-    if record.state.phase is not UpdatePhase.VERIFYING and record.state.phase not in TERMINAL_PHASES:
-        raise ValueError("update has nothing to dispatch yet")
-    return recover_pending_updates()
+    """Admit the verifier of an update in its trial, for the controller that asks."""
+    if SelfUpdateStore().load(update_id).state.phase is not UpdatePhase.TRIAL:
+        raise ValueError("update has nothing to dispatch")
+    return _dispatch_trial_verifier(update_id)
 
 
 # Read-only stages run unattended; continuation and replan turns are not here.

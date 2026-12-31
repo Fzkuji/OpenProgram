@@ -203,6 +203,8 @@ export class TranscriptRows {
   /** The connection was lost: what changes now is not told here. */
   loseTouch(): void { this.isBehind = true; }
   holds(rowId: string | undefined): boolean { return !!rowId && !!this.view.rows[rowId]; }
+  /** Whether a row is the message of this send. */
+  hasRequest(requestId: string): boolean { return Object.values(this.view.rows).some((row) => row.clientRequestId === requestId); }
 
   /** Most recent settled assistant turn eligible for /undo (revert) or /redo (reapply). */
   lastFileTurn(direction: 'revert' | 'reapply'): { msgId: string; fileCount?: number; reverted?: boolean } | null {

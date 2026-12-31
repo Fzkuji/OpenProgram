@@ -13,8 +13,8 @@ from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.semble.shared import (
     _format_results,
-    _get_or_build_index,
     _resolve_path,
+    current_index,
 )
 
 
@@ -51,11 +51,6 @@ def semble_find_related(file_path: str,
     if not os.path.isdir(root):
         return f"Error: path not a directory: {root}"
     top_k = max(1, min(20, int(top_k)))
-    try:
-        idx = _get_or_build_index(root)
-    except Exception as e:  # noqa: BLE001
-        return f"Error: failed to build index for {root}: {type(e).__name__}: {e}"
-
     file_path = drive_path(file_path)
     abs_target = (
         file_path if os.path.isabs(file_path)
@@ -66,16 +61,11 @@ def semble_find_related(file_path: str,
     except ValueError:
         return f"Error: file_path not under repo root: {file_path}"
 
-    anchor = None
-    for c in idx.chunks:
-        if c.file_path == rel and c.start_line <= line <= c.end_line:
-            anchor = c
-            break
-    if anchor is None:
-        return f"Error: no chunk found at {rel}:{line}"
-
     try:
-        results = idx.find_related(anchor, top_k=top_k)
+        with current_index(root) as idx:
+            anchor = next((c for c in idx.chunks if c.file_path == rel and c.start_line <= line <= c.end_line), None)
+            if anchor is None:
+                return f"Error: no chunk found at {rel}:{line}"
+            return _format_results(idx.find_related(anchor, top_k=top_k))
     except Exception as e:  # noqa: BLE001
         return f"Error: find_related failed: {type(e).__name__}: {e}"
-    return _format_results(results)

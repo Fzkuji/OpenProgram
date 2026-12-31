@@ -76,7 +76,7 @@
 <ul>
 <li>同步和异步公网入口都能走 HTTP、HTTPS、SOCKS5 路由。</li>
 <li>fake-IP 解析器后面的 <code translate="no">web_fetch</code> 按主机名经代理到达目标。</li>
-<li>请求之前的检查（webhook 和 A2A 推送地址、远端 A2A 代理、forge API、OAuth 客户端元数据）通过 <code translate="no">safe_http.proxy_resolves</code> 取托管客户端的路线，所以对 fake-IP 答案的判断和请求本身一致。</li>
+<li>请求之前的检查（A2A 推送地址、远端 A2A 代理、OAuth 客户端元数据）通过 <code translate="no">safe_http.proxy_resolves</code> 取托管客户端的路线，所以对 fake-IP 答案的判断和请求本身一致。</li>
 <li>走代理时 IP 字面量、本地名称和真实私有答案仍被拒绝；<code translate="no">NO_PROXY</code> 主机保留直连检查。</li>
 <li>由代理解析的决定绝不打开直连 socket。</li>
 <li><code translate="no">NO_PROXY</code> 和覆盖优先级成立；路由变化后从下一个请求起使用新路由，旧路由的空闲连接关闭。</li>

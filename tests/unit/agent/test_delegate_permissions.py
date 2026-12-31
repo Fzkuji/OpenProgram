@@ -318,9 +318,8 @@ def _tools(*names):
 def test_a_helper_loses_the_scheduling_channel_and_memory_writing_tools():
     from openprogram.runtime.jobs import chain_budgets as depth
     from openprogram.runtime.conversation.turn_runtime.loop_runner import DELEGATE_BLOCKED, delegate_blocked
-    # Every registered scheduling, channel-sending and memory-writing tool,
-    # old names included (``cron`` is the scheduler's alias).
-    assert {"scheduler", "cron", "remind", "save_routine", "always_on_schedule",
+    # Every registered scheduling, channel-sending and memory-writing tool.
+    assert {"scheduler", "remind", "save_routine", "always_on_schedule",
             "chat_send", "memory_update"} <= DELEGATE_BLOCKED
     tools = _tools("read", "edit", *sorted(DELEGATE_BLOCKED))
     token = depth.set_helper_turn(True)

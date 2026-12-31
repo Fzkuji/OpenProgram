@@ -147,6 +147,7 @@ class Trace:
         self._actions_seen: set[str] = set()
         self._steps = 0
         self._lock_ms = 0.0
+        self._read_ms = 0.0
         self._code = ""
         self._cause = ""
         self._stage = ""
@@ -206,6 +207,10 @@ class Trace:
             return
         with self._lock:
             self._lock_ms += value
+
+    def add_read_ms(self, ms: float) -> None:
+        with self._lock:
+            self._read_ms += max(0.0, float(ms))
 
     def note_recovered(self, kind: str) -> None:
         token = _sanitize_token(kind)
@@ -323,6 +328,8 @@ class Trace:
                 "ms": elapsed_ms,
                 "lock_ms": max(0, int(round(self._lock_ms))),
             }
+            if self._read_ms:
+                data["read_ms"] = int(round(self._read_ms))
             if not ok:
                 if self._code:
                     data["code"] = self._code
@@ -425,6 +432,13 @@ def add_lock_ms(ms: float) -> None:
         _log.debug("computer_use trace add_lock_ms failed (%s)", type(exc).__name__)
 
 
+def add_read_ms(ms: float) -> None:
+    """Add the time one read of a window took to the active ``Trace``."""
+    active = _CURRENT.get()
+    if active is not None:
+        active.add_read_ms(ms)
+
+
 __all__ = [
     "CAUSES",
     "CODES",
@@ -434,6 +448,7 @@ __all__ = [
     "MAX_ACTIONS",
     "Trace",
     "add_lock_ms",
+    "add_read_ms",
     "current",
     "delivery",
     "fail",

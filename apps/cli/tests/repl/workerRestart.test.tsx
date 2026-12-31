@@ -140,22 +140,20 @@ const restart = async (answer: (frame: Frame, send: (reply: Frame) => void) => v
   await vi.waitFor(() => expect(worker.sent('load_session')).not.toHaveLength(0), { timeout: 5000, interval: 10 });
 };
 
-it('ends the turn and sends the queued message once when no run is named', async () => {
+it('ends the turn when no run is named, and sends the next message', async () => {
   await startTurn();
-  await say('second question');
-  expect(worker.sent('chat')).toHaveLength(1);
-
   await restart((frame, send) => {
     if (frame.action === 'load_session') send(loaded([USER]));
     if (frame.action === 'chat') send(ack(frame));
   });
 
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-  expect(worker.sent('chat')[0]!.text).toBe('second question');
+  await vi.waitFor(async () => expect(await screen()).toContain(INTERRUPTED), { interval: 10 });
   let now = await screen();
   // The text that was on screen stays, marked as cut off.
   expect(now).toContain('Partial answer');
-  expect(now).toContain(INTERRUPTED);
+  expect(now).not.toContain(SPINNER);
+  await say('second question');
+  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
 
   worker.send(result('second answer'));
   worker.send(status('e2', 'completed'));
@@ -255,10 +253,8 @@ it('reads the first page of another branch that goes on from the turns shown', a
   await vi.waitFor(async () => expect(await screen()).toBe([1, 2, 3].map((at) => `user: question ${at}\nassistant: answer ${at}`).join('\n')), { interval: 10 });
 }, 15000);
 
-it('shows a run continued after the restart to its end, then sends the queue', async () => {
+it('shows a run continued after the restart to its end, and not a late frame of it as the end of the next', async () => {
   await startTurn('One');
-  await say('second question');
-  await say('third question');
   await restart((frame, send) => {
     if (frame.action === 'load_session') {
       send(loaded(
@@ -270,11 +266,12 @@ it('shows a run continued after the restart to its end, then sends the queue', a
   await vi.waitFor(async () => expect(await screen()).toContain('One, two'), { interval: 10 });
   worker.send(text(', three'));
   await vi.waitFor(async () => expect(await screen()).toContain('One, two, three'), { interval: 10 });
-  expect(worker.sent('chat')).toHaveLength(0);
 
-  // The result comes before the execution's last frame. The queued message
-  // starts between them; that frame must not end it and release the next one.
+  // The result comes before the execution's last frame. A message
+  // sent between them starts a turn, which that frame must not end.
   worker.send(result('One, two, three'));
+  await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
+  await say('second question');
   await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
   worker.send(status('e1', 'completed'));
   await view.settle();
@@ -287,7 +284,6 @@ it('shows a run continued after the restart to its end, then sends the queue', a
 
 it('attaches to the new turn that continues an interrupted one', async () => {
   await startTurn('Cut here');
-  await say('second question');
   await restart((frame, send) => {
     if (frame.action === 'load_session') {
       send(loaded(
@@ -300,7 +296,6 @@ it('attaches to the new turn that continues an interrupted one', async () => {
   worker.send(status('e1', 'interrupted'));
   worker.send(text('Went on'));
   await vi.waitFor(async () => expect(await screen()).toContain('Went on'), { interval: 10 });
-  expect(worker.sent('chat')).toHaveLength(0);
   expect((await screen()).split('Cut here')).toHaveLength(2);
 
   // Esc stops the run that was attached.
@@ -308,7 +303,7 @@ it('attaches to the new turn that continues an interrupted one', async () => {
   await vi.waitFor(() => expect(worker.sent('execution.cancel')).toHaveLength(1), { interval: 10 });
   expect(worker.sent('execution.cancel')[0]!.execution_id).toBe('e9');
   worker.send(status('e9', 'cancelled'));
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
+  await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
 }, 15000);
 
 it('attaches when the restarted Worker continues the turn after the load', async () => {
@@ -363,9 +358,11 @@ const REPEATS: Frame = {
 const draft = () => getDraft(JSON.stringify([sessionId]));
 
 /** A Worker that keeps what it admitted across connections, as the real one
- *  does: a repeated send is answered `request_admitted`. */
+ *  does: a repeated send is answered `request_admitted`, and a message sent
+ *  while a turn runs waits for its end. */
 const keeping = () => {
   const turns: { requestId: string; text: string; reply: string | null }[] = [];
+  const waiting: Frame[] = [];
   const answer = (frame: Frame, send: (reply: Frame) => void) => {
     if (frame.action === 'load_session') {
       if (!turns.length) {
@@ -395,6 +392,11 @@ const keeping = () => {
       } });
       return;
     }
+    if (frame.wait && turns.some((turn) => turn.reply === null)) {
+      waiting.push(frame);
+      send({ type: 'chat_waiting', data: { session_id: sessionId, client_request_id: frame.client_request_id, message: {} } });
+      return;
+    }
     turns.push({ requestId: frame.client_request_id, text: frame.text, reply: null });
     send({ type: 'chat_ack', data: {
       session_id: sessionId, msg_id: `m${turns.length}`, execution_id: `e${turns.length}`,
@@ -406,6 +408,10 @@ const keeping = () => {
     turns[index]!.reply = reply;
     worker.send(result(reply, { msg_id: `m${index + 1}`, execution_id: `e${index + 1}` }));
     worker.send(status(`e${index + 1}`, 'completed'));
+    const next = waiting.shift();
+    if (!next) return;
+    answer(next, (frame) => worker.send(frame));
+    worker.send({ type: 'running_task', data: { session_id: sessionId, msg_id: `m${turns.length}`, execution_id: `e${turns.length}` } });
   };
   return { turns, answer, finish };
 };
@@ -432,7 +438,7 @@ it.each([
   await say('first question');
   await say('second question');
   if (lost !== 'ended') {
-    await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(2), { timeout: 5000, interval: 10 });
+    await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(3), { timeout: 5000, interval: 10 });
     await vi.waitFor(async () => expect(await screen()).toBe(`user: first question\n${SPINNER} Thinking`), { interval: 10 });
     kept.finish(0, 'first answer');
   }
@@ -625,91 +631,29 @@ it('gives an unanswered message back at Ctrl-C without a connection, and does no
   await vi.waitFor(() => expect(draft()).toBe('first question'), { interval: 10 });
 }, 15000);
 
-const undecided = (messages: Frame[]): Frame => {
-  const frame = loaded(messages);
-  frame.data.restart_undecided = true;
-  return frame;
-};
 const runState = (runTask: Frame | null, extra: Frame = {}): Frame => ({
   type: 'run_state', data: { session_id: sessionId, run_active: runTask !== null, run_task: runTask, run_seq: 9, ...extra },
 });
 
-it('holds the queue until the continued turn has ended', async () => {
+it('ends a run named by a load before the Worker had looked for it, and shows it again when it goes on', async () => {
   await startTurn('One');
-  await say('second question');
-  let phase = 'undecided';
-  await restart((frame, send) => {
-    if (frame.action === 'chat') send(ack(frame));
-    if (frame.action !== 'load_session') return;
-    if (phase === 'undecided') send(undecided([USER, { id: 'm1_reply', role: 'assistant', content: 'One' }]));
-    else send(loaded([USER, { id: 'm1_reply', role: 'assistant', content: 'One' }], { msg_id: 'm1', execution_id: 'e1' }));
-  });
-  await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
-  expect(worker.sent('chat')).toHaveLength(0);
-  phase = 'continued';
-  worker.send(runState({ msg_id: 'm1', execution_id: 'e1' }));
-  await vi.waitFor(async () => expect(await screen()).toContain(SPINNER), { interval: 10 });
-  worker.send(text(', two'));
-  await view.settle();
-  expect(worker.sent('chat')).toHaveLength(0);
-  worker.send(result('One, two'));
-  worker.send(status('e1', 'completed'));
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-  expect(worker.sent('chat')[0]!.text).toBe('second question');
-  expect(await screen()).toContain('One, two');
-}, 15000);
-
-it('sends the queue when the restart does not continue the turn', async () => {
-  await startTurn('One');
-  await say('second question');
-  let answer = undecided;
-  await restart((frame, send) => {
-    if (frame.action === 'chat') send(ack(frame));
-    if (frame.action === 'load_session') send(answer([USER]));
-  });
-  await view.settle();
-  worker.send(runState(null, { restart_undecided: true }));
-  await view.settle();
-  expect(worker.sent('chat')).toHaveLength(0);
-  answer = loaded;
-  worker.send(runState(null));
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-  await view.settle();
-  expect(worker.sent('chat').map((chat) => chat.text)).toEqual(['second question']);
-}, 15000);
-
-it.each([
-  ['does not go on', false],
-  ['is still undecided', true],
-])('ends a run named by a load before the Worker had looked for it, when it %s', async (_how, waits) => {
-  await startTurn('One');
-  await say('second question');
   let answer = (messages: Frame[]) => loaded(messages, { msg_id: 'm1', execution_id: 'e1' });
-  await restart((frame, send) => {
-    if (frame.action === 'chat') send(ack(frame));
-    if (frame.action === 'load_session') send(answer([USER]));
-  });
+  await restart((frame, send) => { if (frame.action === 'load_session') send(answer([USER])); });
   await view.settle();
   expect(await screen()).toContain(SPINNER);
-  expect(worker.sent('chat')).toHaveLength(0);
-  answer = waits ? undecided : loaded;
-  worker.send(runState(null, waits ? { restart_undecided: true } : {}));
-  if (waits) {
-    await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
-    expect(worker.sent('chat')).toHaveLength(0);
-    answer = loaded;
-    worker.send(runState(null));
-  }
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-  expect(worker.sent('chat')[0]!.text).toBe('second question');
+  const named = answer;
+  answer = loaded;
+  worker.send(runState(null, { restart_undecided: true }));
+  await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
+  answer = named;
+  worker.send(runState({ msg_id: 'm1', execution_id: 'e1' }, { run_seq: 10 }));
+  await vi.waitFor(async () => expect(await screen()).toContain(SPINNER), { interval: 10 });
 }, 15000);
 
 it('reads the conversation again when the decision overtook the load that names a run', async () => {
   await startTurn('One');
-  await say('second question');
   let first = true;
   await restart((frame, send) => {
-    if (frame.action === 'chat') send(ack(frame));
     if (frame.action !== 'load_session') return;
     if (first) send(runState(null));
     const reply = loaded([USER], first ? { msg_id: 'm1', execution_id: 'e1' } : null);
@@ -717,54 +661,8 @@ it('reads the conversation again when the decision overtook the load that names 
     first = false;
     send(reply);
   });
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-}, 15000);
-
-it('sends a message typed during the wait at once, and the queue after it', async () => {
-  await startTurn('One');
-  await say('second question');
-  await restart((frame, send) => {
-    if (frame.action === 'chat') send(ack(frame));
-    if (frame.action === 'load_session') send(undecided([USER]));
-  });
+  await vi.waitFor(() => expect(worker.sent('load_session')).toHaveLength(2), { interval: 10 });
   await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
-  await say('by hand');
-  expect(worker.sent('chat').map((chat) => chat.text)).toEqual(['by hand']);
-  worker.send(result('answer'));
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(2), { interval: 10 });
-  expect(worker.sent('chat')[1]!.text).toBe('second question');
-}, 15000);
-
-it.each(['ctrl-c', '/exit'])('leaves with %s while the queue is held, and keeps the queued text', async (how) => {
-  await startTurn('One');
-  await say('second question');
-  await restart((frame, send) => { if (frame.action === 'load_session') send(undecided([USER])); });
-  await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
-  if (how === '/exit') await say('/exit');
-  else await twice('\x03');
-  await vi.waitFor(() => expect(view.exited()).toBe(true), { interval: 10 });
-  expect(worker.sent('chat')).toHaveLength(0);
-  expect(draft()).toBe('second question');
-}, 15000);
-
-it('asks for the decision again when it was not heard', async () => {
-  view.unmount();
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  try {
-    view = render();
-    await startTurn('One');
-    await say('second question');
-    let answer = undecided;
-    await restart((frame, send) => {
-      if (frame.action === 'load_session') send(answer([USER]));
-      if (frame.action === 'get_run_state') send(runState(null));
-    });
-    await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
-    answer = loaded;
-    expect(worker.sent('chat')).toHaveLength(0);
-    vi.advanceTimersByTime(15_000);
-    await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-  } finally { vi.useRealTimers(); }
 }, 15000);
 
 it('does not end a message sent while the socket was closed', async () => {
@@ -806,9 +704,8 @@ it('keeps text that arrives together with the load reply', async () => {
   await vi.waitFor(async () => expect(await screen()).toContain('One, two'), { interval: 10 });
 }, 15000);
 
-it('sends the queue when the operation the load named instead of the turn ends', async () => {
+it('reads the conversation again when the operation the load named instead of the turn ends', async () => {
   await startTurn('One');
-  await say('second question');
   let running = true;
   await restart((frame, send) => {
     if (frame.action !== 'load_session') return;
@@ -819,17 +716,17 @@ it('sends the queue when the operation the load named instead of the turn ends',
     ));
   });
   await view.settle();
-  expect(worker.sent('chat')).toHaveLength(0);
   running = false;
   // The end of another conversation's turn is not the end of this operation.
   worker.send({ type: 'chat_response', data: { type: 'result', session_id: 'other', content: 'elsewhere' } });
+  await view.settle();
+  expect(worker.sent('load_session')).toHaveLength(1);
   worker.send({ type: 'running_task_clear', data: { session_id: sessionId, msg_id: 'op1' } });
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
+  await vi.waitFor(() => expect(worker.sent('load_session')).toHaveLength(2), { interval: 10 });
 }, 15000);
 
 it('asks again when the restarted Worker could not read the conversation', async () => {
   await startTurn('One');
-  await say('second question');
   let failures = 1;
   await restart((frame, send) => {
     if (frame.action !== 'load_session') return;
@@ -840,6 +737,9 @@ it('asks again when the restarted Worker could not read the conversation', async
       } });
     } else send(loaded([USER]));
   });
+  await say('second question');
+  // It waits for the read that says which branch is selected.
+  expect(worker.sent('chat')).toHaveLength(0);
   await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { timeout: 5000, interval: 10 });
   expect(worker.sent('load_session')).toHaveLength(2);
 }, 15000);
@@ -1015,7 +915,6 @@ it('gives a lost message back in the end although each next connection dies as w
 
 it('keeps the exact owner when a stale or anonymous response arrives after reattachment', async () => {
   await startTurn('One');
-  await say('second question');
   await restart((frame, send) => {
     if (frame.action !== 'load_session') return;
     const reply = loaded([USER, { id: 'm1_reply', role: 'assistant', content: 'One' }], {
@@ -1032,15 +931,13 @@ it('keeps the exact owner when a stale or anonymous response arrives after reatt
   worker.send({ type: 'running_task_clear', data: { session_id: sessionId } });
   worker.send(runState(null, { request_id: 'previous-read' }));
   await view.settle();
-  expect(worker.sent('chat')).toHaveLength(0);
   expect(await screen()).not.toMatch(/anonymous|unrelated/);
   await view.type(KEYS.escape);
   await vi.waitFor(() => expect(worker.sent('execution.cancel')).toMatchObject([
     { execution_id: 'e1', expected_version: 7 },
   ]), { interval: 10 });
   worker.send(result('One complete'));
-  await vi.waitFor(() => expect(worker.sent('chat')).toHaveLength(1), { interval: 10 });
-  expect(worker.sent('chat')[0]!.text).toBe('second question');
+  await vi.waitFor(async () => expect(await screen()).not.toContain(SPINNER), { interval: 10 });
 }, 15000);
 
 it('does not repeat a stopped send even when only a later Worker can cancel by request', async () => {

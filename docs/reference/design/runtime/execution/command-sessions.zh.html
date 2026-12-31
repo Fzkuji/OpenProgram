@@ -115,7 +115,7 @@
 <ul>
 <li>Windows，它没有 fork；</li>
 <li>systemd 服务中：每条命令保留自己的 scope <code translate="no">openprogram-managed-&lt;id&gt;.scope</code>，服务停止或另一条命令内存耗尽都不会影响它；</li>
-<li>Worker 使用 Postgres 或设了 <code translate="no">PYTHONSAFEPATH</code>（见<a href="#implementation-status">加载的内容</a>）；</li>
+<li>Worker 设了 <code translate="no">PYTHONSAFEPATH</code>（见<a href="#implementation-status">加载的内容</a>）；</li>
 <li>命令在另一台机器上运行时，那里按进程句柄计数；</li>
 <li>无法启动宿主时。</li>
 </ul>
@@ -182,7 +182,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">不带终端</th><td>命令的 shell 自己领导进程组，stdin 接 <code translate="no">/dev/null</code>；不再启动第二个解释器。worker 启动时忽略了 SIGINT 和 SIGTERM（脚本里的 <code translate="no">&amp;</code>）时，命令照样收得到</td></tr>
-<tr><th scope="row">supervisor 加载的内容</th><td><a href="#command-host">用自己的解释器启动</a>时，它以 <code translate="no">python -S</code> 在本包所在的文件夹里运行；它和宿主都只加载标准库和 supervisor 用到的模块（用 Postgres 时不加 <code translate="no">-S</code>：驱动是安装的包；设了 <code translate="no">PYTHONSAFEPATH</code> 时也不加，它不让这个文件夹进入搜索路径；Windows 上同样不加）</td></tr>
+<tr><th scope="row">supervisor 加载的内容</th><td><a href="#command-host">用自己的解释器启动</a>时，它以 <code translate="no">python -S</code> 在本包所在的文件夹里运行；它和宿主都只加载标准库和 supervisor 用到的模块（设了 <code translate="no">PYTHONSAFEPATH</code> 时不加 <code translate="no">-S</code>，它不让这个文件夹进入搜索路径；Windows 上同样不加）</td></tr>
 <tr><th scope="row">Windows</th><td>没有 <code translate="no">group_guard</code>：supervisor 在作业对象里启动命令，stdin 接空设备，带 <code translate="no">tty</code> 时则在伪控制台里启动；supervisor 自己运行在没有窗口的控制台里</td></tr>
 <tr><th scope="row">Windows，命令的结束</th><td>shell 和连接到其控制台的所有进程都退出时结束，与 POSIX 命令随进程组结束一致。已脱离的进程不会让命令继续算作运行：没有控制台的进程（<code translate="no">DETACHED_PROCESS</code>、GUI 程序），以及输出已关闭后拥有自己控制台的进程。回复会写明还有多少个这样的进程在运行（记录里的 <code translate="no">detached</code>）</td></tr>
 <tr><th scope="row">Windows，停止</th><td>命令运行期间，停止、中断或会话数上限会结束它启动的所有进程，包括已脱离的进程。命令结束时仍在运行的进程不受影响</td></tr>

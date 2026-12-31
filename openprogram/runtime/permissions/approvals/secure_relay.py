@@ -44,9 +44,9 @@ _PADDED = 1024
 def is_needed() -> bool:
     """Whether what is typed can arrive in another process than this one."""
     from openprogram.host.worker import lock
-    from openprogram.state.backend_adapter import stores_shared
+    from openprogram.state.backend_adapter import distributed_coordination_enabled
 
-    return stores_shared() or not lock.this_process_is_the_worker()
+    return distributed_coordination_enabled() or not lock.this_process_is_the_worker()
 
 
 def _cipher(secret: bytes, ours: bytes, theirs: bytes):

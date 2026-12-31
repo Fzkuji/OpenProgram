@@ -121,17 +121,10 @@ async def stream_simple(
     Automatically resolves API key from environment if not provided.
     Mirrors streamSimple() from TypeScript.
     """
-    from .native_bandit import bandit_stream_simple, should_use_bandit_routing
-
     budget_action = None
-    if has_active_budget_controls(options):
+    if has_active_budget_controls():
         budget_action = await asyncio.to_thread(evaluate_stream_budget_action, model, options)
         model, options = _apply_budget_action_to_request(model, options, budget_action)
-
-    if should_use_bandit_routing(model, options):
-        source = bandit_stream_simple(model, context, options, deliver_fn=_routed_stream_simple)
-    else:
-        source = _routed_stream_simple(model, context, options)
 
     started_emitted = False
     if budget_action is not None and budget_action.get("notice_reason"):
@@ -144,7 +137,7 @@ async def stream_simple(
             delay_ms=0,
         )
 
-    async with aclosing(source) as events:
+    async with aclosing(_routed_stream_simple(model, context, options)) as events:
         async for event in events:
             if started_emitted and _event_kind(event) == "start":
                 started_emitted = False
@@ -247,7 +240,7 @@ async def stream_simple_with_provider(
     from openprogram.models.auth.provider_policy import require_supported_provider
 
     budget_action = None
-    if not _BUDGET_EVALUATED.get() and has_active_budget_controls(options):
+    if not _BUDGET_EVALUATED.get() and has_active_budget_controls():
         budget_action = await asyncio.to_thread(evaluate_stream_budget_action, model, options)
         if budget_action is not None:
             new_model, options = _apply_budget_action_to_request(model, options, budget_action)
@@ -478,23 +471,12 @@ def _credentialed(stream_fn):
     is decided in one place for every adapter
     (``models/providers/streaming/credential_failover.py``). A request whose options already carry a
     key (a caller's own) is sent with that key."""
-    from openprogram.models.providers.streaming.credential_failover import (
-        ensure_not_blocked_by_byok_only,
-        with_credential,
-    )
+    from openprogram.models.providers.streaming.credential_failover import with_credential
 
     def call(model, context, opts):
         if opts.api_key:
-            ensure_not_blocked_by_byok_only(model, opts)
             return stream_fn(model, context, opts)
-
-        def _attempt(chosen):
-            lease_obj = getattr(chosen, "credential", None)
-            alias = getattr(lease_obj, "model_alias", None) if lease_obj is not None else None
-            eff_model = model.model_copy(update={"id": alias}) if alias else model
-            return stream_fn(eff_model, context, chosen)
-
-        return with_credential(model, opts, _attempt)
+        return with_credential(model, opts, lambda chosen: stream_fn(model, context, chosen))
     return call
 
 
@@ -610,7 +592,7 @@ class _StopReply:
         ]
         # Keep request attribution and usage but no tool, structured
         # result, retry instructions or new provider text.
-        fields = ("api", "provider", "model", "timestamp", "usage", "credential_id", "billing_mode", "markup_bps")
+        fields = ("api", "provider", "model", "timestamp", "usage", "credential_id")
         metadata = {k: value for k in fields if (value := event_field(source, k)) is not None}
         try:
             reply = AssistantMessage(content=content, stop_reason="aborted", **metadata)

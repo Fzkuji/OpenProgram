@@ -1,4 +1,4 @@
-"""Unit tests for Wave 8B: ingress TPM enforcement, spend circuit breaker, gateway failover, persistent teams."""
+"""Unit tests for Wave 8B: spend circuit breaker, gateway failover, persistent teams."""
 from __future__ import annotations
 
 import asyncio
@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.interfaces.server.rate_limit import TenantQuotaPolicy, TenantRateLimiter
 from openprogram.models.gateway.stream import UpstreamCall
 from openprogram.models.providers.streaming.budget import (
     BudgetExhaustedError,
@@ -19,32 +18,6 @@ from openprogram.runtime.conversation.peer_agents.team_coordinator import (
     TeamMember,
 )
 from openprogram.state.store.project.work_board import ProjectWorkBoard
-
-
-def test_rate_limiter_acquire_enforces_tpm_quota():
-    now = 100.0
-    limiter = TenantRateLimiter(
-        default_policy=TenantQuotaPolicy(rpm=100, burst=100, max_concurrent=10, tpm=500),
-        clock=lambda: now,
-    )
-    d1 = limiter.acquire("t1")
-    assert d1.allowed is True
-    limiter.release("t1")
-
-    charge = limiter.consume_tokens("t1", 500)
-    assert charge.allowed is True
-
-    # Rolling 60s token usage is at limit -> subsequent acquire() must fail closed with tpm_exceeded!
-    d2 = limiter.acquire("t1")
-    assert d2.allowed is False
-    assert d2.reason == "tpm_exceeded"
-    assert d2.retry_after_s >= 1.0
-
-    # Advancing past the 60s window expires prior token usage and re-admits traffic.
-    now = 161.0
-    d3 = limiter.acquire("t1")
-    assert d3.allowed is True
-    limiter.release("t1")
 
 
 def test_spend_circuit_breaker_trips_before_provider_call(monkeypatch):

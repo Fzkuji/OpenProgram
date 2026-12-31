@@ -22,11 +22,9 @@ def test_only_a_checkout_that_asks_keeps_its_bundler_cache_and_packages() -> Non
     kept = staging.index('test -n "$incremental" && test -d "$next_build_dir/cache"')
     assert kept < staging.index('rm -rf "$next_build_dir"') < staging.index("npm run build --workspace apps/web")
     assert staging.index('test -n "$incremental" && test -d node_modules') < staging.index("install-node-dependencies.sh")
-    users = [path.relative_to(ROOT).as_posix() for path in sorted(root.rglob("*"))
-             if path.is_file() and path.suffix in {".sh", ".py", ".yml"}
-             and "OPENPROGRAM_INCREMENTAL_ASSETS=1" in path.read_text(encoding="utf-8", errors="ignore")
-             and path.name != "stage-release-assets.sh"]
-    assert users == ["scripts/local-instances/refresh-dev-instance.sh"], "a release build starts from nothing"
+    users = [path.name for path in sorted(root.rglob("*")) if path.suffix in {".sh", ".py", ".yml"}
+             and "OPENPROGRAM_INCREMENTAL_ASSETS" in path.read_text(encoding="utf-8", errors="ignore")]
+    assert users == ["stage-release-assets.sh"], "a release build starts from nothing"
     workflows = "".join(path.read_text(encoding="utf-8") for path in (ROOT / ".github" / "workflows").glob("*.yml"))
     assert "OPENPROGRAM_INCREMENTAL_ASSETS" not in workflows
 
@@ -41,14 +39,6 @@ def test_an_unchanged_export_is_staged_again_only_where_the_checkout_asks() -> N
     assert asked < reused < forgotten < built < recorded, "a build that fails leaves no record of its inputs"
     # A checkout with changes Git does not hold has no stamp, so it is built.
     assert 'git status --porcelain --untracked-files=all 2>/dev/null || echo unknown' in staging
-
-    installer = (ROOT / "scripts" / "local-instances" / "install-dev-app.sh").read_text(encoding="utf-8")
-    kept = installer.index('test "$shell_inputs" = "$(cat "$shell_cache/inputs" 2>/dev/null)"')
-    build = installer.index('"$repo_root/scripts/release/build-desktop-shell.sh" "$work_dir/shell"')
-    named = installer.index('plutil -replace CFBundleIdentifier')
-    assert kept < build < named, "the kept shell is the one the build left, before it is named and signed"
-    for path in ("apps/desktop", "package-lock.json", "scripts/release/build-desktop-shell.sh"):
-        assert path in installer[installer.index("shell_inputs="):kept]
 
 
 def test_release_staging_builds_self_contained_tui() -> None:

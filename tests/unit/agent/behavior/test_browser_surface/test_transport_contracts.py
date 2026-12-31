@@ -88,7 +88,7 @@ def test_frontend_and_electron_expose_turn_surface_preview_contract():
     ).read_text(encoding="utf-8")
 
     assert "surfaceOriginForChat(sessionId)" in send
-    assert "payload.surface = surface" in send
+    assert "settings.surface = surface" in send
     assert "export function surfaceRefForChat" in bridge
     assert "export function surfaceOriginForChat" in bridge
     assert 'd.op === "preview"' in bridge

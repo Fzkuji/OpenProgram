@@ -8,12 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.models.gateway import chat_completions, conversion, gemini, messages, ollama, responses
+from openprogram.models.gateway import chat_completions, conversion, gemini, messages, responses
 from openprogram.models.gateway.web_search import SearchCall
 from openprogram.models.providers.request_hygiene.redaction import Vault, map_strings
 from openprogram.models.providers.schema.validation import validate_tool_arguments
 from openprogram.models.providers.shared.openai_responses import process_responses_stream
-from openprogram.models.providers.streaming.cascade_executor import _extract_valid_tool_calls
 from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream, EventStream
 from openprogram.models.providers.streams.tool_arguments import read_tool_arguments, repaired_arguments
 from openprogram.models.providers.types import AgentTool, AgentToolResult, AssistantMessage, Model, TextContent, Tool, ToolCall
@@ -161,11 +160,6 @@ def test_checking_the_arguments_outside_the_loop_fails_too() -> None:
         validate_tool_arguments(Tool(name="note", description="", parameters={}), _call())
 
 
-def test_a_draft_with_unreadable_arguments_is_no_answer() -> None:
-    assert _extract_valid_tool_calls([_call()]) == []
-    assert len(_extract_valid_tool_calls([_call("{}")])) == 1
-
-
 # Responses events
 
 
@@ -236,7 +230,6 @@ def test_an_agent_whose_protocol_sends_an_object_never_gets_empty_arguments(repl
         messages.stream_events(reply)).splitlines() if "input_json_delta" in line)
     assert json.loads(streamed) == call  # valid JSON: Anthropic's SDKs end the reply otherwise
     assert gemini._call_part(reply.model, reply.message.content[0])["functionCall"]["args"] == call
-    assert ollama._calls(reply.message)[0]["function"]["arguments"] == call
 
 
 def test_an_agents_own_history_is_read_the_same_way() -> None:

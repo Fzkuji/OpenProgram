@@ -226,15 +226,12 @@ def _dlp_unconfigured() -> bool:
     """Return True when no DLP engine, env override, or persisted policy store is configured."""
     import os
     from openprogram.state.paths import get_state_dir
-    from openprogram.state.relational import configured_relational_dialect
     from openprogram.state.safeguards import dlp as dlp_mod
 
     env_mode = os.environ.get(dlp_mod._DLP_MODE_ENV, "").strip().lower()
     if env_mode and env_mode != "off":
         return False
     if dlp_mod._DEFAULT_DLP_ENGINE is not None:
-        return False
-    if configured_relational_dialect() == "postgres":
         return False
     return not (get_state_dir() / "audit" / "dlp_policies.sqlite").exists()
 

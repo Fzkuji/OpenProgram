@@ -143,6 +143,8 @@ def _ask(task_id: str, verb: str, *, as_json: bool) -> int:
         emit_json(answer)
     elif answer.get("busy"):
         print(tr("A check of this task is going on.", "正在检查这个任务。"))
+    elif "activity" not in answer:
+        print(tr(f"Started task {task_id!r}.", f"已启动任务 {task_id!r}。"))
     else:
         started = answer["started_now"]
         print(tr(f"Started a run for {started} event{'' if started == 1 else 's'}.", f"已为 {started} 个事件启动运行。") if started
@@ -273,7 +275,7 @@ def dispatch(args: Any) -> int | None:
 def add_verbs(sub: Any) -> None:
     for verb, about in (("events", "Show what started an event task, and why something did not"),
                         ("check", "Look now for what an event task waits for"),
-                        ("run", "Run an event task now with the newest event that fits")):
+                        ("run", "Run a task now; an event task runs with the newest event that fits")):
         parser = sub.add_parser(verb, help=about)
         parser.add_argument("task_id", help="Scheduled task ID")
         parser.add_argument("--json", action="store_true", help="Emit JSON")

@@ -64,10 +64,7 @@ function chooseMode({ isPackaged, resourcesPath, root }) {
   if (!isPackaged) return { mode: "embedded" };
   const developer = readDeveloper(root);
   if (developer) return { mode: "developer", developer };
-  if (fs.existsSync(path.join(resourcesPath, "instance.json")) ||
-      fs.existsSync(path.join(resourcesPath, "runtime"))) {
-    return { mode: "embedded" };
-  }
+  if (fs.existsSync(path.join(resourcesPath, "runtime"))) return { mode: "embedded" };
   return { mode: "managed" };
 }
 

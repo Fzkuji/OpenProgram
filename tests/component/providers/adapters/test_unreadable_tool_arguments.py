@@ -166,7 +166,7 @@ def test_live_control_does_not_act_on_arguments_it_could_not_read() -> None:
         queue.put_nowait(None)
         await RealtimeLiveSession._tool_pump(SimpleNamespace(
             _closed=False, killswitch=SimpleNamespace(tripped=False), paused=paused, _tool_q=queue, backend=Backend(),
-            _conn_gen=0, _handle_tool=handle, _speaking=lambda: False, _halted=False))
+            _conn_gen=0, _windows=SimpleNamespace(generation=0), _handle_tool=handle, _speaking=lambda: False, _halted=False))
     asyncio.run(run())
     ((call_id, output, respond),) = sent
     assert call_id == "c" and output["ok"] is False and "Reading stopped" in output["error"] and respond

@@ -141,18 +141,25 @@ extension TelegramWorld {
             completion(self.demoSettingsRows().compactMap(ComputerSetting.init))
             return
         }
-        self.requestByType(["action": "get_settings"], expecting: "settings") { data in
-            completion((data as? [[String: Any]])?.compactMap(ComputerSetting.init))
+        self.requestByType(["action": "get_settings"], expecting: "settings") { [weak self] data in
+            let rows = (data as? [[String: Any]])?.compactMap(ComputerSetting.init)
+            if let policy = rows?.first(where: { $0.key == "voice.cloud_policy" })?.value {
+                self?.noteVoiceCloudPolicy(policy)
+            }
+            completion(rows)
         }
     }
 
     func change(_ setting: ComputerSetting, to value: Any, completion: @escaping (ComputerSettingChange) -> Void) {
         guard !self.isDemo else {
+            if setting.key == "voice.cloud_policy" {
+                self.noteVoiceCloudPolicy(setting.with(value).value)
+            }
             completion(.saved(value, note: nil))
             return
         }
         let isAnswer = { (data: Any) in (data as? [String: Any])?["key"] as? String == setting.key }
-        self.requestByType(["action": "set_setting", "key": setting.key, "value": value], expecting: "setting_result", where: isAnswer) { data in
+        self.requestByType(["action": "set_setting", "key": setting.key, "value": value], expecting: "setting_result", where: isAnswer) { [weak self] data in
             guard let answer = data as? [String: Any] else {
                 completion(.unanswered)
                 return
@@ -161,7 +168,11 @@ extension TelegramWorld {
                 completion(.refused(AppLanguage.reason(answer) ?? ""))
                 return
             }
-            completion(.saved(answer["value"] ?? value, note: answer["note"] as? String))
+            let saved = answer["value"] ?? value
+            if setting.key == "voice.cloud_policy" {
+                self?.noteVoiceCloudPolicy(setting.with(saved).value)
+            }
+            completion(.saved(saved, note: answer["note"] as? String))
         }
     }
 }

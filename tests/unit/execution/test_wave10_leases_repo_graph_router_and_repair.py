@@ -1,4 +1,4 @@
-"""Wave 10B tests: Distributed leases, repo_code_graph tool, cache-health API, spill headroom, EWMA router & JSON repair."""
+"""Wave 10B tests: Schedule lease, repo_code_graph tool, cache-health API, spill headroom, EWMA router & JSON repair."""
 from __future__ import annotations
 
 import asyncio
@@ -24,44 +24,14 @@ from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
 from openprogram.programs.tools.code import repo_graph
 from openprogram.programs.tools.code.semble.shared import clear_repo_code_index_cache
-from openprogram.runtime.execution.store import ExecutionStore
-from openprogram.runtime.execution.workflow_engine import (
-    WorkflowDefinition,
-    WorkflowEngine,
-    WorkflowRegistry,
-    WorkflowStateStore,
-)
-from openprogram.runtime.execution.workflows import StepDefinition
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.runtime.scheduler import worker as sched_worker
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
 from openprogram.state.store.session.files import spill
 
 
-def test_distributed_leases_for_workflow_engine_and_scheduler(tmp_path, monkeypatch):
+def test_a_due_schedule_runs_once_across_two_workers(tmp_path, monkeypatch):
     lock_adp = LocalSQLiteStateAdapter(tmp_path / "locks.db")
-    exec_store = ExecutionStore(tmp_path / "exec.sqlite")
-    state_store = WorkflowStateStore(tmp_path / "wf.sqlite")
-    reg = WorkflowRegistry()
-    reg.register(WorkflowDefinition(
-        name="wf-lease",
-        steps_factory=lambda _inp: [StepDefinition(name="s1", fn=lambda _i: {"ok": True})],
-    ))
-    eng_a = WorkflowEngine(registry=reg, state_store=state_store, execution_store=exec_store, lock_adapter=lock_adp, worker_id="wA")
-    eng_b = WorkflowEngine(registry=reg, state_store=state_store, execution_store=exec_store, lock_adapter=lock_adp, worker_id="wB")
-
-    # Pre-hold lease as wA -> wB rejected with ExecutionConflict, then released -> wB succeeds
-    assert lock_adp.acquire("workflow:wf-busy", owner="wA", ttl_s=60.0) is True
-    with pytest.raises(Exception, match="already leased"):
-        asyncio.run(eng_b.start("wf-lease", execution_id="wf-busy"))
-    assert lock_adp.release("workflow:wf-busy", owner="wA") is True
-    res = asyncio.run(eng_b.start("wf-lease", execution_id="wf-busy"))
-    assert res.status == "completed"
-    # Clean run via eng_a also releases its lease
-    res2 = asyncio.run(eng_a.start("wf-lease", execution_id="wf-free"))
-    assert res2.status == "completed"
-    assert lock_adp.acquire("workflow:wf-free", owner="wB", ttl_s=10.0) is True
-
     # Scheduler _tick with shared lock_adapter runs entry once across two worker replicas
     monkeypatch.setattr(sched_worker, "_load", lambda _p: [{"id": "cron_1", "cron": "* * * * *", "execution": {"kind": "prompt", "prompt": "hi", "cwd": str(tmp_path)}}])
     monkeypatch.setattr(sched_worker, "_stop_overdue_commands", lambda _ts: None)

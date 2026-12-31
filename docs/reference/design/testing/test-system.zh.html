@@ -4,19 +4,15 @@
 <p>运行依赖决定层级；产品领域跟随 <code translate="no">openprogram/</code> 的模块名。一个测试符合多个层级时取依赖最强的。每个生产缺陷在最低公共边界有一个回归测试。</p>
 
 <h2 id="harness">Harness 检查</h2>
-<p>安装 Python 依赖和锁定版本的 Node 依赖后，运行 <code translate="no">python -m scripts.testing.harness</code>。开发版部署在客户端构建完成后、运行时安装前执行同一组检查。检查失败时保留正在运行的版本。</p>
+<p>安装 Python 依赖和锁定版本的 Node 依赖后，运行 <code translate="no">python -m scripts.testing.harness</code>。</p>
 <p>Python 测试覆盖请求接收、上下文、模型流、工具、预算、取消、恢复、记忆、外部引擎、诊断和六类离线任务。SDK、一次性 CLI、交互式终端和网页端各有契约测试。两种命令行入口与网页端回放同一批 Worker 事件，覆盖回执丢失、停止和重连。</p>
-<p>Worker 和 SDK 用真实消息核对传输协议，覆盖重复发送和拒绝回执。模型测试覆盖流内错误、中止和最终用量记录。终端测试检查重启后能否重新读取所选会话。浏览器测试检查退回的草稿能否携带完整附件重试，以及较早的操作结束后新的确认请求是否仍然可见。</p>
+<p>Worker 和 SDK 用真实消息核对传输协议，覆盖重复发送和拒绝回执。模型测试覆盖流内错误、中止和最终用量记录。终端测试检查重启后能否重新读取所选会话。浏览器测试检查没有收到回答的消息能否携带完整附件再次发送，排队的消息在两个页面上是否相同，以及较早的操作结束后新的确认请求是否仍然可见。</p>
 <p>检查依赖网页端和终端的测试环境。客户端依赖缺失时，跨端回放不能跳过。</p>
 <p>启动检查在新的 Python 进程中导入 <code translate="no">Agent</code> 和 <code translate="no">Context</code>，验证执行模块只在需要时加载。其他测试分别核对固定映射、用户设置和目录快照中的服务商密钥归属。</p>
 <p>Python 测试验证请求由哪个 Worker 处理、分支选择、待确认的停止请求、会话删除回执、记忆历史和桌面窗口标识。终端测试通过模拟连接验证键盘输入、目标命令及其结果。</p>
 <p>网页端检查消息队列、会话切换、分支设置、排队附件、跨窗口草稿恢复、会话记录实时更新、上下文统计、预览控制和长会话列表的渲染成本。</p>
 <p>缺少测试文件、跳过、失败或没有测试均判为失败。汇总按领域记录测试数和代码版本；失败或跳过的客户端用例逐条列出文件、用例名称和错误的第一行，其中的凭据会被去除。适配器使用本地测试数据，模型质量和真实服务互操作性需要另测。</p>
-<p><a href="../framework-comparison/overview.zh.html">框架比较</a>引用公开基准。本地检查验证 OpenProgram 的行为。评测接口对记录的执行轨迹评分。回放工具回执或更改覆盖参数不会调用另一个模型。这三类证据分别报告。</p>
-<p>评测套件内的用例标识必须唯一，每个用例至少有一条断言或评分规则。每次执行只读取一份快照。失败、中断和取消的执行即使部分输出匹配也不能通过。</p>
-<p>运行中的快照可用于诊断断言。回归检查要求执行已结束，基线可比。即使均分上升，删除基线用例也会导致检查失败。</p>
-<p>按执行去重，单独报告执行指标和断言通过率。只有完成且全部相关用例通过才算成功。耗时取创建到结束的时间。中位数和按最近秩法计算的第 95 百分位数包含有耗时记录的失败样本，同时报告观测数。</p>
-<p>每次成功的记录成本包括失败开销，成本不完整或没有成功样本时不可用。缺少测量值时，费用或延迟上限检查不能通过。指标不添加消息、参数和回执。</p>
+<p><a href="../framework-comparison/overview.zh.html">框架比较</a>引用公开基准。本地检查验证 OpenProgram 的行为。这两类证据分别报告。</p>
 <h3 id="tasks">离线任务评测</h3>
 <p>运行 <code translate="no">python -m scripts.testing.harness_scenarios --repeat 1</code> 执行六项任务。每次使用临时主目录、生成的项目和本地脚本化模型。原生 Agent 执行工具并接收结果。独立的评测进程核对执行记录、回复和文件。任一任务失败，命令即以失败状态退出。</p>
 <table class="stack fixed">
@@ -32,6 +28,7 @@
 </table>
 <p>用 <code translate="no">--source-root</code> 指定待测运行时。加上 <code translate="no">--baseline-root</code> 在另一份可信检出上运行相同的任务和评测器。执行时阻止 Python 网络连接。只运行可信代码。</p>
 <p>每项计划执行的任务计一次，包括超时、中途放弃、记录缺失和进程异常。JSON 报告按类别列出失败原因及实测样本数。在同一机器上用 <code translate="no">--repeat 20</code> 重复执行，P95 增长超过 10% 时提示复核。耗时样本不足 20 个或测量值不全时，对比结果为未知。</p>
+<p>耗时从执行创建算到结束。中位数和按最近秩法计算的第 95 百分位数包含有耗时记录的失败。每次成功的记录成本包括失败任务的开销，成本不完整或没有成功时不可用。</p>
 <p>分别使用 <code translate="no">--disable retrieval</code> 或 <code translate="no">--disable compaction</code>，对比同一运行时关闭预取或自动压缩历史前后的表现。归因前先检查实际观察到的预取、摘要和模型请求次数。脚本化模型没有响应缓存或可选的模型路由。<code translate="no">--disable cache</code> 和 <code translate="no">--disable routing</code> 会标明这一限制。</p>
 
 <h2>层级</h2>
@@ -56,7 +53,7 @@
   support/
   conftest.py</code></pre>
 <p class="note">深度最多到层级和产品领域；层级根下没有受跟踪的测试。Marker 只描述能力：<code translate="no">slow</code>、<code translate="no">browser</code>、<code translate="no">sandbox</code>、<code translate="no">live</code>、<code translate="no">macos</code>。严格 marker、严格配置、严格 xfail；默认 <code translate="no">-m 'not live and not browser'</code>；单个测试超过 120 秒失败。</p>
-<p class="note">Live 测试严格限制在 <code translate="no">tests/live/</code> 内，从 <code translate="no">affected_tests.py</code> 与所有 GitHub Actions workflow 中排除，并在运行期以只读方式将宿主凭据临时挂载到 <code translate="no">tmp_path</code>。可用 <code translate="no">scripts.testing.live_tests --suite</code> 套件包括：<code translate="no">core</code>、<code translate="no">context</code>、<code translate="no">compaction</code>、<code translate="no">cache</code>、<code translate="no">agent</code>、<code translate="no">workspace</code>、<code translate="no">memory</code>、<code translate="no">server</code>、<code translate="no">providers</code>、<code translate="no">always_on</code>、<code translate="no">app</code>、<code translate="no">all</code>。</p>
+<p class="note">Live 测试严格限制在 <code translate="no">tests/live/</code> 内，从 <code translate="no">affected_tests.py</code> 与所有 GitHub Actions workflow 中排除，并在运行期以只读方式将宿主凭据临时复制到 <code translate="no">tmp_path</code>；副本不含 refresh token，所以测试不会让 App 的登录失效。可用 <code translate="no">scripts.testing.live_tests --suite</code> 套件包括：<code translate="no">core</code>、<code translate="no">context</code>、<code translate="no">compaction</code>、<code translate="no">cache</code>、<code translate="no">agent</code>、<code translate="no">workspace</code>、<code translate="no">memory</code>、<code translate="no">server</code>、<code translate="no">providers</code>、<code translate="no">always_on</code>、<code translate="no">app</code>、<code translate="no">all</code>。</p>
 
 <h2>隔离</h2>
 <table class="stack fixed">
@@ -69,7 +66,7 @@
 <tr><th scope="row">这个钩子拒绝什么</th><td>会改动套件所在检出的 git 命令，对其 <code translate="no">.git</code> 或用户 home、<code translate="no">%APPDATA%</code>、<code translate="no">%LOCALAPPDATA%</code> 之下的任何写入（临时文件夹、检出和包管理器的缓存除外），以其中之一作为 home 或设置文件夹启动的进程，以及没有 home 的 OpenProgram 进程。测试启动的 Python 进程拒绝同样的写入（<code translate="no">tests/support/python_start</code>）</td></tr>
 <tr><th scope="row">命令的查找路径</th><td>macOS 的 <code translate="no">/usr/bin/git</code> 只负责找到开发者工具，再启动其中的 git，每次用 10 ms，在新的 HOME 里更久。<code translate="no">tests/support/command_path.py</code> 把开发者工具所在的文件夹放到 <code translate="no">/usr/bin</code> 前面，直接运行同一个 git</td></tr>
 <tr><th scope="row">拷到临时文件夹运行，或带 <code translate="no">--noconftest</code> 运行的测试文件</th><td>HOME 仍是真实的，所以路径层自己拒绝：只要设置了 <code translate="no">PYTEST_CURRENT_TEST</code>，<code translate="no">get_state_dir()</code> 的文件夹位于账户自己的 home 下时就抛错；账户 home 取自账户记录，不取 <code translate="no">HOME</code></td></tr>
-<tr><th scope="row">状态路径和 Worker 的端点文件</th><td>都经过这个函数，所以这样的测试既不能在 <code translate="no">~/.openprogram*</code> 里登记项目或对话，也找不到稳定版或开发版实例。子进程继承这个变量；<code translate="no">OPENPROGRAM_TEST_REAL_HOME=1</code> 放行真实文件夹</td></tr>
+<tr><th scope="row">状态路径和 Worker 的端点文件</th><td>都经过这个函数，所以这样的测试既不能在 <code translate="no">~/.openprogram*</code> 里登记项目或对话，也找不到运行中的实例。子进程继承这个变量；<code translate="no">OPENPROGRAM_TEST_REAL_HOME=1</code> 放行真实文件夹</td></tr>
 <tr><th scope="row">被拒绝的测试</th><td>按名字失败；会话结束时检查 <code translate="no">.git/config</code> 和从本次 HOME 登记进来的 worktree，覆盖子进程</td></tr>
 <tr><th scope="row">产品代码</th><td>找仓库时从不退回进程的工作目录：worktree 只从调用传入的路径、本轮的 worktree、对话的项目文件夹或配置的默认文件夹创建</td></tr>
 <tr><th scope="row">测试自己的可执行脚本</th><td>在 macOS 上，<code translate="no">tests/support/executables.py</code> 把测试设为可执行的脚本放进一个已结束的测试运行过的文件里，因为系统在每个新可执行文件首次启动时要检查 0.2–0.7 秒。路径、内容和权限仍是这个测试自己的</td></tr>
@@ -142,7 +139,7 @@
 <tr><th scope="row"><code translate="no">gate -- &lt;paths&gt;</code></th><td>测试 HEAD 加上这些路径在磁盘上的内容，然后打印提交命令。取的文件和 <code translate="no">git commit -- &lt;paths&gt;</code> 一样：指定文件夹时只取 Git 已知的文件；新文件要单独写出</td></tr>
 <tr><th scope="row"><code translate="no">gate --merge &lt;branch&gt;</code></th><td>构建合并提交，测试它，再把 <code translate="no">dev</code> 快进到它。遇到冲突、分支的 worktree 有未提交改动、或主检出里有未提交改动的文件会被这次合并修改时停止，并列出文件。无关的改动保持原样。<code translate="no">dev</code> 在此期间前进了就重新构建合并，最多三次；只有<a href="#record">记录</a>不再有效时才重新测试</td></tr>
 <tr><th scope="row">合入后的 worktree</th><td>该分支的 worktree 被删除，分支保留。worktree 中有构建不会重新生成的被忽略文件、期间又有新提交、或有进程使用它（在其中工作、打开了其中的文件、或启动时带有它的路径）时不删除，<code translate="no">lsof</code> 和 <code translate="no">ps</code> 没有给出完整结果时也不删除，并给出原因和命令</td></tr>
-<tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>列出某个版本以来没有记录的提交。<code translate="no">post-merge</code> 和 <code translate="no">refresh-dev-instance.sh</code> 会运行它；从不阻断</td></tr>
+<tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>列出某个版本以来没有记录的提交。<code translate="no">post-merge</code> 会运行它；从不阻断</td></tr>
 <tr><th scope="row"><code translate="no">gate --status</code></th><td>列出最慢的十个测试文件和测量时的机器负载，在 <code translate="no">dev</code> 本身就失败的测试，以及工作已在 <code translate="no">dev</code> 中、没有自己的内容且两天没有提交的 worktree</td></tr>
 </tbody>
 </table>
@@ -157,7 +154,7 @@
 <tr><th scope="row">队列分完以后</th><td>空闲进程接过剩余测试最多的进程的一半测试。进程退出后由新进程替换：它正在运行的测试或正在导入的文件按名称记为失败，文件里其余的测试交给别的进程</td></tr>
 <tr><th scope="row">时间上限</th><td>所有运行只有一条规则：一个测试能够运行的时间满 120 秒还没有结束就算卡住（<code translate="no">pyproject.toml</code> 的 <code translate="no">timeout</code>，<a href="#time">按能够运行的时间计算</a>）；需要更久的测试自己写明。如果测试的所有进程在时限的一半、并且至少一分钟里都没有使用、也没有等待处理器，会提前结束。消息写明是哪个测试、属于哪一种情况，以及每个线程在做什么。这样的测试会结束它所在的进程，连同它留下的线程。pytest-xdist 把它记为失败，并在新进程里运行其余测试；第二次运行也一样，所以第二次用一个工作进程</td></tr>
 <tr><th scope="row">Python 测试的选择</th><td>改动选中执行过被改代码的测试文件。改动的语句选中执行过它的文件；插入的语句选中执行过相邻语句的文件。改动的常量、导入、默认值或类选中执行过使用该名称的语句的文件，由它算出的其他名称也一并追踪。数据文件选中读取过它的文件。</td></tr>
-<tr><th scope="row">总是选中</th><td>合并检查选中全部契约测试、改动过的测试、写明被改文件路径的测试、以被改模块命名的测试，以及改动的 <code translate="no">conftest.py</code> 所在目录下的测试。即使导入关系或同目录的数据文件也指向这些测试，执行记录也不能将其排除。测试文件与共用配置同时改动时，该测试文件仍包含慢用例。</td></tr>
+<tr><th scope="row">总是选中</th><td>合并检查选中读取被改文件的契约测试、改动过的测试、写明被改文件路径的测试、以被改模块命名的测试，以及改动的 <code translate="no">conftest.py</code> 所在目录下的测试。即使导入关系或同目录的数据文件也指向这些测试，执行记录也不能将其排除。测试文件与共用配置同时改动时，该测试文件仍包含慢用例。</td></tr>
 <tr><th scope="row">导入关系</th><td>测试文件的当前内容没有执行记录、其中有测试被跳过、它启动的任何一层 Python 进程没有记录，或运行时加了 <code translate="no">--slow</code>，仍按导入关系选择。导入关系没有到达、但执行过改动的测试文件只补到每处改动共 25 个，先选执行其他代码最少的；输出写明省去的数量。输出中有一行写明选中的数量，以及只按导入关系会选中的数量</td></tr>
 <tr><th scope="row">旧记录中的同名引用</th><td>记录之后改过的函数可能新增依赖。如果多个旧文件仅因提到同一个改动名称而被选中，就按该名称合并补充选测，避免每个文件各自追加一组测试。直接覆盖和导入关系仍单独判断。判断旧测试结果能否复用时保留全部匹配。</td></tr>
 <tr><th scope="row">预估耗时</th><td>先运行 <code translate="no">python -m scripts.testing.affected_tests &lt;paths&gt;</code> 查看选测范围。根据有记录的 Python 测试文件耗时和进程数估算，按最慢文件校正。输出标明有记录的文件比例。启动、重试、无记录文件和其他检查需要额外时间。命令会打印选测实际耗时，并在 JSON 报告的 <code translate="no">selection_seconds</code> 字段中记录秒数。</td></tr>
@@ -187,9 +184,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">改动</th><th scope="col">选中</th></tr></thead>
 <tbody>
-<tr><th scope="row">Python 模块</th><td>三步之内导入它的测试，不经过几乎所有文件都导入的模块；以它命名的测试</td></tr>
+<tr><th scope="row">Python 模块</th><td>直接导入它的测试（加 <code translate="no">--slow</code> 时为三步之内），不经过几乎所有文件都导入的模块；以它命名的测试</td></tr>
 <tr><th scope="row">没有代码导入的文件：应用源码、workflow、lockfile、数据文件</th><td>指名这个文件或其所在文件夹的测试，包括通过测试所用的辅助模块指名的。<code translate="no">tests/contracts/repository/test_named_files_select_tests.py</code> 对测试指名的每个此类文件验证这一点。没有测试指名的文件会打印为未覆盖</td></tr>
-<tr><th scope="row">任何文件</th><td>契约测试和文档检查</td></tr>
+<tr><th scope="row">文档页</th><td>指名它的测试（中英文页都算），以及读取整个 <code translate="no">docs/</code> 的少数测试（<code translate="no">READ_EVERY_PAGE</code>）</td></tr>
+<tr><th scope="row">任何文件</th><td>文档检查和读取被改文件的契约测试。读取整个包的契约测试在包内任何改动时都运行。这些规则中的路径匹配不到文件时，<code translate="no">tests/contracts/repository/test_repository_layout.py</code> 会失败</td></tr>
 </tbody>
 </table>
 <p>选测和分层契约通过 <code translate="no">scripts/testing/source_facts.py</code> 共用导入与路径分析。首次扫描大量文件时，选测最多使用四个进程解析，进程启动失败就改用单进程继续。</p>

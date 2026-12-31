@@ -1,13 +1,15 @@
 <title>查看和编辑 Memory</title>
 <meta name="description" content="编辑 Memory 文档、查看历史，以及自动写入或格式检查失败时的情况。">
 <h1>查看和编辑 Memory</h1>
-<p>打开 <strong>History → Memory</strong>，选择主题。文档和 Core 来源记录在预览中打开，<strong>Edit</strong> 修改 Markdown。没有保存按钮。</p>
+<p>打开 <strong>History → Memory</strong>，选择主题。Memory 页面包含五个分区：<strong>Topics</strong>、<strong>Timeline</strong>、<strong>Recent</strong>、<strong>Core</strong> 和 <strong>Recall</strong>。分区上方的可折叠状态条展示写入器状态、主题/记录数量，以及一键<strong>立即写入</strong>与<strong>立即整理</strong>操作。文档和 Core 来源记录在预览中打开，<strong>Edit</strong> 修改 Markdown。没有保存按钮。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">保存</th><td>每次编辑进入此浏览器的草稿存储，并排队写入文件。写入串行，较早的响应不会覆盖更新的输入。</td></tr>
 <tr><th scope="row">撤销</th><td>Cmd+Z 或 Ctrl+Z。重做：Cmd+Shift+Z、Ctrl+Shift+Z 或 Ctrl+Y。App 保持打开时，自动保存不清除撤销历史。</td></tr>
 <tr><th scope="row">冲突或拒绝</th><td>草稿保留并显示错误。<strong>Review latest</strong> 在 History 中比较已保存文本和草稿；<strong>Replace latest with this draft</strong> 基于该版本重试。再次发生并发修改仍会被拒绝。</td></tr>
+<tr><th scope="row">核心预算与置顶</th><td><strong>Core</strong> 标签页按去除脚注后的正文 Token 显示 <code translate="no">memory.core.max_tokens</code> 使用量，明确标出被截断未注入的 Core 条目和 <code translate="no">MEMORY.md</code> 地图截断情况，并支持逐条置顶或取消置顶，确保常驻规则优先注入。</td></tr>
+<tr><th scope="row">检索测试</th><td><strong>Recall</strong> 标签页可对任意查询词实时测试 BM25、语义、混合或自动检索，展示每条结果的得分、当前向量模型信息及候选过滤原因，点击结果可直接跳转到对应主题段落。</td></tr>
 </tbody>
 </table>
 <h2 id="history">历史</h2>
@@ -76,4 +78,7 @@
 <summary>含 sources 文件夹的工作区</summary>
 <p>旧工作区首次使用时，<code translate="no">sources/</code> 脚注改写为聊天链接并移除该文件夹，在一次提交 <code translate="no">memory: cite chats directly</code> 中完成。Git 历史保留旧副本。</p>
 </details>
+<h2 id="tools-and-cli">模型工具与 CLI 诊断</h2>
+<p>模型在常规对话中直接常驻拥有 <code translate="no">memory_search</code>、<code translate="no">memory_get</code> 和 <code translate="no">memory_update</code>（同时支持简写 <code translate="no">remember</code> / <code translate="no">forget_id</code> 与批量 <code translate="no">memory_changes</code>），并配合 <code translate="no">search_sessions</code>、<code translate="no">list_sessions</code> 与 <code translate="no">read_conversation(find=…, around_message_id=…)</code> 检索 OpenProgram 及外部导入会话的无损原始对话记录。</p>
+<p>终端中的 <code translate="no">openprogram memory</code> 支持 <code translate="no">--project &lt;id|名称&gt;</code> 与 <code translate="no">--all</code> 选项，并新增 <code translate="no">doctor [--fix]</code>（检查解析错误、残留锁文件、遗留 <code translate="no">facts.db</code>、纯英文向量模型提示与 Core 截断）、<code translate="no">core</code>、<code translate="no">recall --explain</code>、<code translate="no">flush</code> 与 <code translate="no">reindex</code> 命令。</p>
 <p class="next">Agent 专属的记忆模式和空间：<a href="agents.zh.html">Agents</a></p>

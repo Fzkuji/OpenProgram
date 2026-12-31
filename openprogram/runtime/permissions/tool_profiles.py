@@ -25,6 +25,9 @@ from openprogram.host import runtime_facts
 
 Arguments = Mapping[str, Any]
 
+#: Tools under the names they had: an Agent's tool list, a search and a call in an earlier conversation may use one.
+FORMER_NAMES = {"cron": "scheduler", "pdf": "read"}
+
 #: Tools that only read, whatever their arguments, unless their profile says otherwise.
 READ_ONLY_TOOLS = frozenset({
     "read",

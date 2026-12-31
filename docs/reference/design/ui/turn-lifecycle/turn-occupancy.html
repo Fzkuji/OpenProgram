@@ -72,6 +72,7 @@
 <tr><th scope="row">Reminder wake, task handed over from another part of the App</th><td>Takes it before admission (<code translate="no">owner_turn.start_owner_turn</code>); refused while somebody has it, or waits up to 10 minutes (<code translate="no">start_owner_turn_when_free</code>)</td></tr>
 <tr><th scope="row">Notice of a background command that ended, repair of a pull request, continuation after a usage limit</th><td>Takes it before admission without waiting; a busy conversation gets it at the next sweep</td></tr>
 <tr><th scope="row">A Goal's next turn, its verification, the new turn after a restart</th><td>Admitted first, then waits on its own thread until the branch is free. Its queued row is its place in line, and it gets a claim when it starts</td></tr>
+<tr><th scope="row">Message sent with <code translate="no">wait</code> while the branch is busy</th><td>The Worker keeps it and starts it once the branch is free, before the turns that nobody typed (<a href="send-queue-reliability.html#waiting-messages">messages kept by the Worker</a>)</td></tr>
 <tr><th scope="row">Message from another agent</th><td>Is a Job. It waits in the <a href="../../runtime/collaboration/agent-collaboration.html">inbox</a> while the branch is taken; once handed over it is next in line</td></tr>
 <tr><th scope="row">A sub-agent's result</th><td>Waits in the list of notices while the branch is taken (<code translate="no">taken</code>), then is admitted</td></tr>
 <tr><th scope="row">Scheduled run</th><td>Runs in a process of its own. It is skipped while an operation has its branch, and waits for a turn that has it</td></tr>
@@ -120,13 +121,13 @@
 </ul>
 
 <h2 id="stop">Stop</h2>
-<p>During checkout the client waits for the selected branch’s state before allowing Stop. It keeps the previous branch’s execution and <a href="send-queue-reliability.html#branch-destination">queued drafts</a> separate. On the first turn an execution ID can arrive before the first branch acknowledgement. Stop can already target that execution.</p>
+<p>During checkout the client waits for the selected branch’s state before allowing Stop. It keeps the previous branch’s execution and <a href="send-queue-reliability.html#branch-destination">queued messages</a> separate. On the first turn an execution ID can arrive before the first branch acknowledgement. Stop can already target that execution.</p>
 <ol>
 <li>Send <code translate="no">execution.cancel</code> for the canonical execution (<code translate="no">stopSession</code> in <code translate="no">use-chat-submit.ts</code>). Before the ack gives the turn an id, the cancel names the send instead, by <code translate="no">session_id</code> and <code translate="no">client_request_id</code>; a <code translate="no">/compact</code> or rewind is stopped with <code translate="no">operation.cancel</code> (<a href="../../runtime/execution/control.html#branch-operations">one foreground operation per branch</a>).</li>
 <li>Draw the live reply as <code translate="no">cancelled</code> through a Stop overlay (<code translate="no">stopOverlay</code>), keeping streamed text. The overlay sits over the row and never writes it: it ends when the server's row reaches a settled status, or when the server rejects that cancel's command id.</li>
-<li><code translate="no">setRunningTaskFor(sessionId, null, "always")</code> releases the composer immediately. The client accepts follow-ups into the queue while the server releases the old turn. A matching clear or an idle state resumes delivery, with a bounded timeout if the reply is lost.</li>
+<li><code translate="no">setRunningTaskFor(sessionId, null)</code> releases the composer immediately. A message sent while the server releases the old turn goes to the Worker with <code translate="no">wait</code>, which starts it after the release.</li>
 </ol>
-<p class="note"><code translate="no">cancelling: true</code> on the running task or <code translate="no">drain: "never"</code> would lock the composer until <code translate="no">running_task_clear</code>. Claude Code: Enter while running queues, Esc interrupts then sends the queue. Vercel AI SDK: stop aborts now.</p>
+<p class="note"><code translate="no">cancelling: true</code> on the running task would lock the composer until <code translate="no">running_task_clear</code>. Claude Code: Enter while running queues, Esc interrupts then sends the queue. Vercel AI SDK: stop aborts now.</p>
 
 <h2 id="occupancy-is-released-on-cancel-intent">Release on cancel intent</h2>
 <p>When <code translate="no">cancel_execution</code> succeeds:</p>
@@ -138,8 +139,8 @@
 <p class="note">A message sent right after Stop waits for that release (<a href="#finishing">above</a>). A clear is honored only when it matches the execution the client shows; an unscoped clear after stop-and-send is stale.</p>
 
 <h2 id="send-receipts">Send receipts</h2>
-<p>A receipt answers one session and client request. An admitted duplicate confirms the original user message once. Only an ordered run state can say what still runs. A conflict returns the draft to the sender. A receipt for a different request cannot change the draft, attachments or Stop.</p>
-<p>Only a pending reservation authorizes one delayed repeat of the exact frame on the same socket. A Stop, disconnect or acknowledgement cancels that repeat. A missing answer has a deadline. The user can retry an unconfirmed text or queued send under the same ID. Editing starts a separate request. No transport frame is persisted.</p>
+<p>A receipt answers one session and client request. An admitted duplicate confirms the original user message once. Only an ordered run state can say what still runs. A conflict keeps the message in the queue card as “Not sent”. A receipt for a different request cannot change the draft, attachments or Stop.</p>
+<p>Only a pending reservation authorizes one delayed repeat of the exact frame on the same socket. A Stop, disconnect or acknowledgement cancels that repeat. A missing answer has a deadline. An unconfirmed message is sent again under the same ID after a reconnect, or when the user retries it. Editing starts a separate request. No transport frame is persisted.</p>
 
 <h2 id="foreground-identity">Foreground identity</h2>
 <ul>
@@ -171,7 +172,7 @@
 <thead class="sr"><tr><th scope="col">Frame</th><th scope="col">Client</th></tr></thead>
 <tbody>
 <tr><th scope="row">Out of order</th><td>A load reads "running" then is sent after the clear, so run state applies only if <code translate="no">run_seq</code> is newer than the last for that session (<code translate="no">lib/chat/decisions/run-seq.ts</code> <code translate="no">acceptRunFrame</code>)</td></tr>
-<tr><th scope="row">Stale load</th><td>Still confirms restored steer receipts, but leaves the running task and queue alone</td></tr>
+<tr><th scope="row">Stale load</th><td>Removes messages it shows as delivered from the send queue, but leaves the running task alone</td></tr>
 <tr><th scope="row">No <code translate="no">run_seq</code> (local placeholder, chat acknowledgement)</th><td>Applies as before, guarded by the clear's identity match</td></tr>
 </tbody>
 </table>

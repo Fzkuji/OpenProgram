@@ -237,6 +237,15 @@ export interface ChannelAccountRow {
   configured?: boolean;
 }
 
+/** The chat channels, in the order the pickers list them. */
+export const CHANNELS = ['wechat', 'telegram', 'discord', 'slack', 'feishu', 'dingtalk'];
+
+/** What each channel signs in with, sent beside the accounts; WeChat has a QR code instead. */
+export type ChannelForms = Record<string, {
+  fields: Array<{ key: string; label: [string, string]; hint: [string, string]; secret: boolean }>;
+  note?: [string, string];
+}>;
+
 /** Past conversation row — `conversations_list` envelope payload. */
 export interface PastConversation {
   id?: string;
@@ -273,6 +282,8 @@ export interface SearchResultRow {
 export interface RegisterForm {
   channel?: string;
   accountId?: string;
+  /** The values entered so far, by field. */
+  credentials?: Record<string, string>;
 }
 
 /**

@@ -14,15 +14,15 @@ Actions
 - list_windows: the windows of app, with their window_id, title and state.
 - get_state(include=all|tree|screenshot, full=false): the window's screenshot and element tree; title (part of a window's title, or its window_id) picks the window. Without full, the tree shows what changed since you last read it.
 - zoom(x, y, width, height): a region of the last screenshot at full pixel density, for small text; coordinates stay those of the screenshot.
-- find(text?, role?, target_description?, ground_visual?): elements of the last tree whose label, value or placeholder contains text, or that have role; when none does, OCR lines or vision grounding (when configured or requested via target_description / ground_visual=true) return screenshot x,y.
-- click(element | x,y | target_description, ground_visual?, mouse_button=left|right|middle, click_count=1..3, modifiers, seconds): modifiers are keys held during the click ("shift", "super+alt"); seconds holds the button down. target_description grounds visually when the Accessibility tree lacks a unique match (or always with ground_visual=true).
+- find(text?, role?): elements of the last tree whose label, value or placeholder contains text, or that have role; when none does, matching lines of text read off the screenshot, with x,y.
+- click(element | x,y, mouse_button=left|right|middle, click_count=1..3, modifiers, seconds): modifiers are keys held during the click ("shift", "super+alt"); seconds holds the button down.
 - type_text(text, element?, clear=false, submit=false): inserts text at the focus (focusing element first); clear empties the field first, submit presses Return after. A newline in text presses Return, which sends or submits in many message boxes and forms; use paste for text of several lines. set_value replaces a field's whole value.
 - press_key(key, element?, seconds?): a key or chord in xdotool names: "Return", "Escape", "Tab", "ctrl+shift+Tab", "KP_0", "F5"; seconds holds it down. The target note says what super is there.
 - set_value(element, value): the whole value of a text field, slider or checkbox.
-- scroll(element | x,y | target_description, ground_visual?, direction=up|down|left|right, pages=1 | pixels).
-- drag(element | x,y | target_description, to_element | to_x,to_y | to_target_description, ground_visual?, seconds?): press, move and release; seconds slows the move.
-- hover(element | x,y | target_description, ground_visual?, seconds=0.8): rest the pointer there to open tooltips and hover menus.
-- wait(seconds=1, text?): let up to 10 seconds pass, then get what changed, for loading, playback or a reply; with text, wait until the window shows it (up to 10 seconds when seconds is not given).
+- scroll(element | x,y, direction=up|down|left|right, pages=1 | pixels).
+- drag(element | x,y, to_element | to_x,to_y, seconds?): press, move and release; seconds slows the move.
+- hover(element | x,y, seconds=0.8): rest the pointer there to open tooltips and hover menus.
+- wait(seconds=1, text?): let up to 10 seconds pass, then get what changed, for loading, playback or a reply; with text, wait until the window shows it (up to 10 seconds when seconds is not given, the time to read the window included).
 - focus(element): move keyboard focus without clicking.
 - show_window: bring back a minimized window (title) or a hidden application.
 - menu(menu_path?): no path lists the menu bar; a path such as ["File", "Export"] lists that menu (shortcuts, disabled items) or chooses a leaf item. Titles match without regard to case, a trailing "…" optional.

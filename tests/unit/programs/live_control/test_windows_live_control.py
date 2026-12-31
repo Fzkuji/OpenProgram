@@ -18,7 +18,7 @@ from openprogram.programs.applications.live_control import (
 )
 from openprogram.programs.applications.live_control.commands import parse_line
 from openprogram.programs.applications.live_control.elements import ElementTracker
-from openprogram.programs.applications.live_control.frames import Frame, crop_jpeg, diff_box
+from openprogram.programs.applications.live_control.frames import Frame, diff_box
 from openprogram.programs.applications.live_control.killswitch import KillSwitch, PhysicalInputMonitor
 from openprogram.programs.applications.live_control.programs import Program, ProgramRules
 from openprogram.programs.applications.live_control.session import LiveControlError, LiveControlSession
@@ -484,9 +484,6 @@ def test_pictures_are_compared_and_cropped_without_the_macos_frameworks():
     fraction, rect = diff_box(before, after)
     assert 0.03 < fraction < 0.12
     assert rect[0] <= 320 and rect[1] <= 180 and rect[2] >= 480 and rect[3] >= 270
-    with Pillow.open(io.BytesIO(crop_jpeg(after, (320, 180, 100, 50)))) as crop:
-        assert crop.size == (100, 50)
-        assert crop.convert("L").getpixel((50, 25)) < 40
 
 
 def test_windows_controls_are_numbered_and_checked_again_before_a_click(desk):

@@ -16,8 +16,11 @@ connected; a panel of Telegram's above the input field says on which a new one
 will run, and the app is told which chat is on the screen
 (OpenProgramComputers, OpenProgramComputerLine). The menu of the app's icon
 leaves out New Message (ChatListUI.patch). A message's menu has no Forward,
-Copy Link or Report, and Delete only as long as the message is not sent; Copy
-takes what an agent wrote, without the blocks that say what it did. A link that
+Copy Link or Report, and Delete only as long as the message is not sent; that of
+a waiting message has no Reschedule, as nothing is sent at a set time. Copy
+takes what an agent wrote, without the blocks that say what it did. Under a line
+the menu has what the computer can do with the message: another reply, another
+version (OpenProgramMenus). A link that
 names a file of the computer opens that file. Files sent together, up to
 twenty, are one message, whatever their kinds: the computer runs one turn for
 them (MosaicLayout.patch). Pulling past the last answer
@@ -347,7 +350,23 @@ measures its memory. Nothing else differs from Telegram's files.
      }
  
      var imageResource: TelegramMediaResource?
-@@ -1348,7 +1348,7 @@
+@@ -1290,15 +1290,6 @@
+             })))
+         }
+         
+-        if data.messageActions.options.contains(.editScheduledTime) {
+-            actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.ScheduledMessages_EditTime, icon: { theme in
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Schedule"), color: theme.actionSheet.primaryTextColor)
+-            }, action: { _, f in
+-                controllerInteraction.editScheduledMessagesTime(selectAll ? messages.map { $0.id } : [message.id])
+-                f(.dismissWithoutContent)
+-            })))
+-        }
+-        
+         var messageText: String = ""
+         for message in messages {
+             if !message.text.isEmpty {
+@@ -1348,7 +1339,7 @@
              if let activeTranslateToLang, let translation = message.attributes.first(where: { ($0 as? TranslationMessageAttribute)?.toLang == activeTranslateToLang }) as? TranslationMessageAttribute, let translatedInstantPage = translation.instantPage {
                  instantPage = translatedInstantPage
              } else {
@@ -356,7 +375,7 @@ measures its memory. Nothing else differs from Telegram's files.
              }
              let markdown = markdownStringFromInstantPage(instantPage)
              if !markdown.isEmpty {
-@@ -1840,51 +1840,6 @@
+@@ -1840,51 +1831,6 @@
                      f(.dismissWithoutContent)
                  })))
              }
@@ -408,7 +427,7 @@ measures its memory. Nothing else differs from Telegram's files.
          }
          
          var isUnremovableAction = false
-@@ -1989,17 +1944,6 @@
+@@ -1989,17 +1935,6 @@
              })))
          }
  
@@ -426,19 +445,48 @@ measures its memory. Nothing else differs from Telegram's files.
          if data.messageActions.options.contains(.report) {
              actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuReport, icon: { theme in
                  return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Report"), color: theme.actionSheet.primaryTextColor)
-@@ -2909,6 +2853,12 @@
+@@ -2557,6 +2492,28 @@
+         
+         return ContextController.Items(content: .list(actions), tip: nil)
+     }
++    |> mapToSignal { items -> Signal<ContextController.Items, NoError> in
++        // What the computer can do with the message: another reply, another version.
++        guard let message = messages.first, let more = OpenProgramMenus.message, case let .list(actions) = items.content else {
++            return .single(items)
++        }
++        return more(message.id)
++        |> timeout(1.0, queue: Queue.mainQueue(), alternate: .single([]))
++        |> deliverOnMainQueue
++        |> map { more in
++            guard !more.isEmpty else {
++                return items
++            }
++            return ContextController.Items(content: .list(actions + [.separator] + more.map { item in
++                .action(ContextMenuActionItem(text: item.title, icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: item.icon), color: theme.actionSheet.primaryTextColor)
++                }, action: { _, f in
++                    f(.default)
++                    item.action()
++                }))
++            }), tip: nil)
++        }
++    }
+ }
+ 
+ private func canPerformDeleteActions(limits: LimitsConfiguration, accountPeerId: EnginePeer.Id, message: EngineRawMessage) -> Bool {
+@@ -2908,6 +2865,12 @@
+             
              if !isShareProtected && !isExternalShareProtected {
                  optionsMap[id]!.insert(.externalShare)
-             }
++            }
 +
 +            // The computer keeps every message it has taken, and nobody reads a report.
 +            optionsMap[id]!.remove(.report)
 +            if id.namespace == Namespaces.Message.Cloud {
 +                optionsMap[id]!.subtract([.deleteLocally, .deleteGlobally])
-+            }
+             }
          }
                  
-         if !optionsMap.isEmpty {
 --- a/Sources/ChatInterfaceTitlePanelNodes.swift
 +++ b/Sources/ChatInterfaceTitlePanelNodes.swift
 @@ -310,7 +310,8 @@

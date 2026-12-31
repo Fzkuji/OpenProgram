@@ -31,7 +31,7 @@ def test_a_heartbeat_signals_when_it_appears_or_returns_not_on_each_refresh() ->
         # Back after going stale reads differently.
         beats.heartbeat("faketg", "topic", ts=105.0 + beats.STALE_AFTER_SECONDS)
         assert _marks(listener) == {"channels:faketg:topic"}
-        beats.record_retry("faketg", "topic", settles_in=60)
+        beats.record_retry("faketg", "topic")
         assert _marks(listener) == {"channels:faketg:topic"}
         beats.record_stop("faketg", "topic", beats.STOP_FAILED)
         assert _marks(listener) == {"channels:faketg:topic"}

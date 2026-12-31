@@ -78,7 +78,7 @@ def test_unknown_effect_is_inspectable_without_disabling_safe_new_turn(runtime, 
 
 @pytest.mark.parametrize("process_status", ["running", "unknown", "exited"])
 @pytest.mark.parametrize("related", [True, False])
-def test_verification_checks_only_managed_work_owned_by_this_goal(runtime, client, process_status, related):
+def test_controls_show_only_the_programs_this_goal_started_and_still_verify(runtime, client, process_status, related):
     import asyncio
     from types import SimpleNamespace
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
@@ -97,12 +97,9 @@ def test_verification_checks_only_managed_work_owned_by_this_goal(runtime, clien
                                tool_call_id="background", command="work", cwd=None, backend_id="local")
     processes.update(process["id"], status=process_status)
     result = client.get("/api/sessions/goal-chat/goal").json()
-    blocked = related and process_status != "exited"
-    assert result["controls"]["can_verify"] is not blocked
-    if blocked:
-        assert result["controls"]["reasons"]["verify"] == "managed_work_unfinished"
-        assert result["controls"]["processes"][0]["id"] == process["id"]
-        assert client.post("/api/sessions/goal-chat/goal", json={"action": "verify"}).status_code == 409
+    assert result["controls"]["can_verify"] is True
+    shown = [process["id"]] if related and process_status != "exited" else []
+    assert [item["id"] for item in result["controls"]["processes"]] == shown
 
 
 @pytest.mark.parametrize("surface", ["http", "command"])

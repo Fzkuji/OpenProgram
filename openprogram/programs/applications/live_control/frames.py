@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
-import io
 import threading
 import time
 from typing import TYPE_CHECKING, Callable
@@ -87,21 +86,6 @@ class Frame:
             )
         scale = self.scale if self.scale > 0 else 1.0
         return (self.origin[0] + px / scale, self.origin[1] + py / scale)
-
-
-def _pillow_crop(jpeg: bytes, rect: tuple[int, int, int, int], quality: float) -> bytes | None:
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(jpeg)) as image:
-            width, height = image.size
-            x, y = max(0, min(width - 1, int(rect[0]))), max(0, min(height - 1, int(rect[1])))
-            w, h = max(1, min(width - x, int(rect[2]))), max(1, min(height - y, int(rect[3])))
-            out = io.BytesIO()
-            image.convert("RGB").crop((x, y, x + w, y + h)).save(out, "JPEG", quality=int(round(quality * 100)))
-            return out.getvalue()
-    except Exception:
-        return None
 
 
 def _luma_diff_pure(
@@ -185,53 +169,11 @@ def diff_box(
     return frac, full
 
 
-def crop_jpeg(
-    jpeg: bytes,
-    rect: tuple[int, int, int, int],
-    *,
-    quality: float = 0.85,
-) -> bytes | None:
-    """Crop ``(x, y, w, h)`` in frame pixels from ``jpeg`` and return a fresh JPEG."""
-    try:
-        import AppKit
-        import Quartz
-    except ImportError:
-        return _pillow_crop(jpeg, rect, quality)
-    try:
-
-        nsdata = AppKit.NSData.dataWithBytes_length_(jpeg, len(jpeg))
-        rep = AppKit.NSBitmapImageRep.imageRepWithData_(nsdata)
-        if rep is None:
-            return None
-        cw = int(rep.pixelsWide())
-        ch = int(rep.pixelsHigh())
-        if cw <= 0 or ch <= 0:
-            return None
-        cg_img = rep.CGImage()
-        if cg_img is None:
-            return None
-        rx, ry, rw, rh = rect
-        ix = max(0, min(cw - 1, int(rx)))
-        iy = max(0, min(ch - 1, int(ry)))
-        iw = max(1, min(cw - ix, int(rw)))
-        ih = max(1, min(ch - iy, int(rh)))
-        sub_img = Quartz.CGImageCreateWithImageInRect(cg_img, Quartz.CGRectMake(ix, iy, iw, ih))
-        if sub_img is None:
-            return None
-        sub_rep = AppKit.NSBitmapImageRep.alloc().initWithCGImage_(sub_img)
-        data = sub_rep.representationUsingType_properties_(
-            AppKit.NSBitmapImageFileTypeJPEG,
-            {AppKit.NSImageCompressionFactor: quality},
-        )
-        return bytes(data) if data is not None else None
-    except Exception:
-        return None
-
-
 class FrameRing:
-    """Thread-safe ring buffer of recent frames with asyncio change waiters."""
+    """Thread-safe ring buffer of recent frames with asyncio change waiters. It reaches back over the time in which the
+    model answers, for its steps are checked against the picture it saw."""
 
-    def __init__(self, maxlen: int = 8) -> None:
+    def __init__(self, maxlen: int = 32) -> None:
         self._frames: deque[Frame] = deque(maxlen=max(1, maxlen))
         self._lock = threading.Lock()
         self._seq = 0
@@ -345,4 +287,4 @@ class FrameRing:
                     self._waiters.remove(entry)
 
 
-__all__ = ["Frame", "FrameRing", "crop_jpeg", "diff_box", "pictures_differ"]
+__all__ = ["Frame", "FrameRing", "diff_box", "pictures_differ"]

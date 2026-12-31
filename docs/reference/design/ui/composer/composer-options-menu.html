@@ -14,6 +14,7 @@
 <tr><th scope="row">Web Search</th><td>Toggle, after a separator</td><td>Stays open</td></tr>
 <tr><th scope="row">Sandbox</th><td>Toggle. Unavailable: disabled, native <code translate="no">title</code> gives the reason</td><td>Stays open</td></tr>
 <tr><th scope="row">Unattended</th><td>Toggle, after a separator</td><td>Stays open</td></tr>
+<tr><th scope="row">Private chat</th><td>Toggle before the first message; action to end and delete an active written private chat; hidden on written non-private chats. Native <code translate="no">title</code> gives the private-chat hint</td><td>Stays open (draft) / Closes (end written)</td></tr>
 </tbody>
 </table>
 <p class="note">Every row is <code translate="no">PlusMenuRow</code> (<code translate="no">controls/menu-pieces.tsx</code>): <code translate="no">itemCls(false)</code> plus <code translate="no">MENU_ITEM_STATES</code>. A 16px Solar icon column, label, optional metadata, check column. Checked rows show a 14px <code translate="no">check-circle</code> that pops in once; others reserve the column with <code translate="no">CHECK_SLOT_PAD</code>.</p>

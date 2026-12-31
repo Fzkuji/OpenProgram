@@ -20,17 +20,12 @@ from .command_schema import (
 
 def trusted_runtime_actor(scope, *, surface: str | None = None) -> dict | None:
     """Resolve runtime-control authority from authenticated transport state."""
-    from openprogram.state.authority import authority_has_scope, normalize_authority
+    from openprogram.state.authority import normalize_authority
 
     state = scope.get("state") if isinstance(scope, dict) else None
     authority = state.get("authority") if isinstance(state, dict) else None
     actor = normalize_authority(authority)
-    if not actor:
-        return None
-    if isinstance(authority, dict) and authority.get("speaker_kind") == "api_key":
-        if not authority_has_scope(authority, "executions:write"):
-            return None
-    elif actor.get("authority_tier") != "owner":
+    if not actor or actor.get("authority_tier") != "owner":
         return None
     if isinstance(authority, dict):
         for field in ("project_ids", "session_ids", "execution_actions"):
@@ -116,6 +111,25 @@ def stop_marked_command(cmd: dict) -> dict:
     }
 
 
+def hold_waiting(session_id: str, request_id: str | None = None) -> bool:
+    """Keep a message that waits for its turn (all of the conversation without ``request_id``) from
+    starting; whether there was one. One the running turn has read already is past it."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import CommandStatus
+    from openprogram.state.store.session import waiting_messages
+
+    held = False
+    for entry in waiting_messages.read(session_id)["entries"]:
+        if request_id not in (None, entry["id"]):
+            continue
+        if steer := entry.get("steer"):
+            command, withdrawn = default_store().withdraw_steer(steer["command_id"])
+            if command is not None and not withdrawn and command.status is not CommandStatus.REJECTED:
+                continue
+        held = waiting_messages.hold(session_id, "stopped", entry["id"]) or held
+    return held
+
+
 def _resolve_request_target(cmd: dict, raw_actor: dict, actor: dict | None,
                             bound_session: str | None, surface: str | None):
     """Turn a stop that names a send into a stop of its execution.
@@ -148,6 +162,9 @@ def _resolve_request_target(cmd: dict, raw_actor: dict, actor: dict | None,
     marked_by["resolved_session_id"] = authorization.project_binding["session_id"]
     marked_by["surface"] = surface if surface is not None else str(raw_actor.get("surface") or "runtime")
     from openprogram.runtime.execution.store import ExecutionConflict
+    if hold_waiting(session_id, cmd["client_request_id"]):
+        # It waited for its turn: the person decides about it, and no mark is left for a later start.
+        return None, (stop_marked_command(cmd), {**placeholder, "session_id": session_id})
     try:
         execution_id, _mark = default_store().stop_by_request(
             session_id=session_id,

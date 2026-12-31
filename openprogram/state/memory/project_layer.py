@@ -51,6 +51,24 @@ def written_elsewhere() -> frozenset[str]:
     return _written_elsewhere.get()
 
 
+def project_name(session_id: str | None = None) -> str | None:
+    """Human-readable name of ``session_id``'s bound project, or None."""
+    if not load_memory_config().project_layer:
+        return None
+    from openprogram.state.store.project.current import current_project
+
+    project = current_project(session_id)
+    if project is None:
+        return None
+    name = str(getattr(project, "name", "") or "").strip()
+    if name:
+        return name
+    raw_path = str(getattr(project, "path", "") or "").strip()
+    if raw_path:
+        return Path(raw_path).name or str(project.id)
+    return str(project.id)
+
+
 def project_root(session_id: str | None = None) -> Path | None:
     """Where the session's project keeps its Memory.
 
@@ -132,6 +150,26 @@ def use(root: Path, *, write: bool = False) -> Iterator[Path]:
         check(write=write)
     token = _active.set(Path(root).resolve())
     try:
+        yield Path(root).resolve()
+    finally:
+        _active.reset(token)
+
+
+@contextmanager
+def use_personal(*, write: bool = False) -> Iterator[Path]:
+    """Temporarily restore the personal workspace inside a project write scope.
+
+    Used by dual-layer routing when a project conversation extracts personal
+    preferences/rules that must land in personal memory.
+    """
+    from . import store
+    from .policy import check, current
+
+    if current() is not None:
+        check(write=write)
+    token = _active.set(None)
+    try:
+        root = store.ensure() if write else store.root()
         yield Path(root).resolve()
     finally:
         _active.reset(token)

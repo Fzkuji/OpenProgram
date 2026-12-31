@@ -36,7 +36,7 @@ in ``models.part_ports``, so filling them loads none of the parts):
   asked on, the addresses a turn is tried at in turn, whether it is this
   computer itself, and what adding it keeps (the gateway's
   ``remote_openprogram``);
-* ``usage.harnesses.common`` — what starts Codex or Antigravity CLI on the
+* ``usage.harnesses.common`` — what starts Codex on the
   settings the gateway gave it.
 
 ``providers.catalog.enabled_models`` (the enabled models changed) is filled
@@ -279,6 +279,7 @@ def _record_route_switch(**fields) -> None:
 
 
 def _rolling_spend_events(since_ts: float) -> list[dict[str, Any]]:
+    from openprogram.models.providers.charges import charged_usd
     from openprogram.models.usage import recorder
     from openprogram.state.paths import get_state_dir
 
@@ -295,7 +296,7 @@ def _rolling_spend_events(since_ts: float) -> list[dict[str, Any]]:
     try:
         conn = ledger.connection()
         rows = conn.execute(
-            "SELECT event_id, ts, cost_total, workspace_id, tenant_id, principal_id, session_id, billing_mode "
+            "SELECT event_id, ts, cost_total, workspace_id, tenant_id, principal_id, session_id, billing_mode, provider "
             "FROM usage_events WHERE ts >= ? AND cost_total > 0 ORDER BY ts ASC",
             (float(since_ts),),
         ).fetchall()
@@ -306,7 +307,7 @@ def _rolling_spend_events(since_ts: float) -> list[dict[str, Any]]:
         {
             "event_id": r[0],
             "ts": float(r[1]),
-            "cost_usd": float(r[2]),
+            "cost_usd": charged_usd(r[8], r[2]),
             "tenant_id": r[3] or r[4] or r[5],
             "session_id": r[6],
             "billing_mode": r[7] or "platform",
@@ -400,9 +401,9 @@ def _spec_row_for(provider_id: str, model_id: str):
 # --- usage.harnesses.common -------------------------------------------------
 
 def _agent_started_by(agent: str) -> list[str]:
-    from openprogram.models.gateway.agents import agy, codex_cli
+    from openprogram.models.gateway.agents import codex_cli
 
-    return {"agy": agy, "codex": codex_cli}[agent].started_by()
+    return codex_cli.started_by() if agent == "codex" else []
 
 
 def _claude_app_dirs() -> list[Path]:

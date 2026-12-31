@@ -26,7 +26,7 @@ function TrustBadge({ level }: { level: string }) {
 
 export function InstalledList({ externalFilter }: { externalFilter?: string } = {}) {
   const { text } = useTranslation();
-  const { plugins, toggle, uninstall, reload } = usePluginsStore();
+  const { plugins, toggle, setTrust, uninstall, reload } = usePluginsStore();
   const [optsDialog, setOptsDialog] = useState<PluginRow | null>(null);
   const [validateDialog, setValidateDialog] = useState<PluginRow | null>(null);
   const [detailDialog, setDetailDialog] = useState<PluginRow | null>(null);
@@ -49,10 +49,20 @@ export function InstalledList({ externalFilter }: { externalFilter?: string } = 
   const tryToggle = async (p: PluginRow) => {
     setBusy(p.name);
     try {
-      const r = (await toggle(p.name, !p.enabled)) as { error?: string; code?: string };
-      if (r && "error" in r && r.error) {
-        setNotice(r.error);
+      const turn = async () => (await toggle(p.name, !p.enabled)) as { error?: string; code?: string };
+      let r = await turn();
+      if (r?.error && r.code === "trust") {
+        if (!(await confirmAction({
+          title: text(`Trust ${p.name} and turn it on?`, `信任并启用 ${p.name}？`),
+          description: r.error,
+          confirmLabel: text("Trust and turn on", "信任并启用"),
+        }))) return;
+        await setTrust(p.name, "community");
+        r = await turn();
       }
+      if (r?.error) setNotice(r.error);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy("");
     }

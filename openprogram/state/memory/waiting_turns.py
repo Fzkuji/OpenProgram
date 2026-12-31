@@ -28,6 +28,9 @@ from .policy import MemoryPolicyError, node_policy, source_matches_execution
 # changing it would orphan every node already marked.
 WRITTEN_NODE_MARKER = "memory_written_scriptorium"
 WRITTEN_SOURCE_VERSION = "memory_written_source_version"
+# Tracks individual workspaces completed during a partial dual-layer write
+# (project + personal) so a retry finishes only the remaining partition.
+WRITTEN_WORKSPACES_MARKER = "memory_written_workspaces"
 
 #: ``source`` of a turn imported from another tool's conversation history.
 IMPORTED_SOURCE = "import"
@@ -132,6 +135,16 @@ def current_marker(row: dict[str, Any]) -> str | None:
     return marker
 
 
+def current_workspace_marks(row: dict[str, Any]) -> frozenset[str]:
+    """Workspace IDs recorded as partially completed for this version of ``row``."""
+    raw = row.get(WRITTEN_WORKSPACES_MARKER)
+    if not isinstance(raw, (list, tuple)):
+        return frozenset()
+    if WRITTEN_SOURCE_VERSION in row and row[WRITTEN_SOURCE_VERSION] != source_version(row):
+        return frozenset()
+    return frozenset(str(item) for item in raw if isinstance(item, str) and item)
+
+
 def waiting_groups(branches: Iterable[list[dict[str, Any]]]) -> list[list]:
     """The turns of these branches as ``[workspace marker, imported, policy, count]``.
 
@@ -209,7 +222,8 @@ def waiting_counts(
 
 
 __all__ = [
-    "IMPORTED_SOURCE", "WRITTEN_NODE_MARKER", "WRITTEN_SOURCE_VERSION", "TurnSource",
-    "current_marker", "source_version",
+    "IMPORTED_SOURCE", "WRITTEN_NODE_MARKER", "WRITTEN_SOURCE_VERSION",
+    "WRITTEN_WORKSPACES_MARKER", "TurnSource",
+    "current_marker", "current_workspace_marks", "source_version",
     "scheduled_branch", "text_of", "turn_source", "waiting_counts", "waiting_groups",
 ]

@@ -62,10 +62,8 @@ def app_data_folder() -> str | None:
     """Where the desktop App of this profile keeps its own data; None for a state directory it does not use."""
     from openprogram.state.paths import get_active_profile
 
-    names = {None: "openprogram-desktop", "dev": "OpenProgram Dev"}
-    profile = get_active_profile() or None
     home = Path.home()
-    if profile not in names or _state() != home / (".openprogram" if profile is None else f".openprogram-{profile}"):
+    if get_active_profile() or _state() != home / ".openprogram":
         return None
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
@@ -73,7 +71,7 @@ def app_data_folder() -> str | None:
         base = str(home / "Library" / "Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or str(home / ".config")
-    folder = os.path.join(base, names[profile])
+    folder = os.path.join(base, "openprogram-desktop")
     return folder if os.path.isdir(folder) else None
 
 
@@ -203,8 +201,8 @@ def cleared(category: str, freed: int, stays: int | None) -> None:
 # -- what is shown ----------------------------------------------------------------
 
 def view() -> dict[str, Any]:
-    """The page: the categories, largest first, the disk, and what goes on."""
-    from . import clearing
+    """The page: the categories, largest first, the copies made before updates, the disk, and what goes on."""
+    from . import clearing, update_copies
 
     # Looked at before the result: a measurement that ends in between is in it, not still going on.
     goes_on = running()
@@ -222,6 +220,8 @@ def view() -> dict[str, Any]:
         "measured_at": measured, "old": measured is None or time.time() - measured > OLD_AFTER,
         "total": sum(row["bytes"] for row in rows), "unreadable": (result or {}).get("unreadable", 0),
         "categories": sorted(rows, key=lambda row: -row["bytes"]) if result else [],
+        "update_copies": [{**row, "bytes": ((result or {}).get("update_copies") or {}).get(row["name"])}
+                          for row in update_copies.listed()],
         "conversations": len((result or {}).get("conversations") or {}),
         "running": goes_on, "failed": _failed, "clearing": clearing.running(),
     }

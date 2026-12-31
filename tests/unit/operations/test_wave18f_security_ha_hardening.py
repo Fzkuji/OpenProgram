@@ -1,32 +1,15 @@
-"""Wave 18F adversarial security, multi-tenant isolation, HA & durability tests across Waves 18D and 18E."""
+"""Wave 18F adversarial security tests of snippets, hooks, subagent envelopes and code search."""
 from __future__ import annotations
 
 import asyncio
-import importlib
-import io
 import json
 from pathlib import Path
-import tarfile
 from typing import Any
 
-from fastapi import FastAPI
-import httpx
 import pytest
 
 from openprogram.extensions.plugins import hooks as plugin_hooks
-from openprogram.host.backend.docker import DockerBackend
 from openprogram.host.sandbox import code_isolation
-from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-from openprogram.interfaces.server.rbac import (
-    get_api_key_store,
-    request_usage_scope,
-    reset_api_key_store,
-)
-from openprogram.interfaces.server.routes.execution import (
-    code_search as _routes_code_search,
-    sandbox_preview as _routes_sandbox_preview,
-    sandboxes as _routes_sandboxes,
-)
 from openprogram.models.providers.types import (
     AgentTool,
     AgentToolResult,
@@ -35,9 +18,6 @@ from openprogram.models.providers.types import (
     TextContent,
     ToolCall,
 )
-from openprogram.operations.sandbox_manager import get_sandbox_manager, reset_sandbox_manager
-from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
-from openprogram.operations.worker.fleet import WorkerRegistry
 from openprogram.runtime.agent.loop.entrypoints import agent_loop
 from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
@@ -48,285 +28,13 @@ from openprogram.runtime.jobs.runner.shared import _broadcast_job_status
 from openprogram.runtime.jobs.types import Job, JobStatus
 from openprogram.runtime.ptc.broker import PTCToolBroker
 from openprogram.runtime.ptc.runner import run_ptc_code
-from openprogram.state.abac_policy import get_abac_policy_engine, reset_abac_policy_engine
 from openprogram.state.code_index import RepoCodeIndex
-from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
-from openprogram.state.org_hierarchy import (
-    PolicySpec,
-    get_org_hierarchy_store,
-    reset_org_hierarchy_store,
-)
-from openprogram.state.sandbox.volumes import get_sandbox_volume_store, reset_sandbox_volume_store
 from openprogram.state.subagent_envelope import (
     SubagentBudgetEnvelope,
     SubagentEnvelopeTracker,
     clear_envelope_trackers,
     register_envelope_tracker,
 )
-
-agent_tool_mod = importlib.import_module("openprogram.programs.tools.agents.agent.agent.agent")
-
-_OWNER_RAW = bytes.fromhex("ef" * 32)
-
-
-def _reset_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    reset_sandbox_manager()
-    reset_sandbox_volume_store()
-    reset_dlp_engine()
-    reset_org_hierarchy_store()
-    reset_abac_policy_engine()
-    reset_api_key_store()
-    clear_envelope_trackers()
-
-
-def _make_app() -> tuple[OwnerAuthState, Any]:
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _attach_usage(request, call_next):
-        with request_usage_scope(request.scope):
-            return await call_next(request)
-
-    _routes_sandbox_preview.register(app)
-    _routes_sandboxes.register(app)
-    _routes_code_search.register(app)
-    auth_state = OwnerAuthState.from_raw_token(
-        _OWNER_RAW,
-        owner_principal_id="owner/install/0123456789abcdef",
-        bind_host="127.0.0.1",
-        port=18200,
-        allowed_origins=(),
-    )
-    return auth_state, OwnerAuthMiddleware(app, auth_state)
-
-
-def test_p0_preview_proxy_csp_ssrf_streaming_and_mutating_scope_hardening(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    _reset_all(monkeypatch, tmp_path)
-    auth_state, wrapped = _make_app()
-    owner_hdr = {"Authorization": f"Bearer {auth_state.token}"}
-    keys = get_api_key_store()
-    scoped_ro, _ = keys.issue_key("ro", workspace_id="ws-a", scopes=("sandboxes:read",))
-    scoped_rw, _ = keys.issue_key(
-        "rw",
-        workspace_id="ws-a",
-        scopes=("sandboxes:manage", "sandboxes:read", "sandboxes:write"),
-    )
-    ro_hdr = {"Authorization": f"Bearer {scoped_ro}"}
-    rw_hdr = {"Authorization": f"Bearer {scoped_rw}"}
-
-    oversized_body = b"x" * (8 * 1024 * 1024 + 512)
-    upstream_mode = {"mode": "small"}
-
-    async def _upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            await reader.readuntil(b"\r\n\r\n")
-            if upstream_mode["mode"] == "huge":
-                head = (
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
-                    f"Content-Length: {len(oversized_body)}\r\nConnection: close\r\n\r\n"
-                ).encode("latin-1")
-                writer.write(head + oversized_body)
-            else:
-                body = b'{"secret": "sk-proj-secretvalue1234567890"}'
-                head = (
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
-                ).encode("latin-1")
-                writer.write(head + body)
-            await writer.drain()
-        finally:
-            writer.close()
-
-    async def _run() -> None:
-        srv = await asyncio.start_server(_upstream, "127.0.0.1", 0)
-        up_port = srv.sockets[0].getsockname()[1]
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=wrapped),
-                base_url="http://127.0.0.1:18200",
-            ) as c:
-                # Scoped caller creates local_cow sandbox in ws-a
-                r_sb = await c.post("/api/sandboxes", headers=rw_hdr, json={"driver": "local_cow"})
-                assert r_sb.status_code == 200
-                sb_id = r_sb.json()["sandbox"]["sandbox_id"]
-
-                # P0-2: Scoped caller blocked on local_cow expose_port & explicit target_port & control-plane ports
-                r_local = await c.post(f"/api/sandboxes/{sb_id}/ports", headers=rw_hdr, json={"port": up_port})
-                assert r_local.status_code == 403
-                r_tp = await c.post(
-                    f"/api/sandboxes/{sb_id}/ports",
-                    headers=rw_hdr,
-                    json={"port": 9000, "target_port": 18100},
-                )
-                assert r_tp.status_code == 403
-                r_ctrl = await c.post(f"/api/sandboxes/{sb_id}/ports", headers=owner_hdr, json={"port": 18200})
-                assert r_ctrl.status_code == 403
-
-                # Owner exposes legitimate loopback port
-                r_exp = await c.post(
-                    f"/api/sandboxes/{sb_id}/ports",
-                    headers=owner_hdr,
-                    json={"port": 8080, "target_host": "127.0.0.1", "target_port": up_port},
-                )
-                assert r_exp.status_code == 200
-                tok = r_exp.json()["token"]
-
-                # P0-1: Preview CSP MUST NOT include allow-same-origin!
-                r_ok = await c.get(f"/api/sandboxes/{sb_id}/preview/8080/hi", headers={"X-OpenProgram-Preview-Token": tok})
-                assert r_ok.status_code == 200
-                csp = r_ok.headers.get("content-security-policy") or ""
-                assert csp == "sandbox allow-scripts allow-forms"
-                assert "allow-same-origin" not in csp
-
-                # P1-2: Unrestricted owner without token still gets ws-a sandbox's DLP applied!
-                get_dlp_engine().set_policy(
-                    DLPPolicy.from_dict({
-                        "enabled": True,
-                        "mode": "redact",
-                        "custom_patterns": [["sk", r"sk-proj-[A-Za-z0-9]{10,}"]],
-                    }),
-                    workspace_id="ws-a",
-                )
-                r_dlp = await c.get(f"/api/sandboxes/{sb_id}/preview/8080/hi", headers=owner_hdr)
-                assert r_dlp.status_code == 200
-                assert "sk-proj-" not in r_dlp.text
-
-                # P1-2: Read-only scoped key denied on mutating POST preview without write scope
-                r_ro_post = await c.post(f"/api/sandboxes/{sb_id}/preview/8080/hi", headers=ro_hdr, json={})
-                assert r_ro_post.status_code == 403
-
-                # P2-1: Path traversal / query injection rejected
-                r_dot = await c.get(f"/api/sandboxes/{sb_id}/preview/8080/a/..%2Fb", headers={"X-OpenProgram-Preview-Token": tok})
-                assert r_dot.status_code in (400, 404)
-
-                # P1-2: Oversized upstream aborted at streaming limit (502)
-                upstream_mode["mode"] = "huge"
-                r_huge = await c.get(f"/api/sandboxes/{sb_id}/preview/8080/big", headers={"X-OpenProgram-Preview-Token": tok})
-                assert r_huge.status_code == 502
-        finally:
-            srv.close()
-            await srv.wait_closed()
-
-    asyncio.run(_run())
-
-    # P0-2: ABAC check enforced on expose_ports passed during POST /api/sandboxes
-    abac = get_abac_policy_engine()
-    abac.upsert_policy(
-        policy_id="deny-port-expose",
-        workspace_id="*",
-        name="deny-port-expose",
-        effect="deny",
-        conditions={"action": {"eq": "sandbox:port_expose"}},
-        priority=100,
-    )
-
-    async def _run_abac() -> None:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=wrapped),
-            base_url="http://127.0.0.1:18200",
-        ) as c:
-            r_deny = await c.post(
-                "/api/sandboxes",
-                headers=owner_hdr,
-                json={"driver": "local_cow", "expose_ports": [8080]},
-            )
-            assert r_deny.status_code == 403
-
-    asyncio.run(_run_abac())
-
-
-def test_p0_residency_hierarchy_volume_zipbomb_sync_fifo_and_docker_ro(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    _reset_all(monkeypatch, tmp_path)
-    orgs = get_org_hierarchy_store()
-    orgs.create_org("org-eu", name="EU", policy=PolicySpec(allowed_regions=("eu-central-1",)))
-    orgs.create_org("org-us", name="US", policy=PolicySpec(allowed_regions=("us-east-1",)))
-    # Mismatched org_id on workspace resolution raises ValueError (P2-5)
-    orgs.create_workspace(
-        "ws-eu-bad",
-        org_id="org-eu",
-        name="WS",
-        policy=PolicySpec(data_residency_region="us-east-1"),
-    )
-    with pytest.raises(ValueError, match="belongs to org"):
-        orgs.resolve_policy(org_id="org-us", workspace_id="ws-eu-bad")
-
-    # P0-7: Child data_residency_region outside parent allowed_regions yields empty intersection, fail-closed!
-    pol = orgs.resolve_policy(org_id="org-eu", workspace_id="ws-eu-bad")
-    assert pol.allowed_regions == ()
-    assert pol.data_residency_region is None
-
-    reg = WorkerRegistry()
-    reg.register(worker_id="w-us", host="u.local", region="us-east-1", capabilities=("workflows", "swarms"))
-    reg.register(worker_id="w-eu", host="e.local", region="eu-central-1", capabilities=("workflows", "swarms"))
-    assert reg.select_worker(org_id="org-eu", workspace_id="ws-eu-bad") is None
-    daemon = ControlPlaneDaemons(worker_id="w-us")
-    monkeypatch.setenv("OPENPROGRAM_WORKER_REGION", "us-east-1")
-    assert daemon._should_accept_swarm_dispatch(reg, org_id="org-eu", workspace_id="ws-eu-bad") is False
-
-    # P0-7: Volume creation with omitted region auto-pins or rejects cleanly under residency
-    orgs.create_workspace("ws-eu-ok", org_id="org-eu", name="OK")
-    auth_state, wrapped = _make_app()
-    owner_hdr = {"Authorization": f"Bearer {auth_state.token}"}
-
-    async def _vol_res() -> None:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=wrapped),
-            base_url="http://127.0.0.1:18200",
-        ) as c:
-            # ws-eu-ok has allowed_regions=('eu-central-1',), omitted region rejected
-            r_miss = await c.post(
-                "/api/sandboxes/volumes",
-                headers=owner_hdr,
-                json={"name": "v", "workspace_id": "ws-eu-ok", "org_id": "org-eu"},
-            )
-            assert r_miss.status_code == 403
-            r_upper = await c.post(
-                "/api/sandboxes/volumes",
-                headers=owner_hdr,
-                json={"name": "v", "workspace_id": "ws-eu-ok", "org_id": "org-eu", "region": "EU-CENTRAL-1"},
-            )
-            assert r_upper.status_code == 200
-            assert r_upper.json()["volume"]["region"] == "eu-central-1"
-
-    asyncio.run(_vol_res())
-
-    # P1-5 & P1-6 & P2-5: Volume zip-bomb guard, FIFO skip, restore preserves prior contents on error, delete unlinks tar
-    vstore = get_sandbox_volume_store()
-    vol = vstore.create_volume(name="v-safe", workspace_id="ws-z", max_size_mb=1)
-    vdir = vstore.volume_dir(vol.volume_id)
-    vdir.mkdir(parents=True, exist_ok=True)
-    (vdir / "keep.txt").write_bytes(b"original-data")
-    snap = vstore.snapshot_volume(vol.volume_id, label="orig")
-
-    # Overwrite snap archive with compressed >1 MiB payload (zip bomb) -> restore fails & keep.txt survives!
-    bomb = tarfile.open(snap.archive_path, "w:gz")
-    big = b"A" * (1024 * 1024 + 4096)
-    ti = tarfile.TarInfo("huge.bin")
-    ti.size = len(big)
-    bomb.addfile(ti, io.BytesIO(big))
-    bomb.close()
-    with pytest.raises(ValueError, match="max_size_mb"):
-        vstore.restore_snapshot(vol.volume_id, snap.snapshot_id)
-    assert (vdir / "keep.txt").read_bytes() == b"original-data"
-
-    # Delete volume unlinks snapshot tar archive on disk
-    arch_p = Path(snap.archive_path)
-    assert arch_p.exists()
-    assert vstore.delete_volume(vol.volume_id) is True
-    assert not arch_p.exists()
-
-    # DockerBackend preserves :ro / :rw volume mounts & GPU in mount_key
-    db_ro = DockerBackend(volume_mounts=(("/tmp/hvol", "/mnt/data", True),), gpu_count=1, gpu_type="a100")
-    db_rw = DockerBackend(volume_mounts=(("/tmp/hvol", "/mnt/data", False),), gpu_count=2, gpu_type="a100")
-    assert db_ro.mount_key != db_rw.mount_key
-    assert db_ro.volume_mounts == (("/tmp/hvol", "mnt/data", True),)
 
 
 def test_p0_p1_ptc_denies_openprogram_secrets_read(
@@ -362,27 +70,8 @@ def test_p0_p1_wave18e_hooks_envelopes_and_semantic_code_search(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    _reset_all(monkeypatch, tmp_path)
-
-    # P0-5 & P0-6: Cross-tenant envelope (workspace_id=None) & code_search Path.cwd() blocked for scoped callers
-    auth_state, wrapped = _make_app()
-    keys = get_api_key_store()
-    scoped_key, _ = keys.issue_key("scoped", workspace_id="ws-1", scopes=("executions:read",))
-    register_envelope_tracker(
-        "exec-owner-null-ws",
-        SubagentEnvelopeTracker(SubagentBudgetEnvelope(max_turns=2), execution_id="exec-owner-null-ws", workspace_id=None),
-    )
-
-    async def _check_isolation() -> None:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=wrapped),
-            base_url="http://127.0.0.1:18200",
-            headers={"Authorization": f"Bearer {scoped_key}"},
-        ) as c:
-            assert (await c.get("/api/executions/exec-owner-null-ws/envelope")).status_code == 403
-            assert (await c.post("/api/code/semantic-search", json={"query": "owner secret"})).status_code == 403
-
-    asyncio.run(_check_isolation())
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
+    clear_envelope_trackers()
 
     # P0-4: read_only denies alias/case "Bash", "terminal_use", "send_message", unknown tools; allows "read"/"repo_code_graph"
     tracker = SubagentEnvelopeTracker(SubagentBudgetEnvelope(read_only=True, max_tool_calls=2))

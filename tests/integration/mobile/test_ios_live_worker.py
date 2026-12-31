@@ -635,6 +635,143 @@ def test_a_message_is_not_said_again_while_the_agent_replies(setting):
     assert "first question" in texts(phone.shown(CHAT))
 
 
+def test_a_message_written_while_the_agent_replies_is_part_of_that_turn(setting):
+    phone, relay = setting.phone()
+    read(phone)
+    setting.begin(Say("Half of it"), Hold(), Say(", and the other half."))
+    assert shows(phone, "Half of it")
+    setting.model.reply(Say("Both."))
+    phone.do("send", chat=CHAT, text="and this", random=7, **{"as": "m"})
+
+    def waiting() -> list[str]:
+        phone.do("waiting", chat=CHAT)
+        return phone.until("waiting")["texts"]
+
+    assert wait_until(lambda: waiting() == ["and this"])
+    setting.model.release()
+    phone.until("sent", **{"as": "m"}, taken=True, timeout=30)
+    setting.worker.wait_idle(CHAT)
+    assert sum(frame.get("action") == "chat" for frame in relay.sent) == 1
+    assert wait_until(lambda: waiting() == [])
+    assert wait_until(lambda: finished_reply(phone, texts(phone.shown(CHAT))[-1]) and "Both." in texts(phone.shown(CHAT))[-1])
+    shown = texts(phone.shown(CHAT))
+    assert shown[2:4] == ["second question", "and this"] and phone.shown(CHAT)["waiting"] == 0
+
+    phone.do("messages", chat=CHAT)
+    messages = phone.until("messages")["messages"]
+    assert [message["id"] for message in messages] == sorted(message["id"] for message in messages)
+
+
+@pytest.mark.parametrize("in_the_turn", [False, True])
+def test_a_message_an_earlier_app_sent_into_a_turn_is_sent_once(setting, in_the_turn):
+    """The app was ended without the answer to its ``execution.steer``, and is another version now."""
+    phone, relay = setting.phone()
+    read(phone)
+    setting.begin(Say("Half of it"), Hold(), Say(", and the other half."))
+    assert shows(phone, "Half of it")
+    setting.model.reply(Say("Both."))
+    command = uuid.uuid4().hex
+    if in_the_turn:
+        run = next(frame["data"] for frame, _ in reversed(relay.got) if frame["type"] == "running_task")
+        setting.desk._socket.send(json.dumps({
+            "type": "execution.command", "action": "execution.steer", "command_id": command, "execution_id": run["execution_id"],
+            "expected_version": run["status_version"], "payload": {"message": "and this"}}))
+        while (answer := json.loads(setting.desk._socket.recv(timeout=20)))["type"] != "execution.command.updated":
+            pass
+        assert answer["command"]["status"] == "accepted", answer
+    setting.model.release()
+    setting.worker.wait_idle(CHAT)
+    phone.close()
+    [own] = setting.home("one").rglob("own.json")
+    own.write_text(json.dumps({**json.loads(own.read_text(encoding="utf-8")), "sendTargets": {CHAT: {"7": {"steer": command}}}}), encoding="utf-8")
+
+    phone, relay = setting.phone()
+    read(phone)
+    phone.do("send", chat=CHAT, text="and this", random=7, **{"as": "m"})
+    assert phone.until("sent", **{"as": "m"}, timeout=30)["messages"] == 1
+    assert sum(frame.get("action") == "chat" for frame in relay.sent) == (0 if in_the_turn else 1)
+    assert wait_until(lambda: texts(phone.shown(CHAT)).count("and this") == 1 and finished_reply(phone, texts(phone.shown(CHAT))[-1]))
+    assert phone.alerts() == []
+
+
+def test_a_message_with_a_file_starts_when_the_turn_is_over(setting):
+    """It waits at the Worker, also while the phone is away, and is one message of the conversation."""
+    phone, relay = setting.phone()
+    read(phone)
+    setting.begin(Say("Half of it"), Hold(), Say(", and the other half."))
+    assert shows(phone, "Half of it")
+    setting.model.reply(Say("Read."))
+    phone.do("send", chat=CHAT, text="and this", random=7, files=[{"name": "a.txt", "content": "words"}], **{"as": "m"})
+    assert wait_until(lambda: phone.do("waiting", chat=CHAT) or phone.until("waiting")["texts"] == ["and this\n\na.txt"])
+    relay.cut()
+    phone.until("reachable", open=False)
+    setting.model.release()
+    setting.worker.wait_idle(CHAT)
+    relay.open()
+    phone.until("sent", **{"as": "m"}, taken=True, timeout=30)
+    assert wait_until(lambda: finished_reply(phone, "Read."))
+    assert texts(phone.shown(CHAT)).count("and this") == 1 and phone.alerts() == []
+
+
+def test_a_reply_is_regenerated_and_its_versions_are_switched(setting):
+    phone, _ = setting.phone()
+    read(phone)
+
+    def menu(of: str, **chosen) -> dict:
+        phone.do("menu", chat=CHAT, of=of, **chosen)
+        return phone.until("chosen" if chosen else "menu")
+
+    assert (menu("first answer")["regenerate"], menu("first question")["regenerate"]) == (True, False)
+    assert menu("first answer")["version"] == []
+    setting.model.reply(Say("another answer"))
+    assert menu("first answer", regenerate=True)["refusal"] == ""
+    setting.worker.wait_idle(CHAT)
+    assert wait_until(lambda: finished_reply(phone, "another answer"))
+    assert wait_until(lambda: menu("another answer")["version"] == [2, 2])
+    assert menu("another answer", previous=True)["refusal"] == ""
+    assert wait_until(lambda: finished_reply(phone, "first answer"))
+    assert menu("first answer")["version"] == [1, 2]
+
+
+def test_a_chat_goes_into_the_archive_and_back(setting):
+    phone, _ = setting.phone()
+    read(phone)
+    title = phone.shown(CHAT)["title"]
+
+    def archived() -> list[str]:
+        phone.do("archived chats")
+        return phone.until("archived chats")["titles"]
+
+    assert archived() == []
+    phone.do("archive", chat=CHAT)
+    assert phone.shown(CHAT).get("gone")
+    assert wait_until(lambda: archived() == [title])
+    phone.do("unarchive", id=CHAT)
+    assert phone.until("unarchived")["refusal"] == ""
+    assert wait_until(lambda: not phone.shown(CHAT).get("gone"))
+    assert archived() == [] and phone.alerts() == []
+
+
+def test_a_project_is_made_of_a_folder_of_the_computer(setting, tmp_path):
+    (tmp_path / "work" / "paper").mkdir(parents=True)
+    (tmp_path / "work" / "notes.txt").write_text("no folder", encoding="utf-8")
+    phone, _ = setting.phone()
+    phone.do("folders", path=str(tmp_path / "work"))
+    found = phone.until("folders")
+    assert (Path(found["path"]), found["folders"]) == ((tmp_path / "work").resolve(), ["paper"])
+    phone.do("folders", path=str(tmp_path / "gone"))
+    assert "cannot read" in phone.until("folders", path="")["refusal"]
+
+    phone.do("new project", path=f"{found['path']}/paper")
+    assert phone.until("new project")["refusal"] == ""
+
+    def names() -> list[str]:
+        phone.do("projects")
+        return phone.until("projects")["names"]
+
+    assert wait_until(lambda: "paper" in names())
+
+
 def test_a_link_to_a_file_opens_the_file_and_any_other_stays_an_address(setting):
     from openprogram.interfaces.server.routes.files.file_search import _chat_root
 
@@ -863,17 +1000,12 @@ def test_telegram_has_every_turn_after_more_came_than_one_read_gives(setting, me
 
 
 @pytest.mark.parametrize("gone", ["archived", "deleted"])
-@pytest.mark.parametrize("waits_for", ["the computer", "a reply"])
-def test_a_waiting_message_is_said_to_be_unsent_when_its_chat_goes_elsewhere(setting, waits_for, gone):
+def test_a_message_not_sent_yet_is_said_to_be_unsent_when_its_chat_goes_elsewhere(setting, gone):
     phone, relay = setting.phone()
     read(phone)
-    if waits_for == "a reply":
-        setting.begin(Say("Half"), Hold(), Say(" of it."))
-        assert shows(phone, "Half")
-    else:
-        relay.cut()
-        phone.until("reachable", open=False)
-    phone.do("write", chat=CHAT, text="do not lose me", **{"as": "m"})
+    relay.cut()
+    phone.until("reachable", open=False)
+    phone.do("write", chat=CHAT, text="do not lose me", files=[{"name": "a.txt", "content": "text"}], **{"as": "m"})
     assert wait_until(lambda: phone.shown(CHAT)["waiting"] == 1)
     if gone == "archived":
         setting.desk.ask(action="update_session_flags", session_id=CHAT, archived=True)
@@ -887,6 +1019,28 @@ def test_a_waiting_message_is_said_to_be_unsent_when_its_chat_goes_elsewhere(set
     said = phone.until("alert")["text"]
     assert "archived or deleted" in said or gone == "deleted" and "The conversation was deleted." in said
     assert phone.shown(CHAT).get("gone")
+
+
+def test_a_message_that_waits_at_the_computer_stays_with_its_archived_chat(setting):
+    phone, relay = setting.phone()
+    read(phone)
+    setting.begin(Say("Half"), Hold(), Say(" of it."))
+    assert shows(phone, "Half")
+    phone.do("write", chat=CHAT, text="keep me", files=[{"name": "a.txt", "content": "text"}], **{"as": "m"})
+
+    def waiting() -> list[str]:
+        phone.do("waiting", chat=CHAT)
+        return phone.until("waiting")["texts"]
+
+    assert wait_until(lambda: waiting() == ["keep me\n\na.txt"])
+    setting.desk.ask(action="update_session_flags", session_id=CHAT, archived=True)
+    # It is not marked as unsent: it is still to come.
+    assert phone.until("written", **{"as": "m"})["error"] == ""
+    assert phone.shown(CHAT).get("gone") and not [event for event in phone.events if event["event"] == "alert"]
+    setting.desk.ask(action="update_session_flags", session_id=CHAT, archived=False)
+    assert wait_until(lambda: not phone.shown(CHAT).get("gone"))
+    read(phone)
+    assert wait_until(lambda: waiting() == ["keep me\n\na.txt"])
 
 
 def test_a_reply_that_ends_in_an_archived_chat_does_not_bring_it_back(setting):

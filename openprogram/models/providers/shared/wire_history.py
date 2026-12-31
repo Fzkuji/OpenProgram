@@ -135,7 +135,7 @@ class _Wire:
         #: Where the size bound stood after it: bytes of images left, images removed.
         self.bounds: list[tuple[int, int]] = []
         self.sizes: list[int] = []
-        #: Segments with a user message, and segments that noted something.
+        #: Segments with a user message that is not a runtime note, and segments that noted something.
         self.asking: list[int] = []
         self.noting: list[int] = []
         #: Call id to the segments that made it, in order.
@@ -280,7 +280,7 @@ def _prepare(messages: list[Any], segment: _Segment, form: WireForm) -> list[Any
     sent = form.transform(own)
     segment.sizes = image_sizes(sent)
     segment.sent = len(sent)
-    segment.asks = any(isinstance(message, UserMessage) for message in sent)
+    segment.asks = any(isinstance(message, UserMessage) and not message.synthetic_note for message in sent)
     segment.note = form.note(sent) if form.note is not None else None
     segment.size = sum(map(message_bytes, own)) + len(own) * MESSAGE_BYTES
     return sent

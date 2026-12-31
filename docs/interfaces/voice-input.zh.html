@@ -56,6 +56,10 @@
 <tr><th scope="row">服务 <code translate="no">voice.engine</code></th><td><code translate="no">auto</code> <code translate="no">openai</code> <code translate="no">groq</code> <code translate="no">local</code></td><td>由谁转写</td></tr>
 <tr><th scope="row">说话语言 <code translate="no">voice.language</code></th><td><code translate="no">auto</code> <code translate="no">zh</code> <code translate="no">en</code> <code translate="no">ja</code> <code translate="no">ko</code> <code translate="no">fr</code> <code translate="no">de</code> <code translate="no">es</code></td><td><code translate="no">auto</code> 自动检测。<code translate="no">zh</code> 输出简体字。</td></tr>
 <tr><th scope="row">模型 <code translate="no">voice.model</code></th><td>文本</td><td>留空用该服务的默认模型。<code translate="no">auto</code> 时忽略。</td></tr>
+<tr><th scope="row">云端隐私策略 <code translate="no">voice.cloud_policy</code></th><td><code translate="no">local_only</code> <code translate="no">ask_before_cloud</code> <code translate="no">cloud_allowed</code></td><td>控制录音与语音是否可上传至云端服务。默认 <code translate="no">ask_before_cloud</code>：本地模型就绪时静默走本机，发往未授权云端服务前先确认。</td></tr>
+<tr><th scope="row">自动转写语音消息 <code translate="no">voice.auto_transcribe_voice_messages</code></th><td>布尔值</td><td>按 <code translate="no">voice.cloud_policy</code> 自动转写来自 iOS 与聊天渠道的入站语音条。默认 <code translate="no">true</code>。</td></tr>
+<tr><th scope="row">上传音频处理方式 <code translate="no">voice.audio_attachment_mode</code></th><td><code translate="no">auto</code> <code translate="no">transcribe</code> <code translate="no">native</code> <code translate="no">path_only</code></td><td>控制上传音频文件如何提供给模型。<code translate="no">path_only</code> 只保留文件路径，不自动转写。</td></tr>
+<tr><th scope="row">自动转写最大时长 <code translate="no">voice.max_auto_transcribe_minutes</code></th><td>1–240</td><td>自动转写的分钟上限（默认 30 分钟）。超过此时长的录音仅保留原文件，可按需手动转写。</td></tr>
 </tbody>
 </table>
 <table class="stack">
@@ -67,6 +71,16 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">auto</code> 的顺序：已下载模型的本地服务、OpenAI、Groq、需首次下载的本地服务。页面显示正在使用的服务和本机可用的服务。<a href="../capabilities/computer-use.zh.html#recording-sound"><code translate="no">computer_use</code></a> 录下的声音也由同一服务转写。</p>
+<h2 id="voice-messages">语音消息与音频附件</h2>
+<p>在 iOS App 录制的语音条和浏览器上传的音频文件会先保存到会话文件目录，不会因为转写而阻塞消息发送。启用自动转写且符合 <code translate="no">voice.cloud_policy</code> 时，OpenProgram 会在启动 Agent 回合前异步完成转写，并向已连接的各端实时同步进度与结果。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">端</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">iOS App</th><td>语音条携带显式音频与时长元数据上传，在语音气泡下实时显示转写状态与文本，并支持点击触发按需转写。当 <code translate="no">voice.cloud_policy=local_only</code> 时，iOS 输入听写也会关闭服务端回退，仅在设备端识别。</td></tr>
+<tr><th scope="row">Web 与桌面端</th><td>每条语音消息或音频附件都会显示内联播放器、实时转写状态、可折叠转写文本面板，以及在需要时提供的重试或云端授权操作。</td></tr>
+<tr><th scope="row">云端隐私确认</th><td>若 <code translate="no">ask_before_cloud</code> 阻止了未授权的云端服务商，音频卡片上可直接选择“仅本次允许”、“始终允许该服务商”，或前往<strong>设置 → 语音</strong>改用本机离线模型。</td></tr>
+</tbody>
+</table>
 <h2 id="read-aloud">朗读</h2>
 <p>点回复下方的喇叭按钮开始朗读，再点一次停止。同一时间只朗读一条回复。代码块、图片和网址会跳过。在<strong>设置 → 语音 → 朗读</strong>里选择服务。</p>
 <table class="stack">

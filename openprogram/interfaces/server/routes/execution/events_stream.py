@@ -100,23 +100,6 @@ def register(app) -> None:
             if session_ids is None:
                 session_ids = tuple(sorted(allowed_sessions))
         ws_filter = _sse_workspace_filter(state)
-        from openprogram.state.session_collab import (
-            get_session_collab_store,
-            has_initialized_collab_store,
-        )
-
-        if ws_filter is not None and session_ids and has_initialized_collab_store():
-            def access(sids=session_ids) -> tuple[bool, bool]:
-                """Whether one of them is closed to this caller, and whether all are open."""
-                cstore = get_session_collab_store()
-                may = {sid: cstore.can_principal_access(sid, principal_id) for sid in sids}
-                return any(cstore.session_has_collaborators(sid) for sid in sids if not may[sid]), all(may.values())
-
-            closed, all_open = await asyncio.to_thread(access)
-            if closed:
-                return JSONResponse({"error": "forbidden"}, status_code=403)
-            if all_open:
-                ws_filter = None
         once = str(request.query_params.get("once") or "").strip().lower() in {
             "1",
             "true",

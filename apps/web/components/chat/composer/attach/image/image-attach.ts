@@ -197,7 +197,7 @@ export const MAX_DOC_BYTES = 32 * 1024 * 1024;
  *  ``null`` if it's over :data:`MAX_DOC_BYTES` or unreadable. Used for
  *  binary docs (PDF, etc.) that can't be inlined as text — the backend
  *  decodes this and writes the file under the session workdir so the
- *  agent's ``pdf`` / ``read`` / ``bash`` tools can open it. */
+ *  agent's ``read`` / ``bash`` tools can open it. */
 export async function readFileAsBase64(file: File): Promise<string | null> {
   if (file.size > MAX_DOC_BYTES) return null;
   return new Promise((resolve) => {

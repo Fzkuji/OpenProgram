@@ -123,8 +123,6 @@ def test_a_chat_a_stop_and_a_ping_are_handled_while_the_events_are_read(state, m
     monkeypatch.setattr(server, "_ws_connections", [])
     monkeypatch.setattr(server, "_discover_functions", lambda: [])
     monkeypatch.setattr(server, "_get_provider_info", lambda: {})
-    monkeypatch.setattr(
-        "openprogram.operations.self_update.verification.ui_checks.permits_ws_command", lambda ws, cmd: True)
     _write_log(state, "s1", [json.dumps(_event(1, "s1"))])
     reading, others_handled = threading.Event(), threading.Event()
     handled: list[str] = []

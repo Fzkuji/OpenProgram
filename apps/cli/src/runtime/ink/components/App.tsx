@@ -17,7 +17,7 @@ import {
 } from '../parse-keypress.js'
 import reconciler from '../reconciler.js'
 import { finishSelection, hasSelection, type SelectionState, startSelection } from '../selection.js'
-import { getTerminalFocused, setTerminalFocused } from '../terminal-focus-state.js'
+import { getTerminalFocused, getTerminalFocusState, setTerminalFocused } from '../terminal-focus-state.js'
 import { TerminalQuerier, xtversion } from '../terminal-querier.js'
 import { isXtermJs, setXtversionName, supportsExtendedKeys } from '../terminal.js'
 import {
@@ -287,6 +287,10 @@ export default class App extends PureComponent<Props, State> {
           void Promise.all([this.querier.send(xtversion()), this.querier.flush()]).then(([r]) => {
             if (r) {
               setXtversionName(r.name)
+              // Every terminal that names itself reports its focus, but only
+              // changes of it, and it has the focus when the user starts this
+              // in it. tmux passes the reports on only when set up to.
+              if (!r.name.startsWith('tmux') && getTerminalFocusState() === 'unknown') setTerminalFocused(true)
               logForDebugging(`XTVERSION: terminal identified as "${r.name}"`)
             } else {
               logForDebugging('XTVERSION: no reply (terminal ignored query)')

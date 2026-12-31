@@ -1,6 +1,8 @@
 """The ``chat`` action: admission, claim and turn execution.
 
-:func:`handle_chat` runs the turn as a sequence of phases. Parsing lives in
+:func:`handle_chat` runs the turn as a sequence of phases. A message that waited
+for its branch (``waiting``) comes back in with :func:`start_message`, parsed and
+its files kept. Parsing lives in
 ``turn_request``, the ``/skill`` expansion in ``turn_skill``, local builtin
 commands in ``turn_local_command`` and the hand-off to the run in
 ``turn_launch``; this module keeps the session, claim, run-config and
@@ -26,8 +28,9 @@ from ..compare import columns_begin
 from ..compare import columns_begun
 from ..compare import start_columns
 from .session_agent import _db_agent_id
-from .attachments import _persist_attachments_async
+from .attachments import _persist_attachments_with_audio_async
 from .attachments import _attachments_for_dispatch
+from .attachments import client_surface
 from .attachments import files_of_this_computer
 from .message_input import MessageRefused
 from .message_input import _title_from_text
@@ -54,6 +57,7 @@ from .turn_skill import _skill_model_text
 from .turn_local_command import _run_local_command
 from .turn_launch import _AdmittedTurn
 from .turn_launch import _launch
+from . import waiting
 
 _log = logging.getLogger(__name__)
 _BRANCH_CHANGED = Both("The selected branch changed. Reload it before sending.", "所选的分支已变化。请重新加载后再发送。")
@@ -88,6 +92,8 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     if await _send_repeat_refusal(ws, _s, cmd.get("session_id"), cmd, fingerprint,
                                   before_open=True, lookup_only=lookup_only):
         return
+    if await waiting.answer_repeat(ws, cmd, fingerprint):
+        return
     if not await asyncio.to_thread(disk_room.has_room_for_a_turn):
         await _refuse_full_disk(ws, cmd.get("session_id"))
         return
@@ -95,67 +101,25 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     if req is None:
         return
     req.client_request_fingerprint = fingerprint
-    from openprogram.state.session_collab import (
-        get_session_collab_store,
-        has_initialized_collab_store,
-    )
+    await start_message(ws, req, received=received)
 
-    if has_initialized_collab_store():
-        from openprogram.state.session_collab import STEER_ELIGIBLE_ROLES
 
-        scope_state = getattr(ws, "scope", {}).get("state") if hasattr(ws, "scope") else {}
-        auth_obj = scope_state.get("authority") if isinstance(scope_state, dict) else None
-        principal_id = (
-            str(auth_obj.get("principal_id") or "").strip()
-            if isinstance(auth_obj, dict) and auth_obj.get("principal_id")
-            else None
-        )
-        raw_ft = cmd.get("fencing_token") if isinstance(cmd, dict) else None
-        ft: int | None = None
-        if raw_ft is not None and not isinstance(raw_ft, bool):
-            try:
-                ft = int(raw_ft)
-            except (TypeError, ValueError):
-                await _send_chat_error(
-                    ws,
-                    req.session_id,
-                    "invalid_fencing_token",
-                    tr("fencing_token must be an integer.", "fencing_token 必须是整数。"),
-                )
-                return
-        collab_store = await asyncio.to_thread(get_session_collab_store)
-        if principal_id:
-            collab = await asyncio.to_thread(collab_store.get_collaborator, req.session_id, principal_id)
-            if collab is not None and collab["role"] not in STEER_ELIGIBLE_ROLES:
-                await _send_chat_error(
-                    ws,
-                    req.session_id,
-                    "steering_role_forbidden",
-                    tr(f"Collaborator role {collab['role']!r} cannot steer or submit turns.",
-                       f"协作者角色 {collab['role']!r} 不能发送消息或引导对话。"),
-                )
-                return
-        ok_lease, lease_reason = await asyncio.to_thread(
-            collab_store.verify_steering_authorization,
-            req.session_id,
-            principal_id=principal_id,
-            fencing_token=ft,
-        )
-        if not ok_lease:
-            await _send_chat_error(
-                ws,
-                req.session_id,
-                "steering_lease_conflict",
-                tr(f"Turn rejected by collaborative steering lease ({lease_reason}).",
-                   f"协作控制权在其他人手中，没有接受这一轮（{lease_reason}）。"),
-            )
-            return
+def _check_branch(req: _ChatRequest, may_wait: bool) -> None:
     from openprogram.interfaces.server.branch_settings import check_branch
+
+    if may_wait:
+        req.cmd = waiting.named_branch(req.session_id, req.cmd)
+    check_branch(req.session_id, req.cmd)
+
+
+async def start_message(ws, req: _ChatRequest, *, received: float) -> None:
+    """Start the turn of a parsed message, or keep the message until its branch is free."""
+    from openprogram.interfaces.server import server as _s
     from openprogram.state.store.session.branch_config import BranchConfigConflict
 
     try:
         # Reads the conversation's branch record under its lock: off the loop.
-        await run_for_conversation(req.session_id, check_branch, req.session_id, cmd)
+        await run_for_conversation(req.session_id, _check_branch, req, waiting.may_wait(req.cmd))
     except BranchConfigConflict:
         await _send_chat_error(ws, req.session_id, "branch_config_conflict", _BRANCH_CHANGED)
         return
@@ -167,8 +131,16 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     conv = await run_for_conversation(req.session_id, _open_session, _s, req)
     if not await _resolve_side_branch(ws, req):
         return
-    if not _is_skill_command(req.text) and not await _run_local_command(ws, req):
+    if await waiting.keep_if_busy(ws, req):
         return
+    if not req.command_ran and not _is_skill_command(req.text):
+        if not await _run_local_command(ws, req):
+            return
+        if req.command_ran:
+            if req.kept_audio is not None:
+                await run_for_conversation(req.session_id, waiting.command_has_run, req)
+            elif await waiting.keep_if_busy(ws, req):
+                return
     # A conversation lane continues its work when its awaiting socket is
     # cancelled. Keep the claim, commit and transfer of ownership in
     # the same lifetime. The socket owns only the acknowledgement.
@@ -234,7 +206,9 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
                 if committed is None:
                     await run_for_conversation(req.session_id, req.claim.release)
     except BranchConfigConflict:
-        await _send_chat_error(ws, req.session_id, "branch_config_conflict", _BRANCH_CHANGED)
+        # Another branch was selected since: a message that may wait knows its branch.
+        if not await waiting.keep(ws, req):
+            await _send_chat_error(ws, req.session_id, "branch_config_conflict", _BRANCH_CHANGED)
     except ExecutionConflict as exc:
         # Another worker can win the durable request key after the branch was
         # taken here. A repeat must never turn into a new send.
@@ -315,12 +289,21 @@ def _refuse_deleted(_s, session_id: str, turn: _AdmittedTurn | None = None) -> N
     raise SessionDeleted(session_id)
 
 
+def _public_audio_list(entries: object) -> list[dict]:
+    if not entries:
+        return []
+    from openprogram.state.audio_attachments import sanitize_audio_attachments
+    return sanitize_audio_attachments(entries)
+
+
 def _broadcast_user_message(_s, ws, turn: _AdmittedTurn, user_msg: dict) -> None:
     """Show the committed message in every other tab on this session.
 
     The sender already holds the bubble and learns its id from
     ``chat_ack``, so it is left out.
     """
+    raw_audio = user_msg.get("audio_attachments")
+    audio_public = _public_audio_list(raw_audio) if raw_audio else None
     try:
         _s._broadcast(json.dumps({
             "type": "chat_response",
@@ -333,6 +316,8 @@ def _broadcast_user_message(_s, ws, turn: _AdmittedTurn, user_msg: dict) -> None
                 "timestamp": user_msg.get("timestamp"),
                 "predecessor": user_msg.get("predecessor"),
                 **({"branch_id": turn.branch_id} if turn.branch_id else {}),
+                **({"client_request_id": request_id} if (request_id := user_msg.get("client_request_id")) else {}),
+                **({"audioAttachments": audio_public} if audio_public else {}),
             },
         }, default=str), exclude=ws)
     except Exception:
@@ -460,6 +445,8 @@ async def _reserve_run(ws, _s, req: _ChatRequest) -> str | None:
     locked = refusal["code"] == "conversation_locked"
     if not locked:
         if await _send_repeat_refusal(ws, _s, session_id, req.cmd, req.client_request_fingerprint):
+            return None
+        if await waiting.keep(ws, req):
             return None
         if not named:
             # Leave no gap between the active send and its queue hint.
@@ -672,24 +659,30 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
     # Persist EVERY attachment to the session workdir so the agent's file
     # tools can read them and the chat can render them back, and embed the
     # saved ABSOLUTE PATH into the message text (every file is referenced
-    # by path, never inlined). Images additionally continue as ImageContent
-    # blocks; eligible PDFs continue as DocumentContent blocks when
-    # ``models.document_delivery`` is ``"auto"`` and are filtered per model
-    # (and API size/MIME rules) once the turn's model is resolved.
+    # by path, never inlined). Audio attachments only record initial
+    # structured metadata (``pending``/``skipped``) here — transcription
+    # runs asynchronously after durable admission so ``chat_ack`` never stalls.
     attachments = req.attachments
-    if attachments:
-        # Attachment decoding, hashing, and filesystem access are all
-        # synchronous.  Keep the operation one sequential unit so the
-        # durable admission/ACK order is unchanged, but do not block the
-        # WebSocket event loop while a browser upload is being copied.
-        req.text = await _persist_attachments_async(
-            req.session_id, attachments, req.text, named_here=req.from_owner,
+    audio_entries: list[dict] = []
+    if req.kept_audio is not None:
+        # The message waited for its turn: its files are kept and stand in its text.
+        audio_entries = req.kept_audio
+        if attachments:
+            attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments, include_documents=True)
+    elif attachments:
+        req.text, audio_entries = await _persist_attachments_with_audio_async(
+            req.session_id,
+            attachments,
+            req.text,
+            named_here=req.from_owner,
+            client_surface=client_surface(req.cmd),
         )
         attachments = await asyncio.to_thread(
             _attachments_for_dispatch, attachments, include_documents=True,
         )
     elif req.from_owner and "@json" in req.text:
         req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
+    req.audio_attachments = audio_entries
     req.user_attachments = attachments
     if req.recording_images:
         attachments = (attachments or []) + req.recording_images
@@ -748,7 +741,7 @@ def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
         capture as _capture_surface,
         release_bindings as _release_surface_bindings,
     )
-    surface_context = _capture_surface(req.surface_ref, ws, session_id=session_id)
+    surface_context = _capture_surface(req.surface_ref, getattr(ws, "window", ws), session_id=session_id)
     return parsed, _local_authority, surface_context, _release_surface_bindings
 
 
@@ -801,6 +794,9 @@ def _build_user_msg(req: _ChatRequest, msg_id: str, parsed: dict,
         ]
     if req.recording_meta:
         facts["recording"] = req.recording_meta
+    audio_entries = getattr(req, "audio_attachments", None)
+    if audio_entries:
+        facts["audio_attachments"] = list(audio_entries)
     text_elements = _pasted_text_elements(req.cmd.get("text_elements"), len(text))
     if text_elements:
         facts["text_elements"] = text_elements
@@ -1125,6 +1121,12 @@ async def _send_chat_ack(ws, req: _ChatRequest, turn: _AdmittedTurn,
     # only after a reload.
     from openprogram.interfaces.server.handshake import server_identity
 
+    audio_entries = getattr(req, "audio_attachments", None)
+    audio_public = (
+        await asyncio.to_thread(_public_audio_list, audio_entries)
+        if audio_entries
+        else None
+    )
     first_read, end_parking = await _join_and_read(ws, turn.session_id)
     try:
         status_version = await run_for_conversation(turn.session_id, lambda: turn.admission.status_version)
@@ -1136,6 +1138,7 @@ async def _send_chat_ack(ws, req: _ChatRequest, turn: _AdmittedTurn,
                 "msg_id": turn.msg_id,
                 "reply_id": f"{turn.msg_id}_reply",
                 "text": req.text,
+                **({"audioAttachments": audio_public} if audio_public else {}),
                 # The message that set a Goal: the sender's bubble takes the
                 # Goal label from here, before the transcript row arrives.
                 **({"starts_goal": True} if req.starts_goal else {}),

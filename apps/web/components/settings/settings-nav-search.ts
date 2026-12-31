@@ -24,7 +24,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "documents", "translation", "glossary", "terms", "word", "excel", "powerpoint", "pdf", "文档", "术语表", "译法", "目标语言",
   ],
   permissions: [
-    "security", "policy", "rules", "sandbox", "isolation", "approval",
+    "access", "security", "policy", "rules", "sandbox", "isolation", "approval",
     "permission mode", "deny", "allow", "ask", "audit", "posture", "presets",
     "screen recording", "accessibility", "microphone", "computer use",
     "desktop automation", "network", "domains", "env", "trust", "new folders", "review files", "agents.md", "hooks", "信任", "新文件夹", "权限", "安全", "策略",
@@ -83,7 +83,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "test microphone", "input device", "muted", "测试麦克风", "输入设备", "静音",
   ],
   machines: [
-    "devices", "ssh", "wsl", "docker", "remote", "tailscale", "lan", "wifi", "phone",
+    "devices", "computers", "pair", "ssh", "wsl", "docker", "remote", "tailscale", "lan", "wifi", "phone",
     "pairing", "qr", "computer", "设备", "远程", "电脑", "手机", "配对", "局域网",
     "same setup", "sync", "copy keys", "undo", "continue on another computer", "move a conversation", "相同配置", "同步", "复制密钥", "撤销", "在另一台电脑上继续", "移动对话", "移动会话",
   ],
@@ -99,8 +99,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "付款", "登录",
   ],
   channels: [
-    "telegram", "discord", "slack", "wechat", "bot", "pairing", "dispatch",
-    "group", "消息渠道", "机器人", "微信", "配对", "分发规则", "群聊",
+    "telegram", "discord", "slack", "wechat", "feishu", "lark", "dingtalk", "bot", "pairing", "dispatch",
+    "group", "消息渠道", "机器人", "微信", "飞书", "钉钉", "配对", "分发规则", "群聊",
   ],
   hooks: [
     "hook", "event", "events", "command", "commands", "script", "automation", "before", "after", "tool",

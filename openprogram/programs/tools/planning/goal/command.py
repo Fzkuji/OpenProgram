@@ -269,6 +269,16 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
             "starts_goal": True}
 
 
+_ACTS_AT_ONCE = frozenset({"status", "budget", "deadline", "stop", "wake", "pause", "verify", "edit"})
+
+
+def starts_turn(raw_args: str) -> bool:
+    """Whether ``/goal <args>`` begins a turn: an objective or ``resume`` does, a control of the Goal does not."""
+    args = (raw_args or "").strip()
+    head = args.split()[0].lower() if args else ""
+    return bool(head) and args.lower() != "help" and head not in _ACTS_AT_ONCE and head not in _goal._CLEAR_VERBS
+
+
 def _budget_options(parts):
     aliases = {"tokens": "max_tokens", "elapsed": "max_elapsed_s", "cost": "max_cost_usd"}
     options = {}
@@ -328,7 +338,8 @@ def _status_text(goal: Optional[dict], session_id: str = "") -> str:
         import time
         left = max(0.0, float(goal["rest"].get("until") or 0) - time.time())
         why = f" ({goal['rest']['reason']})" if goal["rest"].get("reason") else ""
-        lines.append(tr(f"  resting: wakes in {int(left // 60)}m{why}", f"  休息中：{int(left // 60)} 分钟后继续{why}"))
+        lines.append(tr("  waiting for ", "  等待：") + str(goal["rest"].get("reason") or "") if "verify" in goal["rest"] else
+                     tr(f"  resting: wakes in {int(left // 60)}m{why}", f"  休息中：{int(left // 60)} 分钟后继续{why}"))
     if goal.get("last_reason"):
         lines.append(tr("  last reason: ", "  最近的原因：") + _reason(goal))
     return "\n".join(lines)
@@ -358,6 +369,9 @@ def _reason(goal: dict) -> str:
         return "你取消了 Goal。" if raw == "Goal cancelled by the user." else raw
     if goal.get("pause_reason") == "idle":
         return f"连续 {raw.split(' ')[0]} 个自动轮次没有调用任何工具"
+    if goal.get("pause_reason") == "verification_repeated":
+        from .chat import repeated_reason_zh
+        return repeated_reason_zh(raw)
     return {
         "user": "你暂停了 Goal。", "edited": "目标已修改，继续后按新版本执行。", "plan_mode": "Plan 模式下 Goal 不会自动继续",
         "conversation_archived": "对话已归档。取消归档后 Goal 会继续。", "always_on_off": "常驻已关闭。重新开启后 Goal 会继续。",

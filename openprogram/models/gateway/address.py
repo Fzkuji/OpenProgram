@@ -9,7 +9,6 @@ PROTOCOL_PATHS = {
     "openai-responses": "/openai/v1",
     "openai-chat": "/openai/v1",
     "gemini": "/gemini",
-    "ollama": "/ollama",
 }
 
 

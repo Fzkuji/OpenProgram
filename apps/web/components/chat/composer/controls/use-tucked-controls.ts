@@ -27,6 +27,7 @@
  */
 import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useReducedMotion } from "framer-motion";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const KEY = "openprogram.composer.tucked";
 
@@ -139,7 +140,11 @@ export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled
     };
     // Every read before any write: a read after a written side made the
     // browser lay the page out again inside the callback, in each frame a
-    // moving pane resized the box.
+    // moving pane resized the box. While a rail is moving or being dragged,
+    // defer updating the invisible tuck ring until the rail settles so this
+    // observer does not dirty layout mid-frame for every downstream observer.
+    let dirtyWhileMoving = false;
+    let settleRaf = 0;
     const place = () => {
       const left = box.offsetLeft, top = box.offsetTop, width = box.offsetWidth, height = box.offsetHeight;
       set("left", left - RIM_OUT);
@@ -147,11 +152,32 @@ export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled
       set("width", width + 2 * RIM_OUT);
       set("height", height + 2 * RIM_OUT);
     };
+    const onResize = () => {
+      if (railsMoving()) {
+        dirtyWhileMoving = true;
+        return;
+      }
+      place();
+    };
     place();
-    const observer = new ResizeObserver(place);
+    const observer = new ResizeObserver(onResize);
     observer.observe(box);
     if (box.parentElement) observer.observe(box.parentElement);
-    return () => observer.disconnect();
+    const offMotion = onRailMotionChange(() => {
+      if (railsMoving() || !dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      if (settleRaf) cancelAnimationFrame(settleRaf);
+      settleRaf = requestAnimationFrame(() => {
+        settleRaf = 0;
+        if (!railsMoving()) place();
+        else dirtyWhileMoving = true;
+      });
+    });
+    return () => {
+      offMotion();
+      if (settleRaf) cancelAnimationFrame(settleRaf);
+      observer.disconnect();
+    };
   }, [boxRef, enabled]);
 
   const onAreaPointerDown = useCallback((event: PointerEvent<HTMLElement>) => {

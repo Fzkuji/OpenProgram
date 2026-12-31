@@ -4,7 +4,6 @@ from __future__ import annotations
 import pytest
 
 from openprogram.operations import pr_watchdog, pull_request_repair as repair
-from openprogram.operations.forge_plane import ForgeControlPlaneService
 from openprogram.operations.pr_watchdog import PRWatchdogService
 from openprogram.state import forge_connections
 from openprogram.state.forge_connections import ForgeConnectionStore
@@ -30,7 +29,7 @@ def world(tmp_path, monkeypatch):
 
         def poll(self) -> None:
             repair._last_check.clear()
-            ForgeControlPlaneService(store=self.store, watchdog=self.watchdog).poll_active_bindings()
+            repair.check_all()
 
         def state(self) -> dict:
             return repair.status(URL, 7)
@@ -168,7 +167,7 @@ def test_more_pull_requests_than_one_pass_reads_take_turns(world, monkeypatch) -
     monkeypatch.setattr(repair.pull_requests, "read_checks",
                         lambda path, number: read.append(number) or {**world.pull, "number": number, "checks": []})
     for _ in range(3):
-        ForgeControlPlaneService(store=world.store, watchdog=world.watchdog).poll_active_bindings()
+        repair.check_all()
     assert set(read) == set(range(1, 8))
 
 

@@ -62,8 +62,8 @@
 <p>只有“等待接收”的回执允许在原连接上原样重发一次。请求 ID 冲突时保留消息供编辑。若已接收，回执指向原始消息，CLI 另行查询当前执行。</p>
 <p>只有本机 Worker 声明支持 <code translate="no">repeat_send</code> 时，终端才会自动重发断线时未确认的消息。用户按下停止，或两分钟内没有收到回答时，终端停止自动重试。详见<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#terminal-repeat">终端消息投递</a>。</p>
 <p>读取运行状态的请求带有独立的请求 ID。仅允许对应读取的响应解除当前等待。回执还标明预期回复的 ID。如果停止命令被拒绝，只有命令 ID 匹配且快照版本有效时，客户端才据此确认该执行已经结束。</p>
-<p>排队的文本和附件归属于各自的会话和分支。无法发送的输入保留在界面中。Worker 确认当前分支空闲后继续发送。旧连接或上次选中会话的返回结果不能恢复过期执行。</p>
-<p>直接发送和排队发送的消息都带有 <code translate="no">expected_branch_id</code>。首次读取会话并确定分支之前，输入保留在队列中，可以继续编辑。新草稿或已确认没有分支的会话发送 <code translate="no">null</code>。如果其他客户端在准入前切换了分支，Worker 会拒绝消息，Ink 将消息保留在原分支供编辑。</p>
+<p>排队的文本和附件归属于各自的会话和分支。无法发送的输入保留在界面中。旧连接或上次选中会话的返回结果不能恢复过期执行。</p>
+<p>直接发送和排队发送的消息都带有 <code translate="no">expected_branch_id</code>。首次读取会话并确定分支之前，输入保留在队列中，可以继续编辑。新草稿或已确认没有分支的会话发送 <code translate="no">null</code>。其他客户端在此期间切换分支时，消息仍发往这个分支。</p>
 <p>匹配的确认消息或持久化回执可通过 <code translate="no">admitted_branch_id</code> 确定草稿的首个分支。如果重连后只读到了当前选中的分支，终端会保留后续消息，等用户手动编辑。重试未修改且未确认的消息时保留原请求 ID、预期分支和内容，供 Worker 识别之前已接收的请求。</p>
 <p>切换分支时，CLI 收到对应的会话读取结果后才允许队列继续发送，即使该分支在上次读取时处于空闲状态。首次读取将已输入的内容归入当前分支。随后各分支独立保留正在编辑的文本和待确认请求。附件内容只保留在当前终端进程中。</p>
 <p>命令在发起请求的分支上保留排队位置和附件。展开失败或耗时超过 20 秒时，原命令保留在队列中供编辑。如果切换分支或断开连接后无法确定原分支，终端会保留展开结果和未发送的输入，等待用户手动处理。</p>
@@ -75,13 +75,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">排队</th><td>轮次运行时输入框照常接收输入；Enter 把消息连同附件放进队列，在输入框上方暗色显示，每条一行 <code translate="no">↳</code></td></tr>
+<tr><th scope="row">排队</th><td>轮次运行时输入框照常接收输入；Enter 把消息连同附件交给 Worker。<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#waiting-messages">Worker 为这个分支保存的消息</a>（包括其他设备发出的）在输入框上方暗色显示，每条一行 <code translate="no">↳</code></td></tr>
 <tr><th scope="row">选中</th><td>输入框为空时按 ↑ 选中最新一条；↑ / ↓ 移动，Esc 回到输入框，其他键回到输入</td></tr>
-<tr><th scope="row">编辑、删除</th><td>Enter 或 <code translate="no">e</code> 把这条取回输入框（含附件），再按 Enter 排到队尾。<code translate="no">x</code>、Delete 或 Backspace 删除</td></tr>
-<tr><th scope="row">发出</th><td>分支空闲后（完成、失败或被停止），最早的一条作为下一轮发出，然后下一条。Esc 仍然停止轮次</td></tr>
+<tr><th scope="row">编辑、删除</th><td>Enter 或 <code translate="no">e</code> 在 Worker 撤回这条之后把它取回输入框（含附件），再按 Enter 排到队尾。<code translate="no">x</code>、Delete 或 Backspace 删除</td></tr>
+<tr><th scope="row">发出</th><td>分支空闲后（完成、失败或被停止），Worker 把最早的一条作为下一轮启动，然后下一条，终端关闭时也一样。Esc 仍然停止轮次</td></tr>
 <tr><th scope="row">行</th><td>终端读取会话的方式与 Web 相同：先读轮次，再用共用的 reducer 应用带编号的 <code translate="no">transcript_update</code> 帧和文本帧（<a href="../ui/transcript-model/wire.zh.html">传输格式</a>）。代码：<code translate="no">apps/cli/src/screens/repl/transcriptRows.ts</code></td></tr>
 <tr><th scope="row">读取</th><td>打开时只读最新一页。上方剩余内容不足一屏时读取更早的一页，正在显示的行位置不变。按 Home 会一直读到第一条消息，<code translate="no">/export</code> 在写文件前先读完缺少的部分。丢失更新后重新读取最新一页，用它替换这一页的轮次及其后的全部内容。不使用备用屏幕时，已写出的内容会留在终端的回滚区，因此先读完所有页，再把会话一次写出。</td></tr>
-<tr><th scope="row">打开会话或重新连接</th><td>每次 <code translate="no">load_session</code> 请求都有新的请求 ID。遇到可重试的错误时，第一次等待 1 秒，随后每次等待时间翻倍，最多 16 秒。如果 60 秒内没有收到回答，终端会重新读取会话。队列等到当前分支空闲且 Worker 完成重启恢复判断后再继续发送。</td></tr>
+<tr><th scope="row">打开会话或重新连接</th><td>每次 <code translate="no">load_session</code> 请求都有新的请求 ID。遇到可重试的错误时，第一次等待 1 秒，随后每次等待时间翻倍，最多 16 秒。如果 60 秒内没有收到回答，终端会重新读取会话。收到第一次回答之前输入的消息在终端里等待。</td></tr>
 <tr><th scope="row">被中断的回复</th><td>回复没有存储行，或 <code translate="no">execution.replay</code> 表明它提前停止时，后面显示 <em>This reply was interrupted.</em>。代码：<code translate="no">apps/cli/src/screens/repl/shownTurn.ts</code></td></tr>
 </tbody>
 </table>
@@ -94,7 +94,7 @@
 <tr><th scope="row">可见的行，而不是隐藏的缓冲</th><td>Codex 把排队消息显示成暗色 <code translate="no">↳</code> 行，用一个键取回最后一条；Claude Code 按 ↑ 把全部拉回输入框；Pi 用 Alt+↑ 恢复；opencode 只显示条数。Grok Build 的队列面板用 ↑ 选中任意一条编辑或删除。行和选中方式跟 Grok Build，因为网页输入框的排队气泡也能逐条编辑、删除，两边一致</td></tr>
 <tr><th scope="row">停止后照常发出</th><td>Claude Code 停止后发出队列；Codex 和 Pi 放回输入框，因为它们的队列不能编辑。我们的队列停止前后都能改，所以照常发出，和网页输入框一致</td></tr>
 <tr><th scope="row">一条一轮</th><td>Claude Code 把排队的多条合成一条；这里每行各成一轮，删改一行不影响别的行，每个分支仍只有一个前台操作</td></tr>
-<tr><th scope="row">在客户端排队</th><td>每个分支只有一个前台操作，服务端会拒绝第二次发送；在 TUI 里等分支空闲再发，不需要改服务端</td></tr>
+<tr><th scope="row">由 Worker 排队</th><td>每个分支只有一个前台操作。Worker 把消息保存到分支空闲，所以没有打开客户端时也会启动，每台设备显示同一份列表</td></tr>
 </tbody>
 </table>
 </details>
@@ -106,7 +106,7 @@
 <tr><th scope="row">粘贴或拖入路径</th><td>粘贴的每个片段都是已存在的图片（png、jpg、gif、webp）或 PDF 时——包括带引号、<code translate="no">\ </code> 转义、<code translate="no">file://</code> 和 <code translate="no">~</code> 的写法——插入 <code translate="no">[Image #1]</code> / <code translate="no">[PDF #2]</code> 而不是文字；其他情况保持文字</td></tr>
 <tr><th scope="row">剪贴板图片</th><td>Ctrl+V（Windows 上 Alt+V）或一次空粘贴，从剪贴板读图片：macOS 用 osascript，Linux 用 wl-paste 或 xclip，Windows 用 PowerShell</td></tr>
 <tr><th scope="row"><code translate="no">@path</code></th><td>发出的 <code translate="no">@path</code> 指向图片或 PDF 时同样附加</td></tr>
-<tr><th scope="row">发送</th><td>文本里还在的占位符变成网页输入框的 <code translate="no">[attachment: name (ext, N KB) @json "path"]</code> 标记；删掉的占位符连同文件一起丢弃。图片带源路径按字节发送；PDF 只发路径，交给 <code translate="no">pdf</code> 工具。超过 5 MB 的图片和超过 32 MB 的文件被拒绝，并用一行说明原因</td></tr>
+<tr><th scope="row">发送</th><td>文本里还在的占位符变成网页输入框的 <code translate="no">[attachment: name (ext, N KB) @json "path"]</code> 标记；删掉的占位符连同文件一起丢弃。图片带源路径按字节发送；PDF 只发路径，交给 <code translate="no">read</code> 工具。超过 5 MB 的图片和超过 32 MB 的文件被拒绝，并用一行说明原因</td></tr>
 </tbody>
 </table>
 

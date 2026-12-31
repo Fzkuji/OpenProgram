@@ -22,10 +22,12 @@
  */
 import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Settings2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pin, PinOff, Settings2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { SimpleSelect } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HoverTip } from "@/components/ui/tooltip";
 
@@ -41,6 +43,7 @@ import {
   ClockIcon as TimelineIcon,
   FileTextIcon,
   RefreshCwIcon,
+  SearchIcon,
   SparklesIcon,
 } from "@/components/animated-icons";
 import {
@@ -51,6 +54,7 @@ import {
   TopicTreeFolder,
 } from "./parts";
 import type {
+  MemorySpacesResponse,
   RecentEvent,
   Tab,
   TimelineDay,
@@ -61,7 +65,8 @@ import { RailAction, RailCount, RailGroupLabel, RailItem, RailSearch, SecondaryR
 import { ManageEmptyState, ManageSubnav, type ManageTab } from "@/components/ui/manage-page";
 import { MemorySourcePreview } from "./source-preview";
 import { MemoryDocument } from "./document";
-import { MemoryProjectContext, memoryUrl } from "./data/api";
+import { MemoryAgentContext, MemoryProjectContext, memoryUrl } from "./data/api";
+import { RecallTester } from "./recall-tester";
 import { WriterHealthBanner } from "./writer-health";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { showToast } from "@/lib/format-utils/toast";
@@ -108,8 +113,30 @@ export function MemoryPage({
   projectId?: string | null;
 } = {}) {
   const { t, text } = useTranslation();
-  const api = useCallback((path: string) => memoryUrl(path, projectId), [projectId]);
+  // Standalone mode allows switching between Personal, Project, and Agent spaces.
+  const [spaceKey, setSpaceKey] = useState<string>(() => (projectId ? `project:${projectId}` : "personal"));
+  const [spaces, setSpaces] = useState<MemorySpacesResponse | null>(null);
+  const activeProjectId = embedded
+    ? projectId
+    : spaceKey.startsWith("project:") ? spaceKey.slice("project:".length) : null;
+  const activeAgentId = embedded
+    ? null
+    : spaceKey.startsWith("agent:") ? spaceKey.slice("agent:".length) : null;
+  const api = useCallback((path: string) => memoryUrl(path, activeProjectId, activeAgentId), [activeProjectId, activeAgentId]);
   const [tab, setTab] = useState<Tab>("topics");
+  const [recallSeedQuery, setRecallSeedQuery] = useState("");
+  const [coreBlocksOpen, setCoreBlocksOpen] = useState(false);
+  const [pinningBlockId, setPinningBlockId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (embedded) return;
+    let alive = true;
+    fetch("/api/memory/spaces")
+      .then(async (r) => (r.ok ? await r.json() as MemorySpacesResponse : null))
+      .then((data) => { if (alive && data) setSpaces(data); })
+      .catch(() => { /* optional switcher */ });
+    return () => { alive = false; };
+  }, [embedded]);
   // Timeline years / months the user opened or closed; the rest use their
   // default (the newest year and its newest month start open).
   const [timelineOpen, setTimelineOpen] = useState<Record<string, boolean>>({});
@@ -189,6 +216,39 @@ export function MemoryPage({
     const url = api("/api/memory/core");
     return readKept(url, () => readCore(url)).then(setCore).catch(quiet("core"));
   }, [api]);
+
+  const refreshAll = useCallback(() => {
+    fetchTopics();
+    void fetchCore();
+    const recentUrl = api("/api/memory/recent");
+    readKept(recentUrl, () => readRecent(recentUrl))
+      .then(({ events, limit }) => { setRecentEvents(events); if (limit) setRecentLimit(limit); })
+      .catch(quiet("recent"));
+    const timelineUrl = api("/api/memory/timeline");
+    readKept(timelineUrl, () => readTimeline(timelineUrl)).then(setTimelineDays).catch(quiet("timeline"));
+    refreshStatus();
+  }, [api, fetchCore, fetchTopics, refreshStatus]);
+
+  async function toggleCorePin(blockId: string, pinned: boolean) {
+    if (pinningBlockId) return;
+    setPinningBlockId(blockId);
+    try {
+      const response = await fetch(api("/api/memory/core/pin"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ block_id: blockId, pinned }),
+      });
+      const data = await response.json().catch(() => ({})) as { error?: unknown };
+      if (!response.ok) {
+        throw new Error(errorDetailText(data.error, `HTTP ${response.status}`));
+      }
+      await fetchCore();
+    } catch (error) {
+      showToast(errorDetailText(error, text("Could not update pin", "更新置顶失败")), { tone: "error" });
+    } finally {
+      setPinningBlockId(null);
+    }
+  }
 
   const openTopic = useCallback((page: TopicPage, blockId: string | null = null) => {
     setSelectedTopic(page);
@@ -347,6 +407,7 @@ export function MemoryPage({
     { id: "timeline", label: text("Timeline", "时间线"), icon: TimelineIcon },
     { id: "recent", label: text("Recent", "最近"), icon: ActivityIcon },
     { id: "core", label: text("Core", "核心"), icon: SparklesIcon },
+    { id: "recall", label: text("Recall", "检索"), icon: SearchIcon },
   ], [text]);
 
   const hasTree = tab === "topics" || tab === "timeline";
@@ -385,11 +446,58 @@ export function MemoryPage({
     </HoverTip>
   );
 
+  const spaceOptions = useMemo(() => {
+    if (!spaces) return [];
+    const groups: { label: string; options: { value: string; label: string }[] }[] = [
+      {
+        label: text("Personal", "个人"),
+        options: [{
+          value: "personal",
+          label: `${spaces.personal.name} (${spaces.personal.topic_files})`,
+        }],
+      },
+    ];
+    if (spaces.projects.length > 0) {
+      groups.push({
+        label: text("Projects", "项目"),
+        options: spaces.projects.map((p) => ({
+          value: `project:${p.id}`,
+          label: `${p.name} (${p.topic_files})`,
+        })),
+      });
+    }
+    if (spaces.agents.length > 0) {
+      groups.push({
+        label: text("Agents", "Agent 空间"),
+        options: spaces.agents.map((a) => ({
+          value: `agent:${a.id}`,
+          label: `${a.name} (${a.topic_files})`,
+        })),
+      });
+    }
+    return groups;
+  }, [spaces, text]);
+
   const view = (
     <div className={styles.view} style={embedded ? { flex: 1, minHeight: 0, height: "auto" } : undefined}>
       {!embedded && (
       <div className={styles.topbar}>
         <span className={styles.title}>{t("nav.memory")}</span>
+        {spaceOptions.length > 0 && (
+          <SimpleSelect
+            aria-label={text("Memory workspace", "记忆空间")}
+            size="sm"
+            value={spaceKey}
+            onValueChange={(next) => {
+              setSelectedTopic(null);
+              setScrollToBlockId(null);
+              setSelectedDate(null);
+              setSpaceKey(next);
+            }}
+            options={spaceOptions}
+            className="w-auto max-w-60"
+          />
+        )}
         <Button asChild variant="elevated" className="ml-auto">
           <Link href="/settings/memory">
             <Settings2 size={16} />
@@ -398,7 +506,13 @@ export function MemoryPage({
         </Button>
       </div>
       )}
-      <WriterHealthBanner statusUrl={api("/api/memory/status")} revision={statusRevision} />
+      <WriterHealthBanner
+        statusUrl={api("/api/memory/status")}
+        revision={statusRevision}
+        flushUrl={api("/api/memory/flush")}
+        organizeUrl={api("/api/memory/organize")}
+        onMutated={refreshAll}
+      />
 
       <ManageSubnav
         tabs={sectionTabs}
@@ -715,7 +829,22 @@ export function MemoryPage({
                       <span className={coreMeta.injectionEnabled ? styles.coreStatusOn : styles.coreStatusOff}>
                         {coreMeta.injectionEnabled ? text("Injection enabled", "注入已开启") : text("Injection disabled", "注入已关闭")}
                       </span>
-                      <span>{countText(text, coreMeta.injectedTokens)} / {countText(text, coreMeta.budgetTokens)} tokens</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {coreMeta.droppedBlocks.length > 0 && (
+                          <Badge variant="warning" dot>
+                            {text(
+                              `${coreMeta.droppedBlocks.length} dropped`,
+                              `${coreMeta.droppedBlocks.length} 条未注入`,
+                            )}
+                          </Badge>
+                        )}
+                        {coreMeta.mapTruncated && (
+                          <Badge variant="warning">
+                            {text("Map truncated", "地图已截断")}
+                          </Badge>
+                        )}
+                        <span>{countText(text, coreMeta.coreInjectedTokens)} / {countText(text, coreMeta.budgetTokens)} tokens</span>
+                      </div>
                     </div>
                     <div
                       className={styles.coreTokenMeter}
@@ -723,11 +852,11 @@ export function MemoryPage({
                       aria-label={text("Core token budget usage", "核心记忆 token 预算使用量")}
                       aria-valuemin={0}
                       aria-valuemax={coreMeta.budgetTokens}
-                      aria-valuenow={coreMeta.injectedTokens}
+                      aria-valuenow={coreMeta.coreInjectedTokens}
                     >
                       <span
-                        className={coreMeta.injectedTokens > coreMeta.budgetTokens ? styles.coreTokenFillWarn : styles.coreTokenFill}
-                        style={{ width: `${Math.min(100, coreMeta.budgetTokens > 0 ? (coreMeta.injectedTokens / coreMeta.budgetTokens) * 100 : 0)}%` }}
+                        className={(coreMeta.coreInjectedTokens > coreMeta.budgetTokens || coreMeta.droppedBlocks.length > 0) ? styles.coreTokenFillWarn : styles.coreTokenFill}
+                        style={{ width: `${Math.min(100, coreMeta.budgetTokens > 0 ? (coreMeta.coreInjectedTokens / coreMeta.budgetTokens) * 100 : 0)}%` }}
                       />
                     </div>
                     <div className={styles.coreStatusFoot}>
@@ -737,17 +866,89 @@ export function MemoryPage({
                         ? text("No source records yet", "还没有源记录")
                         : coreView === "injected"
                         ? text(
-                          `Preview rebuilt ${agoText(text, coreMeta.renderedMtime)}`,
-                          `预览重建于 ${agoText(text, coreMeta.renderedMtime)}`,
+                          `Preview rebuilt ${agoText(text, coreMeta.renderedMtime)}`
+                          + (coreMeta.masterTokens > 0 ? ` · source ${countText(text, coreMeta.masterTokens)} stripped tok` : "")
+                          + (coreMeta.mapBytes > 0 ? ` · map ${countText(text, coreMeta.mapBytes)} / ${countText(text, coreMeta.mapBudgetBytes)} B` : ""),
+                          `预览重建于 ${agoText(text, coreMeta.renderedMtime)}`
+                          + (coreMeta.masterTokens > 0 ? ` · 源正文 ${countText(text, coreMeta.masterTokens)} tok` : "")
+                          + (coreMeta.mapBytes > 0 ? ` · 地图 ${countText(text, coreMeta.mapBytes)} / ${countText(text, coreMeta.mapBudgetBytes)} B` : ""),
                         )
                         : text(
                           `Source ${formatSize(coreMeta.size)} · modified ${agoText(text, coreMeta.mtime)}`,
                           `源记录 ${formatSize(coreMeta.size)} · 修改于 ${agoText(text, coreMeta.mtime)}`,
                         )}
                     </div>
+                    {coreMeta.mapTruncated && (
+                      <div className="mt-1.5 text-fs-2xs text-text-muted">
+                        {text(
+                          `MEMORY.md map exceeds ${countText(text, coreMeta.mapBudgetBytes)} bytes`
+                          + (coreMeta.droppedSections.length > 0 ? ` (omitted: ${coreMeta.droppedSections.join(", ")})` : "")
+                          + ".",
+                          `MEMORY.md 地图超出 ${countText(text, coreMeta.mapBudgetBytes)} 字节预算`
+                          + (coreMeta.droppedSections.length > 0 ? `（已省略：${coreMeta.droppedSections.join("、")}）` : "")
+                          + "。",
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+              {coreMeta && coreView === "injected" && coreMeta.coreBlocks.length > 0 && (
+                <div className="mb-2.5 shrink-0 rounded-lg border border-border bg-bg-primary px-3 py-2">
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-1.5 text-left text-fs-xs font-medium text-text-primary"
+                    aria-expanded={coreBlocksOpen || coreMeta.droppedBlocks.length > 0}
+                    onClick={() => setCoreBlocksOpen((open) => !open)}
+                  >
+                    <ChevronRight
+                      size={12}
+                      aria-hidden="true"
+                      className={cn("text-text-muted op-disclosure-chev", (coreBlocksOpen || coreMeta.droppedBlocks.length > 0) && "rotate-90")}
+                    />
+                    <span>
+                      {text(
+                        `Core items (${coreMeta.coreBlocks.length - coreMeta.droppedBlocks.length} injected, ${coreMeta.droppedBlocks.length} dropped, ${coreMeta.pinnedBlocks.length} pinned)`,
+                        `核心条目（已注入 ${coreMeta.coreBlocks.length - coreMeta.droppedBlocks.length} · 未注入 ${coreMeta.droppedBlocks.length} · 已置顶 ${coreMeta.pinnedBlocks.length}）`,
+                      )}
+                    </span>
+                  </button>
+                  <MotionDrawer open={coreBlocksOpen || coreMeta.droppedBlocks.length > 0}>
+                    <div className="mt-2 flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+                      {coreMeta.coreBlocks.map((block) => (
+                        <div
+                          key={block.memory_id}
+                          className="flex items-start gap-2 rounded-md border border-border bg-bg-secondary px-2.5 py-2 text-fs-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant={block.kept ? "success" : "warning"} dot>
+                                {block.kept ? text("Injected", "已注入") : text("Dropped", "未注入")}
+                              </Badge>
+                              {block.pinned && (
+                                <Badge variant="accent">{text("Pinned", "已置顶")}</Badge>
+                              )}
+                              <span className="font-mono text-fs-2xs text-text-muted">^{block.memory_id}</span>
+                              <span className="text-fs-2xs text-text-muted">{block.tokens} tok</span>
+                            </div>
+                            <p className="mt-1 mb-0 text-fs-xs text-text-primary">{block.preview}</p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="elevated"
+                            size="xs"
+                            disabled={pinningBlockId === block.memory_id}
+                            onClick={() => void toggleCorePin(block.memory_id, !block.pinned)}
+                          >
+                            {block.pinned ? <PinOff size={12} aria-hidden="true" /> : <Pin size={12} aria-hidden="true" />}
+                            {block.pinned ? text("Unpin", "取消置顶") : text("Pin", "置顶")}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </MotionDrawer>
+                </div>
+              )}
               {coreLoading ? (
                 <div className={styles.editor}>
                   <div className="p-6"><DelayedLoading loading rows={5} /></div>
@@ -808,6 +1009,19 @@ export function MemoryPage({
               )}
             </div>
           )}
+          {/* ── Recall ── */}
+          {tab === "recall" && (
+            <div className={styles.rightPane}>
+              <RecallTester
+                key={`${activeProjectId ?? "personal"}:${activeAgentId ?? ""}:${recallSeedQuery}`}
+                initialQuery={recallSeedQuery || trimmedSearch}
+                onOpenTopic={(topicPath, blockId) => {
+                  setRecallSeedQuery("");
+                  openTopicByPath(topicPath, blockId);
+                }}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -815,15 +1029,19 @@ export function MemoryPage({
 
   if (embedded) {
     return (
-      <MemoryProjectContext.Provider value={projectId}>
-        <MemorySourcePreview>{view}</MemorySourcePreview>
+      <MemoryProjectContext.Provider value={activeProjectId}>
+        <MemoryAgentContext.Provider value={activeAgentId}>
+          <MemorySourcePreview>{view}</MemorySourcePreview>
+        </MemoryAgentContext.Provider>
       </MemoryProjectContext.Provider>
     );
   }
   return (
     <div className="main" style={{ minWidth: 0, overflow: "hidden" }}>
-      <MemoryProjectContext.Provider value={projectId}>
-        <MemorySourcePreview>{view}</MemorySourcePreview>
+      <MemoryProjectContext.Provider value={activeProjectId}>
+        <MemoryAgentContext.Provider value={activeAgentId}>
+          <MemorySourcePreview>{view}</MemorySourcePreview>
+        </MemoryAgentContext.Provider>
       </MemoryProjectContext.Provider>
     </div>
   );

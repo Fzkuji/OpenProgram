@@ -23,7 +23,7 @@
 <tr><th scope="row">Acting result</th><td>Every acting call returns <code translate="no">Done: &lt;summary&gt;</code> followed by the Accessibility tree <strong>diff</strong> against the state the model last saw: <code translate="no">- line</code> for elements that vanished, <code translate="no">+ index line</code> for new or changed ones.</td></tr>
 <tr><th scope="row">Whole tree</th><td>When more than half the lines (and at least twelve) changed, the whole tree is returned instead, because a diff of a rebuilt view is longer than the view.</td></tr>
 <tr><th scope="row">Full tree</th><td><code translate="no">get_state(full=true)</code> returns the full tree on demand.</td></tr>
-<tr><th scope="row">Rendering</th><td>The tree is capped at 1500 nodes and rendered one element per line: index, role (<code translate="no">AXTextField</code> → <code translate="no">text field</code>, with the subrole in parentheses), label, value, placeholder, flags (<code translate="no">focused</code>, <code translate="no">selected</code>, <code translate="no">checked</code>, <code translate="no">disabled</code>, <code translate="no">secure</code>, <code translate="no">settable</code> …) and the element's secondary actions other than the primary press.</td></tr>
+<tr><th scope="row">Rendering</th><td>The tree is capped at 1500 listed nodes, on macOS also at 6000 visited ones (unnamed containers are visited and not listed) and at the 5 seconds a read may take, and rendered one element per line: index, role (<code translate="no">AXTextField</code> → <code translate="no">text field</code>, with the subrole in parentheses), label, value, placeholder, flags (<code translate="no">focused</code>, <code translate="no">selected</code>, <code translate="no">checked</code>, <code translate="no">disabled</code>, <code translate="no">secure</code>, <code translate="no">settable</code> …) and the element's secondary actions other than the primary press.</td></tr>
 <tr><th scope="row">Claimed content</th><td>Content another target operates itself (a page of the user's Chrome whose tab this conversation's connection has attached; a window that does not report its address, as on Linux and Windows, stays whole) is left out of the tree with a line naming that target; the window's own controls stay (<code translate="no">registry.claim</code>, the one-route rule of <a href="machines-and-targets.html">Machines and targets</a>).</td></tr>
 <tr><th scope="row">Bidirectional marks</th><td>Bidirectional marks some apps wrap numbers in are dropped from the rendering and from <code translate="no">find</code>.</td></tr>
 </tbody>
@@ -72,7 +72,7 @@
 </table>
 
 <h2 id="settling">Settling</h2>
-<p>After an action the tool polls a cheap fingerprint of the first 400 elements every 0.2 seconds, starting after 0.3 seconds, and stops when two fingerprints agree, after 1.5 seconds, or after 5 seconds while a busy indicator or an unfinished progress indicator is present — Codex's "about a second, up to five while loading".</p>
+<p>After an action the tool polls a cheap fingerprint of the first 400 elements every 0.2 seconds, starting after 0.3 seconds, and stops when two fingerprints agree, after 1.5 seconds, or after 5 seconds while a busy indicator or an unfinished progress indicator is present, reading included — Codex's "about a second, up to five while loading".</p>
 
 <h2 id="menu-bar">Menu bar</h2>
 <table class="stack fixed">
@@ -89,7 +89,8 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row">No prior state</th><td><code translate="no">copy</code>, <code translate="no">press_key</code>, <code translate="no">type_text</code> and <code translate="no">paste</code> without an <code translate="no">element</code> act on the app's current focus and need no earlier <code translate="no">get_state</code>; <code translate="no">menu</code>, <code translate="no">show_window</code> and <code translate="no">wait</code> never need one.</td></tr>
-<tr><th scope="row">hover and wait</th><td>From Claude's computer-use tool come <code translate="no">hover</code> (three <code translate="no">mouseMoved</code> events posted to the process, approaching the point, then a 0.8-second rest; the real cursor stays put) and <code translate="no">wait</code> (up to 10 seconds, cancellable, followed by the usual settle and tree diff; with <code translate="no">text</code> it reads the tree every half second until the text shows, adding a sparse window's screenshot text when the tree lacks it, up to <code translate="no">seconds</code> or 10, and text that never shows is not an error).</td></tr>
+<tr><th scope="row">hover</th><td>From Claude's computer-use tool: three <code translate="no">mouseMoved</code> events posted to the process, approaching the point, then a 0.8-second rest; the real cursor stays put.</td></tr>
+<tr><th scope="row">wait</th><td>Up to 10 seconds, cancellable, followed by the tree diff without settling; with <code translate="no">text</code> it reads the tree every half second until the text shows, adding the screenshot text of a sparse window, or of one whose tree was cut by the time limit, when the tree lacks it, and ends within <code translate="no">seconds</code> or 10, reading included; its last look is the state returned, completed by a screenshot, and text that never shows is not an error.</td></tr>
 <tr><th scope="row">focus</th><td><code translate="no">focus</code> sets <code translate="no">AXFocused</code> and waits up to half a second for the app to report it, since apps apply focus on a later run-loop turn.</td></tr>
 </tbody>
 </table>
@@ -105,7 +106,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">Sparse window</th><td>A window whose own walk yields fewer than 12 elements (frame, title bar buttons and little else) is drawn without Accessibility.</td></tr>
+<tr><th scope="row">Sparse window</th><td>A window whose own walk yields fewer than 12 elements (frame, title bar buttons and little else) is drawn without Accessibility. On macOS a tree that the time limit cut short is treated the same.</td></tr>
 <tr><th scope="row">Recognition</th><td>For such a window every full or screenshot-only read also runs Vision's accurate text recognizer on the screenshot it just took and lists each line as <code translate="no">"text" at (cx, cy), WxH</code> in screenshot pixels, top to bottom and left to right, at most 150 lines.</td></tr>
 <tr><th scope="row">Languages</th><td>The first recognition language picks Vision's model, so the languages are a hint (the user's preferred languages, then Chinese, Japanese, Korean and English) and language detection chooses per image.</td></tr>
 <tr><th scope="row">find fallback</th><td><code translate="no">find</code> with <code translate="no">text</code> falls back to these lines when no element matches; for a window that was not sparse it captures and reads the window once at the same scale, so the positions stay valid for actions.</td></tr>

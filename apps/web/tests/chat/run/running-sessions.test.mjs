@@ -61,7 +61,7 @@ test("a client that connects mid-turn takes the running turn with the ids its St
 });
 
 test("a conversation still shown running that the server no longer lists is asked about and cleared", async () => {
-  useSessionStore.getState().setRunningTaskFor("stale", { session_id: "stale", msg_id: "old", execution_id: "e-old" }, "never");
+  useSessionStore.getState().setRunningTaskFor("stale", { session_id: "stale", msg_id: "old", execution_id: "e-old" });
   const listed = listedRunStates({ sessions: [{ session_id: "typed", run_active: true }] });
   assert.deepEqual(unlistedRunning(listed, ["typed", "stale", "open", "stale"], "open"), ["stale"]);
   // The answer to its own `get_run_state`.

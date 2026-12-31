@@ -14,7 +14,7 @@ const web=dirname(fileURLToPath(new URL('../../../../package.json',import.meta.u
 const dir = scratchDir(web, "gui-entry");
 const file=join(dir,'entry.mjs');
 const mocks={
-  '@/lib/session-store': 'export const useSessionStore=s=>s(globalThis.guiEntryStore);useSessionStore.getState=()=>globalThis.guiEntryStore;useSessionStore.subscribe=()=>()=>{};',
+  '@/lib/session-store': 'export const selectRow=()=>()=>undefined;export const useSessionStore=s=>s(globalThis.guiEntryStore);useSessionStore.getState=()=>globalThis.guiEntryStore;useSessionStore.subscribe=()=>()=>{};',
   '@/lib/i18n': 'export const useTranslation=()=>({text:(en)=>en}), translateText=(en)=>en;',
   '@/components/solar-icons': 'export const SolarIcon=()=>null;',
   '@/lib/execution-stream': 'export const useExecutionStreamStore=s=>s({byNodeId:{}}),streamPreviewForNode=()=>({});',

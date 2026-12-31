@@ -9,13 +9,16 @@ import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PlusIcon } from "@/components/animated-icons";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
+import { deliveryFailureReason } from "@/lib/channels/delivery-failure";
 import { AddAccountDialog } from "./add-account-dialog";
 import { PLATFORMS, PLATFORM_LABEL } from "./types";
-import type { ChannelAccount, ChannelHealthStatus, StatusMap } from "./types";
+import type { ChannelAccount, ChannelForms, ChannelHealthStatus, StatusMap } from "./types";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 
 interface Props {
   accounts: ChannelAccount[];
+  forms: ChannelForms;
   statuses: StatusMap;
   onChange: () => void | Promise<void>;
 }
@@ -60,8 +63,8 @@ function describeStatus(
         variant: "warning",
         label: text("Reconnecting", "正在重连"),
         hint: text(
-          "It hit an error and keeps trying by itself. Messages may not arrive until it connects.",
-          "它遇到错误，正在自动重试。连上之前可能收不到消息。",
+          "It has no connection to the platform and keeps trying by itself. Messages arrive, and waiting replies go out, once it connects.",
+          "现在连不上平台，正在自动重试。连上之后会收到消息，等待发送的回复也会发出。",
         ),
       };
     case "stale":
@@ -88,7 +91,18 @@ function describeStatus(
   }
 }
 
-export function AccountsList({ accounts, statuses, onChange }: Props) {
+function undeliveredText(
+  last: NonNullable<ChannelHealthStatus["undelivered"]>, text: (english: string, chinese: string) => string,
+): string {
+  const at = dateText(text, last.at * 1000, "dayTime");
+  const reason = deliveryFailureReason(last.error_kind, text);
+  return text(
+    `A message did not arrive (${at}): ${reason}. The reply stays in its conversation here.`,
+    `有一条消息没有送达（${at}）：${reason}。回复仍保存在这里的对话中。`,
+  );
+}
+
+export function AccountsList({ accounts, forms, statuses, onChange }: Props) {
   const { t, text } = useTranslation();
   const [addOpen, setAddOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -118,8 +132,8 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
       <SettingsHeading
         title={text("Step 1 - Bot accounts", "步骤 1 - Bot 账号")}
         description={text(
-          "Add your bot accounts (Telegram / Discord / Slack / WeChat). One platform can hold multiple bots. Give each one a short name to tell them apart.",
-          "添加 bot 账号（Telegram / Discord / Slack / WeChat）。一个平台可以有多个 bot，请给每个 bot 一个短名称方便区分。",
+          "Add your bot accounts (Telegram / Discord / Slack / WeChat / Feishu / DingTalk). One platform can hold multiple bots. Give each one a short name to tell them apart.",
+          "添加 bot 账号（Telegram / Discord / Slack / 微信 / 飞书 / 钉钉）。一个平台可以有多个 bot，请给每个 bot 一个短名称方便区分。",
         )}
         action={(
           <Button
@@ -169,6 +183,14 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
                             <>
                               <Badge variant={shown.variant} dot>{shown.label}</Badge>
                               {shown.hint && <div className={styles.statusHint}>{shown.hint}</div>}
+                              {status?.waiting ? (
+                                <div className={styles.statusHint}>
+                                  {text(`Messages waiting to be sent: ${status.waiting}`, `等待发送的消息：${status.waiting} 条`)}
+                                </div>
+                              ) : null}
+                              {status?.undelivered ? (
+                                <div className={styles.statusHint}>{undeliveredText(status.undelivered, text)}</div>
+                              ) : null}
                               {shown.needsSignIn && <div className={styles.statusHint}><code>{signIn}</code></div>}
                             </>
                           ) : null}
@@ -194,6 +216,7 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
 
       {addOpen && (
         <AddAccountDialog
+          forms={forms}
           onClose={() => setAddOpen(false)}
           onAdded={async () => {
             setAddOpen(false);

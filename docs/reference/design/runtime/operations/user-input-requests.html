@@ -69,7 +69,7 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <dl class="pairs">
 <dt>Record</dt><dd>The site and address or the command, the fields' labels (the page's own before the agent's), and the answer <code translate="no">{"status": "filled"}</code>. The wait store refuses any other answer of this kind</dd>
 <dt>Delivery</dt><dd><code translate="no">POST /api/execution/wait/secure-input</code> carries the wait answer command and <code translate="no">values</code>. The route takes the values out, authorizes the command like every wait answer, hands them to the tool that waits, and records the answer once they are in place</dd>
-<dt>Another process</dt><dd>With several Workers on the same stores, or an interface such as ACP in a process of its own, the values can reach a process without the form. It passes them on <a href="#sealed">sealed</a></dd>
+<dt>Another process</dt><dd>When an interface such as ACP runs in a process of its own, the values can reach a process without the form. It passes them on <a href="#sealed">sealed</a></dd>
 <dt>Page</dt><dd>The browser driver keeps the elements it showed the person and fills in those, only while the page is the same document at the same address and no script of an agent, which could listen to the fields, ran in it. It then keeps the values out of what the agent reads of the page</dd>
 <dt>Command</dt><dd>The value goes over the supervisor's local socket, which its token protects, not through the process database. The output pump leaves it out of the stored output</dd>
 <dt>Why a live wait</dt><dd>Only the running tool holds the page's elements and the command's terminal. After a restart of the Worker the call runs again and opens a new form</dd>

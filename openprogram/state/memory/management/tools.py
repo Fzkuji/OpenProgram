@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import glob as _glob
+import json
 import re
+import shutil
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +15,7 @@ from typing import Any
 from ..markdown.parser import read_topic_text
 from . import filing
 from .guidance import repair_guidance
+from .patching import apply_memory_changes
 from .workspace import MemoryWorkspace
 
 @dataclass(frozen=True)
@@ -67,6 +71,77 @@ MOVE_SCHEMA = {
     "additionalProperties": False,
 }
 
+
+APPLY_RECORDS_DESCRIPTION = (
+    "Apply structured memory record changes under topics/**/*.md in one atomic "
+    "batch: create_record, update_record, delete_record, or move_records. The "
+    "Runtime formats paragraphs, evidence footnotes, and stable ^block-ids "
+    "deterministically, eliminating manual Markdown/footnote syntax errors. "
+    "Prefer this over Write/Edit for all Topic file updates."
+)
+APPLY_RECORDS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "memory_changes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": [
+                            "create_record",
+                            "update_record",
+                            "delete_record",
+                            "move_records",
+                        ],
+                    },
+                    "memory_id": {"type": "string"},
+                    "memory_ids": {"type": "array", "items": {"type": "string"}},
+                    "destination": {
+                        "type": "object",
+                        "properties": {
+                            "topic_path": {"type": "string"},
+                            "headings": {"type": "array", "items": {"type": "string"}},
+                            "position": {
+                                "type": "string",
+                                "enum": ["start", "end", "before", "after"],
+                            },
+                            "anchor_memory_id": {"type": "string"},
+                        },
+                        "required": ["topic_path", "headings", "position"],
+                        "additionalProperties": False,
+                    },
+                    "content": {"type": "string"},
+                    "time": {
+                        "type": "string",
+                        "description": "YYYY, YYYY-MM, YYYY-MM-DD, or undated",
+                    },
+                    "sources": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "source": {"type": "string"},
+                                "label": {"type": "string"},
+                            },
+                            "required": ["source", "label"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    "source_refs": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["op"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["memory_changes"],
+    "additionalProperties": False,
+}
 
 #: The most files one Read, or edits one Edit, takes.
 MAX_BATCH = 20
@@ -186,6 +261,57 @@ def management_tools(
                 "the Runtime derives"
             )
         return resolved, relative
+
+    # IDs minted by ApplyRecords within this turn so subsequent calls,
+    # check_edits(), and commit_edits() preserve them instead of hash-bumping.
+    minted_block_ids: set[str] = set()
+
+    @tool(
+        "ApplyRecords",
+        APPLY_RECORDS_DESCRIPTION,
+        APPLY_RECORDS_SCHEMA,
+    )
+    async def apply_records(arguments: dict[str, Any]) -> dict[str, Any]:
+        def operation() -> str:
+            changes = arguments.get("memory_changes")
+            topics_dir = workspace.stage_dir / "topics"
+            topics_dir.mkdir(parents=True, exist_ok=True)
+            backup_dir = Path(tempfile.mkdtemp(prefix="op-apply-records-"))
+            try:
+                shutil.copytree(topics_dir, backup_dir / "topics")
+                changed = apply_memory_changes(workspace, changes)
+                baseline = getattr(workspace, "turn_baseline", None)
+                if baseline is not None:
+                    before_units, before_block_ids, _before_topics = baseline
+                    known_ids = before_block_ids | minted_block_ids
+                else:
+                    before_units = []
+                    before_block_ids = None
+                    known_ids = set(minted_block_ids)
+                workspace._normalize_topic_edits(known_ids, before_units)
+                assigned = dict(getattr(workspace, "last_block_id_map", {}) or {})
+                if assigned:
+                    minted_block_ids.update(assigned.values())
+                    if before_block_ids is not None:
+                        before_block_ids.update(assigned.values())
+                summary: dict[str, Any] = {
+                    "changed_files": changed,
+                    "block_ids": assigned,
+                }
+                base_output = json.dumps(summary, ensure_ascii=False)
+                if changed:
+                    return _checked(Path(changed[0]), base_output)
+                return base_output
+            except Exception:
+                # Roll back staged topics so a failed batch leaves stage clean.
+                if (backup_dir / "topics").exists():
+                    shutil.rmtree(topics_dir, ignore_errors=True)
+                    shutil.copytree(backup_dir / "topics", topics_dir)
+                raise
+            finally:
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
+        return _result("ApplyRecords", arguments, operation)
 
     @tool(
         "Read",
@@ -470,6 +596,7 @@ def management_tools(
         return _result("Grep", arguments, operation)
 
     return [
+        apply_records,
         read_file,
         write_file,
         edit_file,
@@ -483,6 +610,14 @@ def management_tools(
 # The writer protocol hash covers the tool surface as well as the prompts, so
 # a change to either invalidates a capacity calibration measured against it.
 TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "ApplyRecords",
+            "description": APPLY_RECORDS_DESCRIPTION,
+            "parameters": APPLY_RECORDS_SCHEMA,
+        },
+    },
     {
         "type": "function",
         "function": {

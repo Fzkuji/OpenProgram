@@ -7,8 +7,8 @@ const stateCache = new WeakMap<object, DesktopUpdateState | null>();
 
 /**
  * The desktop App's update state (main/self-update/update-service.js), kept
- * current by the state the main process pushes. Null in the browser, until
- * the first answer, or in a development App that disables self-updates.
+ * current by the state the main process pushes. Null in the browser
+ * and until the first answer.
  * The third element reports whether the desktop bridge has answered at least once.
  */
 export function useDesktopUpdateState(): [DesktopUpdateState | null, (state: DesktopUpdateState) => void, boolean] {

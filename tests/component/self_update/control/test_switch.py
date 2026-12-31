@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import sqlite3
 import time
 
 import pytest
@@ -1046,8 +1047,12 @@ def test_the_snapshot_before_a_destructive_migration_holds_the_conversations(mac
     (state / "config.json").write_text("{}")
     (state / "revisions.jsonl").write_text('{"rows":[]}\n')
 
+    for name in ("workflows.sqlite", "catalog.sqlite"):
+        sqlite3.connect(state / name).execute("CREATE TABLE t (v)").connection.close()
+
     backup = Path(switch.LiveHost(machine.store, machine.layout).snapshot_databases(UPDATE))
 
+    assert (backup / "workflows.sqlite").is_file() and not (backup / "catalog.sqlite").exists()
     assert (backup / "projects" / "p" / "chats" / "s" / "main.jsonl").read_text() == '{"type":"message"}\n'
     assert Record(backup / "conversations" / "c").item("field", "title") == "kept"
     assert (backup / "revisions.jsonl").is_file()

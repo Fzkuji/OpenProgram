@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..cross_platform.base import BadArgument, NotDispatched, ComputerUseError, check_cancelled, find_text, seconds_arg
+from ..cross_platform.base import BadArgument, NotDispatched, ComputerUseError, check_cancelled, find_text, seconds_arg, waited
 from .delivery import refuse_higher_privilege
 from .send_input import _Forward
 from .win32 import EXPAND_COLLAPSE, INVOKE, LEGACY, RANGE_VALUE, SELECTION_ITEM, TEXT, TOGGLE, VALUE
@@ -15,6 +15,11 @@ class Actions:
     """``act`` and the element actions that are not part of another concern."""
 
     def act(self, session: str, action: str, args: dict[str, Any]) -> str:
+        if action == "wait":
+            with self._lock:
+                win32._uia()
+                self.resolve_app(args.get("app") or "", launch=False)
+            return waited(args)
         with self._lock:
             win32._uia()
             handler = getattr(self, f"_do_{action}", None)
@@ -25,17 +30,9 @@ class Actions:
                 state = self._states.get((session, *app.state_key))
             else:
                 app, state = self._state_for(session, args.get("app") or "")
-            if action not in ("wait", "copy"):
+            if action != "copy":
                 refuse_higher_privilege(app.pid, app.name)
             return handler(app, state, args)
-
-    def _do_wait(self, app, state, args) -> str:
-        rest = seconds_arg(args.get("seconds")) or 1.0
-        deadline = time.monotonic() + rest
-        while time.monotonic() < deadline:
-            check_cancelled()
-            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
-        return f"waited {rest:g}s"
 
     def _do_set_value(self, app, state, args) -> str:
         index = args.get("element")

@@ -1,34 +1,29 @@
-"""Feishu / Lark bot channel gateway (Event Subscription webhooks + OpenAPI).
+"""Feishu / Lark bot channel: messages over the long connection, replies over the OpenAPI.
 
-Supports both Feishu (``https://open.feishu.cn``) and international Lark
-(``https://open.larksuite.com``) via the account's configured ``domain`` /
-``api_base`` credential field.
+The app is an internal app with the bot ability. Its event subscription uses
+the long connection: this machine asks for an address (``/callback/ws/endpoint``)
+and dials it, so no public address is needed (:mod:`._long_connection`,
+:mod:`._feishu_frames`).
 
 Credentials stored under
 ``<state>/channels/feishu/accounts/<account_id>/credentials.json``:
 
     app_id             — Feishu / Lark application ID (cli_...)
     app_secret         — Feishu / Lark application secret
-    domain / api_base  — optional: "feishu" (default), "lark", or exact base URL
-    verification_token — optional: event subscription verification token
-    encrypt_key        — optional: event subscription encrypt key (enables
-                         X-Lark-Signature verification and AES-256-CBC decryption)
+    domain / api_base  — optional: "feishu", "lark", or an exact base URL. An app
+                         that one refuses is looked up at the other, and the
+                         platform it belongs to is saved as ``domain``
     bot_open_id        — optional: bot's own open_id (also fetched via /open-apis/bot/v3/info)
     reply_in_thread    — optional bool (default True): reply in-thread for group messages
-    webhook_host       — optional local bind host when webhook_port is set (default 127.0.0.1)
-    webhook_port       — optional local HTTP webhook listener port (disabled by default)
 
 All outbound HTTP calls use the managed ``channel.feishu.api`` safe_http client.
 """
 from __future__ import annotations
 
-import base64
-import binascii
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 import contextlib
-import hashlib
-import hmac
+from dataclasses import replace
 import json
 import logging
 import math
@@ -36,10 +31,13 @@ import re
 import threading
 import time
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from openprogram.host._platform.language import Both
 from openprogram.host.security.url_policy import URLPolicyError, normalize_origin
 from openprogram.interfaces.channels.base import Channel
+from openprogram.interfaces.channels.implementations import _long_connection
+from openprogram.interfaces.channels.implementations._feishu_frames import CONTROL, DATA, Frame
 
 _log = logging.getLogger(__name__)
 
@@ -49,12 +47,10 @@ ALLOWED_FEISHU_ORIGINS = frozenset({FEISHU_API_BASE, LARK_API_BASE})
 
 #: Refresh tenant_access_token this many seconds before platform expiry.
 TOKEN_REFRESH_LEAD_SECONDS = 300.0
-#: Default replay-protection window for X-Lark-Request-Timestamp.
-DEFAULT_REPLAY_WINDOW_SECONDS = 300.0
-#: Maximum accepted inbound webhook body size (1 MiB).
-MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
-#: Socket timeout for the optional standalone local webhook HTTP server (seconds).
-LOCAL_WEBHOOK_SOCKET_TIMEOUT_SECONDS = 10.0
+#: Seconds between the long connection's own keep-alive messages, until the platform names another.
+PING_SECONDS = 120.0
+#: What the address request answers when the app's credentials are the reason.
+CONNECTION_AUTH_CODES = frozenset({403, 514, 1000040344, 1000040346})
 
 #: Feishu OpenAPI error codes indicating credential / token authentication failure.
 FEISHU_AUTH_ERROR_CODES = frozenset({
@@ -74,25 +70,17 @@ FEISHU_RATE_LIMIT_CODES = frozenset({11232, 99991400, 99991403})
 #: Feishu OpenAPI error codes indicating an invalid or unreachable target.
 FEISHU_BAD_TARGET_CODES = frozenset({230001, 230002, 230006, 230011, 230013})
 
-_EVENT_DEDUP_MAX = 2048
-_EVENT_DEDUP_TTL = 24 * 3600.0
 _SENT_IDS_MAX = 512
+_UNFINISHED_EVENTS_MAX = 32
 
 _TOKEN_CACHE_LOCK = threading.Lock()
 _TOKEN_MANAGERS: dict[tuple[str, str, str], "FeishuTokenManager"] = {}
-
-_EVENT_DEDUP_LOCK = threading.Lock()
-_SEEN_EVENTS: OrderedDict[tuple[str, str], float] = OrderedDict()
-
-_ACTIVE_LOCK = threading.Lock()
-_ACTIVE_ADAPTERS: dict[str, "FeishuChannel"] = {}
 
 _SENT_LOCK = threading.Lock()
 _SENT_MESSAGE_IDS: OrderedDict[tuple[str, str], float] = OrderedDict()
 
 _RECEIVE_ID_PREFIXES = ("chat_id", "open_id", "union_id", "user_id", "email")
 _FEISHU_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$", re.ASCII)
-_TS_DIGITS = re.compile(r"^[0-9]{9,15}$", re.ASCII)
 
 
 def is_valid_message_id(value: str) -> bool:
@@ -109,21 +97,6 @@ def parse_feishu_code(data: Mapping[str, Any], *, default: int = -1) -> int:
         return int(raw)
     except (TypeError, ValueError):
         return default
-
-
-def _parse_webhook_port(raw_port: Any) -> int:
-    """Validate optional ``webhook_port`` as an integer in ``0..65535``."""
-    if raw_port is None or raw_port == "":
-        return 0
-    if isinstance(raw_port, bool):
-        raise ValueError("Feishu webhook_port must be an integer between 0 and 65535")
-    try:
-        port = int(raw_port)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Feishu webhook_port must be an integer between 0 and 65535") from exc
-    if not (0 <= port <= 65535):
-        raise ValueError("Feishu webhook_port must be between 0 and 65535")
-    return port
 
 
 class FeishuError(RuntimeError):
@@ -151,15 +124,6 @@ class FeishuAPIError(FeishuError):
         self.code = code
         self.retryable = retryable
         self.retry_after = retry_after
-
-
-class FeishuWebhookError(FeishuError):
-    """Webhook verification, decryption, or payload parsing failure."""
-
-    def __init__(self, reason: str, *, status_code: int = 401) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.status_code = status_code
 
 
 def resolve_api_base(configured: str | None = None) -> str:
@@ -438,112 +402,11 @@ def invalidate_tenant_access_token(
 
 
 def clear_token_cache() -> None:
-    """Reset cached tokens and dedup state (intended for tests)."""
+    """Reset cached tokens and sent message ids (intended for tests)."""
     with _TOKEN_CACHE_LOCK:
         _TOKEN_MANAGERS.clear()
-    with _EVENT_DEDUP_LOCK:
-        _SEEN_EVENTS.clear()
     with _SENT_LOCK:
         _SENT_MESSAGE_IDS.clear()
-
-
-# ---------------------------------------------------------------------------
-# Webhook verification & AES-256-CBC decryption
-# ---------------------------------------------------------------------------
-
-def verify_feishu_signature(
-    headers: Mapping[str, str],
-    raw_body: bytes,
-    encrypt_key: str,
-    *,
-    now: float | None = None,
-    replay_window_s: float = DEFAULT_REPLAY_WINDOW_SECONDS,
-) -> tuple[bool, str | None]:
-    """Verify Feishu / Lark ``X-Lark-Signature`` with replay-window protection.
-
-    Algorithm (Feishu / Lark Event Subscription 2.0):
-        ``sha256((timestamp + nonce + encrypt_key).encode("utf-8") + raw_body).hexdigest()``
-    compared in constant time via :func:`hmac.compare_digest`.
-    """
-    if not encrypt_key:
-        return False, "missing_encrypt_key"
-    lowered = {str(k).lower(): str(v).strip() for k, v in headers.items()}
-    timestamp = lowered.get("x-lark-request-timestamp") or ""
-    nonce = lowered.get("x-lark-request-nonce") or ""
-    signature = lowered.get("x-lark-signature") or ""
-    if not timestamp or not nonce or not signature:
-        return False, "missing_lark_signature_headers"
-    if not _TS_DIGITS.fullmatch(timestamp):
-        return False, "invalid_lark_timestamp"
-    ts_val = int(timestamp)
-    # Support standard Unix seconds (and guard ms if ever supplied).
-    ts_seconds = ts_val / 1000.0 if ts_val > 10**12 else float(ts_val)
-    cur = time.time() if now is None else float(now)
-    if abs(cur - ts_seconds) > replay_window_s:
-        return False, "timestamp_outside_replay_window"
-    prefix = f"{timestamp}{nonce}{encrypt_key}".encode("utf-8")
-    expected = hashlib.sha256(prefix + raw_body).hexdigest()
-    if hmac.compare_digest(signature.lower().encode("utf-8"), expected.encode("utf-8")):
-        return True, None
-    return False, "invalid_lark_signature"
-
-
-def decrypt_event_payload(encrypt_b64: str, encrypt_key: str) -> dict[str, Any]:
-    """Decrypt a Feishu / Lark AES-256-CBC encrypted webhook payload.
-
-    Key derivation: ``SHA-256(encrypt_key)`` (32 bytes).
-    Ciphertext layout: ``base64(iv[16] || AES_CBC_PKCS7(utf8_json))``.
-    """
-    if not encrypt_key or not isinstance(encrypt_b64, str) or not encrypt_b64.strip():
-        raise FeishuWebhookError("invalid_encrypted_payload", status_code=400)
-    try:
-        raw = base64.b64decode(encrypt_b64.strip(), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise FeishuWebhookError("invalid_encrypted_payload", status_code=400) from exc
-    if len(raw) < 32 or (len(raw) - 16) % 16 != 0:
-        raise FeishuWebhookError("invalid_encrypted_payload", status_code=400)
-    iv = raw[:16]
-    ciphertext = raw[16:]
-    key = hashlib.sha256(encrypt_key.encode("utf-8")).digest()
-
-    from cryptography.hazmat.primitives import padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    try:
-        decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
-        padded = decryptor.update(ciphertext) + decryptor.finalize()
-        unpadder = padding.PKCS7(128).unpadder()
-        plaintext = unpadder.update(padded) + unpadder.finalize()
-        parsed = json.loads(plaintext.decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001 - never leak decryption oracle details
-        raise FeishuWebhookError("decryption_failed", status_code=401) from exc
-    if not isinstance(parsed, dict):
-        raise FeishuWebhookError("invalid_encrypted_payload", status_code=400)
-    return parsed
-
-
-def _first_event(account_id: str, event_id: str, *, now: float | None = None) -> bool:
-    """Return True if ``event_id`` has not been seen recently for ``account_id``."""
-    clean = str(event_id or "").strip()
-    if not clean:
-        return True
-    cur = time.monotonic() if now is None else float(now)
-    key = (account_id, clean)
-    with _EVENT_DEDUP_LOCK:
-        # Prune expired entries from the oldest end first.
-        while _SEEN_EVENTS:
-            oldest_key, oldest_ts = next(iter(_SEEN_EVENTS.items()))
-            if len(_SEEN_EVENTS) > _EVENT_DEDUP_MAX or (cur - oldest_ts > _EVENT_DEDUP_TTL):
-                _SEEN_EVENTS.popitem(last=False)
-            else:
-                break
-        if key in _SEEN_EVENTS:
-            return False
-        _SEEN_EVENTS[key] = cur
-        _SEEN_EVENTS.move_to_end(key)
-        while len(_SEEN_EVENTS) > _EVENT_DEDUP_MAX:
-            _SEEN_EVENTS.popitem(last=False)
-        return True
 
 
 # ---------------------------------------------------------------------------
@@ -683,135 +546,11 @@ def _parse_mentions(
 
 
 # ---------------------------------------------------------------------------
-# Active adapter registry for server webhook routing
-# ---------------------------------------------------------------------------
-
-def get_active_adapter(account_id: str) -> "FeishuChannel | None":
-    with _ACTIVE_LOCK:
-        return _ACTIVE_ADAPTERS.get(account_id)
-
-
-def _verify_and_decode_webhook(
-    headers: Mapping[str, str],
-    body: bytes | str,
-    *,
-    encrypt_key: str,
-    verification_token: str,
-    now: float | None = None,
-    replay_window_s: float = DEFAULT_REPLAY_WINDOW_SECONDS,
-) -> tuple[int, dict[str, Any] | None, dict[str, Any] | None]:
-    """Verify, decrypt, and authenticate a Feishu / Lark webhook POST.
-
-    Returns ``(status, immediate_response, verified_payload)``. When
-    ``immediate_response`` is not ``None`` (auth/parse error or authenticated
-    ``url_verification`` challenge), the caller returns ``(status, immediate_response)``
-    without touching adapter state or spawning workers.
-    """
-    raw_body = body.encode("utf-8") if isinstance(body, str) else bytes(body)
-    if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
-        return 413, {"error": "payload_too_large"}, None
-    if not encrypt_key and not verification_token:
-        return 401, {"error": "webhook_verification_not_configured"}, None
-
-    try:
-        outer = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return 400, {"error": "invalid_json"}, None
-    if not isinstance(outer, dict):
-        return 400, {"error": "invalid_json"}, None
-
-    if encrypt_key:
-        ok, reason = verify_feishu_signature(
-            headers,
-            raw_body,
-            encrypt_key,
-            now=now,
-            replay_window_s=replay_window_s,
-        )
-        if not ok:
-            return 401, {"error": reason or "invalid_lark_signature"}, None
-
-    if "encrypt" in outer:
-        if not encrypt_key:
-            return 401, {"error": "encrypt_key_required"}, None
-        try:
-            payload = decrypt_event_payload(str(outer.get("encrypt") or ""), encrypt_key)
-        except FeishuWebhookError as exc:
-            return exc.status_code, {"error": exc.reason}, None
-    else:
-        payload = outer
-
-    if verification_token:
-        header = payload.get("header")
-        token = ""
-        if isinstance(header, Mapping):
-            token = str(header.get("token") or "")
-        if not token:
-            token = str(payload.get("token") or "")
-        if not token or not hmac.compare_digest(
-            token.encode("utf-8"), verification_token.encode("utf-8")
-        ):
-            return 401, {"error": "invalid_verification_token"}, None
-
-    # URL verification challenge (only echoed after verification succeeds).
-    if payload.get("type") == "url_verification":
-        return 200, {"challenge": str(payload.get("challenge") or "")}, None
-
-    return 200, None, payload
-
-
-def dispatch_webhook(
-    account_id: str,
-    headers: Mapping[str, str],
-    body: bytes | str,
-    *,
-    now: float | None = None,
-) -> tuple[int, dict[str, Any]]:
-    """Deliver an HTTP webhook request to the active Feishu adapter.
-
-    Never instantiates ad-hoc adapters or thread pools per request. When no
-    active adapter is running, validates configuration and handles stateless
-    authenticated ``url_verification`` challenges cleanly, returning ``503``
-    for non-challenge events so Feishu retries once the adapter is active.
-    """
-    adapter = get_active_adapter(account_id)
-    if adapter is not None:
-        return adapter.handle_webhook(headers, body, now=now)
-
-    from openprogram.interfaces.channels import accounts as _accounts
-
-    try:
-        creds = _accounts.load_credentials("feishu", account_id)
-        app_id = str(creds.get("app_id") or "").strip()
-        app_secret = str(creds.get("app_secret") or "").strip()
-        if not app_id or not app_secret:
-            return 503, {"error": "channel_account_misconfigured"}
-        api_base_from_creds(creds)
-        _parse_webhook_port(creds.get("webhook_port"))
-    except (ValueError, RuntimeError):
-        _log.warning("[feishu:%s] webhook rejected due to invalid account configuration", account_id)
-        return 503, {"error": "channel_account_misconfigured"}
-
-    encrypt_key = str(creds.get("encrypt_key") or "").strip()
-    verification_token = str(creds.get("verification_token") or "").strip()
-    status, immediate, _payload = _verify_and_decode_webhook(
-        headers,
-        body,
-        encrypt_key=encrypt_key,
-        verification_token=verification_token,
-        now=now,
-    )
-    if immediate is not None:
-        return status, immediate
-    return 503, {"error": "channel_adapter_not_running"}
-
-
-# ---------------------------------------------------------------------------
 # Channel implementation
 # ---------------------------------------------------------------------------
 
 class FeishuChannel(Channel):
-    """Feishu / Lark Event Subscription channel adapter."""
+    """Feishu / Lark adapter; events arrive on the long connection."""
 
     platform_id = "feishu"
     progress_stream = True
@@ -837,14 +576,16 @@ class FeishuChannel(Channel):
         self.app_id = app_id
         self.app_secret = app_secret
         self.api_base = api_base_from_creds(creds)
-        self.verification_token = str(creds.get("verification_token") or "").strip()
-        self.encrypt_key = str(creds.get("encrypt_key") or "").strip()
         self.bot_open_id = str(creds.get("bot_open_id") or "").strip()
         self.bot_name = str(creds.get("bot_name") or "").strip()
         self.reply_in_thread = bool(creds.get("reply_in_thread", True))
-        self.webhook_host = str(creds.get("webhook_host") or "127.0.0.1").strip() or "127.0.0.1"
-        self.webhook_port = _parse_webhook_port(creds.get("webhook_port"))
+        self._clock = clock
         self._token_manager = _token_manager_for_creds(creds, clock=clock)
+        self._service_id = 0
+        self._ping_seconds = PING_SECONDS
+        #: Parts of events the platform sent in pieces, by message id.
+        self._parts: OrderedDict[str, dict[int, bytes]] = OrderedDict()
+        self._handled = _long_connection.Handled()
 
     def get_tenant_access_token(self, *, force_refresh: bool = False) -> str:
         return self._token_manager.get_token(force_refresh=force_refresh)
@@ -878,44 +619,90 @@ class FeishuChannel(Channel):
             self.bot_name = str(bot["app_name"]).strip()
         return bool(self.bot_open_id or self.bot_name)
 
-    def handle_webhook(
-        self,
-        headers: Mapping[str, str],
-        body: bytes | str,
-        *,
-        now: float | None = None,
-        replay_window_s: float = DEFAULT_REPLAY_WINDOW_SECONDS,
-    ) -> tuple[int, dict[str, Any]]:
-        """Verify, decrypt, deduplicate, and ingest a Feishu / Lark webhook POST."""
-        status, immediate, payload = _verify_and_decode_webhook(
-            headers,
-            body,
-            encrypt_key=self.encrypt_key,
-            verification_token=self.verification_token,
-            now=now,
-            replay_window_s=replay_window_s,
-        )
-        if immediate is not None or payload is None:
-            return status, immediate or {"error": "invalid_payload"}
+    def receive(self, raw: str | bytes) -> bytes | None:
+        """Take one message of the long connection; the answer, once an event is saved."""
+        if isinstance(raw, str):
+            return None
+        try:
+            frame = Frame.decode(raw)
+        except ValueError:
+            _log.warning("[feishu:%s] unreadable message skipped", self.account_id)
+            return None
+        if frame.method == CONTROL:
+            if frame.header("type") == "pong":
+                self._configure(_long_connection.json_object(frame.payload))
+            return None
+        if frame.method != DATA or frame.header("type") != "event":
+            return None
+        payload = self._whole(frame)
+        if payload is None:
+            return None
+        code = 200
+        try:
+            event = _long_connection.json_object(payload)
+            event_id = str((event.get("header") or {}).get("event_id") or "")
+            if event_id not in self._handled:
+                if b'"mentions"' in payload and not self.bot_open_id:
+                    # The platform names the bot only once the app's bot ability is
+                    # released, which is after the account is first connected.
+                    with contextlib.suppress(Exception):
+                        self._learn_bot_identity()
+                message = self.parse_event(event)
+                if message is not None:
+                    self.handle_inbound(message)
+                self._handled.add(event_id)
+        except Exception:  # noqa: BLE001 - the platform is told, and sends the event again
+            _log.exception("[feishu:%s] event not handled", self.account_id)
+            code = 500
+        answer = json.dumps({"code": code, "headers": None, "data": None}).encode("utf-8")
+        return replace(frame, payload=answer).encode()
 
-        header = payload.get("header") if isinstance(payload.get("header"), Mapping) else {}
-        event_id = str(header.get("event_id") or payload.get("uuid") or "").strip()
-        if event_id and not _first_event(self.account_id, event_id):
-            return 200, {"ok": True, "duplicate": True, "event_id": event_id}
+    def _whole(self, frame: Frame) -> bytes | None:
+        """The event's payload, or ``None`` until every piece of it is here."""
+        count = int(frame.header("sum") or 1)
+        if count <= 1:
+            return frame.payload
+        message_id = frame.header("message_id")
+        parts = self._parts.setdefault(message_id, {})
+        parts[int(frame.header("seq") or 0)] = frame.payload
+        if len(parts) < count:
+            while len(self._parts) > _UNFINISHED_EVENTS_MAX:
+                self._parts.popitem(last=False)
+            return None
+        del self._parts[message_id]
+        return b"".join(parts[index] for index in sorted(parts))
 
-        ch_msg = self.parse_event(payload)
-        if ch_msg is None:
-            return 200, {"ok": True, "ignored": True, "event_id": event_id}
+    def _configure(self, config: Mapping[str, Any]) -> None:
+        with contextlib.suppress(TypeError, ValueError):
+            self._ping_seconds = max(1.0, float(config["PingInterval"])) if config.get("PingInterval") else self._ping_seconds
 
-        self.handle_inbound(ch_msg)
-        return 200, {
-            "ok": True,
-            "event_id": event_id,
-            "message_id": ch_msg.message_id,
-        }
+    def _ping(self) -> tuple[bytes, float]:
+        return Frame(service=self._service_id, method=CONTROL, headers=(("type", "ping"),)).encode(), self._ping_seconds
+
+    def _address(self) -> str:
+        """Ask the platform where to connect."""
+        from openprogram.host.security.safe_http import safe_client
+
+        with safe_client("channel.feishu.api") as client:
+            resp = client.post(f"{self.api_base}/callback/ws/endpoint", headers={"locale": "zh"},
+                               json={"AppID": self.app_id, "AppSecret": self.app_secret}, timeout=15)
+        answer = _long_connection.read_answer(resp)
+        code = parse_feishu_code(answer, default=resp.status_code)
+        if code in CONNECTION_AUTH_CODES:
+            raise FeishuAuthError(f"Feishu long connection refused (code={code})")
+        data = answer.get("data")
+        if code != 0 or not isinstance(data, Mapping):
+            raise FeishuAPIError(f"Feishu gave no long connection (code={code}): {answer.get('msg') or ''}", code=code)
+        url = str(data.get("URL") or "")
+        if isinstance(data.get("ClientConfig"), Mapping):
+            self._configure(data["ClientConfig"])
+        with contextlib.suppress(ValueError):
+            self._service_id = int(parse_qs(urlsplit(url).query).get("service_id", ["0"])[0])
+        self._parts.clear()
+        return url
 
     def parse_event(self, payload: Mapping[str, Any]):
-        """Parse a verified Feishu event payload into a :class:`ChannelMessage`, or ``None``."""
+        """Parse a Feishu event payload into a :class:`ChannelMessage`, or ``None``."""
         from openprogram.interfaces.channels.inbound._message import ChannelMessage
 
         header = payload.get("header") if isinstance(payload.get("header"), Mapping) else {}
@@ -1000,110 +787,38 @@ class FeishuChannel(Channel):
             from_bot=from_bot,
         )
 
-    def run(self, stop: threading.Event) -> None:
-        """Verify credentials, register active webhook receiver, and wait until ``stop``."""
-        tag = f"feishu:{self.account_id}"
+    def _sign_in(self) -> None:
+        """Check the credentials. The same two fields belong to either Feishu or
+        Lark, so an app that one refuses is looked up at the other."""
         try:
             self.get_tenant_access_token()
-        except FeishuAuthError as exc:
-            _log.error("[%s] Feishu credentials rejected (%s) — operator action needed.", tag, exc)
             return
+        except FeishuAuthError as refused:
+            other = "feishu" if self.api_base == resolve_api_base("lark") else "lark"
+            manager = _token_manager_for_creds(
+                {"app_id": self.app_id, "app_secret": self.app_secret, "domain": other}, clock=self._clock)
+            try:
+                manager.get_token()
+            except Exception:  # noqa: BLE001 - what this account's own platform said counts
+                raise refused from None
+        from openprogram.interfaces.channels import accounts as _accounts
+        self.api_base, self._token_manager = manager.api_base, manager
+        _accounts.update_credentials("feishu", self.account_id, {"domain": other})
 
-        with contextlib.suppress(Exception):
-            self._learn_bot_identity()
-
-        with _ACTIVE_LOCK:
-            _ACTIVE_ADAPTERS[self.account_id] = self
-
-        server = None
-        server_thread = None
+    def run(self, stop: threading.Event) -> None:
+        """Receive events on the long connection until ``stop``."""
         try:
-            if self.webhook_port > 0:
-                server, server_thread = self._start_local_webhook_server()
-                _log.info(
-                    "[%s] listening for Feishu webhooks on %s:%s",
-                    tag, self.webhook_host, server.server_address[1],
-                )
-            with self.waiting_for_platform():
-                stop.wait()
-        finally:
-            with _ACTIVE_LOCK:
-                if _ACTIVE_ADAPTERS.get(self.account_id) is self:
-                    _ACTIVE_ADAPTERS.pop(self.account_id, None)
-            if server is not None:
-                with contextlib.suppress(Exception):
-                    server.shutdown()
-                    server.server_close()
-            if server_thread is not None:
-                server_thread.join(timeout=2.0)
-
-    def _start_local_webhook_server(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        adapter = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            timeout = LOCAL_WEBHOOK_SOCKET_TIMEOUT_SECONDS
-
-            def setup(self) -> None:
-                super().setup()
-                self.connection.settimeout(self.timeout)
-
-            def do_POST(self) -> None:  # noqa: N802
-                if str(self.headers.get("Transfer-Encoding") or "").strip():
-                    self._send_json(411, {"error": "length_required"})
-                    return
-                raw_length = self.headers.get("Content-Length")
-                if raw_length is None:
-                    self._send_json(411, {"error": "length_required"})
-                    return
-                try:
-                    length = int(raw_length)
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_content_length"})
-                    return
-                if length < 0:
-                    self._send_json(400, {"error": "invalid_content_length"})
-                    return
-                if length > MAX_WEBHOOK_BODY_BYTES:
-                    self._send_json(413, {"error": "payload_too_large"})
-                    return
-                try:
-                    raw = self.rfile.read(length) if length else b""
-                except (TimeoutError, OSError):
-                    return
-                if len(raw) != length:
-                    self._send_json(400, {"error": "incomplete_body"})
-                    return
-                headers = {k.lower(): v for k, v in self.headers.items()}
-                status, payload = adapter.handle_webhook(headers, raw)
-                self._send_json(status, payload)
-
-            def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-                encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.end_headers()
-                self.wfile.write(encoded)
-
-            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-                _log.debug("[feishu:%s] " + format, adapter.account_id, *args)
-
-        server = ThreadingHTTPServer((self.webhook_host, self.webhook_port), _Handler)
-        server.daemon_threads = True
-        thread = threading.Thread(
-            target=server.serve_forever,
-            daemon=True,
-            name=f"feishu-webhook-{self.account_id}",
-        )
-        thread.start()
-        return server, thread
+            self._sign_in()
+            with contextlib.suppress(Exception):
+                self._learn_bot_identity()
+            _long_connection.run(self, stop, self._address, self.receive, ping=self._ping)
+        except FeishuAuthError as exc:
+            _log.error("[feishu:%s] credentials rejected (%s) — run `openprogram channels "
+                       "accounts login feishu --id %s`.", self.account_id, exc, self.account_id)
 
 
 __all__ = [
     "ALLOWED_FEISHU_ORIGINS",
-    "DEFAULT_REPLAY_WINDOW_SECONDS",
     "FEISHU_API_BASE",
     "FEISHU_AUTH_ERROR_CODES",
     "FEISHU_BAD_TARGET_CODES",
@@ -1114,17 +829,11 @@ __all__ = [
     "FeishuChannel",
     "FeishuError",
     "FeishuTokenManager",
-    "FeishuWebhookError",
     "LARK_API_BASE",
-    "LOCAL_WEBHOOK_SOCKET_TIMEOUT_SECONDS",
-    "MAX_WEBHOOK_BODY_BYTES",
     "TOKEN_REFRESH_LEAD_SECONDS",
     "api_base_from_creds",
     "build_interactive_card",
     "clear_token_cache",
-    "decrypt_event_payload",
-    "dispatch_webhook",
-    "get_active_adapter",
     "get_tenant_access_token",
     "invalidate_tenant_access_token",
     "is_valid_message_id",
@@ -1132,5 +841,4 @@ __all__ = [
     "remember_sent_message",
     "resolve_api_base",
     "resolve_receive_id",
-    "verify_feishu_signature",
 ]

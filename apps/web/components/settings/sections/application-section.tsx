@@ -41,8 +41,8 @@ export function ApplicationSection() {
   // An update that only brings new pages leaves what runs alone.
   const hasLocalWork = useHasLocalOpenProgramWork();
   const running = hasLocalWork && updateState?.restart !== "none";
-  // In the browser or in a dev desktop App (where release auto-updates are
-  // disabled), the server says which version runs.
+  // In the browser, or when the App gives no update state, the server says
+  // which version runs.
   const host = useSettingsData<HostVersion>(!bridge?.updates || updaterUnavailable ? SYSTEM_VERSION_URL : null);
   const hostVersion = typeof host?.currentVersion === "string" ? host.currentVersion : "";
   const rawInstallType = typeof host?.installType === "string" ? host.installType : "";
@@ -401,19 +401,6 @@ export function ApplicationSection() {
               </ToggleGroup>
             </SettingsRow>
           )}
-        </>
-      ) : updaterUnavailable ? (
-        <>
-          <SettingsRow label={text("Installation", "安装类型")}>
-            <span className="text-fs-base text-text-muted">{text("Development build", "开发版")}</span>
-          </SettingsRow>
-          <SettingsRow label={text("Updates", "更新方式")}>
-            <span className="text-fs-base text-text-muted">
-              {text("Updated via ", "通过 ")}
-              <code className="font-mono">openprogram dev deploy</code>
-              {text(" (release auto-updates are disabled in Dev).", " 更新（开发版不走正式版自动更新）。")}
-            </span>
-          </SettingsRow>
         </>
       ) : (
         <>

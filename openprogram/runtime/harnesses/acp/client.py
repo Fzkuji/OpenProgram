@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -53,6 +54,30 @@ _EFFORT_IDS = frozenset({"reasoning_effort", "effort", "thought_level", "thinkin
 _found: dict[str, tuple[Optional[str], float]] = {}
 
 
+_COMMIT = re.compile(r"^[0-9a-f]{10,40}$")
+
+
+def editor_launcher(binary: str) -> bool:
+    """Whether ``binary`` is a launcher an editor ships beside itself, told by
+    the ``product.json`` an editor's install keeps (after yetone/magpie
+    ``internal/agent/copilot_byok.go`` ``editorLauncher``, MIT License)."""
+    folder = Path(os.path.realpath(binary)).parent
+    for _ in range(3):
+        if (folder / "product.json").is_file() or (folder / "resources" / "app" / "product.json").is_file():
+            return True
+        try:
+            for entry in folder.iterdir():
+                if entry.is_dir() and _COMMIT.match(entry.name) and \
+                        (entry / "resources" / "app" / "product.json").is_file():
+                    return True
+        except OSError:
+            pass
+        if folder.parent == folder:
+            break
+        folder = folder.parent
+    return False
+
+
 def binary_path(agent: AcpAgent) -> Optional[str]:
     """The agent's program: ``<ID>_ACP_BINARY``, a full path the person entered, else its
     command on PATH or where their terminal finds it."""
@@ -74,7 +99,6 @@ def binary_path(agent: AcpAgent) -> Optional[str]:
     refused = None
     if agent.id == "copilot":
         # VS Code puts a ``copilot`` launcher of its own on PATH, which only offers an install.
-        from openprogram.models.gateway.agents.copilot import editor_launcher
         refused = editor_launcher
     path = agents.on_path(agent.command, os.environ.get("PATH", "").split(os.pathsep), refused)
     if path is None:

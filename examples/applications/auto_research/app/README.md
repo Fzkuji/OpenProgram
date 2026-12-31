@@ -57,6 +57,7 @@ what changed. The author runs the check when they want the task judged.
 | `projects` | yes | none | OpenProgram's projects that are Git repositories, the bound folder, the home folder |
 | `browse` | no | `path` | the subfolders of one folder, Git repositories marked |
 | `pick_folder` | no | `start` | the folder chosen in the macOS folder chooser, or `cancelled` |
+| `init_repo` | no | `path` | initialize a Git repository (with safety guards, default `.gitignore`, and an initial commit) in a non-Git folder |
 | `overview` | yes | none | tasks with state and last runs, sections, phases, the paper's PDF, Git head |
 | `run_task` | yes | `task`, `inputs` | the auto_research result |
 | `artifacts` | no | `task` (none for the project) | files in groups: changed, paper, deliverables, outputs |

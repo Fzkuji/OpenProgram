@@ -16,7 +16,6 @@ from .engine import AgentConfigError
 FOLLOWERS = {
     "codex": "codex_cli",
     "claude_desktop": "claude_code",
-    "antigravity": "agy",
 }
 
 #: The last failure of each follow, in English and in Chinese.
@@ -33,18 +32,13 @@ def source_id(desktop_id: str) -> str | None:
 
 
 def _available(agent_id: str) -> bool:
-    """The CLI is here to be followed.
-
-    agy counts by its command alone: ``installed`` is also true for the
-    settings folder a removed agy leaves behind, and ``agy.follow_model``
-    needs the command.
-    """
+    """The CLI is here to be followed."""
     from . import find
     agent = find(agent_id)
     if agent is None:
         return False
     try:
-        return bool(agent.bin_path() if agent_id == "agy" else agent.installed())
+        return agent.installed()
     except OSError:
         # Its files cannot be read, so there is no model to follow.
         return False
@@ -86,11 +80,8 @@ def _set_setting(desktop_id: str, enabled: bool) -> None:
         raise NotFollowed(result["error"], zh=result.get("error_zh") or "")
 
 
-def _source_model(source: str, *, release_followed_gateway: bool) -> str:
+def _source_model(source: str) -> str:
     from . import find
-    if source == "agy":
-        from .agy import follow_model
-        return follow_model(release_followed_gateway=release_followed_gateway)
     agent = find(source)
     if agent is None:
         raise NotFollowed(f"{source} is not available", zh=f"没有 {source}")
@@ -145,11 +136,11 @@ def _restore(desktop: str) -> None:
         disconnect(desktop)
 
 
-def _sync(desktop: str, *, release_followed_gateway: bool = False) -> None:
+def _sync(desktop: str) -> None:
     source = FOLLOWERS[desktop]
     if not _available(source):
         raise NotFollowed(f"{source} is not installed", zh=f"没有安装 {source}")
-    model = _source_model(source, release_followed_gateway=release_followed_gateway)
+    model = _source_model(source)
     _set_desktop_model(desktop, model)
     _ERRORS.pop(desktop, None)
 
@@ -221,7 +212,7 @@ def sync_source(source: str) -> list[str]:
             if source_id_ != source or not _setting(desktop):
                 continue
             try:
-                _sync(desktop, release_followed_gateway=True)
+                _sync(desktop)
                 refreshed.append(desktop)
             except (AgentConfigError, OSError, ValueError) as exc:
                 _ERRORS[desktop] = str(exc), chinese_of(exc)
@@ -242,7 +233,7 @@ def reconcile() -> None:
                         _ERRORS[desktop] = str(exc), chinese_of(exc)
                 continue
             try:
-                _sync(desktop, release_followed_gateway=True)
+                _sync(desktop)
             except (AgentConfigError, OSError, ValueError) as exc:
                 _ERRORS[desktop] = str(exc), chinese_of(exc)
 

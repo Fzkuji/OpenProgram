@@ -531,10 +531,8 @@ def test_watch_aliases_match_parent_app_name_while_targeting_helper_pid():
         aliases=("Steam", "com.valvesoftware.steam", "pid:43812"),
     )
     watches.add(watch)
-    assert watches.select("Steam", 136795) is watch
-    assert watches.select("Steam Helper", 136795) is watch
-    assert watches.remove("Steam", 136795) is True
-    assert not watches
+    assert watch.matches_app("Steam") and watch.matches_app("Steam Helper") and not watch.matches_app("Notes")
+    assert list(watches.items) == [(46866, 136795)]
 
 
 def test_window_steps_discovers_helper_window_and_binds_owner_pid(monkeypatch, tmp_path):

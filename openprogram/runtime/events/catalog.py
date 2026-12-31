@@ -19,7 +19,6 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
                 "user_msg_id": {"type": "string"},
                 "assistant_msg_id": {"type": "string"},
                 "trace_id": {"type": "string"},
-                "prompt_version": {"type": "string"},
             },
         },
     },
@@ -54,81 +53,6 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
             },
         },
     },
-    "execution.paused": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "execution",
-        "description": "Emitted when a durable workflow execution pauses at a safe point or wait.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["execution_id"],
-            "properties": {
-                "execution_id": {"type": "string"},
-                "session_id": {"type": "string"},
-                "reason": {"type": "string"},
-            },
-        },
-    },
-    "execution.resumed": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "execution",
-        "description": "Emitted when a paused execution resumes.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["execution_id"],
-            "properties": {
-                "execution_id": {"type": "string"},
-                "session_id": {"type": "string"},
-                "attempt_id": {"type": "string"},
-            },
-        },
-    },
-    "execution.completed": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "execution",
-        "description": "Emitted when a durable workflow execution finishes cleanly.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["execution_id"],
-            "properties": {
-                "execution_id": {"type": "string"},
-                "session_id": {"type": "string"},
-                "status": {"type": "string"},
-            },
-        },
-    },
-    "execution.failed": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "execution",
-        "description": "Emitted when a durable workflow execution fails.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["execution_id", "error"],
-            "properties": {
-                "execution_id": {"type": "string"},
-                "session_id": {"type": "string"},
-                "error": {"type": "string"},
-            },
-        },
-    },
-    "execution.forked": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "execution",
-        "description": "Emitted when an execution is forked from a checkpoint for counterfactual branching.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["execution_id", "parent_execution_id"],
-            "properties": {
-                "execution_id": {"type": "string"},
-                "parent_execution_id": {"type": "string"},
-                "checkpoint_id": {"type": "string"},
-            },
-        },
-    },
     "question.asked": {
         "version": EVENT_CATALOG_VERSION,
         "category": "approval",
@@ -143,23 +67,6 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
                 "session_id": {"type": "string"},
                 "kind": {"type": "string"},
                 "prompt": {"type": "string"},
-            },
-        },
-    },
-    "approval.escalated": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "approval",
-        "description": "Emitted when an unanswered approval wait escalates to the next notification tier.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["wait_id", "execution_id", "action"],
-            "properties": {
-                "action": {"type": "string"},
-                "wait_id": {"type": "string"},
-                "execution_id": {"type": "string"},
-                "tier": {"type": "integer"},
-                "channel": {"type": "string"},
             },
         },
     },
@@ -179,36 +86,6 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
             },
         },
     },
-    "eval.run.completed": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "eval",
-        "description": "Emitted when an evaluation suite run completes.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["run_id", "suite_id"],
-            "properties": {
-                "run_id": {"type": "string"},
-                "suite_id": {"type": "string"},
-                "pass_rate": {"type": "number"},
-            },
-        },
-    },
-    "workspace.purged": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "compliance",
-        "description": "Emitted when tenant workspace artifacts are purged or pseudonymized.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["workspace_id", "pseudonym"],
-            "properties": {
-                "workspace_id": {"type": "string"},
-                "pseudonym": {"type": "string"},
-                "dry_run": {"type": "boolean"},
-            },
-        },
-    },
     "secret.rotated": {
         "version": EVENT_CATALOG_VERSION,
         "category": "security",
@@ -225,46 +102,10 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
             },
         },
     },
-    "webhook.test": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "system",
-        "description": "Synthetic test delivery emitted when verifying webhook subscriptions.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["webhook_id"],
-            "properties": {
-                "webhook_id": {"type": "string"},
-                "message": {"type": "string"},
-            },
-        },
-    },
     "audit.entry": {
         "version": EVENT_CATALOG_VERSION,
         "category": "security",
-        "description": "Emitted when a tamper-evident hash-chained audit entry is appended for SIEM forwarding.",
-        "payload_schema": {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "required": ["seq", "event_id", "category", "action", "outcome"],
-            "properties": {
-                "seq": {"type": "integer"},
-                "event_id": {"type": "string"},
-                "ts": {"type": "number"},
-                "category": {"type": "string"},
-                "action": {"type": "string"},
-                "actor_principal": {"type": "string"},
-                "workspace_id": {"type": "string"},
-                "resource": {"type": "string"},
-                "outcome": {"type": "string"},
-                "entry_hash": {"type": "string"},
-            },
-        },
-    },
-    "audit.entry_appended": {
-        "version": EVENT_CATALOG_VERSION,
-        "category": "security",
-        "description": "Canonical alias for tamper-evident audit entry appends streamed to external SIEM endpoints.",
+        "description": "Emitted when a tamper-evident hash-chained audit entry is appended.",
         "payload_schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
@@ -340,7 +181,7 @@ def _pascal_name(event_type: str) -> str:
 
 
 def render_typescript_contracts(openapi_schema: Mapping[str, Any] | None = None) -> str:
-    """Render TypeScript interfaces for canonical webhook events and backend endpoints."""
+    """Render TypeScript interfaces for canonical events and backend endpoints."""
     lines: list[str] = [
         f"// Auto-generated OpenProgram Backend TypeScript Contracts (catalog v{EVENT_CATALOG_VERSION})",
         "",

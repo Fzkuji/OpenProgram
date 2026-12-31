@@ -15,6 +15,7 @@ from openprogram.state.files.text_encoding import text_sha256
 from openprogram.state.safeguards import extension_supply_chain as pins
 from openprogram.state.safeguards import project_files as trusted_files
 from openprogram.state.store.project import project_store
+from tests.support.limited_callers import CallerTokens
 from tests.support.conversations import put_in_project
 from tests.support.owner_client import OWNER_SCOPE
 
@@ -311,18 +312,13 @@ def test_a_skill_trusted_before_stays_trusted(site):
     assert {kind for kind, file in listed(site).items() if file["trusted"]} == {"skill"}
 
 
-def test_an_api_key_cannot_trust_a_file(site):
-    from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
-
-    reset_api_key_store()
-    try:
-        file = listed(site)["command"]
-        key, _record = get_api_key_store().issue_key(name="reader", scopes=["chat:read", "projects:read", "projects:write"])
-        site.who["authority"] = get_api_key_store().authenticate(key)
-        word = {"project_id": site.project.id, "path": file["path"], "sha256": file["sha256"]}
-        assert site.client.post("/api/project-files/trust", json=word).status_code == 403
-    finally:
-        reset_api_key_store()
+def test_a_limited_caller_cannot_trust_a_file(site, monkeypatch):
+    file = listed(site)["command"]
+    callers = CallerTokens(monkeypatch)
+    site.who["authority"] = callers.authority(
+        callers.issue("reader", scopes=("chat:read", "projects:read", "projects:write")))
+    word = {"project_id": site.project.id, "path": file["path"], "sha256": file["sha256"]}
+    assert site.client.post("/api/project-files/trust", json=word).status_code == 403
     assert registry.get("ship", project=site.folder) is None
 
 

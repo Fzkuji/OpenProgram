@@ -1,6 +1,6 @@
 // Before a project is open: open a folder, pick a recent project or one of OpenProgram's.
 import { useState } from "react";
-import { FlaskConical, FolderOpen, LayoutGrid, TriangleAlert, X } from "lucide-react";
+import { FlaskConical, FolderOpen, GitBranchPlus, LayoutGrid, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Kbd } from "@/components/ui/kbd";
@@ -22,13 +22,19 @@ export function ProjectMark({ name, path, className }: { name: string; path: str
   return <span className={cn("inline-flex shrink-0 items-center justify-center rounded-md font-semibold", tint(path), className)}>{initials(name)}</span>;
 }
 
-export function Welcome({ error, onDismiss }: { error: string; onDismiss(): void }) {
-  const { saved, home, projects, openFolder, openProject, forget } = useApp();
+export function Welcome({ error, initCandidate, onDismiss }: { error: string; initCandidate?: string; onDismiss(): void }) {
+  const { saved, home, projects, openFolder, openProject, initRepo, forget } = useApp();
   const [opening, setOpening] = useState("");
+  const [initializing, setInitializing] = useState(false);
   const recent = saved.recent || [];
   const folderRelated = /文件夹|Git 仓库/.test(error);
 
   const open = async (path: string) => { setOpening(path); await openProject(path); setOpening(""); };
+  const handleInit = async () => {
+    if (!initCandidate || initializing) return;
+    setInitializing(true);
+    try { await initRepo(initCandidate); } finally { setInitializing(false); }
+  };
 
   return (
     <div className="shadcn-scale h-full overflow-y-auto bg-background text-foreground">
@@ -73,11 +79,17 @@ export function Welcome({ error, onDismiss }: { error: string; onDismiss(): void
           <div className={cn(GROUP_LABEL, "px-2.5 pb-1.5")}>最近</div>
 
           {error ? (
-            <div role="alert" className="flex items-center gap-3 rounded-lg border border-[color-mix(in_oklab,var(--accent-orange)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent-orange)_10%,transparent)] px-3 py-2.5 text-[13px] text-text-bright">
+            <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-[color-mix(in_oklab,var(--accent-orange)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent-orange)_10%,transparent)] px-3 py-2.5 text-[13px] text-text-bright">
               <TriangleAlert className="size-4 shrink-0 text-[var(--accent-orange)]" />
-              <span className="flex-1">{error}</span>
+              <span className="min-w-0 flex-1">{error}</span>
+              {initCandidate ? (
+                <Button variant="elevated" size="sm" disabled={initializing} onClick={handleInit}>
+                  <GitBranchPlus className="size-3.5" />
+                  {initializing ? "正在初始化…" : "初始化 Git 仓库"}
+                </Button>
+              ) : null}
               {folderRelated ? (
-                <Button variant="ghost" size="sm" onClick={() => { onDismiss(); openFolder(); }}>换一个文件夹</Button>
+                <Button variant="ghost" size="sm" disabled={initializing} onClick={() => { onDismiss(); openFolder(); }}>换一个文件夹</Button>
               ) : (
                 <Button variant="ghost" size="sm" onClick={onDismiss}>关闭</Button>
               )}

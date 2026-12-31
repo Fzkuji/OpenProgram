@@ -29,6 +29,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Optional
 
+from openprogram.host._platform.changes import signal
 from openprogram.host._platform.language import chinese_of, speaking, tr
 from openprogram.state.identity_header import (
     IDENTITY_HEADER_PART_MAX_CHARS,
@@ -290,7 +291,24 @@ class Channel(abc.ABC):
         返回语义 (``run_forever`` 依赖):
           * 抛异常          — 瞬态故障 (断网 / gateway 掉线), 会被退避重连
           * 正常 return     — 永久停止 (凭据失效需人工重登), 不再重启
+
+        平台应答时调 :meth:`connected`, 连不上时调 :meth:`disconnected`:
+        状态接口和等待发送的消息都看这两个信号.
         """
+
+    #: Polls that failed in a row before the status says reconnecting; one
+    #: alone is an ordinary hiccup.
+    FAILED_POLLS_SHOWN = 2
+
+    def connected(self) -> None:
+        """The platform answered: the account works, and what waits for it goes out."""
+        if _heartbeats.clear_stop(self.platform_id, self.account_id):
+            from openprogram.interfaces.channels.delivery._outbox import TOPIC
+            signal(TOPIC)
+
+    def disconnected(self) -> None:
+        """The platform cannot be reached; the adapter keeps trying."""
+        _heartbeats.record_retry(self.platform_id, self.account_id)
 
     #: True while the loop only waits for the platform to answer a long poll.
     #: A worker that is stopping does not wait for such a thread: the poll
@@ -308,7 +326,7 @@ class Channel(abc.ABC):
 
     #: run_forever 的重连退避参数 — 初始等待秒数, 指数翻倍到上限.
     RESTART_BACKOFF = 5.0
-    RESTART_BACKOFF_MAX = 300.0
+    RESTART_BACKOFF_MAX = 60.0
     #: 一次运行存活这么久 (秒) 视为连接曾经健康.
     HEALTHY_RUN_SECONDS = 60.0
 
@@ -316,7 +334,7 @@ class Channel(abc.ABC):
         """带自动重连的入站循环 — worker 用这个入口跑 adapter.
 
         :meth:`run` 异常退出 (网络断 / gateway 掉线 / SDK 崩溃) 时指数
-        退避重连: 5s 起步翻倍, 封顶 300s; 一次运行存活超过 60s 视为
+        退避重连: 5s 起步翻倍, 封顶 60s; 一次运行存活超过 60s 视为
         连接曾经健康, 退避重置回 5s. 每次崩溃和重连都落日志.
 
         :meth:`run` **正常 return** 视为永久停止 (adapter 自己判断没救
@@ -348,10 +366,7 @@ class Channel(abc.ABC):
                 if time.time() - started >= self.HEALTHY_RUN_SECONDS:
                     backoff = self.RESTART_BACKOFF
                 _log.info("[%s] reconnecting in %.0fs", tag, backoff)
-                _heartbeats.record_retry(
-                    self.platform_id, self.account_id,
-                    backoff + self.HEALTHY_RUN_SECONDS,
-                )
+                self.disconnected()
                 if stop.wait(backoff):
                     return
                 backoff = min(backoff * 2, self.RESTART_BACKOFF_MAX)
@@ -388,6 +403,7 @@ class Channel(abc.ABC):
         返回之前消息已经写进 :mod:`.inbound._journal`: adapter 要等返回后再
         向平台确认收到 (移动游标、回执), worker 停掉时排着队的消息才不会丢.
         """
+        self.connected()
         entry = None
         if self._must_answer(ch_msg):
             from openprogram.interfaces.channels.inbound import _journal
@@ -697,10 +713,7 @@ class Channel(abc.ABC):
             typing.stop()
         # 占位消息 edit 或分段发送走通时 reply 已经送达, 返回 None.
         if reply_text is not None:
-            result = self._reply(peer_id, reply_text, ch_msg.thread_id)
-            if not result.ok:
-                _log.warning("%s send failed: %s: %s",
-                             tag, result.error_kind, result.error_detail)
+            self._reply(peer_id, reply_text, ch_msg.thread_id)
 
     def _tell_event_tasks(self, ch_msg, sender: str, sender_id: str) -> None:
         """把放行的消息交给等待聊天消息的定时任务; 平时的回复照旧."""
@@ -856,23 +869,20 @@ class Channel(abc.ABC):
     def send_text_full(self, target: str, text: str,
                        thread_id: Optional[str] = None):
         """跟 :meth:`send_text` 一样但返回完整 :class:`SendResult`.
-        ``thread_id`` 发进 thread (见 :func:`._transport.post_message`)."""
-        from openprogram.interfaces.channels.delivery import _transport
-        if thread_id:
-            return _transport.post_message(
-                self.platform_id, self.account_id, target, text,
-                thread_id=thread_id,
-            )
-        return _transport.post_message(
-            self.platform_id, self.account_id, target, text,
-        )
+        ``thread_id`` 发进 thread (见 :func:`._transport.post_message`).
+        平台连不上时消息留在 :mod:`._outbox`, 结果带 ``kept``."""
+        from openprogram.interfaces.channels.delivery import _outbox
+        return _outbox.deliver(self.platform_id, self.account_id, target, text, thread_id)
 
     def _reply(self, target: str, text: str, thread_id: str = ""):
         """回发到入站消息所在的 thread; 不在 thread 里时就是
-        ``send_text_full(target, text)``."""
-        if thread_id:
-            return self.send_text_full(target, text, thread_id=thread_id)
-        return self.send_text_full(target, text)
+        ``send_text_full(target, text)``. 送不到时在 App 里提示."""
+        result = (self.send_text_full(target, text, thread_id=thread_id) if thread_id
+                  else self.send_text_full(target, text))
+        if not result.ok:
+            from openprogram.interfaces.channels.delivery import _outbox
+            _outbox.report_failure(self.platform_id, self.account_id, target, result)
+        return result
 
     def send_file(self, target: str, path: str, caption: str = "",
                   thread_id: Optional[str] = None):

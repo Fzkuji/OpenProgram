@@ -7,7 +7,7 @@ from typing import Any
 from openprogram.host._platform.filesystem import drive_path
 from openprogram.host.lsp.client import uri_to_path
 from openprogram.programs._host.runtime import function
-from openprogram.programs.tools.code.lsp.shared import MAX_LOCATIONS, mesh_lsp_query, prepare, truncate
+from openprogram.programs.tools.code.lsp.shared import MAX_LOCATIONS, prepare, truncate
 
 _SYMBOL_KIND = {
     1: "File", 2: "Module", 3: "Namespace", 4: "Package", 5: "Class",
@@ -43,9 +43,6 @@ def _flatten_doc_symbols(items: list[dict[str, Any]], *, depth: int = 0) -> list
 
 
 def _symbols_impl(file: str, query: str = "") -> str:
-    mesh_res = mesh_lsp_query("symbols", file, query=query)
-    if mesh_res is not None:
-        return mesh_res
     file = drive_path(file)
     server, uri, error = prepare(file)
     if error:

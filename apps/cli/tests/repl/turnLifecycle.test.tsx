@@ -30,11 +30,11 @@ describe('interactive CLI ownership', () => {
   });
 
   it('keeps a follow-up queued across an old result and releases it on the confirmed clear', async () => {
-    const { view, chats, sendText, ack, reply, emit } = interactive();
+    const { view, chats, sendText, sendAfterTurn, ack, reply, emit } = interactive();
     try {
       await sendText('first');
       ack(chats()[0]!.client_request_id, 'mine');
-      await sendText('second');
+      await sendAfterTurn('second');
       expect(chats()).toHaveLength(1);
       reply({ type: 'result', execution_id: 'older', msg_id: 'user-older', content: 'old result' });
       await view.settle();
@@ -122,10 +122,7 @@ describe('CLI admission receipts and reconnection', () => {
         original_msg_id: 'original', execution_id: 'original-turn', status: 'running', status_version: 4, content: 'admitted' });
       await view.settle();
       expect(messages('get_run_state')).toMatchObject([{ session_id: 'selected' }]);
-      expect(chats()).toHaveLength(2);
-      emit({ type: 'run_state', data: { session_id: 'selected', run_active: false, run_seq: 12,
-        request_id: messages('get_run_state')[0]!.request_id } });
-      await view.settle();
+      // The Worker has the first message, so it gets the next one.
       expect(chats().map(frame => frame.text)).toEqual(['unchanged', 'unchanged', 'later']);
       expect(chats().map(frame => frame.expected_branch_id)).toEqual(['a', 'a', 'a']);
     } finally { view.unmount(); }
@@ -161,7 +158,7 @@ describe('CLI admission receipts and reconnection', () => {
     } finally { view.unmount(); }
   });
 
-  it('leaves an unsent offline message in the visible queue until this branch is confirmed idle', async () => {
+  it('leaves an unsent offline message in the visible queue until this branch was read', async () => {
     const { view, connection, sendText, chats, emit } = interactive();
     try {
       await view.settle();
@@ -174,10 +171,7 @@ describe('CLI admission receipts and reconnection', () => {
       emit({ type: 'session_loaded', data: { id: 'selected', active_branch_id: null, messages: [], run_active: true,
         run_task: { execution_id: 'peer', msg_id: 'peer-message', status_version: 1 }, run_seq: 2 } });
       await view.settle();
-      expect(chats()).toHaveLength(0);
-      emit({ type: 'running_task_clear', data: { session_id: 'selected', execution_id: 'peer', run_seq: 3 } });
-      await view.settle();
-      expect(chats().map(frame => frame.text)).toEqual(['offline']);
+      expect(chats()).toMatchObject([{ text: 'offline', wait: true }]);
     } finally { view.unmount(); }
   });
 
@@ -201,12 +195,12 @@ describe('CLI admission receipts and reconnection', () => {
 
 describe('late and lost events in the terminal', () => {
   it('consumes an authoritative cancellation after the ACK and ignores a repeated old ACK', async () => {
-    const { view, sendText, chats, ack, reply, messages } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, reply, messages } = interactive();
     try {
       await sendText('active');
       const id = chats()[0]!.client_request_id;
       ack(id, 'mine', 4);
-      await sendText('queued');
+      await sendAfterTurn('queued');
       reply({ type: 'error', code: 'request_admitted', msg_id: 'receipt', original_msg_id: 'user-mine',
         execution_id: 'mine', status_version: 5, status: 'cancelled', client_request_id: id });
       await view.settle();
@@ -257,7 +251,7 @@ describe('late and lost events in the terminal', () => {
   });
 
   it('never sends the selected branch’s queued input into another branch', async () => {
-    const { view, sendText, chats, ack, emit } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, emit } = interactive();
     try {
       await view.settle();
       const load = (branch: string, run_seq: number) => emit({ type: 'session_loaded', data: {
@@ -267,7 +261,7 @@ describe('late and lost events in the terminal', () => {
       await view.settle();
       await sendText('first');
       ack(chats()[0]!.client_request_id, 'mine');
-      await sendText('stay on a');
+      await sendAfterTurn('stay on a');
       load('b', 2);
       await view.settle();
       expect(chats()).toHaveLength(1);
@@ -281,14 +275,14 @@ describe('late and lost events in the terminal', () => {
 
 describe('receipt boundaries', () => {
   it('will not consume a different reply on the same user message', async () => {
-    const { view, sendText, chats, reply, emit } = interactive();
+    const { view, sendText, sendAfterTurn, chats, reply, emit } = interactive();
     try {
       await sendText('first');
       const request = chats()[0]!.client_request_id;
       emit({ type: 'chat_ack', data: {
         session_id: 'selected', client_request_id: request, msg_id: 'u', reply_id: 'a', execution_id: 'turn', status_version: 1,
       } });
-      await sendText('queued');
+      await sendAfterTurn('queued');
       reply({ type: 'result', msg_id: 'u', assistant_msg_id: 'other', content: 'foreign' });
       await view.settle();
       expect(chats()).toHaveLength(1);
@@ -299,7 +293,7 @@ describe('receipt boundaries', () => {
   });
 
   it('ignores the idle snapshot of an earlier receipt when a newer turn owns the queue', async () => {
-    const { view, sendText, chats, reply, emit, ack } = interactive();
+    const { view, sendText, sendAfterTurn, chats, reply, emit, ack } = interactive();
     try {
       await sendText('first');
       reply({ type: 'error', code: 'request_admitted', msg_id: 'receipt', original_msg_id: 'u1',
@@ -308,7 +302,7 @@ describe('receipt boundaries', () => {
       await view.settle();
       await sendText('second');
       ack(chats()[1]!.client_request_id, 'new', 3);
-      await sendText('must wait');
+      await sendAfterTurn('must wait');
       emit({ type: 'run_state', data: { session_id: 'selected', run_seq: 1, run_active: false } });
       await view.settle();
       expect(chats()).toHaveLength(2);
@@ -337,7 +331,7 @@ describe('receipt boundaries', () => {
 
 describe('snapshot isolation', () => {
   it('requires the current read id even if the newer turn also requested a snapshot', async () => {
-    const { view, sendText, chats, messages, emit, reply } = interactive();
+    const { view, sendText, sendAfterTurn, chats, messages, emit, reply } = interactive();
     try {
       const admitted = (id: number) => reply({
         type: 'error', code: 'request_admitted', status: 'running', status_version: 3,
@@ -350,7 +344,7 @@ describe('snapshot isolation', () => {
       await view.settle();
       await sendText('two');
       admitted(1);
-      await sendText('three');
+      await sendAfterTurn('three');
       const reads = messages('get_run_state');
       expect(reads).toHaveLength(2);
       const idle = (i: number) => emit({ type: 'run_state', data: {
@@ -366,11 +360,11 @@ describe('snapshot isolation', () => {
   });
 
   it('does not accept a boot-time session load over an acknowledged send', async () => {
-    const { view, sendText, chats, ack, emit } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, emit } = interactive();
     try {
       await sendText('active');
       ack(chats()[0]!.client_request_id, 'exec', 2);
-      await sendText('follow-up');
+      await sendAfterTurn('follow-up');
       emit({ type: 'session_loaded', data: { id: 'selected', run_active: false, run_seq: 3, messages: [] } });
       await view.settle();
       expect(chats()).toHaveLength(1);
@@ -427,11 +421,11 @@ describe('resumed sessions', () => {
 
 describe('command settlement', () => {
   it('releases the queue from a matching already-terminal Stop rejection even if the final event was missed', async () => {
-    const { view, sendText, chats, ack, messages, emit } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, messages, emit } = interactive();
     try {
       await sendText('active');
       ack(chats()[0]!.client_request_id, 'e', 4);
-      await sendText('queued');
+      await sendAfterTurn('queued');
       await view.type(KEYS.escape);
       const command = messages('execution.cancel')[0]!.command_id;
       const stopped = (id: unknown, execution: string, v: number) => emit({
@@ -454,11 +448,11 @@ describe('command settlement', () => {
   });
 
   it('requires the same message even when a result carries the right execution id', async () => {
-    const { view, sendText, chats, ack, reply } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, reply } = interactive();
     try {
       await sendText('question');
       ack(chats()[0]!.client_request_id, 'e', 4);
-      await sendText('other');
+      await sendAfterTurn('other');
       reply({ type: 'result', msg_id: 'stale', execution_id: 'e', content: 'bad' });
       await view.settle();
       expect(chats()).toHaveLength(1);
@@ -828,13 +822,13 @@ describe('branch transition', () => {
   });
 
   it('waits for a read of the checked-out branch before dispatching queued input', async () => {
-    const { view, sendText, chats, ack, emit, messages } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, emit, messages } = interactive();
     try {
       emit(load('a', 1));
       await view.settle();
       await sendText('first');
       ack(chats()[0]!.client_request_id, 'mine');
-      await sendText('stay');
+      await sendAfterTurn('stay');
       emit(load('b', 2));
       await view.settle();
       await sendText('/branches checkout a');
@@ -1318,11 +1312,11 @@ describe('interactive Goal commands', () => {
   });
 
   it('routes controls immediately without ending a running turn or stealing Stop from it', async () => {
-    const { view, sendText, chats, ack, reply, messages, emit } = interactive();
+    const { view, sendText, sendAfterTurn, chats, ack, reply, messages, emit } = interactive();
     try {
       await sendText('original');
       ack(chats()[0]!.client_request_id, 'running', 8);
-      await sendText('queued user message');
+      await sendAfterTurn('queued user message');
       await sendText('/goal help');
       await sendText('/goal pause');
       await sendText('/goal cancel');
@@ -1381,7 +1375,7 @@ describe('interactive Goal commands', () => {
     } finally { view.unmount(); }
   });
 
-  it('holds resume behind the exact running turn, then admits it on the selected branch', async () => {
+  it('gives resume to the Worker while a turn runs, and follows it when it starts', async () => {
     const { view, sendText, chats, messages, emit, ack } = interactive();
     try {
       emit({ type: 'session_loaded', data: { id: 'selected', active_branch_id: 'left', messages: [], run_seq: 1 } });
@@ -1389,13 +1383,11 @@ describe('interactive Goal commands', () => {
       await sendText('original');
       ack(chats()[0]!.client_request_id, 'first');
       await sendText('/goal resume');
-      expect(chats()).toHaveLength(1);
-      emit({ type: 'running_task_clear', data: { session_id: 'selected', execution_id: 'first', run_seq: 2 } });
-      await view.settle();
-      expect(chats()).toHaveLength(2);
       const resume = chats()[1]!;
-      expect(resume).toMatchObject({ text: '/goal resume', expected_branch_id: 'left' });
-      ack(resume.client_request_id, 'resumed', 4);
+      expect(resume).toMatchObject({ text: '/goal resume', expected_branch_id: 'left', wait: true });
+      emit({ type: 'chat_waiting', data: { session_id: 'selected', client_request_id: resume.client_request_id, message: {} } });
+      emit({ type: 'running_task_clear', data: { session_id: 'selected', execution_id: 'first', run_seq: 2 } });
+      emit({ type: 'running_task', data: { session_id: 'selected', execution_id: 'resumed', msg_id: 'u2', status_version: 4, run_seq: 3 } });
       await view.type(KEYS.escape);
       await view.settle();
       expect(messages('execution.cancel')).toMatchObject([{ execution_id: 'resumed', expected_version: 4 }]);

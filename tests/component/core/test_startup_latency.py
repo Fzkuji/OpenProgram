@@ -70,11 +70,6 @@ def test_a_failing_step_is_skipped_and_the_rest_run():
     assert ran == ["fine"] and list(took) == ["fine"]
 
 
-def test_pdf_availability_does_not_import_pypdf():
-    loaded = _modules_after("from openprogram.programs.tools.web.pdf import _tool_check_fn; _tool_check_fn()")
-    assert "pypdf" not in loaded
-
-
 def test_the_image_library_loads_with_the_first_image_that_needs_it():
     """``read`` and the tool dispatch know the module that scales images; Pillow is 17 modules more."""
     loaded = _modules_after(

@@ -54,7 +54,10 @@ def _repository(root: Path, extra: dict[str, str] | None = None) -> list[str]:
             "TEXT = (Path('.') / 'openprogram' / 'runtime' / 'catalog.json')\n"
         ),
         "tests/unit/runtime/test_planner.py": "def test_x(): pass\n",
-        "tests/unit/config/test_docs.py": "from scripts.docs_site import nav\n",
+        "tests/unit/config/test_docs.py": "from scripts.docs_site import nav\nPAGE = 'docs/start/index.html'\n",
+        "tests/unit/config/test_docs_elsewhere.py": (
+            "from scripts.docs_site import nav\ndef test_x(tmp_path): tmp_path / 'docs' / 'page.html'\n"
+        ),
         "scripts/__init__.py": "",
         "scripts/docs_site/__init__.py": "",
         "scripts/docs_site/nav.py": "",
@@ -108,7 +111,7 @@ def test_a_contract_still_runs_when_history_excludes_an_import_or_sibling(tmp_pa
 def test_explicit_docs_and_deleted_module_references_survive_execution_filtering(tmp_path, monkeypatch):
     docs = "tests/unit/config/test_docs.py"
     files = _repository(tmp_path, {
-        docs: "import openprogram.other\nfrom scripts.docs_site import nav\n",
+        docs: "import openprogram.other\nPAGE = 'docs/page.html'\n",
         ENGINE: "import openprogram.removed\n",
     })
     graphs = affected_tests.Graphs.of(tmp_path, files)
@@ -210,10 +213,12 @@ def test_changed_tests_always_run_and_docs_changes_run_docs_checks(tmp_path: Pat
     changed_test = select(["tests/unit/runtime/test_planner.py"], tmp_path, files)
     assert "tests/unit/runtime/test_planner.py" in changed_test.python_tests
 
-    docs = select(["docs/start/index.md"], tmp_path, files)
-    assert set(docs.python_tests) == {"tests/unit/config/test_docs.py"}
-    assert docs.docs_check == ["docs/start/index.md"]
-    full_docs = select(["docs/start/index.md"], tmp_path, files, include_slow=True)
+    # A page runs the tests that read it, in either language, and not those that write pages of their own.
+    for page in ("docs/start/index.html", "docs/start/index.zh.html"):
+        docs = select([page], tmp_path, files)
+        assert set(docs.python_tests) == {"tests/unit/config/test_docs.py"}
+        assert docs.docs_check == [page]
+    full_docs = select(["docs/start/index.html"], tmp_path, files, include_slow=True)
     assert set(full_docs.python_tests) == {
         "tests/unit/config/test_docs.py",
         "tests/contracts/repository/test_layout.py",
@@ -558,7 +563,7 @@ def test_counted_work_is_held_for_what_can_change_it(tmp_path: Path) -> None:
     files = {
         "openprogram/a.py": "",
         "openprogram/keys.json": "",
-        "openprogram/worker/main.py": "",
+        "openprogram/operations/worker/main.py": "",
         "openprogram/state/store/session/store.py": "",
         "apps/web/components/a.tsx": "",
         "apps/web/app/page.tsx": "",
@@ -576,7 +581,7 @@ def test_counted_work_is_held_for_what_can_change_it(tmp_path: Path) -> None:
         return [command[3:] for _directory, command in commands(sel, tmp_path, base=base)
                 if command[1:3] == ["-m", "scripts.testing.perf"] and command[3] in {"worker", "page"}]
 
-    assert held("openprogram/worker/main.py", "abc") == [["worker", "--base", "abc"]]
+    assert held("openprogram/operations/worker/main.py", "abc") == [["worker", "--base", "abc"]]
     assert held("openprogram/state/store/session/store.py") == [["worker", "--base", "HEAD"]]
     assert held("scripts/testing/perf/work_paths.py") == [["worker", "--base", "HEAD"]]
     assert held("apps/web/app/page.tsx") == [["page", "--base", "HEAD"]]
@@ -591,7 +596,7 @@ def test_counted_work_is_held_for_what_can_change_it(tmp_path: Path) -> None:
     assert held("openprogram/keys.json") == []
     assert held("openprogram/keys.json", include_slow=True) == [["worker", "--base", "HEAD"], ["page", "--base", "HEAD"]]
     # --fast skips counted work even for hot-path modules and budget files.
-    assert held("openprogram/worker/main.py", fast=True) == []
+    assert held("openprogram/operations/worker/main.py", fast=True) == []
     assert held("apps/web/tests/perf/perf-budgets.json", fast=True) == []
     assert held("docs/a.html") == held("tests/unit/test_a.py") == []
 
@@ -599,12 +604,12 @@ def test_counted_work_is_held_for_what_can_change_it(tmp_path: Path) -> None:
 def test_mobile_and_heavy_tests_stay_scoped_unless_relevant_or_full(tmp_path: Path) -> None:
     files = _repository(tmp_path, {
         "openprogram/unrelated.py": "VAL = 1\n",
-        "openprogram/interfaces/server/auth.py": "AUTH = 1\n",
+        "openprogram/interfaces/server/owner_auth.py": "AUTH = 1\n",
         "openprogram/models/gateway/agents/claude.py": "CLAUDE = 1\n",
         "apps/mobile/ios/Client.swift": "// swift\n",
         "tests/integration/mobile/test_ios_send.py": (
             "from openprogram.unrelated import VAL\n"
-            "from openprogram.interfaces.server.auth import AUTH\n"
+            "from openprogram.interfaces.server.owner_auth import AUTH\n"
             "SWIFT = 'apps/mobile/ios/Client.swift'\n"
             "def test_ios(): pass\n"
         ),
@@ -625,7 +630,7 @@ def test_mobile_and_heavy_tests_stay_scoped_unless_relevant_or_full(tmp_path: Pa
     assert "tests/component/runtime/harnesses/test_agents_on_machines.py" in full.python_tests
 
     # Directly related domain files and mobile app files still select them.
-    wire = select(["openprogram/interfaces/server/auth.py"], tmp_path, files, include_contracts=False)
+    wire = select(["openprogram/interfaces/server/owner_auth.py"], tmp_path, files, include_contracts=False)
     assert "tests/integration/mobile/test_ios_send.py" in wire.python_tests
     swift = select(["apps/mobile/ios/Client.swift"], tmp_path, files, include_contracts=False)
     assert "tests/integration/mobile/test_ios_send.py" in swift.python_tests
@@ -1292,5 +1297,9 @@ def test_repository_contract_scopes_cover_previously_unmapped_contracts():
     )
     assert affected_tests._contract_relevant(
         "tests/contracts/repository/test_repository_layout.py", ["README.md"],
+    )
+    # It reads every module: an unregistered request from host/ once reached dev unseen.
+    assert affected_tests._contract_relevant(
+        "tests/contracts/security/test_runtime_http_inventory.py", ["openprogram/host/backend/ssh.py"],
     )
 

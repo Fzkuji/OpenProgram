@@ -22,7 +22,6 @@ import {
   showResourcePreview,
   togglePreviewExpanded,
   latestFollowTarget,
-  requestResourceControl,
   recoverSessionResources,
   sessionResourceView,
   resourcePages,
@@ -568,41 +567,6 @@ test("admitted operations follow per session and branch; pinned targets stay", (
   assert.equal(getPreviewPreference("a", "br-a").targetId, "a-br-a-2");
   assert.equal(latestFollowTarget("a", "br-a"), "a-br-a-2");
   assert.equal(latestFollowTarget("b", "br-a"), "b-br-a-1");
-});
-
-test("resource control posts pause or resume and failed rows are not paused", async () => {
-  const calls = [];
-  const row = await requestResourceControl({
-    conversationSessionId: "a",
-    resourceId: "page-a",
-    action: "pause",
-    commandId: "cmd-1",
-    generation: 1,
-  }, async (url, init) => {
-    calls.push({ url, init });
-    return { id: "assoc-a", resource_id: "page-a", control_state: "unknown", generation: 1, sequence: 8 };
-  });
-  assert.equal(calls[0].url, "/api/session/a/resources/page-a/control");
-  assert.equal(JSON.parse(calls[0].init.body).action, "pause");
-  assert.equal(JSON.parse(calls[0].init.body).command_id, "cmd-1");
-  assert.equal(row.control_state, "unknown");
-  assert.notEqual(row.control_state, "paused");
-});
-
-test("HTTP control envelope is ingested into the shared row", async () => {
-  resetBrowserResources();
-  ingestBrowserResource(browserItem({ control_state: "active", sequence: 1 }), "a");
-  await requestResourceControl({
-    conversationSessionId: "a",
-    resourceId: "page-a",
-    action: "pause",
-    commandId: "cmd-2",
-    generation: 1,
-  }, async () => ({
-    item: browserItem({ control_state: "paused", sequence: 9 }),
-    now: 1,
-  }));
-  assert.equal(listedBrowserResources().find(row => row.id === "assoc-a").controlState, "paused");
 });
 
 test("first resource snapshot is pending until this conversation's GET completes", () => {

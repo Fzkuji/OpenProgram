@@ -85,7 +85,6 @@ def test_job_surface_sources_use_execution_envelope_and_cursor() -> None:
         "apps/cli/src/commands/jobResource.ts",
         "apps/cli/src/screens/repl/pickerRouter.tsx",
         "apps/cli/src/screens/repl/useWsEvents.ts",
-        "apps/web/lib/execution/job-resource.ts",
         "apps/web/lib/net/ws/ws-events.ts",
     ):
         source = _source(path)

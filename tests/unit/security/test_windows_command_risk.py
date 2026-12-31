@@ -298,3 +298,19 @@ def test_what_powershell_sends_after_suspicious_input_is_asked_about():
     r"C:\Users\me\.ssh\config", r"C:\Users\me\Documents\PowerShell\Microsoft.PowerShell_profile.ps1", r"C:\p\.git\hooks\x"])
 def test_a_sensitive_file_is_recognized_with_backslashes(path):
     assert classify_sink("write", {"file_path": path}) == "file_write_external"
+
+
+def test_the_files_are_on_another_machine_when_the_conversation_works_there(monkeypatch):
+    from openprogram.host import machines
+    from openprogram.host.machines import Connection, Machine
+    from openprogram.runtime.permissions.policy import _files_are_remote
+
+    def unusable():
+        raise machines.MachineError("removed")
+
+    for machine, remote in ((machines.local_machine({}), False),
+                            (Machine("devbox", "Dev box", Connection("ssh", {"target": "me@devbox"})), True)):
+        monkeypatch.setattr(machines, "current_environment", lambda: machine)
+        assert _files_are_remote() is remote
+    monkeypatch.setattr(machines, "current_environment", unusable)
+    assert _files_are_remote() is False

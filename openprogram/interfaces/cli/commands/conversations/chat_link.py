@@ -35,9 +35,7 @@ def run(args) -> int:
         print(tr(f"The message has {len(message):,} characters; a link prepares at most {MAX_MESSAGE:,}.",
                  f"消息有 {len(message):,} 个字符；一个链接最多可以准备 {MAX_MESSAGE:,} 个。"), file=sys.stderr)
         return 2
-    from openprogram.state.paths import get_active_profile
-    # The development App has a scheme of its own.
-    base = "openprogram-dev://new" if get_active_profile() == "dev" else "openprogram://new"
+    base = "openprogram://new"
     if args.web:
         from openprogram.operations.worker.lifecycle import read_worker_port, resolve_worker_port
         base = f"http://127.0.0.1:{read_worker_port() or resolve_worker_port()}/chat"

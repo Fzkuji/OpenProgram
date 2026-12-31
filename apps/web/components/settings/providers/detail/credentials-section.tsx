@@ -150,7 +150,7 @@ function CredentialItem({
   const badge = credentialBadge(row, now, text);
   const meters = rowMeters(row.limits).map((l) => ({ key: l.limit_key, label: quotaRow(l, now, text).label, used: 1 - (l.left_fraction ?? 1) }));
   const failure = row.enabled ? failureLine(row, provider.label, text, now) : "";
-  const failureTone = row.status === "cooling" || row.status === "needs_login" ? "text-(--warning-soft)" : "text-(--danger-soft)";
+  const failureTone = usableNow(row, now) || row.status === "cooling" || row.status === "needs_login" ? "text-(--warning-soft)" : "text-(--danger-soft)";
   const usage = todayLine(row, signIn, text);
   const lead = signIn ? planLabel(row.identity.plan) : row.env_var ? `$${row.env_var}` : "";
   const via = row.signin_name || provider.label;

@@ -1,9 +1,9 @@
 <title>File recovery</title>
 <meta name="description" content="Plan, snapshots implemented: one list to restore files from, and a snapshot of the project before and after each command.">
-<meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
+<meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
 <h1>File recovery</h1>
 
-<p><strong>Plan. The snapshots around commands, code tools and turns (steps 5 and 6) are implemented; see <a href="#status">Implementation status</a>.</strong> Getting back files that an Agent changed or deleted.</p>
+<p><strong>Plan. The end of the shadow repository (step 2) and the snapshots around commands, code tools and turns (steps 5 and 6) are implemented; see <a href="#status">Implementation status</a>.</strong> Getting back files that an Agent changed or deleted.</p>
 
 <h2 id="decision">Decision asked</h2>
 <p>Should OpenProgram show every file it can bring back in one list, and record the project folder in a snapshot before and after each command, as OpenCode does?</p>
@@ -12,18 +12,16 @@
 <li>First repairs, the list and a better Rewind, built on the records that exist today: steps 1 to 4.</li>
 <li>Then snapshots. Inside projects they replace today's scan and its limits of 512 KB per file and 64 files per command: steps 5 and 6.</li>
 <li>Stop adding interception for PowerShell and <code translate="no">cmd</code>. The present interception in the shell stays.</li>
-<li>Remove the shadow Git repository, which nothing reads.</li>
 </ul>
-<p>The contents still lie in four stores: snapshots, edit records, the trash and the user's own saves. The user sees one list. <a href="#decisions">Nine choices</a> need the owner; steps 1 to 4 do not wait for the one on snapshots.</p>
+<p>The contents lie in four stores: snapshots, edit records, the trash and the user's own saves. The user sees one list. <a href="#decisions">Nine choices</a> need the owner; steps 1 to 4 do not wait for the one on snapshots.</p>
 
 <h2 id="problem">The problem</h2>
-<p>Four mechanisms each hold a part, and the user has to know which one has the file.</p>
+<p>Three mechanisms each hold a part, and the user has to know which one has the file.</p>
 <table class="stack">
 <thead><tr><th scope="col">Mechanism</th><th scope="col">Holds</th><th scope="col">Main gap</th></tr></thead>
 <tbody>
 <tr><th scope="row">Trash</th><td>What intercepted delete commands removed</td><td>Overwriting, PowerShell, <code translate="no">cmd</code>, native programs. Listed and restored only by <code translate="no">openprogram trash</code></td></tr>
 <tr><th scope="row">Checkpoints of a conversation</th><td>Files before and after an edit tool, and files the scan saw change during a command</td><td>The scan keeps up to 512 KB per file, 4 MB per scan (as much again for untracked files in a checkout) and 64 files per command</td></tr>
-<tr><th scope="row">Shadow Git repository</th><td>Files after a turn</td><td>No product code reads it. It costs 5 to 9 processes and 0.39–0.77 s per editing turn</td></tr>
 <tr><th scope="row">Document history</th><td>The user's own saves, and pointers into the checkpoints</td><td>One opened file at a time; a deleted file has no way in</td></tr>
 </tbody>
 </table>
@@ -169,7 +167,7 @@
 <tr><th scope="row">Scan around a command (<code translate="no">workspace_scan.py</code>)</th><td>Stays only where there are no snapshots</td><td>Dropping it would lose what it holds there today</td></tr>
 <tr><th scope="row">Shadow Git repository</th><td>Goes. The snapshot store takes over its place: a repository per folder, with a lock</td><td>Unread, and it lacks the state before a turn</td></tr>
 <tr><th scope="row">Interception of <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code>, <code translate="no">find</code>, <code translate="no">git clean</code></th><td>Stays, with no new shells or commands</td><td>Outside the project, in left-out folders and for <code translate="no">.git</code> nothing else holds the content</td></tr>
-<tr><th scope="row">Interception inside Python and Node on this computer</th><td>Goes, last</td><td>It breaks programs. <code translate="no">python -c pass</code> takes 375 ms instead of 171, each Node deletion about 230 ms</td></tr>
+<tr><th scope="row">Interception inside Python and Node on this computer</th><td>Goes, last</td><td>It breaks programs. <code translate="no">python -c pass</code> takes 375 ms instead of 171; a Node deletion takes about 0.1 ms</td></tr>
 <tr><th scope="row">Interception for PowerShell and <code translate="no">cmd</code>, now being written</th><td>Stop</td><td>Inside the project the scan covers small files today and snapshots cover the rest. It would add only deletes elsewhere</td></tr>
 <tr><th scope="row">Trash of SSH hosts and containers</th><td>Stays as it is</td><td>Snapshots there are not tested</td></tr>
 <tr><th scope="row">Document history</th><td>Stays, for the user's own saves, and appears in the list</td><td>Snapshots around the Agent's work miss states between two saves</td></tr>
@@ -190,7 +188,7 @@
 <tr><th scope="row">Created and deleted, or changed twice, within one command</th><td>The state in between is not recorded</td></tr>
 <tr><th scope="row">Who made a change</th><td>Not known. A save by the user during a command appears with the command's changes</td></tr>
 <tr><th scope="row">A command still running after the turn</th><td>Its later changes appear in the next snapshot, without the command's name</td></tr>
-<tr><th scope="row">SSH hosts, paired computers, remote sandboxes</th><td>As today</td></tr>
+<tr><th scope="row">SSH hosts, paired computers</th><td>As today</td></tr>
 <tr><th scope="row">A command that deletes OpenProgram's state folder</th><td>The snapshots go with it. The Sandbox makes the folder read-only, but is off by default</td></tr>
 </tbody>
 </table>
@@ -218,9 +216,9 @@
 <tbody>
 <tr><th scope="row">1. Repair <a href="#defects">the defects found</a></th><td>A deleted folder comes back by Rewind; three ways to lose files are closed</td><td>12 + 6</td><td>Low. Restore writes into folders it creates, so the link check must cover them</td><td>The earlier version; stored data is unchanged</td></tr>
 <tr><th scope="row">2. Stop writing the shadow repository</th><td>An editing turn ends 0.39–0.77 s sooner</td><td>5 + 6</td><td>None by any interface. Existing folders stay 30 days</td><td>The earlier version, which writes again</td></tr>
-<tr><th scope="row">3. One list, in Web, desktop App and command line</th><td>What today's four mechanisms hold is found by path and date; one file, a folder, or under another name</td><td>10, three of them new, + 4</td><td>Low. Restore saves the present file first and never overwrites unasked</td><td>Removing the page. <code translate="no">openprogram trash</code> keeps working</td></tr>
+<tr><th scope="row">3. One list, in Web, desktop App and command line</th><td>What today's mechanisms hold is found by path and date; one file, a folder, or under another name</td><td>10, three of them new, + 4</td><td>Low. Restore saves the present file first and never overwrites unasked</td><td>Removing the page. <code translate="no">openprogram trash</code> keeps working</td></tr>
 <tr><th scope="row">4. Rewind restores the other files when one conflicts; a command's changes are selected together</th><td>One edited file no longer blocks the others. 1,000 changed files need one click, not 1,000</td><td>7 + 5</td><td>Medium. Restored files and those left alone can be of different times; the dialog names them</td><td>The earlier version; the stored form is the same</td></tr>
-<tr><th scope="row">5. Snapshots around commands, read by the list and Rewind</th><td>Inside projects the limits of 64 files and 512 KB no longer apply</td><td>11, one of them new, + 4</td><td>Medium. A file the snapshot misses has no copy, so in the development version both run side by side first and every difference is logged</td><td>A setting that returns to the scan. An earlier version shows these points as “no saved copy”</td></tr>
+<tr><th scope="row">5. Snapshots around commands, read by the list and Rewind</th><td>Inside projects the limits of 64 files and 512 KB no longer apply</td><td>11, one of them new, + 4</td><td>Medium. A file the snapshot misses has no copy, so both run side by side first and every difference is logged</td><td>A setting that returns to the scan. An earlier version shows these points as “no saved copy”</td></tr>
 <tr><th scope="row">6. Snapshots for the other code tools and at the end of a turn</th><td><code translate="no">execute_code</code>, <code translate="no">ptc_execute</code>, <code translate="no">write_stdin</code> and background commands are recorded for the first time</td><td>4 + 3</td><td>Low. It only adds records</td><td>The same setting</td></tr>
 <tr><th scope="row">7. Remove the Python and Node interception on this computer</th><td>Agent commands run as they do outside OpenProgram, and faster</td><td>3 + 3</td><td>Medium. See the first case that gets worse. With snapshots switched off, only the scan covers these deletes</td><td>The earlier version; trash entries stay</td></tr>
 </tbody>
@@ -288,6 +286,7 @@
 </table>
 
 <h2 id="status">Implementation status</h2>
+<p>Step 2 is implemented; what is left is looked at once for each start of the Worker.</p>
 <p>Step 5 is implemented in <code translate="no">state/store/snapshot/project_snapshots</code>: snapshots around the command tool, read by Rewind, by the comparison in Review and by the document history. <a href="../operations/file-management.html#project-snapshots">Snapshots around a command</a> describes them. The setting <code translate="no">execution.file_snapshots</code> returns to the scan, or runs both and logs what only the scan found.</p>
 <p>Step 6 is implemented: <code translate="no">execute_code</code>, <code translate="no">ptc_execute</code>, <code translate="no">write_stdin</code>, commands left running, the time from the first edit of a turn to its end, and the whole turn of an outside agent such as Claude Code or Codex, whose edits happen in its own process.</p>
 <p>Commands in a container that has the project mounted are recorded too, and tools that do not say which files they change, such as those of an MCP server.</p>

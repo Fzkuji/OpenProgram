@@ -12,7 +12,8 @@ into one. A tab counts a project when one of its unread conversations is on
 that computer.
 Projects and agents are the computers', so their rows are not deleted, put
 away or marked unread, by menu or swipe, and a conversation is not closed or
-ordered among the pinned ones. The search has the panes a computer can fill.
+ordered among the pinned ones. A conversation's menu puts it into the computer's archive
+(OpenProgramMenus, beside AvatarNode). The search has the panes a computer can fill.
 Nothing else differs from Telegram's files.
 
 --- a/Sources/Node/ChatListNodeEntries.swift
@@ -811,7 +812,15 @@ Nothing else differs from Telegram's files.
              }
 --- a/Sources/ChatContextMenus.swift
 +++ b/Sources/ChatContextMenus.swift
-@@ -96,14 +96,10 @@
+@@ -11,6 +11,7 @@
+ import AlertComponent
+ import PresentationDataUtils
+ import UndoUI
++import AvatarNode
+ import PremiumUI
+ import TelegramPresentationData
+ import TelegramStringFormatting
+@@ -96,14 +97,10 @@
      )
      |> mapToSignal { peerGroup, recentlySearchedPeers, limitsData -> Signal<[ContextMenuItem], NoError> in
          let location: TogglePeerChatPinnedLocation
@@ -829,7 +838,7 @@ Nothing else differs from Telegram's files.
          }
  
          return combineLatest(
-@@ -206,6 +202,9 @@
+@@ -206,6 +203,9 @@
                          var isForum = false
                          if case let .channel(channel) = peer, channel.isForumOrMonoForum {
                              isForum = true
@@ -839,7 +848,7 @@ Nothing else differs from Telegram's files.
                          }
                          let isCommunity: Bool
                          if case .community = peer {
-@@ -219,7 +218,9 @@
+@@ -219,7 +219,9 @@
                          // never match one: adding or removing it would write an entry that changes nothing
                          // and then report success. Pinning is unaffected, since pinnedPeerIds is matched
                          // against the raw peer id.
@@ -850,7 +859,7 @@ Nothing else differs from Telegram's files.
  
                          var hasRemoveFromFolder = false
                          if canEditFolderMembership, case let .chatList(currentFilter) = source {
-@@ -546,24 +547,18 @@
+@@ -546,24 +548,18 @@
                              }
                          }
                          
@@ -878,7 +887,7 @@ Nothing else differs from Telegram's files.
                          } else if case let .search(search) = source {
                              switch search {
                              case .recentPeers, .search:
-@@ -592,7 +587,7 @@
+@@ -592,7 +588,7 @@
                                              addedSeparator = true
                                          }
                                      }
@@ -887,9 +896,18 @@ Nothing else differs from Telegram's files.
                                  }
                              default:
                                   break
-@@ -945,13 +940,6 @@
+@@ -944,14 +940,15 @@
+             }
          })))
          
++        if threadId != 1, let archive = OpenProgramMenus.archive {
++            items.append(.action(ContextMenuActionItem(text: strings.ChatList_ArchiveAction, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Archive"), color: theme.contextMenu.primaryColor) }, action: { _, f in
++                f(.default)
++                onDeleted?()
++                archive(peerId, threadId)
++            })))
++        }
++        
          if threadId != 1 {
 -            if canOpenClose {
 -                items.append(.action(ContextMenuActionItem(text: threadData.isClosed ? presentationData.strings.ChatList_Context_ReopenTopic : presentationData.strings.ChatList_Context_CloseTopic, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: threadData.isClosed ? "Chat/Context Menu/Play": "Chat/Context Menu/Pause"), color: theme.contextMenu.primaryColor) }, action: { _, f in

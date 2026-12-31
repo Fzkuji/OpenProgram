@@ -237,7 +237,6 @@ def test_a_command_that_ends_during_the_check_is_not_reported(store):
 
 
 def test_which_commands_the_host_starts(monkeypatch):
-    monkeypatch.delenv("OPENPROGRAM_POSTGRES_DSN", raising=False)
     monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
     monkeypatch.setattr(processes, "_in_systemd_service", lambda: False)
     assert processes._forks_supervisors("")
@@ -246,5 +245,5 @@ def test_which_commands_the_host_starts(monkeypatch):
         # Each command has a scope of its own there.
         patch.setattr(processes, "_in_systemd_service", lambda: True)
         assert not processes._forks_supervisors("")
-    monkeypatch.setattr(processes, "uses_postgres", lambda: True)
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
     assert not processes._forks_supervisors("")

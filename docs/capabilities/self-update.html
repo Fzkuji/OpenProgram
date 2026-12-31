@@ -89,7 +89,7 @@ openprogram versions use &lt;id&gt;</code></pre>
 <tbody>
 <tr><th scope="row">Going back</th><td>Code only; conversations, settings and files stay.</td></tr>
 <tr><th scope="row">Schema and config</th><td>Additive only, so older versions can read your data. The trial enforces this.</td></tr>
-<tr><th scope="row">Destructive migration</th><td>Declared in its commit. Databases, conversations, memory and <code translate="no">config.json</code> are backed up at the switch, and the result names the backup:</td></tr>
+<tr><th scope="row">Destructive migration</th><td>Declared in its commit. Databases, conversations, memory and <code translate="no">config.json</code> are backed up at the switch, and the result names the backup. <strong>Settings → Storage</strong> lists it; the newest one stays, older ones go once the new version has run for two days:</td></tr>
 </tbody>
 </table>
 <pre translate="no"><code>openprogram versions restore-data &lt;backup&gt;</code></pre>

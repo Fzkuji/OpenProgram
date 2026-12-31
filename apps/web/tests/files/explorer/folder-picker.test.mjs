@@ -106,3 +106,63 @@ test("a host without a native picker asks for a server path and POSTs it for val
     await view.unmount();
   }
 });
+
+test("in the desktop shell on localhost, requestNativeFolder uses Electron pickFolder directly and falls back cleanly on unsupported or error", async () => {
+  const realFetch = globalThis.fetch;
+  const realDesktop = window.openprogramDesktop;
+  const realLocation = window.location;
+  let fetchCalls = 0;
+  const desktopCalls = [];
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return response(200, { path: "/from/worker", unsupported: false });
+  };
+  const setHost = (hostname) => {
+    Object.defineProperty(window, "location", { value: { hostname }, configurable: true });
+  };
+  try {
+    setHost("127.0.0.1");
+    // Direct native desktop pick skips /api/pick-folder completely.
+    window.openprogramDesktop = {
+      isDesktop: true,
+      windowId: "main",
+      pickFolder: async (start) => {
+        desktopCalls.push(start);
+        return { path: "/Users/me/pCloud Drive/Archive", unsupported: false };
+      },
+    };
+    assert.deepEqual(await requestNativeFolder(""), { path: "/Users/me/pCloud Drive/Archive", unsupported: false });
+    assert.deepEqual(desktopCalls, [undefined]);
+    assert.equal(fetchCalls, 0);
+
+    // Native desktop cancel does not fall through to /api/pick-folder.
+    window.openprogramDesktop.pickFolder = async (start) => {
+      desktopCalls.push(start);
+      return { path: null, unsupported: false };
+    };
+    assert.deepEqual(await requestNativeFolder("/Users/me/work"), { path: null, unsupported: false });
+    assert.deepEqual(desktopCalls, [undefined, "/Users/me/work"]);
+    assert.equal(fetchCalls, 0);
+
+    // Unsupported desktop answer falls back to /api/pick-folder.
+    window.openprogramDesktop.pickFolder = async () => ({ path: null, unsupported: true });
+    assert.deepEqual(await requestNativeFolder(""), { path: "/from/worker", unsupported: false });
+    assert.equal(fetchCalls, 1);
+
+    // Rejected desktop IPC (e.g. older shell) falls back to /api/pick-folder.
+    window.openprogramDesktop.pickFolder = async () => { throw new Error("No handler registered"); };
+    assert.deepEqual(await requestNativeFolder(""), { path: "/from/worker", unsupported: false });
+    assert.equal(fetchCalls, 2);
+
+    // Non-loopback host never calls the local Electron picker.
+    setHost("remote.example.com");
+    window.openprogramDesktop.pickFolder = async () => { throw new Error("must not be called"); };
+    assert.deepEqual(await requestNativeFolder(""), { path: "/from/worker", unsupported: false });
+    assert.equal(fetchCalls, 3);
+  } finally {
+    globalThis.fetch = realFetch;
+    Object.defineProperty(window, "location", { value: realLocation, configurable: true });
+    if (realDesktop === undefined) delete window.openprogramDesktop;
+    else window.openprogramDesktop = realDesktop;
+  }
+});

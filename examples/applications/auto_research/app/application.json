@@ -67,6 +67,25 @@
         "type": "object"
       }
     },
+    "init_repo": {
+      "agent": false,
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object"
+      },
+      "description": "Initialize a Git repository in the chosen folder (with safety checks and an initial commit) so Auto Research can open it."
+    },
     "overview": {
       "agent": true,
       "input": {

@@ -98,7 +98,7 @@ ROLE_DEFAULT_SCOPES: Mapping[str, frozenset[str]] = {
         "evals:read", "evals:write", "evals:run",
         "projects:read", "projects:write", "team:read", "team:write",
         "orgs:read", "workspaces:read",
-        "usage:read", "webhooks:read", "triggers:read",
+        "usage:read", "webhooks:read",
         "events:read", "chat:read", "chat:write", "mcp:invoke", "a2a:read", "a2a:invoke", "mesh:read",
         "files:read", "files:write", "memory:read", "memory:write",
         "scheduler:read", "approvals:read", "approvals:write",
@@ -107,7 +107,7 @@ ROLE_DEFAULT_SCOPES: Mapping[str, frozenset[str]] = {
     "viewer": frozenset({
         "read:*", "workflows:read", "executions:read", "evals:read", "projects:read",
         "orgs:read", "workspaces:read",
-        "team:read", "usage:read", "webhooks:read", "triggers:read",
+        "team:read", "usage:read", "webhooks:read",
         "events:read", "chat:read", "a2a:read", "mesh:read", "files:read", "memory:read",
         "scheduler:read", "approvals:read", "analytics:read", "compliance:read", "dlp:read",
         "policies:read",

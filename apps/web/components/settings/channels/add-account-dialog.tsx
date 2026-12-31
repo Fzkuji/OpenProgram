@@ -10,35 +10,26 @@ import { SimpleSelect } from "@/components/ui/select";
 import { useTranslation } from "@/lib/i18n";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { PLATFORMS, PLATFORM_LABEL } from "./types";
+import { PLATFORMS, PLATFORM_LABEL, type ChannelForms } from "./types";
 import { Input } from "@/components/ui/input";
 import { SecretInput } from "@/components/ui/secret-input";
 
 interface Props {
+  forms: ChannelForms;
   onClose: () => void;
   onAdded: () => void | Promise<void>;
 }
 
-const TOKEN_HINT: Record<string, [string, string]> = {
-  telegram: ["Open Telegram, message @BotFather with /newbot, it will hand you a token.",
-    "打开 Telegram，向 @BotFather 发送 /newbot，它会返回 token。"],
-  discord: ["Discord Developer Portal → your Application → Bot → Reset Token.",
-    "Discord Developer Portal → 你的 Application → Bot → Reset Token。"],
-  slack: ["Your Slack app settings → OAuth & Permissions → Bot User OAuth Token (starts with xoxb-).",
-    "你的 Slack app 设置 → OAuth & Permissions → Bot User OAuth Token（以 xoxb- 开头）。"],
-};
-
-export function AddAccountDialog({ onClose, onAdded }: Props) {
+export function AddAccountDialog({ forms, onClose, onAdded }: Props) {
   const { t, text } = useTranslation();
   const [channel, setChannel] = useState<string>("telegram");
   const [accountId, setAccountId] = useState("default");
-  const [token, setToken] = useState("");
-  const [appToken, setAppToken] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isWeChat = channel === "wechat";
-  const isSlack = channel === "slack";
+  const form = forms[channel];
   const wechat = useWeChatLogin(onAdded);
 
   const submit = async () => {
@@ -51,17 +42,6 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
       wechat.start(accountId.trim());
       return;
     }
-    if (!accountId.trim() || !token.trim() || (isSlack && !appToken.trim())) {
-      setError(
-        isSlack
-          ? text(
-              "Account name, bot token, and app-level token are all required for Slack.",
-              "Slack 需要填写账号名称、Bot Token 和 App-Level Token。",
-            )
-          : text("Account name and bot token are both required.", "账号名称和 bot token 都是必填项。"),
-      );
-      return;
-    }
     setSubmitting(true);
     try {
       await jsonFetch("/api/channels/accounts", {
@@ -69,8 +49,7 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
         body: JSON.stringify({
           channel,
           account_id: accountId.trim(),
-          token: token.trim(),
-          ...(isSlack ? { app_token: appToken.trim() } : {}),
+          credentials: values,
         }),
       });
       await onAdded();
@@ -100,7 +79,7 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
               <SimpleSelect label={text("Platform", "平台")}
                 className="w-full"
                 value={channel}
-                onValueChange={setChannel}
+                onValueChange={(next) => { setChannel(next); setValues({}); setError(null); }}
                 options={PLATFORMS.map((p) => ({ value: p, label: PLATFORM_LABEL[p] || p }))}
               />
             </label>
@@ -132,36 +111,25 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
                 <WeChatPanel state={wechat.state} onRetry={() => wechat.start(accountId.trim())} />
               )
             ) : (
-              <label className="flex flex-col gap-[6px]">
-                <span className={styles.formLabel}>{text("Bot token", "Bot 令牌")}</span>
-                <SecretInput
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                  placeholder={text("paste here", "粘贴到这里")}
-                  autoComplete="off"
-                />
-                <span className={styles.formHint}>
-                  {TOKEN_HINT[channel] ? text(...TOKEN_HINT[channel]) : ""}
-                </span>
-              </label>
-            )}
-
-            {isSlack && (
-              <label className="flex flex-col gap-[6px]">
-                <span className={styles.formLabel}>{text("App-Level Token", "应用级令牌 (App-Level Token)")}</span>
-                <SecretInput
-                  value={appToken}
-                  onChange={(e) => setAppToken(e.target.value)}
-                  placeholder="xapp-..."
-                  autoComplete="off"
-                />
-                <span className={styles.formHint}>
-                  {text(
-                    "Basic Information → App-Level Tokens → token starting with xapp- (connections:write scope).",
-                    "Basic Information → App-Level Tokens → 以 xapp- 开头的令牌（包含 connections:write 权限）。",
-                  )}
-                </span>
-              </label>
+              <>
+                {form?.fields.map((field) => {
+                  const input = {
+                    value: values[field.key] ?? "",
+                    onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+                      setValues((before) => ({ ...before, [field.key]: e.target.value })),
+                    placeholder: text("paste here", "粘贴到这里"),
+                    autoComplete: "off",
+                  };
+                  return (
+                    <label key={field.key} className="flex flex-col gap-[6px]">
+                      <span className={styles.formLabel}>{text(...field.label)}</span>
+                      {field.secret ? <SecretInput {...input} /> : <Input {...input} />}
+                      <span className={styles.formHint}>{text(...field.hint)}</span>
+                    </label>
+                  );
+                })}
+                {form?.note ? <span className={styles.formHint}>{text(...form.note)}</span> : null}
+              </>
             )}
 
             {error && <div className={styles.formError} role="alert">{error}</div>}

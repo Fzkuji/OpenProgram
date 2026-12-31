@@ -1,7 +1,7 @@
 """The gateway's image, video, embedding and rerank models: listed and served.
 
 After yetone/magpie ``internal/gateway/gateway.go`` (``listKinds``,
-``cherryStudio``, ``drawerObjects``, ``videomakerObjects``,
+``drawerObjects``, ``videomakerObjects``,
 ``retrievalObjects``), ``draw.go`` (``images``, ``viaFor``, ``drawImages``,
 ``drawChat``, ``drawGemini``, ``pointsAway``), ``video.go``
 (``videosCreate``, ``videosGet``, ``videosContent``, ``customVideoID``,
@@ -26,9 +26,7 @@ with, which its model list leaves out, and the image, video, speech and
 transcription models a DashScope Token Plan makes, which its model list
 leaves out too (``dashscope.py``). ``/v1/models`` lists them beside the chat models
 when ``?kind=`` names their kind (:func:`list_kinds`), each marked
-``"kind"``, and always to Cherry Studio, which tells an image or embedding
-model from a chat one itself and sends them to its Paintings page and
-knowledge bases.
+``"kind"``.
 
 They are served on OpenAI's shapes, with OpenProgram's own API key for the
 provider (a sign-in token never goes out), at the provider's OpenAI-style
@@ -194,24 +192,16 @@ def images_api(model_id: str) -> bool:
 
 # Which kinds a list asks for
 
-def cherry_studio(agent: str, user_agent: str) -> bool:
-    """A request of Cherry Studio's: with its own key, or by its User-Agent,
-    Electron's with the app's name in it (magpie ``cherryStudio``)."""
-    return agent == "cherry_studio" or "CherryStudio/" in (user_agent or "")
-
-
-def list_kinds(values: Optional[list[str]], *, cherry: bool = False, text_format: bool = False) -> set[str]:
+def list_kinds(values: Optional[list[str]]) -> set[str]:
     """Which kinds of model a ``/v1/models`` call lists (magpie
     ``listKinds``): the chat models alone unless ``?kind=`` names others
     (``values``, each comma separated; ``all`` for every one). OpenAI's own
     list puts its image models among its chat models, and the clients that
     offer every id listed as a model to chat with would offer an image or
-    embedding model in their chat pickers. Cherry Studio, which can't ask
-    and sorts them itself, is listed every kind; a list of ids pasted
-    somewhere (``?format=text``) stays chat models. A kind not known is
-    refused, not read as none."""
+    embedding model in their chat pickers. A kind not known is refused,
+    not read as none."""
     if values is None:
-        return set(KINDS) if cherry and not text_format else {"chat"}
+        return {"chat"}
     kinds: set[str] = set()
     for value in values:
         for kind in value.split(","):

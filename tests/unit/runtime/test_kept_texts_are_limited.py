@@ -53,6 +53,8 @@ def test_the_two_search_indexes_used_last_are_kept(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "semble", SimpleNamespace(SembleIndex=index))
     monkeypatch.setattr(semble, "install", lambda: None)
     monkeypatch.setattr(semble, "_index_cache", OrderedDict())
+    monkeypatch.setattr(semble, "_up_to_date", lambda index, path: index)
     for path in ("a", "b", "a", "c", "a", "b"):
-        semble._get_or_build_index(path)
+        with semble.current_index(path):
+            pass
     assert built == ["a", "b", "c", "b"] and list(semble._index_cache) == ["a", "b"]

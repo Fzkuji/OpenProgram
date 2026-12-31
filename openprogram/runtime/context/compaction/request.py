@@ -198,12 +198,9 @@ def _media_note(block) -> TextContent:
 
 
 def _is_synthetic_user(message) -> bool:
-    """True for runtime-injected notes (RuntimeNote, loop repair/progress
+    """True for runtime notes (the permission mode, loop repair/progress
     prompts) that must not move the turn boundary or finished-reasoning cut."""
-    return getattr(message, "role", None) == "user" and (
-        bool(getattr(message, "synthetic_note", False))
-        or type(message).__name__ == "RuntimeNote"
-    )
+    return getattr(message, "role", None) == "user" and bool(getattr(message, "synthetic_note", False))
 
 
 def _turn_start(messages) -> int:

@@ -41,7 +41,7 @@ what this module adds:
 * **Its threads.** Codex lists only the threads of the provider it is on:
   they move with the switch and back (:func:`move_history`), and one held
   open or just written to is moved later, once it is let go
-  (:func:`threads_later`). T3 Code's own threads on the gateway stay there.
+  (:func:`threads_later`).
   As Codex leaves the gateway, and every ten minutes while it is off it (:func:`keep_portable`),
   its rollouts are written so OpenAI takes them (:func:`leave`).
 * **Its projects.** While the app is closed (between a restart's quit and
@@ -73,7 +73,6 @@ from typing import Any, Callable, Iterable, Optional
 
 from openprogram.host._platform.language import tr
 from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
-from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
 
@@ -1510,8 +1509,7 @@ def app_crashed(since: float) -> tuple[Optional[float], bool]:
     return first, known
 
 
-# Threads (magpie bringBack, bringOver, codexThreadsLater, t3BringBack,
-# codexRetagOpenThreads)
+# Threads (magpie bringBack, bringOver, codexThreadsLater, codexRetagOpenThreads)
 
 def _gateway_provider() -> str:
     from ..agents.codex import PROVIDER_ID
@@ -1521,73 +1519,6 @@ def _gateway_provider() -> str:
 def _threads():
     from openprogram.state.store.session.external_import import codex_threads
     return codex_threads
-
-
-def t3_started(originator: str) -> bool:
-    """A Codex thread's originator is T3 Code's ("T3 Code" from its app-server)."""
-    return (originator or "").strip().lower().startswith("t3")
-
-
-def t3_codex_runs_in(home: Path) -> bool:
-    """T3 Code's settings have OpenProgram's Codex instance running Codex in
-    the Codex home ``home``: its ``homePath`` (``~`` the user's home), or
-    Codex's own home when it gives none. T3 starts its threads on the
-    gateway by ``-c model_provider`` alone, and Codex resumes each on the
-    provider it was started on, so those are T3's to resume through the
-    gateway. Settings that can't be read say yes (magpie ``t3CodexRunsIn``)."""
-    from ..agents import t3code
-    path = t3code.config_path()
-    try:
-        raw = read_text(path)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    try:
-        doc = json.loads(raw)
-    except ValueError:
-        return True
-    instance = ((doc.get("providerInstances") or {}).get(t3code.CODEX_INSTANCE_ID)
-                if isinstance(doc, dict) and isinstance(doc.get("providerInstances"), dict) else None)
-    if not isinstance(instance, dict):
-        return False
-    given = str(((instance.get("config") or {}) if isinstance(instance.get("config"), dict) else {})
-                .get("homePath") or "").strip()
-    if not given:
-        return True
-    if given == "~" or given.startswith(("~/", "~\\")):
-        given = str(Path.home()) + given[1:]
-    return _same_dir(given, home)
-
-
-def _t3_keep(home: Path) -> Optional[Callable[[str], bool]]:
-    """Which of the gateway's threads are T3 Code's (kept there), when T3's
-    instance runs Codex in ``home``; every one when that can't be read."""
-    if not t3_codex_runs_in(home):
-        return None
-    by, ok = _threads().threads_by(home, _gateway_provider())
-    return lambda thread_id: not ok or thread_id not in by or t3_started(by[thread_id][0])
-
-
-def t3_bring_back(home: Path, to: str) -> None:
-    """Bring the gateway's threads back with T3 Code's instance running Codex
-    in ``home``: those another client started move to ``to``, T3's stay; a
-    thread of T3's moved to ``to`` before on one of the gateway's models (an
-    id with a ``/``) comes back. Nothing moves when who started them can't
-    be read (magpie ``t3BringBack``)."""
-    threads = _threads()
-    on, ok = threads.threads_by(home, _gateway_provider())
-    if not ok:
-        return
-    ids = sorted(i for i, (origin, _model) in on.items() if not t3_started(origin))
-    if ids:
-        threads.move_provider(home, to, from_provider=_gateway_provider(), thread_ids=ids, force=False)
-    gone, ok = threads.threads_by(home, to)
-    if not ok:
-        return
-    back = sorted(i for i, (origin, model) in gone.items() if t3_started(origin) and "/" in model)
-    if back:
-        threads.move_provider(home, _gateway_provider(), from_provider=to, thread_ids=back, force=False)
 
 
 def names_gateway(home: Path) -> bool:
@@ -1607,22 +1538,17 @@ def bring_back(home: Path) -> int:
     """Move the threads started on the gateway onto the provider Codex is on
     now, once it is off the gateway (a disconnect, a hand edit): Codex lists
     only the threads of its provider. None while a profile still names the
-    gateway; T3 Code's stay; one held open or just written to is tried again
-    once it is let go (magpie ``bringBack``)."""
+    gateway; one held open or just written to is tried again once it is let go (magpie ``bringBack``)."""
     threads = _threads()
     if names_gateway(home):
         return 0
     to = threads.provider_in(home)
     if to == _gateway_provider():
         return 0
-    if t3_codex_runs_in(home):
-        t3_bring_back(home, to)
-        return 0
     moved = threads.move_provider(home, to, from_provider=_gateway_provider())
     if moved:
         _log.info("%d Codex thread(s) started on the gateway moved to %s, where Codex lists them", moved, to)
-    keep_ = _t3_keep(home)
-    if threads.busy_on(home, _gateway_provider(), skip=keep_):
+    if threads.busy_on(home, _gateway_provider()):
         threads_later(home, _gateway_provider())
     return moved
 
@@ -1713,8 +1639,7 @@ def threads_later(home: Path, provider: str, again: Optional[Callable[[Path], No
         try:
             while time.monotonic() - start < limit:
                 time.sleep(wait)
-                skip = _t3_keep(home) if provider == _gateway_provider() else None
-                if not _threads().busy_on(home, provider, skip=skip):
+                if not _threads().busy_on(home, provider):
                     with _later_lock:
                         _later.discard(key)  # let go first: the move may find another busy
                     again(home)
@@ -1733,7 +1658,7 @@ def retag_open_threads(home: Path) -> list[str]:
     now, as its app-server is about to be ended: they hold their lock, so no
     other move takes them, and the one that starts in its place resumes each
     on its row's provider. From OpenAI, the gateway and the provider Codex was
-    on before; T3 Code's on the gateway stay (magpie ``codexRetagOpenThreads``)."""
+    on before (magpie ``codexRetagOpenThreads``)."""
     threads = _threads()
     now = threads.provider_in(home)
     with _watch_lock:
@@ -1742,7 +1667,7 @@ def retag_open_threads(home: Path) -> list[str]:
     for source in sorted(froms):
         if source == now:
             continue
-        keep_ = _t3_keep(home) if source == _gateway_provider() else None
+        keep_ = None
         desktop_ids = _desktop_thread_ids(home, source)
         if desktop_ids is not None:
             keep_ = lambda key, allowed=desktop_ids: key not in allowed

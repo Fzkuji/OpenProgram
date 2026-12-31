@@ -1,6 +1,5 @@
 /**
- * A sent message until the Worker answers it, and the queue that waits for a
- * restarted Worker.
+ * A sent message until the Worker answers it.
  *
  * The answer to a send comes on the connection that carried it. When that
  * connection closes first, nobody here can tell whether the Worker has the
@@ -24,10 +23,10 @@ export const SEND_ATTEMPTS = 3;
 export const UNANSWERED_LIMIT_MS = 120_000;
 /** When the spinner says that the Worker has not answered yet. */
 export const UNANSWERED_NOTICE_MS = 10_000;
-/** How often a held queue asks for the run state, and waits are checked. */
-export const HOLD_ASK_MS = 15_000;
-/** How long the queue is held without the Worker saying that it still has to be. */
-export const HOLD_LIMIT_MS = 60_000;
+/** How often it is checked what has waited too long for an answer. */
+export const WAIT_CHECK_MS = 15_000;
+/** How long a read of the conversation may take before it is asked again. */
+export const READ_LIMIT_MS = 60_000;
 
 export interface SentMessage {
   /** Repeated unchanged, with its `client_request_id`. The `request_id` of
@@ -92,12 +91,3 @@ export const runningActivity = (activity: Activity | null): Activity => {
   if (activity.detail !== NO_ANSWER_YET) return activity;
   return { ...activity, verb: activity.verb === WAITING_VERB ? 'Thinking' : activity.verb, detail: undefined };
 };
-
-/** Queued messages that wait: for the load that says what runs (`load`), or
- *  for a restarted Worker's decision on an interrupted turn (`restart`). A
- *  message sent before that decision replaces the interrupted turn. */
-export interface QueueHold {
-  sessionId: string;
-  waitsFor: 'load' | 'restart';
-  until: number;
-}

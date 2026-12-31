@@ -20,7 +20,7 @@
 <tr><th scope="row">在 Web UI 里停止</th><td>stderr 打印 <code translate="no">[cancelled]</code>，退出码 130；已输出的部分回复留在对话里</td></tr>
 <tr><th scope="row">Worker 报错</th><td>打印到 stderr，退出码 1</td></tr>
 <tr><th scope="row">这一轮的结束写不进去（磁盘已满）</th><td>30 秒后把原因写到 stderr，退出码 1；worker 继续重试</td></tr>
-<tr><th scope="row">Worker 重启（部署、更新）</th><td>命令重新连接，跟随同一轮次直到结束</td></tr>
+<tr><th scope="row">Worker 重启（更新）</th><td>命令重新连接，跟随同一轮次直到结束</td></tr>
 <tr><th scope="row">三分钟内没有 Worker 回来，或轮次已被中断</th><td>命令会说明；Web UI 对话显示停在哪里</td></tr>
 </tbody>
 </table>

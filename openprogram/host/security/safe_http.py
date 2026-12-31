@@ -173,9 +173,6 @@ _AUDITED_FIXED_ORIGINS = MappingProxyType(
             {"https://raw.githubusercontent.com", "https://registry.npmjs.org", "https://releases.openai.com"}
         ),
         "office.assets": frozenset({"https://github.com", "https://release-assets.githubusercontent.com"}),
-        "self_update.electron": frozenset(
-            {"https://github.com", "https://release-assets.githubusercontent.com"}
-        ),
         "provider.fixed_api": frozenset(
             {
                 "https://ai-gateway.vercel.sh",
@@ -305,11 +302,8 @@ def _owner_download(consumer: str) -> ConsumerSpec:
 
 
 _SPECS = (
-    replace(
-        _download("tool.web_fetch", URLTrustClass.UNTRUSTED_PUBLIC),
-        max_decoded_body_bytes=5 * 1024 * 1024 + 1,
-    ),
-    replace(_owner_download("tool.web_fetch.owner"), max_decoded_body_bytes=5 * 1024 * 1024 + 1),
+    _download("tool.web_fetch", URLTrustClass.UNTRUSTED_PUBLIC),
+    _owner_download("tool.web_fetch.owner"),
     _api("tool.web_search.fixed_api", URLTrustClass.FIXED_PUBLIC_SERVICE),
     _api("tool.web_search.configured_api", URLTrustClass.CONFIGURED_SERVICE),
     _api("tool.image_api.fixed", URLTrustClass.FIXED_PUBLIC_SERVICE),
@@ -416,9 +410,6 @@ _SPECS = (
     # any fixed deadline, so it runs while bytes keep coming.
     replace(_download("office.assets", URLTrustClass.FIXED_PUBLIC_SERVICE),
             max_decoded_body_bytes=732695641, deadline_covers_body=False),
-    # The pinned Electron archive a complete self-update build packages.
-    replace(_download("self_update.electron", URLTrustClass.FIXED_PUBLIC_SERVICE),
-            max_decoded_body_bytes=512 * 1024 * 1024),
     _api("provider.fixed_api", URLTrustClass.FIXED_PUBLIC_SERVICE),
     _api("provider.configured_api", URLTrustClass.CONFIGURED_SERVICE),
     # The gateway's native route: any request in a provider's own API at its
@@ -507,23 +498,12 @@ _SPECS = (
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"GET"}),
             redirect_policy="deny", max_decoded_body_bytes=1024 * 1024,
             credential_origin_policy="none"),
-    # A webhook subscription's URL, set by a webhooks:write caller; the reply is not read.
-    replace(_api("runtime.webhooks.outbound", URLTrustClass.UNTRUSTED_PUBLIC),
-            allowed_methods=frozenset({"POST"}), redirect_policy="deny",
-            accepted_mime_prefixes=_ANY_MIME, credential_origin_policy="none"),
     # What a task started by events looks at, at an address the owner gave: a web page or a
     # calendar's iCalendar address, and the API of GitHub or a GitLab server with the owner's token.
     replace(_download("runtime.event_source.page", URLTrustClass.OWNER_TOOL),
             allowed_ports=None, max_decoded_body_bytes=16 * 1024 * 1024),
     replace(_api("runtime.event_source.repository", URLTrustClass.OWNER_TOOL),
             allowed_ports=None, allowed_methods=_READ_METHODS),
-    # A Git forge's API at the base URL of an installation, which scoped callers may register.
-    # The caller stops reading at its own byte cap, so a large declared body (a CI log)
-    # must not be refused before it reads.
-    replace(_api("forge.api", URLTrustClass.UNTRUSTED_PUBLIC),
-            allowed_schemes=_HTTPS_SCHEME, allowed_methods=_ALL_METHODS - {"OPTIONS"},
-            redirect_policy="deny", max_decoded_body_bytes=128 * 1024 * 1024,
-            accepted_mime_prefixes=_ANY_MIME),
     # The GitLab server of a folder's repository: gitlab.com, or one the owner's
     # settings or remote name, which is often in their private network.
     replace(_api("forge.gitlab.owner", URLTrustClass.OWNER_TOOL),

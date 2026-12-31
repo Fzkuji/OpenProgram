@@ -20,6 +20,7 @@
 <tbody>
 <tr><th scope="row">Handle</th><td><code translate="no">.rail-resize-handle</code>, hit area about 8px either side of the divider, no effect on layout width. The shell permits its overflow; the inner content stays clipped.</td></tr>
 <tr><th scope="row">Drag</th><td>Primary button only; touch panning and text selection on the handle disabled. Hovering shows the same short grip as a split's divider, centred in the 8px gap between the cards; dragging makes it solid, and while an active drag is latched onto a snap width the grip elongates and turns the accent colour, clearing immediately on breakout, release, cancel, blur, or reset.</td></tr>
+<tr><th scope="row">Drag work</th><td>Active drags and reset glides signal <code translate="no">lib/tabs/canvas/rail-motion.ts</code> from pointerdown so off-screen transcript re-wrapping (<code translate="no">data-width-settling</code>), composer tuck-band placement, and scroll-end anchoring defer until release; <code translate="no">aria-valuenow</code> syncs on release or keyboard resize.</td></tr>
 <tr><th scope="row">Back to the default</th><td>Either rail: a double-click on the handle, or Enter with the handle focused, returns to 288px over 280ms, easing out. The width is walked a frame at a time, as in a drag, so what is inside the rail moves with its edge. At the default nothing is stored, and the grip does not stay highlighted after arrival.</td></tr>
 <tr><th scope="row">Snaps</th><td>Asymmetric magnetic detents: dragging within 14px of a reachable snap width pulls onto it (fast moves that cross a snap point in one frame also catch while within 24px), and once latched the rail holds until the pointer pulls past 24px before breaking out cleanly in either direction. The left rail's only snap is 288px. The right rail's are 288, 544 and 800px, where one, two and three columns of the <a href="../chat/activity-panel.html#agent-chart">Activity time chart</a> fit whole.</td></tr>
 <tr><th scope="row">Drag ends</th><td>Release, pointer cancel or window blur. Window-level end events back up the captured handle events; a move that sees a released button also ends it. The collapse animation is restored each time.</td></tr>
@@ -27,7 +28,7 @@
 </table>
 
 <h2 id="left-width-levels">What the left sidebar shows at each width</h2>
-<p>The list follows its own width, not the window's. <code translate="no">components/sidebar/use-wide-list.ts</code> turns the list's own width into a number of columns, and every part changes in the one render that number changes.</p>
+<p>The list follows its own width, not the window's. <code translate="no">components/sidebar/use-wide-list.ts</code> turns the list's own width into a number of columns, and every part changes in the one render that number changes. Narrow widths clamp line-capacity values so narrow drags emit no updates.</p>
 <table class="stack">
 <thead><tr><th scope="col">List width</th><th scope="col">Shows</th></tr></thead>
 <tbody>
@@ -51,7 +52,7 @@
 <p>The list keeps its box whatever the drawer does, and ends with as much room as the drawer takes, so the last chat can be scrolled clear of it. Both its lines and its folded part have the sidebar's own ground: the list never shows through. The state and the time move between the first line and the one under it.</p>
 <p>Folded in a sidebar narrower than 340px, the first line has the time alone beside the title; the mark says the state.</p>
 <p>Tab opens and closes the left sidebar (<code translate="no">app.toggleSidebar</code>; another key can be set in Settings). It stays Tab in a field other than the message input, in a menu or dialog, where the input has a suggestion to take, and when going through the controls with the keyboard, which Shift+Tab starts.</p>
-<p>A running chat's details renew every 2 seconds. <code translate="no">get_session_glance</code> answers them (<code translate="no">sidebar/sessions/session-detail.tsx</code>).</p>
+<p><code translate="no">get_session_glance</code> answers the details when a turn begins, ends or asks, and again every 5 seconds while the chat runs. A running chat whose reply the page holds takes what it is doing from that reply, live, and asks every 10 seconds (<code translate="no">sidebar/sessions/session-detail.tsx</code>).</p>
 <p>Conversation details use the shared clock. Idle chats show time since the last activity and running chats show elapsed time. A tick redraws details only when the displayed text changes. Invalid times need no subscription. Switching chats or showing a hidden window refreshes the time immediately.</p>
 
 <h2 id="what-stays-moves">What stays, moves</h2>

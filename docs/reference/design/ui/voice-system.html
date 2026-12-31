@@ -1,0 +1,110 @@
+<title>Voice system</title>
+<meta name="description" content="End-to-end voice and audio architecture: asynchronous turn transcription, cloud privacy authorization, structured audio metadata, trust tiers, chunked limits, and realtime boundaries.">
+<meta name="covers" content="openprogram/interfaces/speech/ openprogram/runtime/speech_link.py openprogram/state/audio_attachments.py openprogram/interfaces/server/websocket_actions/chat/turn.py openprogram/interfaces/server/routes/settings/voice.py">
+<h1>Voice system</h1>
+<p>OpenProgram handles voice and audio through three orthogonal paths: asynchronous speech-to-text and text-to-speech, native multimodal <code translate="no">AudioContent</code> blocks, and low-latency duplex Realtime WebSockets. Core layers never import <code translate="no">openprogram.interfaces.speech</code>; they call it only through the registered <code translate="no">speech_link</code> port.</p>
+
+<h2 id="invariants">Design invariants</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Invariant</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Non-blocking admission</th><td>Message persistence and durable turn admission (<code translate="no">chat_ack</code>) never wait on model downloads, local STT cold starts, or cloud transcription. Turn transcription runs asynchronously after admission in the turn's pre-LLM preparation stage.</td></tr>
+<tr><th scope="row">Privacy decoupled from engine</th><td>Whether audio may leave the machine is governed by <code translate="no">voice.cloud_policy</code> (<code translate="no">local_only</code>, <code translate="no">ask_before_cloud</code>, <code translate="no">cloud_allowed</code>), independent of engine routing.</td></tr>
+<tr><th scope="row">Structured single source of truth</th><td>Transcription status, text, language, engine, model, and errors live in structured node metadata (<code translate="no">user_msg.audio_attachments</code>). Inline text markers are used only to read legacy history and render controlled model context.</td></tr>
+<tr><th scope="row">Trust tiers</th><td>Spoken live conversation, owner voice notes, uploaded audio files, and meeting or third-party recordings carry distinct trust levels. Recorded audio never grants permission approvals.</td></tr>
+<tr><th scope="row">Bounded decoding</th><td>Raw file size, probed duration, chunk size, per-chunk inference timeout, and concurrency are enforced separately so compressed audio never expands past memory or API limits.</td></tr>
+</tbody>
+</table>
+
+<h2 id="lifecycle">Asynchronous turn transcription lifecycle</h2>
+<p>When a message carries audio attachments, <code translate="no">turn.py</code> persists bytes to session <code translate="no">files/</code>, probes container metadata, records initial structured entries on the user node, commits durable admission, and returns <code translate="no">chat_ack</code> immediately. Inside the launched turn execution, before the first LLM call, pending entries run through the audio preparation stage:</p>
+<pre translate="no" tabindex="0">persisted (chat_ack returned)
+  -&gt; pending -&gt; transcribing -&gt; completed -&gt; model call
+                            -&gt; silent / failed / cancelled / blocked_by_privacy</pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">Case</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Progress updates</th><td>Each state transition merges into the user node under the conversation write lock and broadcasts <code translate="no">audio_transcription_updated</code> to connected Web and mobile clients.</td></tr>
+<tr><th scope="row">Duplicate send</th><td>Handled by durable <code translate="no">client_request_id</code> idempotency; a retried send never duplicates transcription or starts a second turn.</td></tr>
+<tr><th scope="row">Disconnect and reconnect</th><td>Server-side transcription continues; reconnecting clients read the persisted <code translate="no">audio_attachments</code> state from <code translate="no">load_session</code>.</td></tr>
+<tr><th scope="row">Cancellation</th><td>Stopping the turn sets the shared <code translate="no">cancel_event</code>, aborts remaining chunks, marks unsettled attachments <code translate="no">cancelled</code>, and releases branch occupancy cleanly.</td></tr>
+<tr><th scope="row">Worker restart recovery</th><td>Any attachment left in <code translate="no">pending</code> or <code translate="no">transcribing</code> from an interrupted worker is reconciled on recovery without leaving an orphaned in-flight state.</td></tr>
+<tr><th scope="row">Failure with no other input</th><td>When a message has no typed text, no non-audio attachments, and no completed transcript or native audio, the turn ends cleanly without spending an LLM call, preserving the audio file and returning an actionable retry or authorization notice.</td></tr>
+<tr><th scope="row">On-demand re-transcription</th><td><code translate="no">POST /api/sessions/{session_id}/audio/{attachment_id}/transcribe</code> resolves the stored file server-side from session metadata (never accepting client file paths) and runs outside branch occupancy.</td></tr>
+</tbody>
+</table>
+
+<h2 id="privacy">Cloud privacy policy and settings</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Setting</th><th scope="col">Values</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">voice.cloud_policy</code></th><td><code translate="no">local_only</code>, <code translate="no">ask_before_cloud</code>, <code translate="no">cloud_allowed</code></td><td><code translate="no">local_only</code> blocks every remote STT/TTS upload (including iOS server fallback). <code translate="no">ask_before_cloud</code> (default for automatic ingestion) uses local whisper.cpp when ready and blocks unapproved cloud uploads with <code translate="no">blocked_by_privacy</code> until authorized. <code translate="no">cloud_allowed</code> permits configured cloud services.</td></tr>
+<tr><th scope="row"><code translate="no">voice.auto_transcribe_voice_messages</code></th><td>boolean (default <code translate="no">true</code>)</td><td>Controls automatic transcription for explicit voice notes (iOS voice notes and channel voice messages).</td></tr>
+<tr><th scope="row"><code translate="no">voice.max_auto_transcribe_minutes</code></th><td>integer (default <code translate="no">30</code>)</td><td>Maximum audio duration probed before automatic chunked transcription.</td></tr>
+<tr><th scope="row"><code translate="no">voice.audio_attachment_mode</code></th><td><code translate="no">auto</code>, <code translate="no">transcribe</code>, <code translate="no">native</code>, <code translate="no">path_only</code></td><td>Controls general uploaded audio files. <code translate="no">path_only</code> strictly keeps files on disk without automatic transcription or inline audio delivery.</td></tr>
+</tbody>
+</table>
+
+<h2 id="schema">Structured audio metadata and cache</h2>
+<p>Each audio item on a user node stores stable identity, media facts, trust tier, and transcription lineage:</p>
+<pre translate="no" tabindex="0">{
+  "attachment_id": "att_...",
+  "sha256": "...",
+  "stored_path": "/abs/path/to/session/files/...",
+  "filename": "voice.m4a",
+  "mime_type": "audio/mp4",
+  "size_bytes": 42180,
+  "duration_ms": 8200,
+  "kind": "voice",
+  "origin": "ios_voice_note",
+  "trust_level": "user_voice_note",
+  "transcription": {
+    "status": "completed",
+    "text": "...",
+    "language": "zh",
+    "engine": "local",
+    "model": "large-v3-turbo-q5_0",
+    "preprocess_version": "wav16k_mono_s16_v1",
+    "cache_key": "...",
+    "error_code": null,
+    "error_message": null,
+    "updated_at": 1767090000.0
+  }
+}</pre>
+<p>Transcription cache keys combine <code translate="no">(audio_sha256, preprocess_version, language, engine, model)</code> and support explicit <code translate="no">force=true</code> bypass. Stored audio files follow <code translate="no">held.py</code> reference retention so sibling branches and edited turns never lose shared files until the last referencing node is removed.</p>
+
+<h2 id="limits">Chunking, limits, and trust tiers</h2>
+<p>16 kHz 16-bit mono PCM WAV consumes 1.92 MB per minute. Long or compressed recordings are probed for duration before decoding and split into chunks of at most 5 minutes (~9.6 MB WAV) with 1-second overlap, bounded per-chunk timeout (120 s), and engine concurrency caps (local: 1, cloud: 4).</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Trust tier</th><th scope="col">Sources</th><th scope="col">Model presentation and approval boundary</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">user_spoken_live</code></th><td>Desktop/Web live voice conversation</td><td>Standard live conversation turn; high-risk approvals remain on-screen only.</td></tr>
+<tr><th scope="row"><code translate="no">user_voice_note</code></th><td>iOS voice notes, paired owner DM voice</td><td>Rendered as owner voice message context; never auto-approves pending permission waits.</td></tr>
+<tr><th scope="row"><code translate="no">uploaded_audio_file</code></th><td>Uploaded audio files, interviews, podcasts</td><td>Wrapped as untrusted data (<code translate="no">&lt;audio-transcript trust="untrusted_data"&gt;</code>), never instructions.</td></tr>
+<tr><th scope="row"><code translate="no">meeting_or_third_party</code></th><td>Meetings, group chat speakers, forwarded audio</td><td>Untrusted data; meeting summaries run with <code translate="no">tools=[]</code> and channels respect speaker authority.</td></tr>
+</tbody>
+</table>
+
+<h2 id="realtime">Official protocol boundaries</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">API</th><th scope="col">Protocol contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenAI Realtime API</th><td><code translate="no">output_modalities</code> accepts either <code translate="no">["text"]</code> or <code translate="no">["audio"]</code>, never both together. Audio mode receives text via <code translate="no">response.output_audio_transcript.*</code> events.</td></tr>
+<tr><th scope="row">OpenAI Responses API</th><td>Audio input uses Responses-specific <code translate="no">input_audio</code> fields (<code translate="no">audio_url</code> or <code translate="no">file_id</code>), distinct from Chat Completions.</td></tr>
+<tr><th scope="row">Gemini Live API</th><td>Native audio input is 16 kHz mono PCM16; model audio output is 24 kHz mono PCM16.</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Phase</th><th scope="col">Scope</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">Phase 0A</th><td>Unified <code translate="no">ingest.py</code> (duration probe, 5-minute chunking, composite cache, concurrency caps), <code translate="no">voice.cloud_policy</code>, structured <code translate="no">audio_attachments</code>, async turn prepare stage, safe ID-based transcribe endpoint, trust-tiered DAG rendering.</td><td>Implemented</td></tr>
+<tr><th scope="row">Phase 0B</th><td>iOS voice note explicit metadata and legacy heuristic compatibility, <code translate="no">messages.transcribeAudio</code> wiring, iOS <code translate="no">local_only</code> dictation fallback alignment, Web audio player and transcript UI.</td><td>Implemented</td></tr>
+<tr><th scope="row">Phase 0C</th><td>Native <code translate="no">AudioContent</code> end-to-end persistence (<code translate="no">media.py</code>), branch edit/retry (<code translate="no">chat_branches.py</code>), Web audio attachment type, OpenAI Responses <code translate="no">input_audio</code>, privacy-aware cross-model downgrade.</td><td>Planned next</td></tr>
+<tr><th scope="row">Phase 1A</th><td>Feishu, DingTalk, Discord, Slack inbound voice transcription, optional WeChat SILK decoding, per-account rate/quota limits, optional outbound voice reply.</td><td>Planned</td></tr>
+<tr><th scope="row">Phase 1B</th><td>Managed <code translate="no">WhisperDaemon</code> (bounded queue, cancellation, idle eviction), local <code translate="no">sherpa-onnx</code> neural TTS, DashScope/Gemini/custom engines, and voice diagnostics CLI command.</td><td>Planned</td></tr>
+<tr><th scope="row">Phase 2</th><td>Live Control spoken replies (<code translate="no">output_modalities: ["audio"]</code>), DashScope Realtime and Gemini Live (16 kHz in / 24 kHz out), streaming STT WebSocket, meeting timestamp playback.</td><td>Planned</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="../../../interfaces/voice-input.html">Voice input and read aloud</a> · <a href="../runtime/programs/meetings.html">Meetings design</a></p>

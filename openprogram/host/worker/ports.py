@@ -69,8 +69,7 @@ def port_bindable(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-# The ports a profile picks from when it chooses its own (the development
-# instance's 18200 is outside them).
+# The ports a profile picks from when it chooses its own.
 FIRST_WEB_PORT = 18100
 WEB_PORT_SPAN = 100
 

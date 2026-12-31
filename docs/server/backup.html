@@ -9,7 +9,7 @@
 <thead class="sr"><tr><th scope="col">Control</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row">Create backup</th><td>One file in the backups folder. The page shows how far it is; <strong>Cancel</strong> ends it and leaves nothing. A separate process makes the file, so OpenProgram stays usable, and one is made at a time. <strong>Include keys and sign-ins</strong> adds the <a href="#credentials">credentials</a> as plain text</td></tr>
-<tr><th scope="row">Automatic backup</th><td><code translate="no">backup.automatic</code>: off (default), every day or every week while OpenProgram runs, without credentials. The newest five automatic ones are kept; others are never removed. One that fails is tried again after six hours, and one that was cut off when OpenProgram stopped is made after the next start</td></tr>
+<tr><th scope="row">Automatic backup</th><td><code translate="no">backup.automatic</code>: every week (default), every day or off. Made while OpenProgram runs and no task does, or after a day of waiting for that, without credentials. The newest two automatic ones are kept; others are never removed. One that fails is tried again after six hours, and one that was cut off when OpenProgram stopped is made after the next start</td></tr>
 <tr><th scope="row">Last backup</th><td>When the last one was made and its size, or why it was not: see <a href="#failures">failures</a></td></tr>
 <tr><th scope="row">Save a copy</th><td>Downloads the file, for another disk or computer</td></tr>
 <tr><th scope="row">Restore, Restore from a file…</th><td>Stops running tasks and restarts OpenProgram, which restores before it opens anything, then loads the page again. The state before is saved as a backup of its own. If it fails, the page says why and the earlier state is put back</td></tr>
@@ -93,7 +93,7 @@
 <details>
 <summary>Left out, regenerated or not state</summary>
 <ul>
-<li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">shadow-git/</code>, <code translate="no">project-snapshots/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
+<li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">project-snapshots/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
 <li><code translate="no">catalog.sqlite</code>, <code translate="no">search.sqlite</code>: the list of conversations and the search index, made again from <code translate="no">conversations/</code></li>
 <li><code translate="no">conversations-before/</code>: the old files of conversations that were <a href="../reference/design/runtime/session/conversation-conversion.html">converted</a></li>
 <li><code translate="no">*.log</code>, <code translate="no">*.lock</code>, <code translate="no">*.pid</code>, <code translate="no">*.port</code>, <code translate="no">*.sock</code>, recovery copies of state files, the Web token</li>

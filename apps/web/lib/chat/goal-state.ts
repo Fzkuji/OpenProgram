@@ -53,8 +53,9 @@ export interface GoalState {
   /** A persistent Goal's wall-clock end (epoch seconds); rests count toward it. */
   deadline_at?: number | null;
   persistent?: boolean;
-  /** The rest the Goal is taking (phase `resting`): no turn runs until `until`. */
-  rest?: { since?: number; until?: number; reason?: string } | null;
+  /** The rest the Goal is taking (phase `resting`): no turn runs until `until`; with
+   *  `verify`, until the conversation's other work has ended, whose end is not known. */
+  rest?: { since?: number; until?: number; reason?: string; verify?: boolean } | null;
 }
 
 export const useSessionGoals = create<{ goals: Record<string, GoalState | null> }>(() => ({ goals: {} }));

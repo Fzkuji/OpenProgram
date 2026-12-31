@@ -119,6 +119,7 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         "trigger": row.get("trigger") if row.get("trigger") in ("restart", "limit_reset") else None,
         "startsGoal": True if row.get("starts_goal") is True else None,
         "compare": _comparison(row.get("compare")),
+        "audioAttachments": _audio_attachments(row) if row.get("audio_attachments") else None,
         "speaker": read_speaker(row), "steering": row.get("steering") is True,
         "calledBy": _string(row.get("predecessor")), "pastedElements": read_pasted_elements(row),
         "spawnedFrom": _present({
@@ -136,10 +137,19 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         address = receipt_address(row.get("content") or "")
         origin = "agent_delivery" if address and _sender_exists(db, address) else "person"
     drawn["origin"] = origin
-    request = row.get("command_id") if row.get("steering") is True else row.get("client_request_id")
+    request = row.get("client_request_id") or (row.get("command_id") if row.get("steering") is True else None)
     if request:
         drawn["clientRequestId"] = request
     return drawn
+
+
+def _audio_attachments(row: dict) -> list[dict] | None:
+    raw = row.get("audio_attachments")
+    if not isinstance(raw, list) or not raw:
+        return None
+    from openprogram.state.audio_attachments import sanitize_audio_attachments
+    projected = sanitize_audio_attachments(raw)
+    return projected or None
 
 
 def _comparison(compare: Any) -> dict | None:

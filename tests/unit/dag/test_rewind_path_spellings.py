@@ -371,9 +371,9 @@ def test_a_posix_path_is_recorded_as_given(monkeypatch, names_matter):
     if sys.platform == "darwin" and not names_matter:
         assert names_one_file("/work/a.py", "/work/A.py")
         assert recorded_path("/work/A.py") == "/work/A.py"
-        assert path_key("mesh://host/A.py") == "mesh://host/A.py"
+        assert path_key("machine://host/A.py") == "machine://host/A.py"
         return
-    for path in ("/work/a.py", "/work/A.py", "/work/back\\slash", "mesh://host/a.py"):
+    for path in ("/work/a.py", "/work/A.py", "/work/back\\slash", "machine://host/a.py"):
         assert recorded_path(path) == path_key(path) == path
     assert not names_one_file("/work/a.py", "/work/A.py")
 

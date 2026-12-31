@@ -34,6 +34,7 @@ from .conversation_channel import handle_set_conversation_channel
 from .commands import handle_compact
 from .commands import handle_operation_cancel
 from .commands import handle_sandbox
+from .waiting import handle_waiting_message
 from .rewind import handle_rewind_list
 from .rewind import handle_rewind
 from .rewind import handle_rewind_marks
@@ -43,6 +44,7 @@ from .rewind import handle_rewind_undo
 
 ACTIONS = {
     "chat": handle_chat,
+    "waiting_message": handle_waiting_message,
     "retry_function": handle_retry_function,
     "set_conversation_channel": handle_set_conversation_channel,
     "compact": handle_compact,
@@ -73,6 +75,7 @@ __all__ = [
     "_title_from_text",
     "_pasted_text_elements",
     "handle_chat",
+    "handle_waiting_message",
     "_retry_call_node",
     "_call_predecessor",
     "handle_retry_function",

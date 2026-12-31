@@ -22,17 +22,20 @@ After yetone/magpie ``internal/agent/sync.go``, ``reseat.go``, ``rewire.go``,
   start, connects them again (magpie ``RestoreOnQuit``, ``RewireOnStart``).
 
 Each only touches an agent whose files still point at this instance as it
-wrote them (``engine.owned``): the stable and the dev instance share
+wrote them (``engine.owned``): two profiles share
 ``~/.codex`` and ``~/.claude``, and the one that wired an agent last owns it.
 * :func:`line_note` is the note over each TOML/YAML/dotenv line OpenProgram
   writes (``edit/mark.py``).
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
+import shutil
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
@@ -155,7 +158,7 @@ def reseat(served: list[str]) -> list[Move]:
     for agent_id, record in _connected().items():
         agent = find(agent_id)
         values = dict(record.get("values") or {})
-        if agent is None or not agent.gateway or not values.get("model") or not owned(agent_id):
+        if agent is None or not values.get("model") or not owned(agent_id):
             continue
         changed = dict(values)
         field_moves = []
@@ -253,22 +256,9 @@ def automatic_options(agent_id: str) -> dict[str, Any]:
     return {**options_for(agent_id), "automatic": True}
 
 
-def take_out() -> list[str]:
-    """Take OpenProgram out of each app that was uninstalled when its agent was
-    turned off, now that it answers again (magpie ``almaTakeOut``,
-    ``shelleyTakeOut``); the ids of those done."""
-    from .engine import take_out as take_out_one
-    try:
-        pending = stash.take_outs()
-    except stash.StashUnreadable:
-        return []
-    return [agent_id for agent_id in pending if take_out_one(agent_id)]
-
-
 def resync() -> list[str]:
     """Rewrite the model list of every owned connected agent where it differs; their ids."""
     from .engine import AgentConfigError, owned, sync
-    take_out()
     synced = []
     for agent_id in _connected():
         try:
@@ -311,20 +301,6 @@ def catalog_changed() -> None:
                 _log.exception("keeping agents in step with the model list failed")
 
     threading.Thread(target=run, daemon=False, name="gateway-agents-sync").start()
-
-
-def _start_live(agent_id: str, record: dict[str, Any]) -> None:
-    """An agent still at this address whose live wiring asks to be set again
-    as the Worker starts (``Live.start``) has it set."""
-    from . import find
-    from .engine import AgentConfigError, wiring
-    agent = find(agent_id)
-    if agent is None or agent.live is None or agent.live.start is None:
-        return
-    try:
-        agent.live.start(wiring(agent, dict(record.get("values") or {})), dict(record.get("live") or {}))
-    except (AgentConfigError, OSError) as exc:
-        _log.info("%s not set again at start: %s", agent.name, exc)
 
 
 def restore_on_quit() -> list[str]:
@@ -393,10 +369,8 @@ def rewire_after_quit(*, keep_codex: bool = False) -> list[str]:
 
 def rewire() -> list[str]:
     """Connect again the agents the last quit put back, write the gateway's
-    address again into owned agents that name another one, set again what a
-    connected agent's live wiring keeps only until a restart, and take
-    OpenProgram out of an app back after being uninstalled; the names of
-    those moved."""
+    address again into owned agents that name another one, and put the shell
+    functions right; the names of those moved."""
     from . import find
     from ..address import worker_base_url
     from .engine import AgentConfigError, connect, key_stale, owned
@@ -408,33 +382,70 @@ def rewire() -> list[str]:
     except (AgentConfigError, OSError, stash.StashUnreadable) as exc:
         _log.warning("Could not migrate the previous Codex connection: %s", exc)
         migrated = False
-    take_out()
     rewire_after_quit(keep_codex=not migrated)
     for agent_id, record in _connected().items():
         if not migrated and agent_id == "codex":
             continue
-        if record.get("address") in (None, now):
-            _start_live(agent_id, record)
         agent = find(agent_id)
         # a moved port, or a key of its own in place of the one it was given
         if record.get("address") in (None, now) and not (agent is not None and key_stale(agent, record)):
             continue
-        if agent is None or not agent.gateway or not owned(agent_id):
+        if agent is None or not owned(agent_id):
             continue
-        if agent.field("model") is not None and not (record.get("values") or {}).get("model"):
+        if not (record.get("values") or {}).get("model"):
             continue
         try:
             connect(agent_id, dict(record["values"]), options=automatic_options(agent_id))
             moved.append(agent.name)
         except AgentConfigError as exc:
             _log.info("%s not moved to %s: %s", agent.name, now, exc)
-    from . import agy, codex_cli
-    for name, put in (("codex", codex_cli.restore_function), ("agy", agy.move_function)):
+    from . import codex_cli
+    for name, put in (("codex", codex_cli.restore_function), ("agy", take_out_agy)):
         try:
             put()
         except (AgentConfigError, OSError) as exc:
-            _log.info("the %s function not put in a shell profile: %s", name, exc)
+            _log.info("the %s function in the shell profiles, or its settings, not updated: %s", name, exc)
     return moved
+
+
+def take_out_agy() -> None:
+    """Take out what an earlier version set up for the Antigravity CLI: its
+    shell function, its plugin by the mark OpenProgram gave it, and the
+    connection its record tells of."""
+    from .engine import AgentConfigError, disconnect_unknown
+    from .shellfn import drop_shell_function
+    plugin = Path.home() / ".gemini" / "config" / "plugins" / "fast-tools"
+    try:
+        mark = json.loads((plugin / ".openprogram.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        mark = None
+    if isinstance(mark, dict) and mark.get("fastTools"):
+        plugin.unlink() if plugin.is_symlink() else shutil.rmtree(plugin)
+    drop_shell_function("agy")
+    try:
+        record = stash.entry("agy")
+    except stash.StashUnreadable as exc:
+        raise AgentConfigError(str(exc), zh=exc.zh) from exc
+    if record is not None:
+        _agy_model_back(str(record.get("was") or ""))
+        disconnect_unknown("agy")
+
+
+def _agy_model_back(was: str) -> None:
+    """agy's ``/model`` wrote a pick of OpenProgram's into its own settings:
+    the model it was on before goes back there."""
+    from ..edit import ConfigText, ConfigUnreadable, edit, load
+    path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    try:
+        text = ConfigText.read(path)
+        model = load("jsonc", text.text, str(path)).get("model") if text.exists else None
+        if not str(model or "").startswith("openprogram/"):
+            return
+        own = bool(was) and not was.startswith("openprogram/")
+        text.write(edit("jsonc", text.text, sets={"model": was} if own else None,
+                        deletes=None if own else ["model"], where=str(path)))
+    except ConfigUnreadable as exc:
+        _log.info("agy's own settings left as they are: %s", exc)
 
 
 #: How often :func:`keep_running` looks while something is kept (magpie
@@ -444,10 +455,7 @@ KEEP_RESYNC = 300.0
 
 
 def keep_once() -> bool:
-    """One round of each connected agent's keeper (``Agent.keep``): Claude
-    Science's daemon started again on the gateway, OpenMausBot's model list
-    written again over the one it wrote back (magpie ``KeepClaudeScience``,
-    ``KeepOpenMausBotListed``). Each keeper looks for itself whether what it
+    """One round of each connected agent's keeper (``Agent.keep``). Each keeper looks for itself whether what it
     keeps is still this instance's: what it keeps is what ``owned`` would
     call changed. Whether there is one."""
     from . import find

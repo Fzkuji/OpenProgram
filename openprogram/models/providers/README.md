@@ -14,6 +14,7 @@ here hold only model, auth and wire code.
 
 ## Files in this directory
 
+- **`charges.py`** — What a model call really cost the owner
 - **`structured_output.py`** — Strict JSON Schema output normalization and local validation
 - **`types.py`** — Core type definitions
 - **`usage_port.py`** — What the provider call path tells usage metering, and asks of it

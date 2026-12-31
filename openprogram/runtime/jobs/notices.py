@@ -77,6 +77,10 @@ _admitting: set[str] = set()
 _seeded = False
 
 
+#: ``(caller_session_id, caller_msg_id)`` of a message that no conversation here sent.
+OUTSIDE_SENDER = ("cli", "headless")
+
+
 def deliver_session_of(job: Job) -> str:
     return job.caller_session_id or job.parent_session_id
 
@@ -353,7 +357,9 @@ def queue(job: Job) -> bool:
 def qualifies(job: Job) -> bool:
     """Whether ``job``'s end is told to its sender by a notice (``queue``)."""
     from openprogram.runtime.jobs.handoff import waiter_gone
-    if job.source == "mcp_bridge":
+    # A command line and a paired computer (``/api/sessions/cross/send``) ask for the end themselves: no
+    # conversation here sent it, and a notice would start a turn in one that nobody opened.
+    if job.source == "mcp_bridge" or (job.caller_session_id, job.caller_msg_id) == OUTSIDE_SENDER:
         return False
     if job.wait and not waiter_gone(job):
         return False
@@ -1029,6 +1035,10 @@ def sweep() -> None:
 
 def _sweep_all() -> bool:
     """Deliver what can be; whether anything is still waiting."""
+    global _look_at
+    from openprogram.runtime import interface_link
+    # A person's messages first: what nobody typed gives way to them.
+    _look_at = interface_link.start_waiting_messages()
     sweep()
     # Messages queued for busy agents ride the same loop (agent/inbox.py).
     from openprogram.runtime import conversation_link
@@ -1036,7 +1046,17 @@ def _sweep_all() -> bool:
     inbox.sweep()
     with _lock:
         waiting = bool(_due)
-    return waiting or inbox.has_due()
+    return waiting or inbox.has_due() or _look_at is not None
+
+
+#: When the messages of a person are looked at again without a signal: a usage limit resets, a start is tried again.
+#: Infinity: they wait for a signal. ``None``: none waits.
+_look_at: float | None = None
+
+
+def _seconds_to_next_look() -> float:
+    usual = RETRY_SECONDS if _retry.is_set() else RESYNC_SECONDS
+    return usual if _look_at is None else min(usual, max(0.0, _look_at - time.time()))
 
 
 def retry_soon() -> None:
@@ -1051,8 +1071,8 @@ def announce_due() -> None:
 
 
 async def run_job_notices(stop: asyncio.Event) -> None:
-    """Worker loop: deliver due notices and queued messages until
-    ``stop`` is set.
+    """Worker loop: start the messages of a person that waited for their turn,
+    and deliver due notices and queued messages, until ``stop`` is set.
 
     It wakes when a notice or a message is queued (``NOTICES_TOPIC``) and,
     while one waits for a busy conversation, when a conversation may have
@@ -1099,7 +1119,7 @@ async def run_job_notices(stop: asyncio.Event) -> None:
             woken = asyncio.ensure_future(wake.wait())
             try:
                 await asyncio.wait({stopped, woken},
-                                   timeout=RETRY_SECONDS if _retry.is_set() else RESYNC_SECONDS,
+                                   timeout=_seconds_to_next_look(),
                                    return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for task in (stopped, woken):

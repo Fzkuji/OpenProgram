@@ -1,6 +1,16 @@
 /** One row of a transcript as a client holds it: what the server sends
  *  (wire-types.generated.ts) and the fields a client sets on it. */
-import type { CallReason, CallState, RowKind, RowOrigin } from "./wire-types.generated.ts";
+import type {
+  AudioAttachment,
+  AudioTranscription,
+  AudioTranscriptionStatus,
+  CallReason,
+  CallState,
+  RowKind,
+  RowOrigin,
+} from "./wire-types.generated.ts";
+
+export type { AudioAttachment, AudioTranscription, AudioTranscriptionStatus };
 
 export type MessageStatus =
   | "pending"
@@ -127,6 +137,8 @@ export interface ChatMsg {
   content: string;             // final assistant text / user text
   /** User turns: pasted spans shown collapsed (lib/chat/send/paste-elements.ts). */
   pastedElements?: PastedTextElement[];
+  /** User turns: structured audio attachments with playback path and transcription state. */
+  audioAttachments?: AudioAttachment[];
   /** An always-on report posted as a message: its id, kind, where it came
    *  from and title. Older reports have no title. */
   reportId?: string;
@@ -355,6 +367,8 @@ export interface TurnFileSummaryFile {
   diff_state?: string;
   recoverability?: string;
   unavailable_reason?: string | null;
+  /** What the turn did to this file was undone by itself. */
+  reverted?: boolean;
 }
 
 export interface TurnFileSummary {

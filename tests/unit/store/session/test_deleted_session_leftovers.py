@@ -1,8 +1,7 @@
 """What a deleted conversation leaves on disk.
 
 A delete keeps one thing: the delete mark in ``.deleted/``, which is what
-stops the id from coming back. Its lock files and the file history only it
-wrote go with it, and the first look at the conversations after a start
+stops the id from coming back. Its lock files go with it, and the first look at the conversations after a start
 removes the lock files of ids there is no conversation for. Windows removes no
 file that is open: there the lock file the delete holds, which is empty, stays
 until that first look.
@@ -11,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -19,7 +19,6 @@ from openprogram.host._platform import locking
 from openprogram.state.store.session.files import session_lock
 from openprogram.state.store.session.files.placement import is_deleted
 from openprogram.state.store.session.session_store import SessionStore
-from openprogram.state.store.shadow_git import store as shadow
 
 
 def _store(root: Path) -> SessionStore:
@@ -123,79 +122,6 @@ def test_the_first_look_sweeps_lock_files_of_ids_the_store_does_not_have(tmp_pat
     assert kept_goal.exists() and not stray_goal.exists()
 
 
-@pytest.fixture
-def shadow_root(tmp_path, monkeypatch):
-    state = tmp_path / "state"
-    state.mkdir()
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
-    return state / "shadow-git"
-
-
-def _repo(shadow_root: Path, name: str, owners: list[str] | None) -> Path:
-    repo = shadow_root / name
-    (repo / ".git").mkdir(parents=True)
-    (repo / "notes.md").write_text("copy", encoding="utf-8")
-    if owners is not None:
-        (repo / ".git" / shadow.OWNERS_DIR).mkdir()
-        for owner in owners:
-            (repo / ".git" / shadow.OWNERS_DIR / owner).touch()
-    return repo
-
-
-def test_file_history_goes_with_the_last_conversation_that_wrote_it(shadow_root: Path) -> None:
-    own = _repo(shadow_root, "own", ["gone"])
-    shared_repo = _repo(shadow_root, "shared", ["gone", "kept"])
-    other = _repo(shadow_root, "other", ["kept"])
-    unlisted = _repo(shadow_root, "unlisted", None)
-
-    assert shadow.release_session("gone") == 1
-
-    assert not own.exists()
-    assert shared_repo.exists() and shadow._owners(shared_repo) == {"kept"}
-    assert other.exists() and unlisted.exists()
-
-    assert shadow.release_session("kept") == 2
-    assert not shared_repo.exists() and not other.exists()
-    assert unlisted.exists()
-
-
-def test_deleting_a_conversation_releases_its_file_history(shadow_root, monkeypatch) -> None:
-    from openprogram.runtime import lower_layers
-    from openprogram.state.store.session import default_store, session_store
-
-    monkeypatch.setattr(session_store.shared, "_default_store", None)
-    lower_layers.register()
-    store = default_store()
-    store.create_session("gone", "main")
-    store.append_message("gone", {"id": "u1", "role": "user", "content": "hi"})
-    own = _repo(shadow_root, "own", ["gone"])
-
-    store.delete_session("gone")
-
-    assert not own.exists()
-    assert not (shadow_root.parent / "conversations" / "gone").exists()
-    if os.name != "nt":
-        assert not (shadow_root.parent / "projects" / ".locks" / "gone.lock").exists()
-
-
-def test_the_first_look_releases_history_a_stopped_delete_left(shadow_root, monkeypatch) -> None:
-    from openprogram.runtime import lower_layers
-    from openprogram.state.store.session import default_store, session_store
-
-    mark = shadow_root.parent / "conversations" / ".deleted" / "gone"
-    mark.parent.mkdir(parents=True)
-    mark.touch()
-    left = _repo(shadow_root, "left", ["gone"])
-    live = _repo(shadow_root, "live", ["gone", "kept"])
-
-    monkeypatch.setattr(session_store.shared, "_default_store", None)
-    lower_layers.register()
-    default_store().reconcile_index()
-
-    assert not left.exists()
-    assert shadow._owners(live) == {"kept"}
-
-
 def test_opening_a_store_removes_nothing_and_a_start_looks_once(tmp_path: Path, monkeypatch) -> None:
     """A store can be opened on a server's event loop; the reconciler's thread looks for leftovers."""
     root = tmp_path / "sessions"
@@ -228,33 +154,21 @@ def test_a_live_conversation_keeps_its_folder_when_its_idle_lock_file_is_swept(t
     assert "kept.lock" in _lock_names(root)
 
 
-def test_a_conversation_that_lists_itself_keeps_the_history_from_a_delete(shadow_root: Path) -> None:
-    """Deleting the last listed conversation while another one starts
-    writing: the one that got listed keeps the repository."""
-    repo = _repo(shadow_root, "shared", ["gone"])
-    unlink = shadow.os.unlink
+def test_the_unread_file_copies_go_thirty_days_after_their_last_write(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.state.store.session import default_store, session_store
 
-    def unlink_then_another_lists_itself(path):
-        unlink(path)
-        (repo / ".git" / shadow.OWNERS_DIR / "arrived").touch()
+    folder = tmp_path / "shadow-git"
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_store.shared, "_default_store", None)
+    for name, days in (("recent", 29), ("old", 31)):
+        (folder / name / ".git").mkdir(parents=True)
+        (folder / name / "notes.md").write_text("copy", encoding="utf-8")
+        (folder / f"{name}.lock").touch()
+        for path in (folder / name / ".git", folder / name, folder / f"{name}.lock"):
+            os.utime(path, (time.time() - days * 86400,) * 2)
 
-    shadow.os.unlink = unlink_then_another_lists_itself
-    try:
-        assert shadow.release_session("gone") == 0
-    finally:
-        shadow.os.unlink = unlink
-    assert shadow._owners(repo) == {"arrived"} and (repo / "notes.md").exists()
+    default_store().reconcile_index()
+    assert {path.name for path in folder.iterdir()} == {"recent", "recent.lock"}
 
-
-def test_history_of_another_stores_conversations_is_not_this_stores_to_remove(shadow_root: Path) -> None:
-    """Only a delete mark of the store that sweeps counts: a repository
-    listing an id this store never had, or has, stays."""
-    foreign = _repo(shadow_root, "foreign", ["elsewhere"])
-    mixed = _repo(shadow_root, "mixed", ["gone", "elsewhere"])
-    stopped = _repo(shadow_root, "stopped" + shadow._REMOVED_SUFFIX, None)
-
-    assert shadow.sweep_released(lambda owner: owner == "gone", shadow_root) == 0
-
-    assert foreign.exists() and shadow._owners(mixed) == {"elsewhere"}
-    # A removal that stopped after its rename is finished.
-    assert not stopped.exists()
+    session_store.shared.remove_unread_copies(folder, kept_days=28)
+    assert not folder.exists()

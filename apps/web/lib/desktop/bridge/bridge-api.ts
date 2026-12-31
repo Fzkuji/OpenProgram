@@ -6,30 +6,15 @@ import type { DesktopTabTransferApi } from "@/lib/desktop/desktop-transfer-types
 import type { DesktopKeybindings } from "@/lib/keybindings/desktop";
 
 
-
-export interface DesktopReopenState {
-  updateId: string | null;
-  sessionId: string | null;
-  status: "inactive" | "pending" | "acknowledged" | "unavailable" | "manual_navigation";
-  reason: string | null;
-}
-
 export interface DesktopBridge {
   readonly isDesktop: true;
   readonly platform?: "darwin" | "win32" | "linux";
   readonly windowId: string;
   writeClipboardText?(text: string): Promise<void>;
-  selfUpdateCapture?(nonce: string): Promise<{ ok: boolean; reason?: string }>;
   /** One-time owner token after worker credential rotation. Never persisted. */
   refreshOwnerAuth?(): Promise<string | null>;
   /** Restart the desktop shell and worker so new OS TCC permissions apply immediately. */
   relaunchForPermissions?(): Promise<boolean>;
-  /** Update-triggered original-session recovery; absent in older shells. */
-  selfUpdateReopen?: {
-    getState(): Promise<DesktopReopenState | null>;
-    sessionLoaded(sessionId: string): Promise<DesktopReopenState | null>;
-    onState(callback: (state: DesktopReopenState) => void): () => void;
-  };
   /** Absolute native path for a user-selected/dropped File. */
   getPathForFile?(file: File): string;
   /** shell.openExternal — http/https only. */
@@ -38,6 +23,10 @@ export interface DesktopBridge {
    *  editor when it is a script the system would run; false for a folder, a
    *  missing file or a program. */
   openFileInDefaultApp?(path: string): Promise<boolean>;
+  /** Open the OS-native folder chooser attached to this window via Electron's
+   *  `dialog.showOpenDialog`, avoiding a worker subprocess round-trip. Absent
+   *  in older shells, which fall back to `POST /api/pick-folder`. */
+  pickFolder?(start?: string): Promise<{ path: string | null; unsupported?: boolean }>;
   /** The code editors installed on this computer. */
   editors?: DesktopEditorsApi;
   /** The language in force, for the App's tray menu. Absent in older shells. */

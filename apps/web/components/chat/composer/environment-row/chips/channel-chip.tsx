@@ -69,8 +69,8 @@ export function ChannelChip() {
               channel
                 ? text("Messages are mirrored to this account. Click to change or disconnect.",
                        "消息会同步到这个账号。点击切换或断开。")
-                : text("Not mirrored to any chat app. Click to connect WeChat, Telegram, Discord or Slack.",
-                       "没有同步到聊天软件。点击绑定微信、Telegram、Discord 或 Slack。"),
+                : text("Not mirrored to any chat app. Click to connect WeChat, Telegram, Discord, Slack, Feishu or DingTalk.",
+                       "没有同步到聊天软件。点击绑定微信、Telegram、Discord、Slack、飞书或钉钉。"),
               healthText,
             ].filter(Boolean).join(" ")}
           />

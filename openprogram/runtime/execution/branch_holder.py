@@ -191,6 +191,13 @@ class Holder:
     def execution_id(self) -> str | None:
         return (self.execution or self.claim).execution_id
 
+    @property
+    def elsewhere(self) -> bool:
+        """Whether another process has the branch. That it gives the branch up is not signalled in this one."""
+        from .process_owner import owned_by_another_process
+
+        return owned_by_another_process(self.execution.owner_lease) if self.execution else not self.claim.given
+
     def has(self, branch_id: str) -> bool:
         return self.branch_id == branch_id or (self.claim is not None and self.claim.scope == "conversation")
 
@@ -362,10 +369,14 @@ def in_the_way(store: Any, execution: ExecutionRecord) -> Holder | None:
 
 def taken(store: Any, session_id: str, branch_id: str | None = None) -> bool:
     """Whether a turn that nobody typed has to wait for the branch: somebody
-    has it, or a restart has still to decide whether a turn of the
-    conversation goes on, which a new turn would supersede."""
+    has it, a message of a person is next there, or a restart has still to
+    decide whether a turn of the conversation goes on, which a new turn would
+    supersede."""
+    from openprogram.state.store.session import waiting_messages
+
     from .recovery.restart import conversation_settling
-    return holder(store, session_id, branch_id) is not None or conversation_settling(store, session_id)
+    return (holder(store, session_id, branch_id) is not None or waiting_messages.in_line(session_id, branch_id)
+            or conversation_settling(store, session_id))
 
 
 class BranchTaken(RuntimeError):

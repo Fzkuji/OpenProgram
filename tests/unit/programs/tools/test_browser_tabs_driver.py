@@ -20,6 +20,9 @@ def driver(monkeypatch):
     monkeypatch.setattr(surface_context, "current", lambda: None)
     monkeypatch.setattr(surface_context, "capture_pages_for_listing", lambda _context=None, wait=True: listed)
     monkeypatch.setattr(value, "_app_may_come_back", lambda: True)
+    # Its pages stand still and answer.
+    monkeypatch.setattr(value, "_look", lambda tab, pending: tabs._Look(0, False, "", 1.0))
+    monkeypatch.setattr(value, "_blank", lambda tab, url: False)
     value.listed = listed
     yield value
     value._owner.shutdown()
@@ -286,6 +289,65 @@ def test_an_action_already_sent_is_never_sent_again_when_the_tab_goes_away(drive
     assert sent == ["click"] and result["ok"] and "closed or left the App" in result["note"]
 
 
+def test_an_element_that_takes_no_click_yet_is_tried_again_while_other_agents_go_on(driver, monkeypatch):
+    clock, order = [0.0], []
+
+    def operate(tab, action, args):
+        order.append("try")
+        clock[0] += 1.0
+        raise tabs._NotYet("Locator.click: Timeout 300ms exceeded.\nCall log:\n  - attempting click action\n"
+                           "    2 × waiting for element to be visible, enabled and stable\n"
+                           "      - <div>veil</div> intercepts pointer events\n    - retrying click action")
+    monkeypatch.setattr(tabs.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tabs.time, "sleep", lambda seconds: driver._on_owner(order.append, "another agent"))
+    monkeypatch.setattr(driver, "_operate", operate)
+    monkeypatch.setattr(driver, "_as_it_is", lambda tab: {"changes": "- as it is"})
+    with pytest.raises(tabs.BrowserError) as failed:
+        driver._operated(tabs.Tab(id="t1", window_id="main", tab_id="a"), "click", {})
+    assert order == ["try", "another agent", "try", "another agent", "try"]
+    assert failed.value.reason_code == "not_actionable" and failed.value.extra == {"changes": "- as it is"}
+    assert "- <div>veil</div> intercepts pointer events\nNothing was sent to the page." in str(failed.value)
+
+
+def test_a_page_still_waiting_for_its_server_gets_no_input_and_holds_no_result(driver, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(tabs.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tabs.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    looks = lambda tab, pending: tabs._Look(1, False, "the page is still loading https://slow.test/")
+    monkeypatch.setattr(driver, "_look", looks)
+    monkeypatch.setattr(driver, "_operate", lambda *_: pytest.fail("input was sent"))
+    refused = driver.run("click", {"tab": A, "element": "e1"}, "s1")
+    assert refused["reason_code"] == "page_not_ready" and "https://slow.test/" in refused["error"]
+    # After a click that went there, the result says so instead of waiting for the page.
+    began = clock[0]
+    monkeypatch.setattr(driver, "_report", lambda *_: pytest.fail("a page that does not answer was read"))
+    tab = driver._find(A)
+    done = driver._after(tab, tabs._Acted(done="clicked Next", before_url="", documents=0, pending=set(), created=0))
+    assert done["ok"] and done["done"] == "clicked Next" and "still loading" in done["note"]
+    assert clock[0] - began <= tabs.DOCUMENT + 0.1
+
+
+def test_settling_ends_when_the_page_is_quiet_and_gives_a_first_change_its_time(driver, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(tabs.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tabs.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    tab = tabs.Tab(id="t1", window_id="main", tab_id="a")
+
+    def settle(changed_at, first=tabs.FIRST_CHANGE):
+        began = clock[0]
+
+        def look(tab, pending):
+            passed = clock[0] - began
+            return tabs._Look(0, False, "", passed - changed_at if passed >= changed_at else 9.0, int(passed >= changed_at))
+        monkeypatch.setattr(driver, "_look", look)
+        driver._settle(tab, tabs._Acted("", "", 0, set(), 0, first=first, changes=0))
+        return clock[0] - began
+    assert settle(0.0) == pytest.approx(tabs.QUIET, abs=0.03)
+    assert settle(0.2) == pytest.approx(0.2 + tabs.QUIET, abs=0.03)
+    assert settle(5.0) == pytest.approx(tabs.FIRST_CHANGE, abs=0.03)
+    assert settle(5.0, first=0) == 0
+
+
 class _Scrolled(_Page):
     def __init__(self, scroll):
         super().__init__()
@@ -482,6 +544,8 @@ def test_coordinates_stop_working_once_the_page_moved_or_changed_at_the_point(dr
 def test_a_failing_script_says_what_the_page_threw(driver, monkeypatch):
     class _Failing(_Page):
         def evaluate(self, script, *args):
+            if "password" in script:
+                return []
             raise RuntimeError("Page.evaluate: SyntaxError: Unexpected token ';'\n    at eval (eval at <anonymous>)")
     tab = tabs.Tab(id="t1", window_id="main", tab_id="a", target_id="tg")
     monkeypatch.setattr(driver, "_page", lambda tab: _Failing())
@@ -505,6 +569,9 @@ def test_a_script_cut_off_by_a_navigation_runs_again_on_the_new_page_when_it_onl
 
         def wait_for_load_state(self, state, timeout=None):
             self.waited.append(state)
+
+        def wait_for_selector(self, selector, **_how):
+            return selector
 
         def evaluate(self, script, *args):
             self.runs += 1
@@ -624,7 +691,7 @@ class _Chooser:
     def __init__(self):
         self.files = None
 
-    def set_files(self, payload):
+    def set_files(self, payload, timeout=None):
         self.files = payload
 
 
@@ -648,7 +715,7 @@ class _Field:
     def __init__(self, index):
         self.index, self.files = index, None
 
-    def set_input_files(self, payload):
+    def set_input_files(self, payload, timeout=None):
         self.files = payload
 
 
@@ -754,7 +821,7 @@ def reports(driver, monkeypatch):
     monkeypatch.setattr(pages, "report_browser_operation",
                         lambda key, operation, *, follow, execution_id=None: reported.append((key, operation, follow)))
     monkeypatch.setattr(driver, "_catch_choosers", lambda tab: {})
-    monkeypatch.setattr(driver, "_settle", lambda tab, acted: None)
+    monkeypatch.setattr(driver, "_settle", lambda tab, acted: "")
     monkeypatch.setattr(driver, "_report", lambda tab, before_url: {"ok": True, "tab": tab.id, "url": "https://x.test/"})
     driver.listed["surfaces"][0]["page_key"] = "page:a"
     return reported
@@ -847,6 +914,29 @@ def test_a_click_aims_at_the_centre_of_its_element_once_in_view():
     assert tab.aim == {"point": {"x": 120.0, "y": 40.0}, "viewport": {"width": 1280, "height": 720}}
     tabs.Driver._aim(None, Viewed(), tab, None, (5.0, 6.0))
     assert tab.aim["point"] == {"x": 5.0, "y": 6.0}
+
+
+def test_an_element_that_does_not_hold_still_is_scrolled_into_view_by_the_page_before_it_is_aimed_at():
+    class Moving:
+        y = 2000
+
+        def scroll_into_view_if_needed(self, timeout=None):
+            raise TimeoutError("element is not stable")
+
+        def evaluate(self, script, timeout=None):
+            assert "scrollIntoView" in script
+            self.y = 280
+
+        def bounding_box(self, timeout=None):
+            return {"x": 100, "y": self.y, "width": 40, "height": 20}
+
+    class Viewed:
+        def evaluate(self, script, *args):
+            return {"width": 800, "height": 600}
+
+    tab = tabs.Tab(id="t1", window_id="main", tab_id="a")
+    tabs.Driver._aim(None, Viewed(), tab, Moving())
+    assert tab.aim["point"] == {"x": 120.0, "y": 290.0}
 
 
 def test_an_element_with_no_place_on_the_page_fails_before_any_input():

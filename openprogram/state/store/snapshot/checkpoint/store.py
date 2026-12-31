@@ -10,7 +10,6 @@ import os
 import shutil
 import stat
 import subprocess
-import threading
 import time
 from collections import Counter
 from typing import Any
@@ -68,26 +67,13 @@ class MutationJournalError(RuntimeError):
     """A trusted mutation could not be recorded safely."""
 
 
-_MESH_IO_LOCK = threading.Lock()
-_MESH_IO_HANDLER: dict[str, Any] | None = None
-
-
 def _io_elsewhere(path: str, operation: str) -> Callable[..., Any] | None:
-    """What reads (``inspect``) or writes (``apply``) a file that is not on this computer's disk."""
-    if str(path).startswith("machine://"):
-        from openprogram.state.facts import host as host_facts
-        return host_facts.file_there(operation)
-    with _MESH_IO_LOCK:
-        handler = _MESH_IO_HANDLER
-    found = handler.get(operation) if isinstance(handler, dict) else None
-    return found if callable(found) else None
-
-
-def register_checkpoint_mesh_io(handler: dict[str, Any] | None) -> None:
-    """Register host-layer IoC callbacks ``{inspect, apply}`` for ``mesh://`` rewind targets."""
-    global _MESH_IO_HANDLER
-    with _MESH_IO_LOCK:
-        _MESH_IO_HANDLER = dict(handler) if isinstance(handler, dict) else None
+    """What reads (``inspect``) or writes (``apply``) a file on another machine's disk; None for a path no
+    machine here has, such as an older ``mesh://`` one."""
+    if not str(path).startswith("machine://"):
+        return None
+    from openprogram.state.facts import host as host_facts
+    return host_facts.file_there(operation)
 
 
 def _digest(path: Path) -> str:
@@ -778,16 +764,16 @@ class CheckpointStore:
         self._count_joined(turn_id, [entry])
         return entry["stats"], entry["diff_state"]
 
-    def _count_joined(self, turn_id: str, entries: list[dict]) -> None:
-        """Count the lines of files this turn had changed before: from its first state to its last."""
+    def content_reader(self, turn_id: str, states: list[dict]) -> Callable[[dict], bytes | None]:
+        """Reads what a file held in one of these ``states`` of the turn's records.
+
+        Nothing for a file that was not there; ``None`` where the content is not held or is large."""
         from openprogram.state.store.snapshot.project_snapshots import contents
 
-        states = [entry[side] for entry in entries for side in ("before", "after")]
         read = contents.read(states, max_bytes=16 * _STATS_MAX_BYTES, each=_STATS_MAX_BYTES)
-        deadline = time.monotonic() + 1.0
 
         def content(state: dict) -> bytes | None:
-            if state.get("kind") == "absent":
+            if state.get("kind") in {"absent", "mesh_absent"}:
                 return b""
             if state.get("digest") in read or not state.get("blob_ref") or int(state.get("size") or 0) > _STATS_MAX_BYTES:
                 return read.get(state.get("digest"))
@@ -796,6 +782,12 @@ class CheckpointStore:
             except OSError:
                 return None
 
+        return content
+
+    def _count_joined(self, turn_id: str, entries: list[dict]) -> None:
+        """Count the lines of files this turn had changed before: from its first state to its last."""
+        content = self.content_reader(turn_id, [entry[side] for entry in entries for side in ("before", "after")])
+        deadline = time.monotonic() + 1.0
         for entry in entries:
             before, after = content(entry["before"]), content(entry["after"])
             if before is None or after is None or time.monotonic() > deadline:
@@ -1400,6 +1392,8 @@ class CheckpointStore:
                 unavailable.append(path)
                 continue
             current = self._inspect_state(path)
+            if self._state_matches(current, target):
+                continue  # It already is what the operation would make it.
             if not self._state_matches(current, source):
                 conflicts.append(path)
                 continue
@@ -1439,8 +1433,12 @@ class CheckpointStore:
         self,
         turn_ids: list[str],
         direction: str = "revert",
+        only: set[str] | None = None,
     ) -> dict:
-        """Fold a related turn set into one reversible action per path."""
+        """Fold a related turn set into one reversible action per path, or for the files ``only``.
+
+        A file that already is what the operation would make it has no action.
+        """
         if direction not in {"revert", "reapply"}:
             return {"status": "error", "error": f"unknown direction {direction!r}"}
         ordered_turn_ids = self.with_history(turn_ids)
@@ -1460,6 +1458,10 @@ class CheckpointStore:
             if mutation.get("path")
         )
         unavailable: list[str] = self._only_copies([mutation for _turn_id, mutation in records], direction, ordered_turn_ids)
+        if only is not None:
+            only = {spelled(path) for path in only}
+            records = [item for item in records if spelled(item[1].get("path") or "") in only]
+            unavailable = [path for path in unavailable if spelled(path) in only]
         for _turn_id, mutation in records:
             if root := folder_root(mutation):
                 roots[spelled(mutation["path"])] = root
@@ -1548,6 +1550,8 @@ class CheckpointStore:
                 action["expected_current"] = source
                 action["target"] = target
                 action["rollback"] = source
+        actions = [action for action in actions if not self._state_matches(
+            self._inspect_state(action["path"]), action["target"])]
         conflicts = [
             action["path"] for action in actions
             if not self._state_matches(
@@ -1599,7 +1603,7 @@ class CheckpointStore:
         if is_elsewhere(path):
             apply_fn = _io_elsewhere(path, "apply")
             if apply_fn is None:
-                raise OSError(f"mesh rewind handler unavailable for {path}")
+                raise OSError(f"nothing here writes {path}")
             payload: bytes | None = None
             kind = state.get("kind")
             if kind == "mesh_file":
@@ -1614,11 +1618,8 @@ class CheckpointStore:
                     raise OSError(f"recovery blob digest mismatch for {path}")
                 payload = blob.read_bytes()
             elif kind != "mesh_absent":
-                raise OSError(f"unsupported mesh target state for {path}")
-            if str(path).startswith("machine://"):
-                apply_fn(str(path), payload, mode=str(state.get("mode") or ""))
-            else:
-                apply_fn(str(path), payload)
+                raise OSError(f"unsupported target state for {path}")
+            apply_fn(str(path), payload, mode=str(state.get("mode") or ""))
             return None
         target = Path(path)
         tmp_name = f".{target.name}.{transaction_id}.tmp"
@@ -2156,18 +2157,24 @@ class CheckpointStore:
         return lambda: self.operations.save(key, intent)
 
     def restored_writes(self) -> dict[tuple[str, str], int]:
-        """Writes a committed rewind already took back.
+        """Writes a committed rewind already took back, and no later one brought back.
 
         Keys are ``(turn id, path_key(path))``; the value is the workspace sequence
         through which that turn's writes to the path are gone from the file.
         """
         restored: dict[tuple[str, str], int] = {}
-        for operation in self.operations.committed():
+        # Restoring files is no write, so an undo and the redo after it have one sequence.
+        for operation in sorted(self.operations.committed(), key=lambda each: (
+                int(each.get("restores_through") or 0), float(each.get("asked_at") or 0))):
             through = int(operation.get("restores_through") or 0)
+            brought_back = str(operation.get("target_msg_id") or "").startswith("reapply:")
             for action in operation["actions"]:
                 for turn in action.get("turn_ids") or []:
                     key = (str(turn), path_key(str(action.get("path"))))
-                    restored[key] = max(restored.get(key, 0), through)
+                    if brought_back:
+                        restored.pop(key, None)
+                    else:
+                        restored[key] = through
         return restored
 
     def _validate_custom_history_actions(self, actions: list[dict]) -> dict:
@@ -2587,6 +2594,7 @@ class CheckpointStore:
             "source_branch_id": source_branch_id,
             "target_branch_id": target_branch_id,
             "plan_hash": plan_hash,
+            "asked_at": time.time(),
             "status": "prepared",
             "conflicts": [],
             "unavailable": [],
@@ -2709,14 +2717,14 @@ class CheckpointStore:
                 continue
         return restored
 
-    def list_backed_paths(self, turn_id: str, *, in_snapshots: bool = True) -> list[str]:
-        """The files a turn changed; without ``in_snapshots`` those a snapshot recorded are left out."""
+    def list_backed_paths(self, turn_id: str) -> list[str]:
+        """The files a turn changed."""
         return [
             entry.get("path", "")
             for _name, entry in manifest.entries(
                 turn_manifest_path(self.session_dir, turn_id),
             )
-            if entry.get("path") and entry.get("status") != "aborted" and (in_snapshots or "read_sequence" not in entry)
+            if entry.get("path") and entry.get("status") != "aborted"
         ]
 
 

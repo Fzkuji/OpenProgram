@@ -1,4 +1,4 @@
-"""Unit tests for Wave 9B: At-rest envelope encryption, hash-chained audit trail, and billing export."""
+"""Unit tests for Wave 9B: At-rest envelope encryption, hash-chained audit trail, and usage export."""
 from __future__ import annotations
 
 import asyncio
@@ -147,7 +147,7 @@ def test_tamper_evident_audit_chain_and_routes(tmp_path, monkeypatch):
         reset_audit_chain_store()
 
 
-def test_usage_workspace_rollup_and_csv_jsonl_export(tmp_path, monkeypatch):
+def test_usage_csv_jsonl_export(tmp_path, monkeypatch):
     ledger = UsageLedger(tmp_path / "usage.db")
     ledger.append(UsageEvent(
         event_id="ev-b1",
@@ -188,12 +188,6 @@ def test_usage_workspace_rollup_and_csv_jsonl_export(tmp_path, monkeypatch):
     owner = owner_authority("owner/install/0123456789abcdef")
 
     async def _run():
-        st_ws, _, body_ws = await _call_asgi(app, "GET", "/api/usage/workspaces", authority=owner)
-        assert st_ws == 200
-        workspaces = {r["workspace_id"]: r for r in json.loads(body_ws)["workspaces"]}
-        assert set(workspaces) == {"ws-1", "ws-2"}
-        assert workspaces["ws-1"]["cost_total"] == pytest.approx(0.12)
-
         st_csv, hdrs_csv, body_csv = await _call_asgi(
             app, "GET", "/api/usage/export", query="format=csv&workspace_id=ws-1", authority=owner
         )

@@ -22,6 +22,7 @@ from openprogram.host._platform.filesystem import (
 
 from . import reading
 from .database import ASIDE, Busy, Damaged, Deleted, NeedsNewer, StoreError, close_here
+from .documents import DOCUMENT, WAITING_MESSAGES
 from .files import IN_FILE, is_stored_name
 from .old_form import CHATS, PROJECTS, RECOVERY, StillOld, folders, is_presumed
 from .old_ids import NOTE, was_another
@@ -44,7 +45,7 @@ _NO_ROOM = 1024 ** 2
 _STALE = 24 * 3600
 #: How long a file is held for a node that is still to be written, in milliseconds: a message may wait in a queue.
 _HELD_FOR = 7 * 24 * 3600 * 1000
-_HELD_TOO_LONG = "SELECT 1 FROM item WHERE space=? AND changed<?"
+_HELD_TOO_LONG = "SELECT key FROM item WHERE space=? AND changed<?"
 #: Pages overwritten in one hold of the lock: 8 MB, about 20 ms.
 _SCRUB = 4096
 
@@ -178,9 +179,22 @@ def _remove_waiting(record: Record, marks: dict[str, Any]) -> bool:
         paths.append(Path(record.path + ASIDE))
         done = _remove(Path(record.folder, WORK))
     done = all([record.files.discard(str(path)) for path in paths]) and done
+    _prune_audio_transcript_cache(record, paths)
     for folder in {path.parent for path in paths}:
         sync_directory(folder)      # before the mark goes: a power failure must not bring one back
     return ("purge" not in marks or _remove(_former_folder(record))) and done
+
+
+def _prune_audio_transcript_cache(record: Record, discarded_paths: list[Path]) -> None:
+    """Drop cached transcripts for stored audio files that were physically purged."""
+    if not discarded_paths:
+        return
+    stems = {p.stem for p in discarded_paths if p.stem}
+    if not stems:
+        return
+    from openprogram.state.audio_attachments import prune_audio_cache_entries
+
+    prune_audio_cache_entries(record.folder, stems)
 
 
 def _is_named(db: sqlite3.Connection, stored: str) -> bool:
@@ -195,19 +209,27 @@ def sweep_files(record: Record) -> int:
     late = now() - _HELD_FOR
     if record.read(lambda db: db.execute(_HELD_TOO_LONG, (HELD, late)).fetchone()):
         with record.write() as w:
-            w.sql("DELETE" + _HELD_TOO_LONG.removeprefix("SELECT 1"), (HELD, late))
+            # A message of a person keeps its files as long as it waits.
+            waiting = str(w.get(DOCUMENT, WAITING_MESSAGES) or "")
+            for stored, in w.sql(_HELD_TOO_LONG, (HELD, late)).fetchall():
+                if stored not in waiting:
+                    w.sql("DELETE FROM item WHERE space=? AND key=?", (HELD, stored))
     try:
         names = os.listdir(filesystem_path(record.files.folder))
     except FileNotFoundError:
         return 0
     removed = 0
+    discarded: list[Path] = []
     before = time.time() - _STALE       # a write may be about to name a younger one
     for name in names:
         path = filesystem_path(os.path.join(record.files.folder, name))
         with record._locked():
             known = is_stored_name(name) and _is_named(record._writer(), name)
             if not known and os.stat(path).st_mtime < before:
-                removed += record.files.discard(path)
+                if record.files.discard(path):
+                    removed += 1
+                    discarded.append(Path(path))
+    _prune_audio_transcript_cache(record, discarded)
     record._used()
     return removed
 

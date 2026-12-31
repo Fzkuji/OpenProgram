@@ -11,6 +11,38 @@ RowKind = Literal[
 ]
 RowStatus = Literal["pending", "running", "streaming", "paused", "cancelling", "done", "error", "cancelled", "interrupted"]
 RowOrigin = Literal["person", "agent_delivery"]
+AudioTranscriptionStatus = Literal[
+    "pending", "transcribing", "completed", "silent", "failed", "cancelled", "blocked_by_privacy", "skipped",
+]
+
+
+class AudioTranscription(TypedDict, total=False):
+    status: AudioTranscriptionStatus
+    text: str
+    language: str
+    engine: str
+    model: str
+    errorCode: str | None
+    errorMessage: str | None
+    service: str
+    progress: float | None
+    chunkIndex: int | None
+    chunkTotal: int | None
+    updatedAt: float | None
+
+
+class AudioAttachment(TypedDict, total=False):
+    attachmentId: str
+    sha256: str
+    path: str
+    filename: str
+    mimeType: str
+    sizeBytes: int
+    durationMs: int | None
+    kind: str
+    origin: str
+    trustLevel: str
+    transcription: AudioTranscription
 
 
 class Block(TypedDict, total=False):
@@ -72,6 +104,7 @@ class Row(TypedDict, total=False):
     attachCards: list[Row]
     runtimeChildren: list[Row]
     callRoots: list[dict[str, Any]]
+    audioAttachments: list[AudioAttachment]
     # Only in the answer to ``since`` (``transcript/resume.py``): the client has
     # the row, which comes with what the rows around it say of it; or it has the
     # begin of the reply, and ``blocks``, ``tools`` and the texts are what follows.

@@ -22,7 +22,7 @@ import {useWS} from './lib/net/ws/use-ws';
 import {useChatSubmit} from './components/chat/composer/submit/use-chat-submit';
 import {useComposerAttachments} from './components/chat/composer/attach/use-composer-attachments';
 import {applyReadToView} from './lib/chat/transcript/apply-read';
-import {enqueueMessage, queueFor, useSendQueue} from './lib/chat/send/send-queue';
+import {enqueueMessage, queueFor} from './lib/chat/send/send-queue';
 import {useSessionStore} from './lib/session-store';
 
 const SID = 'chat-1';
@@ -30,10 +30,12 @@ window.frames_ = [];
 window.WebSocket = class extends EventTarget {
   static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
   readyState = 1;
-  constructor() { super(); window.socket_ = this; setTimeout(() => this.onopen?.()); }
+  constructor() { super(); window.socket_ = this; setTimeout(() => { this.onopen?.(); if (!sessionStorage.silent) window.announce(); }); }
   send(wire) { if (wire !== 'ping') window.frames_.push(JSON.parse(wire)); }
   close() {}
 };
+window.announce = () => window.socket_.onmessage({data: JSON.stringify({type: 'worker_capabilities',
+  server: {capabilities: ['repeat_send', 'waiting_messages']}})});
 window.fetch = async () => Response.json({});
 useSessionStore.getState().upsertConversation({id: SID, title: 'chat'});
 useSessionStore.getState().setCurrentConv(SID);
@@ -46,7 +48,6 @@ window.queueWithFile = () => {
   enqueueMessage(SID, {text: 'queued', thinking: 'medium', webSearchEnabled: false, background: false,
     docs: [{id: 'q1', filename: 'queued.txt', ext: 'txt', content: 'q', dataB64: 'cQ==', sizeBytes: 1, order: 0}]});
 };
-window.drain = () => useSendQueue.getState().drain(SID);
 window.serverHas = (id, content) => applyReadToView(SID, [{id: `m-${id}`, role: 'user', content,
   status: 'done', timestamp: 1, clientRequestId: id}]);
 
@@ -120,6 +121,23 @@ def page(address):
             browser.close()
 
 
+def _repeats_after_a_reload(page, text, files, first):
+    """The Worker has not said yet what it supports: the row waits. Then the same
+    message goes again under its id, and the row ends with the Worker's answer."""
+    page.evaluate("sessionStorage.silent = '1'")
+    page.reload()
+    page.wait_for_function("window.queue()[0]?.files.length === 1")
+    row = {"text": text, "id": first["client_request_id"], "outcome": "unanswered", "parked": True, "files": files}
+    assert page.evaluate("window.queue()") == [row]
+    assert page.evaluate("window.sent().length") == 0
+    page.evaluate("window.announce()")
+    page.wait_for_function("window.sent().length === 1")
+    again = page.evaluate("window.sent()[0]")
+    assert {**again, "request_id": None} == {**first, "request_id": None}
+    page.evaluate("([id, text]) => window.serverHas(id, text)", [first["client_request_id"], text])
+    page.wait_for_function("window.queue().length === 0")
+
+
 def test_composer_text_and_file_survive_a_reload_before_the_answer(page):
     from playwright.sync_api import expect
 
@@ -131,36 +149,11 @@ def test_composer_text_and_file_survive_a_reload_before_the_answer(page):
     page.wait_for_function("window.sent().length === 1")
     expect(message).to_have_value("")
     expect(files).to_have_count(0)
-    request_id = page.evaluate("window.sent()[0].client_request_id")
-
-    page.reload()
-    expect(message).to_have_value("hello")
-    expect(files).to_have_text(["note.txt"])
-    assert page.evaluate("window.sent().length") == 0
-    page.evaluate("id => window.serverHas(id, 'hello')", request_id)
+    _repeats_after_a_reload(page, "hello", ["note.txt"], page.evaluate("window.sent()[0]"))
     expect(message).to_have_value("")
-    expect(files).to_have_count(0)
 
 
 def test_queued_text_and_file_survive_a_reload_before_the_answer(page):
     page.evaluate("window.queueWithFile()")
-    # Its file is stored before it is sent, as for a message that waited.
-    page.wait_for_function("""async () => (await new Promise(done => {
-      const open = indexedDB.open('openprogram-composer', 1);
-      open.onsuccess = () => {
-        const get = open.result.transaction('attachments').objectStore('attachments').getAllKeys();
-        get.onsuccess = () => { open.result.close(); done(get.result); };
-      };
-    })).length === 1""")
-    page.evaluate("window.drain()")
     page.wait_for_function("window.sent().length === 1")
-    request_id = page.evaluate("window.sent()[0].client_request_id")
-
-    page.reload()
-    page.wait_for_function("window.queue()[0]?.files.length === 1")
-    assert page.evaluate("window.queue()") == [
-        {"text": "queued", "id": request_id, "outcome": "unanswered", "parked": True, "files": ["queued.txt"]},
-    ]
-    assert page.evaluate("window.sent().length") == 0
-    page.evaluate("id => window.serverHas(id, 'queued')", request_id)
-    page.wait_for_function("window.queue().length === 0")
+    _repeats_after_a_reload(page, "queued", ["queued.txt"], page.evaluate("window.sent()[0]"))

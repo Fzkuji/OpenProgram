@@ -442,9 +442,6 @@ export function persistCenterTabsPayload(
     pendingTimer = undefined;
   }
   if (typeof window === "undefined") return false;
-  // Also cover background title/state updates during the transient native check.
-  // Never persist its perspective through an unrelated store write.
-  if (typeof document !== "undefined" && document.getElementById("sessionPerspectiveToggle")?.hasAttribute("data-self-update-view")) return false;
   try {
     let projected = normalizeCenterTabsPayload({
       version: 2,

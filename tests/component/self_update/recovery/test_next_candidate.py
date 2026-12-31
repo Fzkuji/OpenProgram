@@ -15,19 +15,12 @@ from tests.component.programs.tools.test_self_update_tools import _candidate, _M
 from tests.component.programs.tools import test_self_update_tools as _test_self_update_tools
 from tests.component.self_update.recovery.test_source_repair import _turn, _start, _result, native_sandbox
 from tests.support.waiting import wait_until
-from tests.component.self_update.delivery.test_install_transaction import INSTALLER, version, phase
-from tests.component.self_update.delivery import test_install_transaction as _test_install_transaction
-from tests.component.config.test_distribution_release._support import MACOS_DESKTOP_INSTALL
-from tests.component.self_update.delivery import test_package_protocol as _test_package_protocol
 from tests.component.self_update.verification.test_verification_plan import _plan
-from tests.support.needs import macos_source_update
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 diagnosis_environment = _test_diagnosis.diagnosis_environment
 store_fixture = _async_job_support.store_fixture
 _isolated_owner = _test_self_update_tools._isolated_owner
-installation = _test_install_transaction.installation
-package_factory = _test_package_protocol.package_factory
 
 
 @pytest.mark.parametrize("diagnosis_environment", [{
@@ -43,7 +36,7 @@ def test_planned_repair_preserves_contract_in_jobs_and_child(diagnosis_environme
     from openprogram.operations.self_update.repair.next_candidate import chain
     store, _, _, update_id = diagnosis_environment
     monkeypatch.setattr(
-        "openprogram.operations.self_update.delivery.launcher.launch_supervisor",
+        "openprogram.operations.self_update.control.switch.launch",
         lambda *_args, **_kwargs: None,
     )
     original = store.load(update_id)
@@ -89,7 +82,7 @@ def test_bounded_repair_submits_new_child_with_original_budget(diagnosis_environ
     store, _, _, update_id = diagnosis_environment
     original = store.load(update_id)
     launches = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor",
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch",
                         lambda next_id, **kwargs: launches.append(next_id))
     _turn(diagnosis_environment, monkeypatch)
     _start()
@@ -174,7 +167,7 @@ def test_the_owner_answer_on_the_retry_card_reaches_the_retry(diagnosis_environm
     req = _request(session_id="p1", user_msg_id="retry_user", permission_mode="default")
     monkeypatch.setattr(tools, "_turn_context", lambda: (req, "retry_reply"))
     launched = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launched.append(uid))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda uid, **kw: launched.append(uid))
     executions = ExecutionStore(tmp_path / "run-state")
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     revision = executions.create_revision(manifest={"entrypoint": "test"})
@@ -234,7 +227,7 @@ def test_a_retry_in_an_asking_mode_goes_through_the_card(diagnosis_environment, 
     req = _request(session_id="p1", user_msg_id="retry_user", permission_mode="default")
     monkeypatch.setattr(tools, "_turn_context", lambda: (req, "retry_reply"))
     launched = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launched.append(uid))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda uid, **kw: launched.append(uid))
     persisted = []
     monkeypatch.setattr(_approval, "save_allow_rules", lambda *a: persisted.append(a) or True)
     approvals = []
@@ -336,7 +329,7 @@ def test_startup_resumes_one_reserved_child_without_refreshing_budget(diagnosis_
     reservation = json.loads(reservation_bytes)
     monkeypatch.setattr(SelfUpdateStore, "_write_json", write)
     launched = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launched.append(uid))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda uid, **kw: launched.append(uid))
     monkeypatch.setattr(next_candidate, "dispatch_pending", dispatch)
     _start()
     child = store.load_active()
@@ -375,7 +368,7 @@ def test_expired_pending_candidate_cannot_refresh_original_deadline(diagnosis_en
     original_request = (store.root / update_id / "request.json").read_bytes()
     deadline = store.load(update_id).request.iteration_policy.deadline
     launches = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launches.append(uid))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda uid, **kw: launches.append(uid))
     monkeypatch.setattr(next_candidate, "time", SimpleNamespace(time=lambda: deadline + 1))
     monkeypatch.setattr(next_candidate, "dispatch_pending", dispatch)
     _start()
@@ -406,10 +399,10 @@ def test_launch_failure_aborts_published_child_before_startup(diagnosis_environm
     launches = []
     def fail(child_id, **kwargs):
         launches.append(child_id)
-        raise RuntimeError("supervisor launch failed")
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", fail)
+        raise RuntimeError("controller launch failed")
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", fail)
     automatic = store.load(update_id).request.iteration_policy.mode.value == "bounded_auto"
-    with pytest.raises(RuntimeError, match="supervisor launch failed"):
+    with pytest.raises(RuntimeError, match="controller launch failed"):
         next_candidate.submit(update_id, repaired["candidate"]["candidate_sha"],
                               **({} if automatic else dict(req=_request(session_id="p1", user_msg_id="retry_user"),
                                                           assistant_id="retry_reply")))
@@ -438,7 +431,7 @@ def test_same_failure_on_child_stops_before_another_repair_job(diagnosis_environ
     from openprogram.operations.self_update.control.recovery import SYSTEM_CHECKS
     from openprogram.operations.self_update.control.rollback_intent import begin_rollback
     store, runner, _, parent_id = diagnosis_environment
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda *a, **kw: None)
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda *a, **kw: None)
     _turn(diagnosis_environment, monkeypatch)
     _start()
     assert _result(diagnosis_environment)["status"] == "candidate_ready"
@@ -488,164 +481,12 @@ def test_another_conversation_of_the_owner_can_review_and_cancel_iteration(diagn
     assert store.load_active() is None
 
 
-@pytest.mark.parametrize("diagnosis_environment", [{
-    "mode": "bounded_auto", "max_attempts": 2, "deadline": time.time() + 3600,
-    "allowed_paths": ["feature.txt"], "required_tests": ["python -c 'assert True'"],
-}], indirect=True)
-@pytest.mark.parametrize("verdict", ["pass", "fail"])
-@pytest.mark.macos
-@MACOS_DESKTOP_INSTALL
-@native_sandbox
-def test_submitted_child_uses_native_transaction_and_new_verifier(
-    diagnosis_environment, installation, package_factory, monkeypatch, verdict,
-):
-    import hashlib
-    import os
-    import threading
-    from fastapi import FastAPI, WebSocket
-    from fastapi.responses import HTMLResponse
-    from openprogram.runtime.permissions.authority import owner_principal_id
-    from openprogram.runtime.conversation.turn_runtime import TurnResult
-    from openprogram.runtime.agent.turns.request import (
-        set_turn_request,
-        reset_turn_request,
-    )
-    from openprogram.operations.diagnostics import checks as doctor
-    from openprogram.programs import get_agent_tool
-    from openprogram.operations.self_update.control import supervisor
-    from openprogram.operations.self_update.control import recovery
-    from openprogram.operations.self_update.verification import system_probe
-    from openprogram.interfaces.server.routes.settings import system as system_routes
-    from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-    from tests.component.webui.owner_auth import test_web_owner_auth_listener as listener
-
-    store, runner, _, parent_id = diagnosis_environment
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda *a, **kw: None)
-    _turn(diagnosis_environment, monkeypatch)
-    _start()
-    assert _result(diagnosis_environment)["status"] == "candidate_ready"
-    assert wait_until(lambda: store.load_active() is not None, timeout=5)
-    child = store.load_active()
-    update_id = child.request.update_id
-    assert child.state.attempt == 2
-    directory = store.root / update_id
-    installer = directory / "controller/install-app.sh"
-    installer.parent.mkdir()
-    installer.write_bytes(INSTALLER.read_bytes())
-    digest = hashlib.sha256(installer.read_bytes()).hexdigest()
-    _, artifact, target, native_tmp = installation
-    package_factory("child-installed", app=target)
-    package_factory("child-candidate", app=artifact)
-    monkeypatch.setattr(supervisor, "DEFAULT_APP_PATH", str(target))
-    native_run = supervisor.subprocess.run
-    def run(args, **kwargs):
-        if args[:2] == ["/bin/bash", str(installer)]:
-            kwargs["env"] = {**kwargs["env"], "DESTDIR": str(target.parent.parent),
-                "HOME": str(native_tmp / "home"), "TMPDIR": str(native_tmp / "tmp"), "PATH": os.environ["PATH"]}
-        return native_run(args, **kwargs)
-    monkeypatch.setattr(supervisor.subprocess, "run", run)
-    def transaction(path):
-        assert path.parent == target.parent and path.name.startswith(".openprogram-app-install.")
-        return path
-    monkeypatch.setattr(supervisor, "_validate_transaction_path", transaction)
-    builds = []
-    def build(record, path):
-        builds.append((record.request.update_id, record.state.attempt))
-        return supervisor.Artifact(artifact, supervisor._tree_digest(artifact))
-    monkeypatch.setattr(supervisor, "_build_candidate", build)
-    monkeypatch.setattr(supervisor, "_wait_for_quiescence", lambda _: True)
-    port = listener._free_port()
-    monkeypatch.setattr(system_probe, "_PORT", port)
-    monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)
-    monkeypatch.setattr("openprogram.operations.worker.lifecycle.current_worker_pid", os.getpid)
-    monkeypatch.setattr(doctor, "run_checks", lambda: [
-        dict(id=fn.__name__, ok=True, label=fn.__name__, detail="fixture") for fn in doctor.CHECKS])
-    app = FastAPI()
-    system_routes.register(app)
-    @app.get("/chat")
-    async def chat():
-        return HTMLResponse('<script src="/_next/test.js"></script>')
-    @app.websocket("/ws")
-    async def websocket(ws: WebSocket):
-        await ws.accept()
-        await ws.send_text(json.dumps({"type": "functions_list"}))
-        assert await ws.receive_text() == "ping"
-        await ws.send_text(json.dumps({"type": "pong"}))
-        await ws.close()
-    auth = OwnerAuthState.start(state_dir=store.root.parent, bind_host="127.0.0.1", port=port,
-                               allowed_origins=(), raw_token=bytes(range(32)), owner_principal_id=owner_principal_id())
-    monkeypatch.setattr(listener, "_app", lambda _: OwnerAuthMiddleware(app, auth_state=auth))
-    verification_calls = []
-    def execute(req):
-        if req.source != "self_update_verify":
-            return TurnResult("{}", "diagnostic_u", "diagnostic_a")
-        verification_calls.append(req)
-        token = set_turn_request(req)
-        try:
-            observed = asyncio.run(get_agent_tool("self_update_observe").execute(
-                "observe", {"entry": "/api/diagnostics"}, None, None))
-            assert not observed.is_error, observed
-            evidence = json.loads(observed.content[0].text)
-            return TurnResult(json.dumps(dict(schema=1, update_id=update_id,
-                candidate_sha=child.request.candidate_sha, attempt=2, verdict=verdict,
-                assertions=[dict(id="acceptance-1", status=verdict, entry=evidence["entry"],
-                    observation="Authenticated child diagnostics", evidence_refs=[evidence["evidence_ref"]],
-                    observed_at=evidence["observed_at"])])), "verify_u", "verify_a")
-        finally:
-            reset_turn_request(token)
-    monkeypatch.setattr("openprogram.runtime.conversation.turn_runtime.process_user_turn", execute)
-    threads, startup = [], []
-    def restart():
-        thread = threading.Thread(target=lambda: startup.append(recovery.recover_pending_updates()))
-        threads.append(thread)
-        thread.start()
-    activate = supervisor._activate
-    def install(*args):
-        result = activate(*args)
-        assert version(target) == "0.6.2"
-        monkeypatch.setattr(system_routes, "_HEAD_SHA", child.request.candidate_sha)
-        restart()
-        return result
-    monkeypatch.setattr(supervisor, "_activate", install)
-    command = supervisor._installer_command
-    def finalize(path, directory, digest, mode, **kwargs):
-        result = command(path, directory, digest, mode, **kwargs)
-        if mode == "--rollback":
-            assert (directory / "rollback-2.json").exists()
-            assert version(target) == "0.6.1"
-            monkeypatch.setattr(system_routes, "_HEAD_SHA", "3" * 40)
-            restart()
-        return result
-    monkeypatch.setattr(supervisor, "_installer_command", finalize)
-    try:
-        with listener._listener(auth, port):
-            outcome = supervisor.run_supervisor(update_id, state_root=store.root, installer_sha256=digest)
-            for thread in threads:
-                thread.join(timeout=5)
-                assert not thread.is_alive()
-            current = store.load(update_id)
-            assert outcome == (0 if verdict == "pass" else 1), current.state.detail
-            assert current.state.phase.value == ("succeeded" if verdict == "pass" else "rolled_back"), current.state.detail
-            assert builds == [(update_id, 2)] and len(verification_calls) == 1
-            intent = json.loads((directory / "reopen-2.json").read_text())
-            assert intent["update_id"] == update_id and intent["attempt"] == 2
-            assert intent["session_id"] == child.request.session_id
-            assert runner.await_job(f"self-update:{update_id}:verify:2", timeout=5) is not None
-            assert startup and all(startup)
-            assert phase(Path(current.state.detail["transaction_dir"])) == ("committed" if verdict == "pass" else "rolled_back")
-            assert store.load(parent_id).state.phase.value == "rolled_back"
-    finally:
-        for thread in threads:
-            thread.join(timeout=5)
-        auth.close()
-
-
 @pytest.mark.parametrize("checks", [("web", "doctor", "health"), ("unknown",), ("",)])
 @native_sandbox
 def test_system_failure_identity_and_total_attempt_budget(tmp_path, monkeypatch, store_fixture, _isolated_owner, checks):
     from openprogram.runtime.jobs.runner import JobRunner
     from openprogram.runtime.conversation.turn_runtime import TurnResult
-    from openprogram.programs.tools.system.self_update import _prepare_update
+    from openprogram.programs.tools.system.self_update import _prepare_version_update
     from openprogram.operations.self_update import SelfUpdateStore
     from openprogram.operations.self_update.repair import source_repair
     from openprogram.operations.self_update import UpdatePhase
@@ -654,9 +495,9 @@ def test_system_failure_identity_and_total_attempt_budget(tmp_path, monkeypatch,
     from openprogram.operations.self_update.control.recovery import recover_pending_updates
     from openprogram.operations.self_update.control.rollback_intent import begin_rollback
     store = SelfUpdateStore()
-    worktree, _, sha = _candidate(tmp_path)
+    worktree, _, _ = _candidate(tmp_path)
     worktree = replace(worktree, parent_session="p1")
-    prepared = _prepare_update(worktree_id=worktree.id, candidate_sha=sha, goal="Fix behavior",
+    prepared = _prepare_version_update(task="candidate", goal="Fix behavior",
         assertions=["Expected behavior is observable"],
         iteration_policy=dict(mode="bounded_auto", max_attempts=3, deadline=time.time() + 3600,
             allowed_paths=["feature.txt"], required_tests=["python -c 'assert True'"]),
@@ -664,7 +505,7 @@ def test_system_failure_identity_and_total_attempt_budget(tmp_path, monkeypatch,
     runner = JobRunner(max_workers=1)
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)
     monkeypatch.setattr('openprogram.runtime.jobs.runner.shared._broadcast', lambda *a, **k: None)
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda *a, **k: None)
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda *a, **k: None)
     current = [store.load(prepared["update_id"])]
     root = current[0]
     child_ids = {root.request.update_id}
@@ -746,7 +587,7 @@ def test_submission_and_cancellation_boundaries(diagnosis_environment, monkeypat
     store, runner, _, uid = diagnosis_environment
     monkeypatch.setattr(next_candidate, "dispatch_pending", lambda: None)
     launches = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda child, **kw: launches.append(child))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda child, **kw: launches.append(child))
     _turn(diagnosis_environment, monkeypatch)
     _start()
     result = _result(diagnosis_environment)
@@ -788,7 +629,6 @@ def test_submission_and_cancellation_boundaries(diagnosis_environment, monkeypat
         next_candidate.submit(uid, sha)
 
 
-@macos_source_update
 @pytest.mark.parametrize("stage", ["diagnose", "repair"])
 def test_iteration_cancel_reaps_owned_running_job(diagnosis_environment, monkeypatch, stage):
     import asyncio
@@ -850,7 +690,7 @@ def test_valid_legacy_candidate_waits_for_explicit_new_approval(diagnosis_enviro
     assert root.request.iteration_policy.mode.value == "bounded_auto"
     assert not any(value.startswith(next_candidate.PREFIX) for value in root.request.pre_update_evidence)
     launches = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launches.append(uid))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda uid, **kw: launches.append(uid))
     _turn(diagnosis_environment, monkeypatch)
     _start()
     repaired = _result(diagnosis_environment)
@@ -892,7 +732,7 @@ def test_first_startup_resumes_durable_repair_result_without_retesting(diagnosis
             raise LostWorker()
     monkeypatch.setattr(SelfUpdateStore, "_write_json", cut_after_result)
     launches = []
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda child, **kw: launches.append(child))
+    monkeypatch.setattr("openprogram.operations.self_update.control.switch.launch", lambda child, **kw: launches.append(child))
     _turn(diagnosis_environment, monkeypatch)
     _start()
     result = _result(diagnosis_environment)

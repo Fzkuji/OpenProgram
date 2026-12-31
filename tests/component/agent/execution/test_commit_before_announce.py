@@ -266,7 +266,12 @@ def test_a_stop_hook_run_ends_after_its_last_turn(real_agent_chat, ending, stop_
     _over(h)
     _wait(lambda: "updated" in ending.steps, detail=lambda: ending.steps)
 
-    assert [data["content"] for data in ending.frames] == ["first", "second"]
+    assert [(data["content"], data.get("turn_continues")) for data in ending.frames] == [
+        ("first", True), ("second", None)]
+    asked, hook = (row for row in h.sessions.get_messages(h.session_id) if row["role"] == "user")
+    # What the hook says goes to the model and is not shown as a message of the person's.
+    assert hook["content"].startswith("[hook] go on") and hook["display"] == "runtime"
+    assert "display" not in asked and asked["origin"] == "person" and "origin" not in hook
     # The first reply is shown while the run goes on; only the last one is the end.
     assert ending.steps[:2] == ["frame", "ended"]
     assert ending.only("ended", "frame", "updated") == ["frame", "ended", "frame", "updated"]

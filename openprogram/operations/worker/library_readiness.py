@@ -17,9 +17,8 @@ in its own threads and holding the interpreter:
     SDKs a Worker loads, spent inside ``import``.
 
 Both run in separate low-priority processes. A version's build does them
-before the version is tried (``self_update/versions/build.py``), and a
-development deploy before it switches (``self_update/control/dev_release.py``), so both change to
-a base that is ready. The Worker does what is missing after its
+before the version is tried (``self_update/versions/build.py``), so the switch
+is to a base that is ready. The Worker does what is missing after its
 first page has loaded: a first installation, whose base no build prepared. A
 step that finished leaves a record in the library tree itself, so it goes
 with the base; a file that cannot be compiled or written (a path too long on

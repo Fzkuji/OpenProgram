@@ -40,7 +40,7 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(paths, "current_runtime", lambda *_: paths.CurrentRuntime(layout, "running-version"))
     monkeypatch.setattr(backend, "select", lambda *_: backend.VERSIONS)
     launched: list[str] = []
-    monkeypatch.setattr(backend, "launch", lambda name, store, update_id, worktree: launched.append(update_id))
+    monkeypatch.setattr(backend, "launch", lambda store, update_id: launched.append(update_id))
     monkeypatch.setattr("openprogram.runtime.conversation.model_tools.load_agent_profile", lambda _: {"id": "main"})
     monkeypatch.setattr("openprogram.runtime.conversation.model_tools.resolve_model",
                         lambda *a: SimpleNamespace(provider="fake", id="fixed"))

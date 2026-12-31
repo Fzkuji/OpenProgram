@@ -58,12 +58,12 @@ const LOGIN_ITEM_NAME = "OpenProgram";
 /**
  * `appDocumentWindow(event)` is the window whose own App page sent the event,
  * `windowId(win)` the id it keeps when it is opened again.
- * The development App and a source checkout are never started at sign-in.
+ * A source checkout is never started at sign-in.
  */
 function registerWindowShellIpc({ ipcMain, app, appDocumentWindow, windowId = () => null, pins = null, explorerMenu = null,
-  development = false, platform = process.platform }) {
+  platform = process.platform }) {
   const pinnable = pins ? pins.available : canPinWindows({ platform });
-  const startsAtLogin = platform === "win32" && app.isPackaged && !development;
+  const startsAtLogin = platform === "win32" && app.isPackaged;
 
   /** Give a window that opens again the pin it had. */
   const restorePin = (win) => {

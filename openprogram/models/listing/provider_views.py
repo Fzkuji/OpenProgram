@@ -380,6 +380,7 @@ def fallback_for(provider: str, model: str, *, context_tokens: int = 0, enabled:
                  states: Optional[dict[str, PickerProvider]] = None, ledger: Any = None,
                  now: Optional[float] = None) -> FallbackPayload:
     """What to offer when ``provider``'s quota is spent while ``model`` was answering."""
+    from openprogram.models.auth.selection import can_answer
     now = time.time() if now is None else now
     if enabled is None:
         from openprogram.models.listing import list_enabled_models
@@ -402,7 +403,8 @@ def fallback_for(provider: str, model: str, *, context_tokens: int = 0, enabled:
 
     def fits(row: dict) -> bool:
         window = int(row.get("context_window") or 0)
-        return healthy(row["provider"]) and (not context_tokens or not window or window >= context_tokens)
+        return healthy(row["provider"]) and can_answer(row["provider"], row["id"]) \
+            and (not context_tokens or not window or window >= context_tokens)
 
     def wire(row: dict, reason: FallbackReason) -> FallbackModel:
         return {"provider": row["provider"], "provider_label": str(row.get("provider_label") or row["provider"]),

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.host._platform import dev_releases, runtime_layout, served_version
+from openprogram.host._platform import runtime_layout, served_version
 from openprogram.host._platform.runtime_layout import CurrentRuntime, Layout
 from openprogram.interfaces.server import frontend
 from openprogram.interfaces.server.server_runtime import interface_link as server_interface_link
@@ -97,7 +97,6 @@ def test_managed_runtime_restart_and_adopt_produce_byte_identical_docs_paths(tmp
     monkeypatch.delenv("OPENPROGRAM_TRIAL", raising=False)
     monkeypatch.setattr(served_version, "_adopted", [])
     monkeypatch.setattr(runtime_layout, "current_runtime", lambda prefix=None: CurrentRuntime(layout, V1))
-    monkeypatch.setattr(dev_releases, "running", lambda prefix=None: None)
     monkeypatch.setattr(served_version, "PACKAGE", pkg_v1.resolve())
     monkeypatch.setattr(frontend, "out_dir", frontend.packaged_out_dir)
 
@@ -153,7 +152,6 @@ def test_superseded_worker_does_not_rewind_docs_link_during_handover(tmp_path: P
 
     monkeypatch.delenv("OPENPROGRAM_TRIAL", raising=False)
     monkeypatch.setattr(served_version, "_adopted", [])
-    monkeypatch.setattr(dev_releases, "running", lambda prefix=None: None)
 
     # Before V2 publishes runtime/docs, a draining V1 worker leaves runtime/docs absent and uses its own site.
     monkeypatch.setattr(runtime_layout, "current_runtime", lambda prefix=None: CurrentRuntime(layout, V1))
@@ -188,7 +186,6 @@ def test_trial_and_checkout_fallbacks_are_safe(tmp_path: Path, monkeypatch) -> N
     )
 
     monkeypatch.setattr(served_version, "_adopted", [])
-    monkeypatch.setattr(dev_releases, "running", lambda prefix=None: None)
     monkeypatch.setattr(runtime_layout, "current_runtime", lambda prefix=None: CurrentRuntime(layout, V1))
     monkeypatch.setattr(served_version, "PACKAGE", pkg_v1.resolve())
 

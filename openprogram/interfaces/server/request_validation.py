@@ -7,13 +7,9 @@ change.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
 from typing import Any
 
 from openprogram.host._platform.language import Both
-
-TOKEN_CHANNEL_PLATFORMS = frozenset({"telegram", "discord", "slack"})
-_CHANNEL_PATH_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,48 +130,6 @@ def validate_agent_delete(agent: Any) -> None:
         raise LookupError("agent not found")
     if getattr(agent, "default", False):
         raise PermissionError("the default agent cannot be deleted")
-
-
-def validate_channel_account_payload(
-    channel: Any,
-    account_id: Any,
-    token: Any,
-) -> tuple[str, str, str]:
-    """Validate and normalize token-based channel account registration inputs."""
-    ch = channel.strip().lower() if isinstance(channel, str) else ""
-    acct_id = account_id.strip() if isinstance(account_id, str) else ""
-    tok = token.strip() if isinstance(token, str) else ""
-    if ch not in TOKEN_CHANNEL_PLATFORMS:
-        raise ValueError(Both(
-            "Only token-based platforms (telegram/discord/slack) support direct "
-            "account creation. For WeChat use the QR login via WebSocket action "
-            "'start_channel_login' or the CLI.",
-            "只有使用令牌的平台（telegram/discord/slack）可以直接创建账号。"
-            "微信请使用 WebSocket 操作 'start_channel_login' 或命令行扫码登录。"))
-    if not acct_id or not tok:
-        raise ValueError(Both("channel, account_id, and token are required", "需要 channel、account_id 和 token"))
-    if not _CHANNEL_PATH_ID.fullmatch(acct_id):
-        raise ValueError(Both("invalid channel account id", "渠道账号的 ID 无效"))
-    return ch, acct_id, tok
-
-
-def validate_channel_account_credentials(
-    channel: Any,
-    account_id: Any,
-    token: Any,
-    app_token: Any = None,
-) -> tuple[str, str, dict[str, str]]:
-    """Validate channel account tokens and build credentials for storage."""
-    ch, acct_id, bot_tok = validate_channel_account_payload(channel, account_id, token)
-    creds: dict[str, str] = {"bot_token": bot_tok}
-    if ch == "slack":
-        app_tok = app_token.strip() if isinstance(app_token, str) else ""
-        if not app_tok:
-            raise ValueError(Both(
-                "Slack requires both bot_token (xoxb-...) and app_token (xapp-...)",
-                "Slack 需要 bot_token（xoxb-...）和 app_token（xapp-...）"))
-        creds["app_token"] = app_tok
-    return ch, acct_id, creds
 
 
 def validate_channel_binding_payload(

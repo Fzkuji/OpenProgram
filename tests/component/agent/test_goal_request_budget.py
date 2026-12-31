@@ -136,8 +136,8 @@ def test_credentials_boundary_rechecks_budget_and_releases_unstarted(runtime, tr
         assert [row[0] for row in conn.execute("SELECT state FROM usage_requests")] == ["released"]
 
 
-@pytest.mark.parametrize("unknown", ["price", "tier", "prior_receipt"])
-def test_hard_cost_budget_never_treats_unknown_as_free(runtime, transport, unknown):
+@pytest.mark.parametrize("unknown", ["price", "tier", "prior_receipt", "plan"])
+def test_cost_budget_refuses_no_call_for_an_unknown_price_or_a_plan(runtime, transport, unknown):
     from openprogram.models.usage.request import RequestReceipt
     goals, chat, meter, goal = runtime
     provider, calls, _ = transport
@@ -149,14 +149,23 @@ def test_hard_cost_budget_never_treats_unknown_as_free(runtime, transport, unkno
             receipt.start()
     elif unknown == "price":
         m.cost = ModelCost()
+    elif unknown == "plan":
+        # At list price this one request is already past the limit.
+        m = m.model_copy(update={"provider": "openai-codex"})
+        goal["budget"]["max_cost_usd"] = 0.000001
     else:
         opts.service_tier = "priority"
+    limit = goal["budget"].get("max_cost_usd") or 1
     goal = goals.load_goal("goal-usage")
-    goal["budget"]["max_cost_usd"] = 1
+    goal["budget"]["max_cost_usd"] = limit
     goals.save_goal("goal-usage", goal)
-    with bound(chat, goal), pytest.raises(QuotaExceeded):
+    with bound(chat, goal):
         asyncio.run(consume(provider, m, options=opts))
-    assert calls == []
+    assert len(calls) == 1
+    usage = goals.load_goal("goal-usage")["usage"]
+    assert usage["cost_known"] is (unknown == "plan")
+    if unknown == "plan":
+        assert usage["cost_usd"] == 0 and usage["total_tokens"] == 50
 
 
 def test_expired_prepared_goal_request_cannot_dispatch(runtime, transport):

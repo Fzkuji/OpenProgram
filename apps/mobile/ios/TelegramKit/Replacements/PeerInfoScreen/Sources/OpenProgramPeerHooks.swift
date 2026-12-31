@@ -44,6 +44,7 @@ public enum OpenProgramPeerHooks {
     public static var openChatTurnSettings: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?
     public static var openChatChanges: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?
     public static var openChatFiles: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?
+    public static var openArchivedChats: ((AccountContext, NavigationController, EnginePeer.Id) -> Void)?
     public static var chatSummary: ((EnginePeer.Id, Int64?) -> ChatSummary?)?
     public static var isChinese: (() -> Bool)?
 

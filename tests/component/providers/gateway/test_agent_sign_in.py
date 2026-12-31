@@ -318,7 +318,7 @@ def test_restoring_the_sign_in_ends_following_claude_code(home, page) -> None:  
     assert page.put("/api/harnesses/models", json={"harness": DESKTOP, "restore_sign_in": True}).status_code == 200
     cli_follow.reconcile()  # the next Worker start
     assert _signs_in(home) and not cli_follow._setting(DESKTOP)
-    assert page.put("/api/harnesses/models", json={"harness": "zed", "restore_sign_in": True}).status_code == 400
+    assert page.put("/api/harnesses/models", json={"harness": "dsh", "restore_sign_in": True}).status_code == 400
 
 
 def test_the_command_line_says_what_connecting_does_first(home, monkeypatch, capsys) -> None:  # noqa: F811
@@ -337,7 +337,7 @@ def test_the_command_line_says_what_connecting_does_first(home, monkeypatch, cap
     assert "sign in with Anthropic again" in capsys.readouterr().out
     assert _signs_in(home) and not cli_follow._setting(DESKTOP)
     assert gateway._agent_status_dict(find(DESKTOP))["connected"] is False
-    assert engine.sign_in_note(find("zed")) == ""
+    assert engine.sign_in_note(find("dsh")) == ""
 
 
 # The other apps whose sign-in a connection replaces
@@ -345,8 +345,6 @@ def test_the_command_line_says_what_connecting_does_first(home, monkeypatch, cap
 OWN = {
     "claude_code": {"env": {"FOO": "1"}, "theme": "dark"},
     "antigravity": {"theme": "dark"},
-    "muse": {"schema_version": 1, "theme": "dark"},
-    "qwen": {"theme": "dark", "modelProviders": {"openai": [{"id": "own", "envKey": "OWN_KEY"}]}},
 }
 
 
@@ -356,7 +354,6 @@ def test_the_other_apps_get_their_sign_in_back(home, monkeypatch, tmp_path, agen
     """Claude Code's windows, picker and capabilities stay with the record
     lost: they can't be told from ones the user set."""
     from openprogram.models.gateway.agents import engine, find
-    monkeypatch.delenv("QWEN_HOME", raising=False)
     agent = find(agent_id)
     path = agent.path()
     _write(path, json.dumps(OWN[agent_id]))
@@ -377,8 +374,6 @@ def test_the_other_apps_get_their_sign_in_back(home, monkeypatch, tmp_path, agen
     assert doc["theme"] == "dark" if "theme" in OWN[agent_id] else True
     if agent_id == "claude_code":
         assert doc["env"] == {"FOO": "1"}
-    if agent_id == "qwen":
-        assert doc["modelProviders"]["openai"] == OWN["qwen"]["modelProviders"]["openai"]
     assert not engine.status(agent_id)["config"]["applied"]
 
 
@@ -388,7 +383,6 @@ def test_two_openprograms_on_one_app_end_in_its_sign_in(home, monkeypatch, agent
     """The stable and the dev instance share the app's file: whichever is
     disconnected first, no gateway address of the other is put back as the user's."""
     from openprogram.models.gateway.agents import engine, find
-    monkeypatch.delenv("QWEN_HOME", raising=False)
 
     def instance(port: str) -> None:
         monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(home.dir.parent / f"state{port}"))

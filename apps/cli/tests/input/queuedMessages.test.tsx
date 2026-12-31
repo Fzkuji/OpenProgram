@@ -8,7 +8,7 @@ import { KEYS, renderWithKeys } from '../keyHarness.js';
 import { render } from '../renderToFrame.js';
 import { PromptInput } from '../../src/components/PromptInput/PromptInput.js';
 import { QueuedMessages } from '../../src/components/PromptInput/QueuedMessages.js';
-import { enqueue, nextToSend, previewLine, removeAt, takeAt, type QueuedMessage } from '../../src/utils/messageQueue.js';
+import { enqueue, previewLine, removeAt, takeAt, type QueuedMessage } from '../../src/utils/messageQueue.js';
 import type { PendingAttachment } from '../../src/utils/attachments.js';
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[(\d*)C/g, (_m, n: string) => ' '.repeat(Number(n || '1'))).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe('queue model', () => {
-  it('keeps order, takes, removes and sends oldest first', () => {
+  it('keeps order, takes and removes', () => {
     let q: QueuedMessage[] = [];
     q = enqueue(q, 'one');
     q = enqueue(q, 'two');
@@ -35,9 +35,6 @@ describe('queue model', () => {
     expect(taken?.text).toBe('two');
     expect(rest.map((m) => m.text)).toEqual(['one', 'three']);
     expect(removeAt(q, 0).map((m) => m.text)).toEqual(['two', 'three']);
-    const [first, after] = nextToSend(q);
-    expect(first?.text).toBe('one');
-    expect(after).toHaveLength(2);
     expect(previewLine('a\nb\nc')).toEqual({ line: 'a', more: 2 });
   });
 });
@@ -69,7 +66,6 @@ function Harness(props: {
       busy={props.busy}
       onCancel={() => props.onSubmit('<stop>')}
       queued={queued}
-      onQueue={(text, files) => setQueued((q) => enqueue(q, text, files))}
       onTakeQueued={(i) => {
         const [row, rest] = takeAt(queued, i);
         setQueued(rest);
@@ -83,19 +79,15 @@ function Harness(props: {
 }
 
 describe('typing while a turn runs', () => {
-  it('Enter queues instead of sending, and the rows show above the input', async () => {
+  it('Enter sends, and the rows that wait show above the input', async () => {
     const sent: string[] = [];
-    let queue: QueuedMessage[] = [];
     const view = renderWithKeys(
-      <Harness busy onSubmit={(t) => sent.push(t)} expose={(q) => { queue = q; }} />,
+      <Harness busy initial={enqueue(enqueue([], 'first'), 'second')} onSubmit={(t) => sent.push(t)} expose={() => {}} />,
     );
     try {
-      await view.type('first');
+      await view.type('third');
       await view.type(KEYS.enter);
-      await view.type('second');
-      await view.type(KEYS.enter);
-      expect(sent).toEqual([]);
-      expect(queue.map((q) => q.text)).toEqual(['first', 'second']);
+      expect(sent).toEqual(['third']);
       // Frames after the first are updates, so read everything written.
       const out = stripAnsi(view.frames.join(''));
       expect(out).toContain('↳ second');
@@ -103,7 +95,7 @@ describe('typing while a turn runs', () => {
       // Esc still stops the turn.
       await view.type(KEYS.escape);
       await view.settle();
-      expect(sent).toEqual(['<stop>']);
+      expect(sent).toEqual(['third', '<stop>']);
     } finally {
       view.unmount();
     }
@@ -127,8 +119,8 @@ describe('typing while a turn runs', () => {
       expect(queue.map((q) => q.text)).toEqual(['three']);
       await view.type(' more');
       await view.type(KEYS.enter);
-      expect(queue.map((q) => q.text)).toEqual(['three', 'one more']);
-      expect(sent).toEqual([]);
+      expect(queue.map((q) => q.text)).toEqual(['three']);
+      expect(sent).toEqual(['one more']);
     } finally {
       view.unmount();
     }

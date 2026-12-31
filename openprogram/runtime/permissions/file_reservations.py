@@ -28,10 +28,6 @@ def local_path(value: str) -> Path:
     return Path(os.path.realpath(resolve_path(value)[0]))
 
 
-def remote_path(value: str) -> bool:
-    return value.strip().startswith("mesh://")
-
-
 @dataclass(frozen=True)
 class _File:
     path: tuple[str, ...]
@@ -82,7 +78,7 @@ def _files(tool: Any, args: dict[str, Any]) -> tuple[_File, ...]:
     return tuple(
         _file(value, value in writes)
         for value in reads | writes
-        if isinstance(value, str) and value and not remote_path(value)
+        if isinstance(value, str) and value
     )
 
 

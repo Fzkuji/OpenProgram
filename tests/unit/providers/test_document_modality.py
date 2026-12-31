@@ -358,7 +358,7 @@ def test_media_persistence_and_rendering_round_trip(tmp_path: Path):
     assert rendered[1].filename == "spec.pdf"
 
     refs = as_references([TextContent(text="Earlier")], recs, tmp_path)
-    assert "read/pdf" in refs[1].text
+    assert "read or image_analyze" in refs[1].text
 
 
 def test_build_pi_context_supports_document_with_sandbox(tmp_path: Path, monkeypatch):

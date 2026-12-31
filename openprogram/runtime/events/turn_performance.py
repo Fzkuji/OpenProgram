@@ -101,6 +101,13 @@ def acknowledged(session_id: str, message_id: str, received: float) -> None:
             _acknowledged.popitem(last=False)
 
 
+#: What happens between the acknowledgement of a message and its first request, in this order: the
+#: attempt starts, the message is stored and its history read, the turn's context is bound, its profile,
+#: tools, model and prompt are resolved, the history is assembled, and the request leaves.
+#: Each part begins where the one before it ended.
+_PREPARATION = ("start_ms", "message_ms", "bind_ms", "resolve_ms", "context_ms", "send_ms")
+
+
 @dataclass
 class AttemptTiming:
     ids: dict[str, str]
@@ -125,6 +132,18 @@ class AttemptTiming:
     turn_cpu: float = 0.0
     tool_time: _Busy = field(default_factory=_Busy)
     compaction_time: _Busy = field(default_factory=_Busy)
+    preparation: dict[str, float] = field(default_factory=dict)
+    prepared_at: float | None = None
+    parts_over: int = 0
+
+    def prepared(self, part: str, ended: float | None = None) -> None:
+        """A part of the preparation is over. Told again, by a turn that a stop hook asked for, it does not count."""
+        place = _PREPARATION.index(part)
+        if place < self.parts_over:
+            return
+        ended = time.monotonic() if ended is None else ended
+        self.preparation[part] = _between(self.started if self.prepared_at is None else self.prepared_at, ended)
+        self.prepared_at, self.parts_over = ended, place + 1
 
     def network(self, net) -> None:
         """Where a request's time went (``safe_http.NetTiming``), told when its reply's headers are there."""
@@ -133,10 +152,11 @@ class AttemptTiming:
             return  # A tool's or a compaction's own request, or a later step's.
         self.reused = bool(net.reused)
         self.requested = max(request.started, time.monotonic() - (net.wait or 0.0) / 1000)
+        self.prepared("send_ms", self.requested)
 
     def summary(self) -> dict[str, Any]:
         """What the parts of the attempt add up to; a part nothing told of is absent."""
-        fields: dict[str, Any] = {"compaction_ms": self.compaction_time.ms()}
+        fields: dict[str, Any] = {"compaction_ms": self.compaction_time.ms(), **self.preparation}
         if self.native:
             fields.update(steps=self.steps, tools=self.tools, tool_ms=self.tool_time.ms())
         if self.reused is not None:
@@ -180,7 +200,8 @@ def observe_attempt(execution, attempt, user_message_id: str | None) -> Iterator
     fields: dict[str, Any] = {}
     if ack is not None:
         fields["ack_ms"] = _between(*ack)
-        timing.acknowledged = ack[1]
+        timing.acknowledged = timing.prepared_at = ack[1]
+        timing.prepared("start_ms", timing.started)
     token = _current.set(timing)
     own, process = time.thread_time(), time.process_time()
     try:
@@ -218,9 +239,17 @@ def settled(execution) -> None:
         timing.reason = execution.reason_code
 
 
+def prepared(part: str) -> None:
+    """This part of what comes before the first request (``_PREPARATION``) is over."""
+    timing = _current.get()
+    if timing is not None:
+        timing.prepared(part)
+
+
 def preparing_context() -> None:
     timing = _current.get()
     if timing is not None:
+        timing.prepared("bind_ms")
         timing.native = True
         timing.preparing = time.monotonic()
 
@@ -228,6 +257,7 @@ def preparing_context() -> None:
 def context_ready(model) -> None:
     timing = _current.get()
     if timing is not None and timing.preparing is not None:
+        timing.prepared("context_ms")
         timing.model = digest(getattr(model, "id", ""))
         timing.record("turn_context", ms=_elapsed(timing.preparing), status="completed", model=timing.model)
         timing.preparing = None

@@ -458,9 +458,8 @@ def test_a_scheduler_call_is_decided_by_the_rules_for_the_tool_it_names(env, mai
         return permission_decision(SimpleNamespace(name=name), request, args)
 
     deny = PermissionRules(deny=["gmail__list_mail"])
-    for name in ("scheduler", "cron"):
-        refused = decided(deny, name=name)
-        assert (refused.outcome, refused.rule) == ("deny", "gmail__list_mail")
+    refused = decided(deny)
+    assert (refused.outcome, refused.rule) == ("deny", "gmail__list_mail")
     assert decided(deny, {"action": "try", "event": mailbox.event}).outcome == "deny"
     assert decided(deny, {"action": "list"}).rule is None
     if mode != "plan":  # Plan mode refuses the call before a question
@@ -579,7 +578,6 @@ def test_a_reminder_names_what_happened(env, monkeypatch):
 
     frames = []
     monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
-    monkeypatch.setattr(reminders, "notify_unless_shown", lambda *args, **kwargs: None)
     payload = {"message": "Mail from the boss", "happened": ["Budget — boss"], "session_id": "", "task_id": "t"}
     reminders.deliver(SimpleNamespace(id="1", payload=payload))
     assert frames[0]["data"]["message"] == "Mail from the boss\n• Budget — boss" and "happened" not in frames[0]["data"]
@@ -628,6 +626,32 @@ def test_the_api_creates_tests_and_shows_an_event_task(env, client, monkeypatch)
     assert client.get("/api/scheduler/tasks/none/events").status_code == 404
     offered = client.get("/api/scheduler/event-sources").json()
     assert offered["mail_providers"]["outlook.com"]["password"] is False and offered["services"]["mail"] == []
+
+
+def test_a_task_of_any_type_runs_now_and_keeps_its_schedule(env, client, monkeypatch):
+    from openprogram.host.worker import lock
+    from openprogram.programs.tools.jobs.cron import cron
+
+    made = client.post("/api/scheduler/tasks", json={"title": "T", "type": "recurring", "prompt": "p", "cron": "0 8 * * *",
+                                                    "enabled": False, "cwd": str(env["tmp"])}).json()
+    spawned, answer = [], [SimpleNamespace(pid=1)]
+    monkeypatch.setattr(worker, "_spawn", lambda entry, log_dir, event=None: spawned.append((entry["id"], event)) or answer[0])
+    path = f"/api/scheduler/tasks/{made['id']}"
+    assert client.post(f"{path}/run").json() == {"started_now": 1} and spawned == [(made["id"], None)]
+    after = client.get(path).json()
+    assert (after["cron"], after["enabled"]) == ("0 8 * * *", False)
+    answer[0] = worker.PREVIOUS_RUN_ACTIVE
+    refused = client.post(f"{path}/run")
+    assert refused.status_code == 400 and "上一次运行" in refused.json()["error"]["message_zh"]
+    assert client.post("/api/scheduler/tasks/none/run").status_code == 404
+    # The agent's tool starts it in the Worker only.
+    monkeypatch.setattr(store, "_authorize", lambda action: ({}, None))
+    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: False)
+    assert "outside it" in cron.execute(action="run", id=made["id"]) and len(spawned) == 2
+    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: True)
+    assert "has not finished" in cron.execute(action="run", id=made["id"])
+    answer[0] = SimpleNamespace(pid=1)
+    assert "Started task" in cron.execute(action="run", id=made["id"])
 
 
 def test_the_api_keeps_an_account_only_when_it_can_be_reached_and_never_shows_its_secret(env, client, monkeypatch):

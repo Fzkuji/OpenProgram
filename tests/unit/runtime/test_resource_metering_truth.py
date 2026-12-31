@@ -69,17 +69,23 @@ def test_request_reservation_uses_safe_input_bound_and_clamps_output() -> None:
     assert plan.cost_reservation_microusd == 360
 
 
-def test_request_reservation_fails_closed_for_unknown_price_with_cost_budget() -> None:
-    plan = plan_request_reservation(
-        input_token_upper_bound=10,
-        requested_max_output_tokens=20,
-        remaining_token_budget=None,
-        model=_model(ModelCost()),
-        cost_budget_configured=True,
-    )
+def test_an_unknown_price_refuses_no_request_and_a_plan_reserves_nothing() -> None:
+    bounds = dict(input_token_upper_bound=10, requested_max_output_tokens=20, remaining_token_budget=None)
+    unknown = plan_request_reservation(**bounds, model=_model(ModelCost()))
+    assert unknown.allowed and not unknown.cost_known and unknown.cost_reservation_microusd is None
 
-    assert plan.allowed is False
-    assert plan.reason_code == "quota.cost_unavailable"
+    priced = _model(ModelCost(input=8, output=40, cache_read=0, cache_write=0, source="model_catalog"))
+    plan = plan_request_reservation(**bounds, model=priced.model_copy(update={"provider": "openai-codex"}))
+    assert plan.allowed and plan.cost_known and plan.cost_reservation_microusd == 0
+
+
+def test_a_call_is_charged_nothing_under_a_plan_and_unknown_without_a_price() -> None:
+    from openprogram.models.providers.charges import charged_usd
+
+    assert charged_usd("openai-codex", 12.5, "model_catalog") == 0
+    assert charged_usd("xai-subscription", 0, "unknown") == 0
+    assert charged_usd("openai", 0, "unknown") is None
+    assert charged_usd("openai", 1.25, "model_catalog") == 1.25
 
 
 def test_legacy_complete_price_without_source_is_known_but_partial_is_unknown() -> None:

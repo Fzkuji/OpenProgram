@@ -24,8 +24,8 @@ import {useSessionStore} from './lib/session-store';
 import {SessionScopeProvider} from './lib/session-store/session-scope';
 import {queueFor} from './lib/chat/send/send-queue';
 import { setSocket } from './lib/net/ws/socket';
+import {noteWorkerCapabilities} from './lib/net/ws/worker-capabilities';
 window.commands = [];
-window.steers = [];
 window.framesSent = [];
 window.pendingHTTP = [];
 class Socket extends EventTarget {
@@ -35,17 +35,13 @@ class Socket extends EventTarget {
 }
 window.WebSocket = Socket;
 setSocket(new Socket());
+noteWorkerCapabilities({capabilities:['repeat_send','waiting_messages']});
 window.fetch = async (url, init = {}) => {
   const path = String(url);
   if (path.startsWith('/api/execution/wait/')) {
     const command = JSON.parse(init.body);
     window.commands.push(command);
     return new Promise(resolve => window.pendingHTTP.push({command, resolve}));
-  }
-  if (path === '/api/execution/steer') {
-    const command = JSON.parse(init.body);
-    window.steers.push(command);
-    return Response.json({command:{command_id:command.command_id,status:'accepted'}});
   }
   const running = path.match(/^\/api\/execution\/exec-([^/?]+)/);
   if (running) return Response.json({snapshot:{session_id:running[1],execution_id:`exec-${running[1]}`,
@@ -151,10 +147,10 @@ def test_question_arrival_preserves_draft_focus_and_chat_submit(decision_page):
     expect(page.locator('[data-input="main"]').get_by_role("button", name="Cancel execution", exact=True)).to_be_enabled()
     main.press("Enter")
     expect(main).to_have_text("")
-    page.wait_for_function("window.steers.length === 1")
-    steer = page.evaluate("window.steers[0]")
-    assert steer["execution_id"] == "exec-main"
-    assert steer["payload"] == {"message": "This is a queued chat message"}
+    page.wait_for_function("window.framesSent.some(frame => frame.action === 'chat')")
+    sent = page.evaluate("window.framesSent.find(frame => frame.action === 'chat')")
+    assert (sent["session_id"], sent["text"]) == ("main", "This is a queued chat message")
+    assert sent["wait"] is True and sent["now"] is True
     assert page.evaluate("window.readQueue('main').map(row => row.text)") == ["This is a queued chat message"]
     assert page.evaluate("window.commands") == []
     expect(page.locator('[data-input="main"] [data-decision-output="main-ask"]')).to_be_visible()

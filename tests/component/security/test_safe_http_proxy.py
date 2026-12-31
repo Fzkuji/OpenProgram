@@ -590,7 +590,6 @@ def test_checks_before_a_request_take_a_fake_ip_answer_as_the_request_will(monke
     from openprogram.host.security.safe_http import proxy_resolves
     from openprogram.interfaces.a2a.client import A2AClientError, evaluate_a2a_url
     from openprogram.interfaces.a2a.executor import _validate_webhook_url
-    from openprogram.runtime.events.webhooks import validate_webhook_url
 
     _ambient_security(monkeypatch, _fake_ip_resolver)
     _fake_ip_dns(monkeypatch)
@@ -598,17 +597,16 @@ def test_checks_before_a_request_take_a_fake_ip_answer_as_the_request_will(monke
 
     # Sent directly, the answer says nothing about the target: refused before
     # the request, as the request itself would be.
-    assert not proxy_resolves("runtime.webhooks.outbound", hook)
-    with pytest.raises(ValueError, match="NON_GLOBAL_ADDRESS"):
-        validate_webhook_url(hook)
+    assert not proxy_resolves("a2a.push_notification", hook)
+    with pytest.raises(PermissionError, match="NON_GLOBAL_ADDRESS"):
+        _validate_webhook_url(hook)
     with pytest.raises(A2AClientError, match="NON_GLOBAL_ADDRESS"):
         asyncio.run(evaluate_a2a_url(agent))
 
     # Sent through the user's proxy, the proxy resolves the name: the checks
     # admit what the managed client will send.
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
-    assert proxy_resolves("runtime.webhooks.outbound", hook)
-    assert validate_webhook_url(hook) == hook
+    assert proxy_resolves("a2a.push_notification", hook)
     assert _validate_webhook_url(hook) == hook
     assert asyncio.run(evaluate_a2a_url(agent)).hostname == "agent.example.com"
     # An owner-configured service keeps its direct, address-checked connection.

@@ -62,6 +62,8 @@ interface SlashMenuProps {
   visible: boolean;
   closing: boolean;
   matches: SlashCommand[];
+  /** More commands are still being read. */
+  loading?: boolean;
   activeIndex: number;
   onPick: (cmd: SlashCommand) => void;
 }
@@ -72,13 +74,14 @@ export function SlashMenu({
   visible,
   closing,
   matches,
+  loading = false,
   activeIndex,
   onPick,
 }: SlashMenuProps) {
-  useTranslation(); // drawn again when the language changes
+  const { text } = useTranslation(); // drawn again when the language changes
   const markerRef = useRef<HTMLSpanElement | null>(null);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
-  const shown = visible && !closing && matches.length > 0;
+  const shown = visible && !closing;
 
   // Same anchor as the @ menu: 6px above the field, left edge at the "/".
   useLayoutEffect(() => {
@@ -134,6 +137,11 @@ export function SlashMenu({
             <span className={styles.slashMenuDesc}>{c.description}</span>
           </div>
         ))}
+        {loading ? (
+          <div role="status" className={cn(itemCls(false), styles.slashMenuItem, "pointer-events-none")}>
+            <span className={styles.slashMenuDesc}>{text("Loading skills and commands…", "正在读取技能和命令…")}</span>
+          </div>
+        ) : null}
       </div>,
       document.body,
     )

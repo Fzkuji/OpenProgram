@@ -10,7 +10,7 @@ import json
 
 from openprogram.interfaces.cli.application import build_parser
 from openprogram.interfaces.cli.commands.maintenance.performance import _cmd_performance as performance_command
-from openprogram.operations.diagnostics import performance_comparison, performance_report, source_maps
+from openprogram.operations.diagnostics import performance_report, source_maps
 from openprogram.operations.diagnostics.performance_report import report, summarize
 
 _B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -283,55 +283,3 @@ def test_tool_sample_pressure_leaves_attempts_observable_and_counts_drops(tmp_pa
     summary = summarize(performance_report.read_records(tmp_path, 0), since=0, until=100)
     assert summary.dropped == {"turn_tool": 1}
     assert summary.turns.stages.groups["attempt"].stats() == (1, 20, 20, 20)
-HOUR = 3600
-DEPLOYED = 1000 * 24 * HOUR
-
-
-def _in_use(start: float, hours: int, each: float, **entry) -> list[dict]:
-    """``each`` ms of ``entry`` in every ten minutes of ``hours``."""
-    return [{"t": start + index * 600, "ms": each, **entry} for index in range(hours * 6)]
-
-
-def test_the_comparison_sets_slow_time_for_each_hour_in_use_beside_the_days_before(tmp_path):
-    switch = {"kind": "ws_load", "cold": True}
-    records = [*_in_use(DEPLOYED - 40 * HOUR, 10, 500, **switch),
-               *_in_use(DEPLOYED - 40 * HOUR, 10, 900, kind="ws", action="search_messages"),
-               # A twentieth of the time, twice as slow: the total alone would look faster.
-               *_in_use(DEPLOYED + HOUR, 2, 1000, **switch),
-               {"t": DEPLOYED - 9 * 24 * HOUR, "kind": "ws", "ms": 999999, "action": "too_old"}]
-    (tmp_path / "performance.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in records))
-
-    text = performance_comparison.compare(tmp_path, DEPLOYED, days=7, top=5)
-
-    assert "(2.0 h in use), beside the 7 days before (10.0 h in use)" in text
-    slower, faster = text.split("Slower most:")[1].split("Faster most:")
-    assert slower.split() == "3.0 6.0 +100% opening a conversation: first read".split()
-    assert faster.split() == "5.4 0.0 -100% socket action: search_messages".split()
-    assert "500 -> 1000" in text and "too_old" not in text
-
-
-def test_too_little_use_is_not_compared(tmp_path):
-    (tmp_path / "performance.jsonl").write_text(json.dumps({"t": DEPLOYED + 5, "kind": "ws", "ms": 900, "action": "a"}) + "\n")
-    assert "too little use on one side to compare yet" in performance_comparison.compare(tmp_path, DEPLOYED, days=7, top=5)
-
-
-def test_the_command_compares_the_running_deploy_and_only_that_when_asked(tmp_path, monkeypatch, capsys):
-    from openprogram.operations.worker import dev_instance
-
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
-    monkeypatch.setattr("openprogram.state.paths.get_logs_dir", lambda: tmp_path / "logs")
-    monkeypatch.setattr(dev_instance, "dev_state_dir", lambda: tmp_path)
-    (tmp_path / "logs").mkdir()
-    parser = build_parser()
-
-    def printed(*arguments: str) -> str:
-        assert performance_command(parser.parse_args(["performance", "report", *arguments])) == 0
-        return capsys.readouterr().out
-
-    assert printed("--since-deploy") == "No deploy is recorded for this profile, so there is nothing to compare.\n"
-    assert "Since the deploy" not in printed()
-    (tmp_path / dev_instance.DEPLOY_RESULT_FILE).write_text(json.dumps({"finished_at": DEPLOYED}))
-    assert printed("--since-deploy").startswith("Since the deploy of ")
-    assert "Long animation frames" not in printed("--since-deploy")
-    whole = printed()
-    assert whole.index("Since the deploy of ") < whole.index("Long animation frames")

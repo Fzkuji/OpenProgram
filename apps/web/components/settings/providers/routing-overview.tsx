@@ -21,6 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslation } from "@/lib/i18n";
+import { channelName, isChannelSource } from "@/lib/chat/transcript/channel-speaker";
 import { agoText, countText, untilText, type Text } from "@/lib/i18n/format";
 import { useChanged } from "@/lib/net/ws/changes";
 import { AGO, useNow } from "@/lib/clock/use-now";
@@ -542,16 +543,8 @@ function laneName(lane: Lane, text: Text): string {
   return lane.kind === "sub_agent" ? text("Sub-agent", "子 Agent") : lane.id.slice(0, 8);
 }
 
-const CHANNELS: Record<string, [string, string]> = {
-  wechat: ["WeChat", "微信"],
-  telegram: ["Telegram", "Telegram"],
-  discord: ["Discord", "Discord"],
-  slack: ["Slack", "Slack"],
-};
-
 function entryLabel(s: SessionRow, text: Text): string {
-  const channel = CHANNELS[s.channel];
-  if (channel) return text(channel[0], channel[1]);
+  if (isChannelSource(s.channel)) return channelName(s.channel, text);
   if (s.source === "agent") return "Agent";
   return "";
 }

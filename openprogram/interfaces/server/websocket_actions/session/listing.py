@@ -35,10 +35,8 @@ def _project_names() -> Callable[[str | None], str]:
 def _linked_rows(local_ids: set[str]) -> list[dict]:
     """The rows of the connected computers; a conversation of ``local_ids`` is one of this computer."""
     from openprogram.interfaces.server.remote_machines.links import remote_session_rows
-    from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
 
-    rows = remote_session_rows(local_ids)
-    return [*rows, *mesh_remote_session_rows(local_ids.union(row["id"] for row in rows))]
+    return remote_session_rows(local_ids)
 
 
 def list_counts(projects: Iterable | None = None, *, local_only: bool = False) -> dict:

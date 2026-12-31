@@ -138,6 +138,23 @@ def test_words_are_found_whatever_stands_between_them(tmp_path: Path) -> None:
     close_all()
 
 
+def test_a_space_beside_a_chinese_word_makes_no_difference(tmp_path: Path) -> None:
+    root = tmp_path / "conversations"
+    search = Search(root)
+    record = open_record("c", create=True, root=root)
+    with record.write(False) as w:
+        for i, text in enumerate(["在macOS上安装", "macOS 上的 App", "macOS，然后上", "macOS 以上", "数据迁移", "数，据"]):
+            node = w.node(f"m{i}", "user", predecessor=w.head("main"), created=i)
+            w.part(node, "text", text)
+            w.advance("main", node)
+    search.update(record)
+    for query in ("macOS上", "macos 上"):
+        assert [hit.id for hit in search.find(query).hits] == ["m1", "m0"]
+    assert [hit.id for hit in search.find("数据 迁移").hits] == []
+    assert [hit.id for hit in search.find("数据").hits] == ["m4"]
+    close_all()
+
+
 def test_pieces_of_and_remove_are_batched(tmp_path: Path) -> None:
     root = tmp_path / "conversations"
     search = Search(root)

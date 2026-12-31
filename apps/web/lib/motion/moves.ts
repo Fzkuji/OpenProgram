@@ -385,7 +385,17 @@ export class Moves {
         way.mark = { x: dx, y: dy };
         // It has its own size from the start.
         way.w = way.h = 0;
-        starts.push(() => this.morphSquareToMark(one, old!, way, dx, dy));
+        // Pre-read visible non-marker siblings before any DOM writes in `starts`
+        // so morphSquareToMark never forces a style recalc mid-write batch.
+        const point = el.querySelector<HTMLElement>("[data-flip-point]");
+        const fadeTargets: Element[] = [];
+        for (const child of el.children) {
+          if (child === point) continue;
+          const op = parseFloat(getComputedStyle(child).opacity);
+          if (!Number.isNaN(op) && op < 0.01) continue;
+          fadeTargets.push(child);
+        }
+        starts.push(() => this.morphSquareToMark(one, old!, way, dx, dy, point, fadeTargets));
         opened.add(el);
         continue;
       }
@@ -663,14 +673,18 @@ export class Moves {
   }
 
   /** A square morphs directly into the row's dot/ring while row text fades in around it. */
-  private morphSquareToMark(one: Seen, old: Seen, way: Way, dx: number, dy: number): void {
+  private morphSquareToMark(
+    one: Seen,
+    old: Seen,
+    way: Way,
+    dx: number,
+    dy: number,
+    point: HTMLElement | null,
+    fadeTargets: readonly Element[],
+  ): void {
     const { el } = one;
-    const point = el.querySelector<HTMLElement>("[data-flip-point]");
-    // Fade only visible non-marker siblings (skip hover-only ⋯ action buttons at opacity 0).
-    for (const child of el.children) {
-      if (child === point) continue;
-      const op = parseFloat(getComputedStyle(child).opacity);
-      if (!Number.isNaN(op) && op < 0.01) continue;
+    // Fade only visible non-marker siblings (pre-filtered in read phase).
+    for (const child of fadeTargets) {
       const fade = this.animate(child, [{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS * 1.5, easing: "ease-out" });
       this.entering.set(child, fade);
       void fade.finished.then(() => this.entering.delete(child), () => {});

@@ -1,6 +1,6 @@
 <title>空闲时的工作</title>
-<meta name="description" content="没有人使用时 Worker 做什么：mesh、控制面、辅助进程和监视各在什么时候运行、被什么唤醒，以及测试用来约束它们的次数。">
-<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/operations/worker/idle_reaper.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
+<meta name="description" content="没有人使用时 Worker 做什么：控制面、辅助进程和监视各在什么时候运行、被什么唤醒，以及测试用来约束它们的次数。">
+<meta name="covers" content="openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/operations/worker/idle_reaper.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
 <h1>空闲时的工作</h1>
 
 <p>Worker 整天运行，真正被使用的只有几分钟。它的任何部分只要在空闲时有开销（套接字、定时器、辅助进程、写入），就要有一个明确的运行条件，条件结束就停下。文件或数据表存在不算这样的条件。</p>
@@ -23,33 +23,9 @@
 
 <p>剩下的是测量事件循环的心跳，每秒四次（<a href="../../ui/performance-architecture.zh.html#watch">监测</a>）。按分钟算，空闲的 Worker 每分钟用 0.3 秒处理器时间，按时钟查看时是 1.07 秒，子进程另用 0.43 秒。测量用的电脑上文件事件来得晚，所以被监视的文件夹还要自己查看（<a href="../reliability/change-notification.zh.html#file-events">文件事件</a>）。</p>
 
-<h2 id="mesh">mesh</h2>
-
-<p>mesh 把这台电脑和所有者的其他电脑连起来。它的套接字、局域网广播、NAT 探测和每 10 秒一次的同步，只在 mesh 在用时运行。</p>
-
-<table class="stack fixed">
-<thead><tr><th scope="col">在用的情形</th><th scope="col">直到</th></tr></thead>
-<tbody>
-<tr><th scope="row">有已配对的电脑，不论能不能连上</th><td>最后一台被取消配对</td></tr>
-<tr><th scope="row">有配对码在等待</th><td>它被使用或过期</td></tr>
-<tr><th scope="row">有人在寻找电脑或进行配对</th><td>最后一次请求之后 5 分钟（<code translate="no">ASKED_SECONDS</code>）</td></tr>
-<tr><th scope="row">设置了中继，写在环境变量里或手动连接</th><td>它被移除</td></tr>
-<tr><th scope="row">设置 <code translate="no">mesh.discoverable</code> 打开</th><td>它被关闭</td></tr>
-</tbody>
-</table>
-
-<ul>
-<li>store 在可能改变答案的提交之后发 <code translate="no">mesh.use</code> 通知（<code translate="no">state/mesh_use.py</code>）。传输层当时就在运行中的 Worker 里打开或关闭全部连接。正在进行的一次同步先结束，否则它会把已关闭的再打开。另外每 5 分钟重新读一次答案，以发现别的进程做的改动。数据库读不出来时，连接保持原样，5 秒后再问，之后间隔逐次加长。</li>
-<li>两个运行中的 Worker 互相配对，输入配对码后 2 秒内双向连上，取消配对后，对方在下一次同步时得知，两边的套接字都关闭。</li>
-<li>从未配对的电脑不会创建 <code translate="no">mesh_federation.db</code>。只有在它上面有人寻找电脑时，或打开了 <code translate="no">mesh.discoverable</code>，局域网里才找得到它。所以配对时两台电脑都要打开那个页面，或其中一台打开这个设置。</li>
-<li>电脑的监听端口在页面或已配对的电脑询问时才收集。它安装的运行环境的快照只在有变化时写入和发送。</li>
-<li>别人占用这台电脑资源的租约按时到期，mesh 不在用时也一样。</li>
-<li>取消配对一台电脑时，它的对话列表和项目列表一起删除。</li>
-</ul>
-
 <h2 id="control-plane">控制面</h2>
 
-<p>控制面从各个 store 领取工作：审计投递、定时器、工作流、swarm、批处理、代码托管 webhook 和空闲的沙箱。每个队列有自己的跟随任务，所以一个很长的工作流不会挡住其他队列。跟随任务在这些时候查看：</p>
+<p>控制面有两个队列：API 的批处理请求（<code translate="no">/v1/batches</code>），和正在自动修复的拉取请求。每个队列有自己的跟随任务，所以一个很长的批处理不会挡住修复。跟随任务在这些时候查看：</p>
 
 <ul>
 <li>store 在提交之后通知有工作（<code translate="no">work.added</code>，主题 <code translate="no">work.&lt;queue&gt;</code>）；</li>
@@ -57,13 +33,11 @@
 <li>过了 5 分钟。</li>
 </ul>
 
-<p>空队列五分钟只查看两次，不写任何东西；加入的工作在 0.2 秒内开始。到期却领不走的工作 5 秒后再试。有工作稍后才到期时，跟随者每分钟看一次当前时间：电脑睡眠期间，等待所用的时钟可能停住。webhook 投递在自己的线程里按同样的方式跟随，配置监视等 <code translate="no">config.json</code> 被写入。</p>
+<p>空队列五分钟只查看两次，不写任何东西；加入的工作在 0.2 秒内开始。到期却领不走的工作 5 秒后再试。有工作稍后才到期时，跟随者每分钟看一次当前时间：电脑睡眠期间，等待所用的时钟可能停住。配置监视等 <code translate="no">config.json</code> 被写入。</p>
 
-<p>共用 store 的几个 Worker（Redis 协调或 PostgreSQL）听不到彼此的提交。它们每秒查看一次，也每隔几秒向彼此报告。</p>
+<h2 id="fleet">Worker 登记表</h2>
 
-<h2 id="fleet">单独的 Worker</h2>
-
-<p>Worker 登记表是给共用一个 store 的几个 Worker 用的。单独的 Worker 把自己的条目放在内存里，只在启动、排空和停止时写入。别的进程靠它的进程认出它，不看报告有多旧。命令行要求的排空通过对数据库文件的监视传到它，在 2 秒之内。</p>
+<p>Worker 把自己在登记表里的条目放在内存里，只在启动、排空和停止时写入。别的进程靠它的进程认出它，不看报告有多旧。命令行要求的排空通过对数据库文件的监视传到它，在 2 秒之内。</p>
 
 <h2 id="agent-apps">已连接的智能体应用</h2>
 
@@ -86,16 +60,16 @@
 <tr><th scope="row"><a href="worker-processes.zh.html#utility-host">Utility host</a></th><td>最后一个任务 60 秒后</td></tr>
 <tr><th scope="row"><a href="../../../../capabilities/lsp.zh.html">语言服务器</a></th><td>最后一次使用 15 分钟后。最多保留四个：超出时，闲置最久的在闲置满一分钟后结束</td></tr>
 <tr><th scope="row"><a href="../../integrations/extensions/mcp-integration.zh.html#startup">本地 MCP 服务</a></th><td>最后一次请求 30 分钟后，或按条目的 <code translate="no">idle_minutes</code>；<code translate="no">keep_running</code> 让它一直运行</td></tr>
-<tr><th scope="row">容器</th><td>其中最后一条命令 30 分钟后；没有会话用过的预热容器在 15 分钟后</td></tr>
+<tr><th scope="row">容器</th><td>其中最后一条命令 30 分钟后</td></tr>
 <tr><th scope="row">等待中的 <a href="../../integrations/model-gateway.zh.html">Claude 套餐运行</a></th><td>回复一小时后。最多六个同时等待；提前结束的运行，其会话在这一小时剩余的时间里留在磁盘上，下一轮从它恢复</td></tr>
 </tbody>
 </table>
 
 <p>前三种由所有者自己的定时器结束。后四种保留得更久，由空闲回收器结束（<code translate="no">operations/worker/idle_reaper.py</code>）。它每 5 分钟检查一次，调用每个所有者的 <code translate="no">end_idle()</code>，时限由所有者掌握；因此辅助进程最多晚 5 分钟结束。</p>
 
-<p>只有回收器询问内存是否不足：空闲内存少于电脑内存的十分之一，并且少于 2 GB。这时语言服务器、等待中的套餐运行和预热容器闲置一分钟就结束，因为它们可以重新创建而没有损失。</p>
+<p>只有回收器询问内存是否不足：空闲内存少于电脑内存的十分之一，并且少于 2 GB。这时语言服务器和等待中的套餐运行闲置一分钟就结束，因为它们可以重新创建而没有损失。</p>
 
-<p>MCP 服务和用过的容器仍按自己的时限：其中的页面、登录或文件不会随重新启动恢复。</p>
+<p>MCP 服务和容器仍按自己的时限：其中的页面、登录或文件不会随重新启动恢复。</p>
 
 <p>窗口在每次变化时、每次连上 socket 时，报告自己显示的全部应用（<code translate="no">application_windows</code>）；连接结束时这些报告一起收回。</p>
 
@@ -104,8 +78,6 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">决定</th><th scope="col">原因</th></tr></thead>
 <tbody>
-<tr><th scope="row">在不在用看数据行，不看文件</th><td>打开 store 就会创建数据库，而 Worker 每次启动都打开它：从此每台电脑都算在 mesh 里</td></tr>
-<tr><th scope="row">默认找不到</th><td>在加入的每个网络里广播每个 Worker，会为一个多数人从不使用的功能把它告诉别人。要配对的人本来就开着那个页面</td></tr>
 <tr><th scope="row">每个队列一个跟随任务，不用一个循环</th><td>一个循环要等最长的那项工作做完，才能知道下一项</td></tr>
 <tr><th scope="row">监听不用 uvicorn 的定时器</th><td>uvicorn 每秒醒十次，查看 <code translate="no">should_exit</code>，并记下 Date 头要用的时间。这里改成设置 <code translate="no">should_exit</code> 时唤醒它，回答在生成时取时间（<code translate="no">ws_protocol.listener</code>）</td></tr>
 <tr><th scope="row">不为全部辅助进程设登记表</th><td>前三种的定时器工作正常，runner 的定时器属于一个事件循环。只有保留得久的四种需要一个统一检查的地方</td></tr>

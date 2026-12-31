@@ -2,7 +2,7 @@ import { acceptRunFrame, runFrameStillCurrent } from "@/lib/chat/decisions/run-s
 import { staleHistoryRead } from "@/lib/chat/history/session-history";
 import { observeAdmission } from "@/lib/chat/send/chat-admission";
 import { reconcileAfterSessionLoad } from "@/lib/chat/send/send-queue";
-import { notifyDesktopSessionLoaded } from "@/lib/desktop/self-update-reopen";
+import { emitRunDagUpdate } from "@/lib/execution/run-dag-events";
 import { loadSessionData } from "@/lib/runtime-bridge/session/conversations";
 import { acceptSessionLoad, requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import {
@@ -11,6 +11,7 @@ import {
   repairSessionViews,
 } from "@/lib/runtime-bridge/session/transcript-updates";
 import { asOneWrite, useSessionStore } from "@/lib/session-store";
+import { takeWaitingMessages } from "./chat";
 import { sameFor, type Frame, type FrameConnection, type FrameHandlers } from "./frame";
 import { readOpenQuestions } from "./questions";
 
@@ -42,7 +43,6 @@ function applySessionLoad(d: NonNullable<Frame["data"]>, connection: FrameConnec
   if (!acceptSessionLoad(connection.socket, d, stale ? () => {} : loadSessionData)) return false;
   connection.conversationAnswered();
   if (stale) return false;
-  notifyDesktopSessionLoaded(d.id);
   const sid = d.id;
   if (typeof sid !== "string" || !sid) return false;
   const runTask = d.run_task as { msg_id?: string; execution_id?: string; status_version?: number; op_kind?: string; op_id?: string } | null | undefined;
@@ -50,8 +50,8 @@ function applySessionLoad(d: NonNullable<Frame["data"]>, connection: FrameConnec
   if (runFresh && d.run_active === true && runTask) observeAdmission(sid, runTask);
   // In the same step as the rows: a later switch of branch must
   // not find this answer still to be applied.
-  reconcileAfterSessionLoad(sid, d.run_active === true, runTask,
-    runFresh && runFrameStillCurrent(sid, d.run_seq), d.restart_undecided === true);
+  if (runFresh && runFrameStillCurrent(sid, d.run_seq)) reconcileAfterSessionLoad(sid, d.run_active === true, runTask);
+  takeWaitingMessages(sid, d.waiting_messages);
   // Its permission and sandbox came with the rows (loadSessionData).
   const dirs = (d.settings as Record<string, unknown> | undefined)?.additional_working_dirs;
   if (Array.isArray(dirs)) useSessionStore.getState().setAdditionalWorkingDirs(sid, dirs as string[]);
@@ -60,7 +60,9 @@ function applySessionLoad(d: NonNullable<Frame["data"]>, connection: FrameConnec
 
 export const transcriptFrames: FrameHandlers = {
   transcript_update: ({ data: d }) => {
-    if (d) applyTranscriptUpdate(d as never);
+    if (!d) return;
+    applyTranscriptUpdate(d as never);
+    if (typeof d.session_id === "string") emitRunDagUpdate(d.session_id);
   },
   transcript_gap: ({ data: d }) => {
     if (typeof d?.session_id === "string") repairSessionViews(d.session_id);

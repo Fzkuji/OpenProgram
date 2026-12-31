@@ -4,8 +4,8 @@
 // process, which in managed mode comes from a sealed version under <root>.
 //
 //   developer  <root>/developer.json exists: main.js from that checkout.
-//   embedded   Resources/instance.json or Resources/runtime exists, or this
-//              is an unpackaged checkout: today's paths, <root> is not read.
+//   embedded   Resources/runtime exists, or this is an
+//              unpackaged checkout: today's paths, <root> is not read.
 //   managed    otherwise: seed <root> if it is new, then read `current`.
 const electron = require("electron");
 const { execFileSync, spawnSync } = require("node:child_process");

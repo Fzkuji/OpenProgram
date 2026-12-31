@@ -12,8 +12,8 @@ from typing import Optional
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.semble.shared import (
     _format_results,
-    _get_or_build_index,
     _resolve_path,
+    current_index,
 )
 
 
@@ -24,7 +24,7 @@ _DESCRIPTION = (
     "- `query` can be natural language ('how does login work') or an "
     "identifier / code snippet ('save_pretrained').\n"
     "- `path` defaults to cwd; the first search of a folder builds its "
-    "index, and the indexes of the two folders searched last are kept.\n"
+    "index, and later ones read the files that changed since.\n"
     "- Honors `.gitignore` (and `.sembleignore` if present) when "
     "selecting files to index.\n"
     "- Prefer this for concept/intent queries. Use `grep` for exact-"
@@ -54,11 +54,7 @@ def semble_search(query: str,
         return f"Error: path not a directory: {root}"
     top_k = max(1, min(20, int(top_k)))
     try:
-        idx = _get_or_build_index(root)
-    except Exception as e:  # noqa: BLE001
-        return f"Error: failed to build index for {root}: {type(e).__name__}: {e}"
-    try:
-        results = idx.search(query, top_k=top_k)
+        with current_index(root) as idx:
+            return _format_results(idx.search(query, top_k=top_k))
     except Exception as e:  # noqa: BLE001
         return f"Error: search failed: {type(e).__name__}: {e}"
-    return _format_results(results)

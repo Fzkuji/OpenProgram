@@ -18,11 +18,11 @@
 <tr><th scope="row">选择</th><td>Web、App：输入框底部。终端：<code translate="no">/permissions</code>；<code translate="no">Shift+Tab</code> 按 Auto、Manual、Plan、Bypass permissions 的顺序循环。</td></tr>
 <tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Bypass permissions。每一轮都用它，有人看着与否都一样。</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>存储值是 <code translate="no">bypass</code>，<code translate="no">--permission</code> 和项目设置文件写的就是这个词。不覆盖显式 deny 或 ask 规则、<a href="#agent-替你发出的消息">暂存的消息</a>、插件限制和身份限制。OpenProgram 保留独立的沙箱设置。Codex 的“完全访问”会关闭 Codex 自己的沙箱。</td></tr>
-<tr><th scope="row">注入措辞与污点防火墙</th><td>默认关闭（<code translate="no">TaintSinkPolicy.enabled = false</code>）。仅在组织或工作区显式启用后，可疑内容才附加提示；开启 <code translate="no">security.injection_keywords_escalate</code> 时提升权限，密钥外发按策略执行。</td></tr>
+<tr><th scope="row">注入措辞与污点防火墙</th><td>默认关闭（<code translate="no">TaintSinkPolicy.enabled = false</code>）。仅在启用策略后，可疑内容才附加提示；开启 <code translate="no">security.injection_keywords_escalate</code> 时提升权限，密钥外发按策略执行。</td></tr>
 <tr><th scope="row">读到可疑内容后的 Auto</th><td>仅在启用污点跟踪时生效：抓取类调用交审查（规则模式下询问），外发上传与代发消息会询问。</td></tr>
 <tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。显式启用污点策略且开启 <code translate="no">enforce_in_bypass</code> 时，密钥外发仍被拒绝。</td></tr>
 <tr><th scope="row">外部 Agent（Claude Code、Codex、ACP）</th><td>Auto 与 OpenProgram 规则一致；未写明命令或文件时，仅当存在针对命令或文件的拒绝/询问规则才询问。绕过权限仅按规则询问。轮次中改模式从下一次请求生效，切到绕过权限收回待审批卡片。</td></tr>
-<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内编辑（含 <code translate="no">.env</code>、<code translate="no">.mcp.json</code>、<code translate="no">.ripgreprc</code> 与 <code translate="no">.vscode</code>/<code translate="no">.idea</code>/<code translate="no">.openprogram</code>/<code translate="no">.claude</code>）、普通命令与工作区清理（子目录 <code translate="no">rm -rf</code>、<code translate="no">find -delete</code>、<code translate="no">git clean -f</code>、<code translate="no">git stash drop</code>、<code translate="no">git checkout</code>/<code translate="no">restore</code>）直接运行。灾难性或外部不可逆命令（整盘/主目录删除、格式化、<code translate="no">dd if=</code>、curl 管道执行、<code translate="no">sudo</code>、强制推送、<code translate="no">git reset --hard</code>、<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>、<code translate="no">npm publish</code>、关机）、受保护路径（<code translate="no">.ssh</code>、<code translate="no">.aws</code>、<code translate="no">.git</code>、shell 启动文件）、<code translate="no">destructiveHint</code> 工具、插件变更与丢弃工作树会询问。</td></tr>
+<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内编辑（含 <code translate="no">.env</code>、<code translate="no">.mcp.json</code>、<code translate="no">.ripgreprc</code> 与 <code translate="no">.vscode</code>/<code translate="no">.idea</code>/<code translate="no">.openprogram</code>/<code translate="no">.claude</code>）、普通命令与工作区内的清理（<code translate="no">rm -rf</code>、<code translate="no">find -delete</code>、<code translate="no">git clean -f</code>、<code translate="no">git stash drop</code>、<code translate="no">git checkout</code>/<code translate="no">restore</code>）直接运行。灾难性或外部不可逆命令（整盘/主目录删除、格式化、<code translate="no">dd if=</code>、curl 管道执行、<code translate="no">sudo</code>、强制推送、<code translate="no">git reset --hard</code>、<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>、<code translate="no">npm publish</code>、关机）、受保护路径（<code translate="no">.ssh</code>、<code translate="no">.aws</code>、<code translate="no">.git</code>、shell 启动文件）、由工具或命令在工作区和临时文件夹之外写入、移动或删除的文件、<code translate="no">destructiveHint</code> 工具、插件变更与丢弃工作树会询问。</td></tr>
 <tr><th scope="row">带模型审查的 Auto</th><td><code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code> 时，规则未决定的调用交模型审查；不可用时拒绝。可通过 <code translate="no">tools.auto_mode_environment</code>、<code translate="no">tools.auto_mode_allow</code> 与 <code translate="no">tools.auto_mode_soft_deny</code> 自定义自然语言审查指引；这些指引不会绕过显式拒绝、Plan 模式、沙箱边界或不可绕过的审批。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>
@@ -32,7 +32,7 @@
 <ol>
 <li><strong>谁在说话。</strong> 除所有者之外的人不论什么模式都<a href="#what-identity-limits">受限</a>。对你本人永远不触发。</li>
 <li><strong>只读引用。</strong> 写入没标为可写的<a href="references.zh.html">引用</a>一律拒绝，不论什么模式。</li>
-<li><strong>组织策略与企业防护（默认关闭）。</strong> 组织预设、ABAC、污点防火墙和 MCP 固定默认关闭，未配置时直接跳过。</li>
+<li><strong>污点防火墙和 MCP 固定（默认关闭）。</strong> 两者默认关闭，未配置时直接跳过。</li>
 <li><strong>你的规则。</strong> 默认为空。全局、项目和对话规则合并，<code translate="no">deny</code> 优先于 <code translate="no">ask</code>，再优先于 <code translate="no">allow</code>。deny 在所有模式下生效。Plan 的检查在 deny 之后、ask 和 allow 之前。用 <code translate="no">program</code> 工具运行程序时，规则写其中任一个名字都有效。</li>
 <li><strong>模式。</strong></li>
 </ol>
@@ -105,19 +105,19 @@
 <details>
 <summary>保存与生效时机</summary>
 <ul>
-<li>收到匹配当前项目的服务端确认后才清空输入。失败或未确认时保留输入并显示状态。成功后同步到该项目其他打开的视图。</li>
+<li>收到匹配当前项目的服务端确认后才清空输入。失败或未确认时保留输入并显示状态。</li>
 <li>经认证的交互式 owner 对话在下一次操作时读取最新规则，包括运行中的修改。已获准的操作保留授权；审批等待仍需答复；已接纳的子 Agent 保留原策略。</li>
-<li>Windows 路径用正斜杠可避免转义歧义，如 <code translate="no">read(C:/Users/me/project/**)</code>。盘符路径里的普通反斜杠会保留。规则语法用 <code translate="no">\\</code>、<code translate="no">\(</code>、<code translate="no">\)</code> 转义自身字符。JSON 配置还要遵守 JSON 的反斜杠转义。</li>
+<li>Windows 路径用正斜杠可避免转义歧义，如 <code translate="no">read(C:/Users/me/project/**)</code>。盘符路径里的普通反斜杠会保留。规则语法用 <code translate="no">\\</code>、<code translate="no">\(</code>、<code translate="no">\)</code> 转义自身字符。</li>
 <li>同一个文件不管怎么写，路径规则都能匹配：正反斜杠、短文件名、指向该文件夹的链接。拒绝和询问规则不分大小写，也能匹配从工作目录出发的相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成 <code translate="no">//server/share/**</code>，或者粘贴时全程用反斜杠。</li>
-<li>命令的允许规则按一行里的每条命令分别检查：<code translate="no">npm test &amp;&amp; git push</code> 的两条命令都有规则覆盖时才直接运行。只读取的命令不需要规则。<code translate="no">bash(git:*)</code> 这样的规则不覆盖把输出写入文件的命令。</li>
-<li>含有命令替换、here-document、循环或其他不会拆开的语法的一行，以及 PowerShell 里含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的一行，只按原文精确匹配允许规则，也就是<strong>始终允许</strong>保存的那条。拒绝和询问规则照常读取。</li>
+<li>命令的允许规则按一行里的每条命令分别检查：<code translate="no">npm test &amp;&amp; git push</code> 的两条命令都有规则覆盖时才直接运行。只读取的命令（<code translate="no">git status</code>、<code translate="no">sed -n</code>、<code translate="no">jq</code>）不需要规则。<code translate="no">bash(git:*)</code> 这样的规则不覆盖把输出写入文件的命令。</li>
+<li>含有命令替换、here-document、循环或其他不会拆开的语法的一行，以及 PowerShell 里含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的一行，只按原文精确匹配允许规则，也就是<strong>始终允许</strong>保存的那条。</li>
 <li>保存的规则里，<code translate="no">[*]</code>、<code translate="no">[?]</code> 和 <code translate="no">[[]</code> 表示字符 <code translate="no">*</code>、<code translate="no">?</code> 和 <code translate="no">[</code> 本身。</li>
 <li><code translate="no">edit</code> 或 <code translate="no">write</code> 的拒绝或询问规则写明了文件时，对写入该文件的每个工具都有效：拒绝 <code translate="no">edit(**/.env)</code> 时，<code translate="no">apply_patch</code> 和 <code translate="no">echo x &gt; .env</code> 也会被拒绝。拒绝 <code translate="no">read(**/.env)</code> 时，<code translate="no">cat .env</code> 在任何模式下都询问。</li>
 <li>命令的拒绝和询问规则，也对 Agent 键入终端的文本有效。</li>
+<li>写在拒绝或询问里的 <code translate="no">bash(risk:high)</code> 指所有评为危险的命令，<code translate="no">bash(risk:critical)</code> 只指破坏主目录、系统目录或磁盘以及直接运行下载脚本的命令，<code translate="no">bash(risk:medium)</code> 指所有不只是读取的命令。内置安全预设使用这些规则。</li>
 <li>其他 Agent 的 <code translate="no">PowerShell</code> 或 <code translate="no">cmd</code> 工具发出的命令按该 shell 的语法读取，OpenProgram 自己的命令在 Git Bash 里运行时也一样。拒绝规则 <code translate="no">bash(rm -rf *)</code> 因此也适用于 <code translate="no">Remove-Item -Recurse -Force</code> 和 <code translate="no">rd /s /q</code>，前面有 <code translate="no">if exist x</code>、<code translate="no">call</code> 或 <code translate="no">for … do</code> 时也一样。</li>
-<li>存在针对 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则时，用变量给出程序名的 <code translate="no">cmd</code> 命令（如 <code translate="no">%x% /s y</code>）会先询问。</li>
 <li>在 Windows 上，写给 <code translate="no">git</code> 的拒绝或询问规则也适用于 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、该程序的完整路径，以及 <code translate="no">cmd /c</code> 或 <code translate="no">powershell -Command</code> 里的命令。允许规则只匹配命令原文。</li>
-<li>PowerShell 命令含有变量或脚本块、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则会让 OpenProgram 先询问。</li>
+<li><code translate="no">cmd</code> 命令用变量给出程序名（如 <code translate="no">%x% /s y</code>），或者 PowerShell 命令含有变量或脚本块、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则会让 OpenProgram 先询问。</li>
 <li>在 Windows 上，路径规则同时适用于 <code translate="no">C:\Users\me</code>、Git Bash 的写法 <code translate="no">/c/Users/me</code>，以及本机共享的写法，例如 <code translate="no">\\localhost\C$\Users\me</code>。命令在 Git Bash 里运行时，<code translate="no">/tmp/x</code> 就是命令用这个名字访问的、位于你的临时文件夹里的文件。</li>
 <li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：整盘或主目录递归删除（针对驱动器或主目录的 <code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、<code translate="no">robocopy /MIR</code>）、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>、<code translate="no">reg delete</code> 与 <code translate="no">Start-Process -Verb RunAs</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
 </ul>
@@ -218,11 +218,10 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">本机</th><td>对话轮次、后台任务和定时命令。<code translate="no">from</code> 写对话和运行，或 <code translate="no">task &lt;id&gt;</code>。</td></tr>
 <tr><th scope="row">Docker 机器</th><td>存在本机的一个文件夹里，和其他记录一起列出；恢复时放回容器里</td></tr>
 <tr><th scope="row">SSH 机器</th><td>存在那台主机的 <code translate="no">~/.openprogram/trash</code>：<code translate="no">openprogram trash list --machine &lt;id&gt;</code>、<code translate="no">restore &lt;entry&gt; --machine &lt;id&gt;</code>。在文件面板里删的文件也在这里。</td></tr>
-<tr><th scope="row">已配对协同电脑</th><td>存在那台电脑上 OpenProgram 自己的回收站：在那台电脑上运行 <code translate="no">openprogram trash list</code> 和 <code translate="no">restore</code></td></tr>
+<tr><th scope="row">已配对电脑</th><td>用 <code translate="no">device</code> 发到那里的命令直接删除，不能恢复。在那台电脑上工作的 Agent 删掉的内容存在那台电脑的回收站：在那里运行 <code translate="no">openprogram trash list</code> 和 <code translate="no">restore</code></td></tr>
 <tr><th scope="row">本机不恢复</th><td><code translate="no">.env</code>、<code translate="no">.mcp.json</code>、shell 启动文件，以及其他含密钥或会被别的程序执行的文件。错误信息写明文件保存在哪里，请自己移回去</td></tr>
-<tr><th scope="row">保留</th><td>一次运行最后一次删除后 30 天，本机上限 5 GB（<a href="../server/configuration.zh.html"><code translate="no">execution.trash_retention_days</code>、<code translate="no">execution.trash_max_mb</code></a>）。<code translate="no">openprogram trash clean</code> 立即按此清理。</td></tr>
+<tr><th scope="row">保留</th><td>一次运行最后一次删除后 30 天，本机上限 5 GB，但至少保留 24 小时（<a href="../server/configuration.zh.html"><code translate="no">execution.trash_retention_days</code>、<code translate="no">execution.trash_max_mb</code></a>）。<code translate="no">openprogram trash clean</code> 立即按此清理。</td></tr>
 <tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序。Windows 上还有 PowerShell 的 <code translate="no">Remove-Item</code>、命令提示符的 <code translate="no">del</code> 和 <code translate="no">rd</code>，以及 WSL2 沙箱里的命令：没有 Git Bash 时 Agent 使用 PowerShell。在项目里，这些命令删除或覆盖的文件可以用<a href="../interfaces/web.zh.html">回退</a>恢复；在其他位置不能恢复</td></tr>
-<tr><th scope="row">远程沙箱</th><td>没有回收站，删掉的文件不能恢复</td></tr>
 <tr><th scope="row">关闭</th><td>打开 <code translate="no">execution.native_delete</code>：之后的命令直接删除</td></tr>
 </tbody></table>
 <h2 id="auto">Auto 审查</h2>
@@ -284,7 +283,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <li>App 刷新、本地打包和对话自更新复用 <code translate="no">~/Library/Application Support/OpenProgram/local-signing</code> 里的私有身份。清理时保留，其中是签名钥匙串。缺失或损坏时构建停止，不创建替代身份。</li>
 <li>首次从旧临时签名迁移可能要重新确认；旧开关可能显示开启但系统拒绝新签名。用<strong>请求授权</strong>。辅助功能和之前被拒绝的权限可能要去系统设置。</li>
 <li>记录的授权属于旧的已验证身份时，显式设置对这一项更新一次。启动和普通检查绝不重置 TCC、接受弹窗或修改其他应用。</li>
-<li>本地签名只用于本机开发构建；公开发布需要 Developer ID 签名和公证。</li>
+<li>本地签名只用于在本机构建的版本；公开发布需要 Developer ID 签名和公证。</li>
 </ul>
 </details>
 <h2 id="explain-and-test-permission-rules">测试规则</h2>
@@ -305,6 +304,6 @@ openprogram permissions test --rules rules.json --cases cases.json</code></pre>
 <tr><th scope="row">输出</th><td>JSON 按实际顺序 deny、ask、allow 列出命中规则。<code translate="no">unmatched</code>：均未命中。</td></tr>
 <tr><th scope="row">退出码</th><td>0 匹配，1 不匹配，2 输入无效。<code translate="no">check</code> 不带 <code translate="no">--expect</code> 时任何有效判断都返回 0。</td></tr>
 <tr><th scope="row">范围</th><td>测试传入规则文件（或通过 <code translate="no">--global</code> / <code translate="no">--project</code> / <code translate="no">--session</code> 读取已保存规则）。不运行风险分类器、审批卡或实际工具执行。</td></tr>
-<tr><th scope="row">全 12 层权限检查器</th><td>在对话中运行 <code translate="no">/permissions explain &lt;tool&gt; [args_json]</code>，或调用需所有者认证的 <code translate="no">GET</code>/<code translate="no">POST /api/permissions/explain</code>，以无副作用方式查看全部 12 层权限判定（含 Plan 模式、规则、hook、沙箱、污点与 Auto 分级）。</td></tr>
+<tr><th scope="row">全 10 层权限检查器</th><td>在对话中运行 <code translate="no">/permissions explain &lt;tool&gt; [args_json]</code>，或调用需所有者认证的 <code translate="no">GET</code>/<code translate="no">POST /api/permissions/explain</code>，以无副作用方式查看全部 10 层权限判定（含 Plan 模式、规则、hook、沙箱、污点与 Auto 分级）。</td></tr>
 </tbody></table>
 <p class="next"><a href="tools.zh.html">工具</a> · <a href="../interfaces/web.zh.html">Web</a> · <a href="../interfaces/tui.zh.html">终端</a> · <a href="../reference/design/runtime/security/sandbox-architecture.zh.html">沙箱架构</a></p>

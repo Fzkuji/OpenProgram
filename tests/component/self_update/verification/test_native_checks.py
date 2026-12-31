@@ -1,5 +1,4 @@
 """Native verification uses approved checks, not model-supplied commands."""
-from copy import deepcopy
 import json
 from pathlib import Path
 import shlex
@@ -32,30 +31,7 @@ def _cli_plan(entry="cli:version"):
     return plan
 
 
-def _app(tmp_path):
-    app = tmp_path / "fixture-app"
-    resources = app / "Contents/Resources"
-    runtime = resources / "runtime"
-    prefix = runtime / "python"
-    executable = prefix / "bin/python3.12"
-    executable.parent.mkdir(parents=True)
-    executable.write_bytes(b"fixture executable")
-    executable.chmod(0o700)
-    package = prefix / "lib/python3.12/site-packages/openprogram"
-    package.mkdir(parents=True)
-    (package / "_build_revision.txt").write_text("2" * 40)
-    (package / "__main__.py").write_text("print('fixture')")
-    (resources / "openprogram-source-revision").write_text("2" * 40)
-    (runtime / "runtime-manifest.json").write_text(json.dumps({"schema": 2, "python": "python/bin/python3.12"}))
-    return app
-
-
-@native_sandbox
 def test_public_prepare_accepts_fixed_installed_cli_check(tmp_path, monkeypatch):
-    app = _app(tmp_path)
-    actual = native_checks.runtime_identity
-    # Redirect only the installation location; parse/hash actual fixture files.
-    monkeypatch.setattr(native_checks, "runtime_identity", lambda _app, **kw: actual(app, **kw))
     result, store = _public_prepare(tmp_path, monkeypatch, _cli_plan())
     assert not result.is_error, result.content
     from openprogram.operations.self_update.verification.verifier_config import load_verifier_config
@@ -63,41 +39,19 @@ def test_public_prepare_accepts_fixed_installed_cli_check(tmp_path, monkeypatch)
     assert load_verifier_config(store, record)["verification_plan"] == _cli_plan()
 
 
-@pytest.mark.parametrize("change", ["missing", "revision", "symlink", "escape", "schema"])
-def test_runtime_identity_rejects_incompatible_installation(tmp_path, change):
-    app = _app(tmp_path)
-    identity = native_checks.runtime_identity(app, expected_revision="2" * 40)
-    prefix = Path(identity["prefix"])
-    if change == "missing":
-        (prefix / "lib/python3.12/site-packages/openprogram/_build_revision.txt").unlink()
-    elif change == "revision":
-        (app / "Contents/Resources/openprogram-source-revision").write_text("3" * 40)
-    elif change == "symlink":
-        executable = Path(identity["python"])
-        executable.rename(executable.with_suffix(".real"))
-        executable.symlink_to(executable.with_suffix(".real"))
-    else:
-        manifest = {"schema": True if change == "schema" else 2,
-                    "python": "../../outside" if change == "escape" else "python/bin/python3.12"}
-        (app / "Contents/Resources/runtime/runtime-manifest.json").write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="runtime identity"):
-        native_checks.runtime_identity(app, expected_revision="2" * 40)
-
-
 @pytest.fixture
 def installed_cli(monkeypatch):
     import shutil
     if shutil.which("sandbox-exec") is None:
         pytest.skip("native self-update verifier requires sandbox-exec; covered by macOS CI")
-    prefix = "/Applications/OpenProgram.app/Contents/Resources/runtime/python"
-    identity = dict(python=prefix + "/bin/python3.12", prefix=prefix, revision="2" * 40,
-                    python_sha256="a" * 64, manifest_sha256="b" * 64, cli_sha256="c" * 64)
-    monkeypatch.setattr(native_checks, "runtime_identity", lambda *a, **kw: deepcopy(identity))
+    identity = dict(revision="2" * 40, python_sha256="a" * 64, manifest_sha256="b" * 64, cli_sha256="c" * 64)
+    monkeypatch.setattr(native_checks, "version_identity", lambda version_dir, **_: dict(
+        identity, python=str(version_dir / "venv/bin/python3.12"), prefix=str(version_dir / "venv")))
     actual = repair_candidate._test
     control = {"identity": identity}
 
     def execute(argv, *args, **kwargs):
-        assert argv[0] == identity["python"]
+        assert argv[0].endswith("/venv/bin/python3.12")
         control["argv"] = list(argv)
         # Map installed interpreter location only. Watchdog, sandbox, CLI,
         # subprocess output and cleanup execute normally, not mocked results.
@@ -189,21 +143,14 @@ def test_native_command_limits(tmp_path, case):
     assert not (scratch / "test.log").exists()
 
 
-def test_plans_are_admitted_on_a_sealed_version_with_no_installed_app(monkeypatch):
+def test_admitting_a_plan_runs_nothing(monkeypatch):
     from types import SimpleNamespace
 
-    from openprogram.operations.self_update.verification import ui_checks
+    def no_sandbox():
+        raise AssertionError("admitting a plan runs nothing")
 
-    def no_app(*_args, **_kwargs):
-        raise AssertionError("a sealed version has no App bundle to inspect")
-
-    monkeypatch.setattr(native_checks, "runtime_identity", no_app)
-    monkeypatch.setattr("openprogram.operations.self_update.control.supervisor._sandbox_executable", no_app)
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.package_protocol.validate_ui_package", no_app)
-    request = SimpleNamespace(controller_version="v1")
-
-    native_checks.admit_plan({"checks": [{"entry": "cli:version"}]}, request)
-    ui_checks.admit_plan({"checks": [{"entry": "ui:main"}]}, request)
+    monkeypatch.setattr("openprogram.operations.self_update.control.supervisor._sandbox_executable", no_sandbox)
+    native_checks.admit_plan({"checks": [{"entry": "cli:version"}, {"entry": "ui:main"}]}, SimpleNamespace())
 
 
 def test_a_sealed_runtime_is_readable_by_a_required_test(tmp_path, monkeypatch):

@@ -8,7 +8,7 @@ import { Box, Text, useApp, useCoveredText, useInput } from '../runtime/index';
 import type { ScrollBoxHandle } from '../runtime/index';
 import { Shell, ModalHost, ToastHost } from '../ui/index.js';
 import { StatsEnvelope, ConnectionState } from '../ws/client.js';
-import type { ChatCommand, SteerCommand } from '../ws/wire.generated.js';
+import type { ChatCommand, ForkCommand } from '../ws/wire.generated.js';
 import { BottomBar } from '../components/BottomBar.js';
 import { GoalStatus } from '../components/GoalStatus.js';
 import { ResearchStatus } from '../components/ResearchStatus.js';
@@ -21,14 +21,14 @@ import { PromptInput } from '../components/PromptInput/PromptInput.js';
 import { announceHiddenSecrets } from '../commands/redactionCommand.js';
 import { handleSlash, THINKING_EFFORTS } from '../commands/handler.js';
 import { handleWorkSlash } from '../commands/workCommands.js';
-import { applySessionChoice, handleDomainSlash, isUrgentSlashCommand, type SessionPickerContext } from '../commands/domainCommands.js';
+import { applySessionChoice, handleDomainSlash, waitsForTurn, type SessionPickerContext } from '../commands/domainCommands.js';
 import {
   loadBackendCommands,
   findBackendCommand,
   invokeBackendCommand,
 } from '../commands/registry.js';
 import { getDraft, setDraft } from '../utils/draftStore.js';
-import { LEFT_UNANSWERED, MAY_HAVE_ARRIVED, NOT_SENT, activityText, type QueueHold, type SentMessage } from './repl/sentMessage.js';
+import { LEFT_UNANSWERED, MAY_HAVE_ARRIVED, NOT_SENT, REPEAT_SEND, activityText, type SentMessage } from './repl/sentMessage.js';
 import { loadHistory, appendHistory } from '../utils/history.js';
 import { copyToClipboard } from '../utils/clipboard.js';
 import { exportRendered } from '../utils/exportFile.js';
@@ -47,6 +47,7 @@ import type {
   ProjectRow,
   SessionAliasRow,
   ChannelAccountRow,
+  ChannelForms,
   RegisterForm,
   SearchResultRow,
   ThinkingEffort,
@@ -59,11 +60,13 @@ import type { JobRow } from '../ws/client.js';
 import { randomLocalId, renderModel } from './repl/helpers.js';
 import { stopForeground } from './repl/cancelExecution.js';
 import { useTurnQueue } from './repl/useTurnQueue.js';
+import { useWaitingMessages } from './repl/useWaitingMessages.js';
 import { TurnLifecycle } from './repl/turnLifecycle.js';
 import { compactionOperation, selectBranch } from './repl/wsHandlers/handleChatResponse.js';
 import { recordingLabel, TranscriptRows, type Drawn } from './repl/transcriptRows.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
 import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
+import { useShownConversation } from './repl/useShownConversation.js';
 import { useWsEvents } from './repl/useWsEvents.js';
 import { PanelHost, type OpenPanel } from './repl/panels/index.js';
 import { namedModel, readModels } from './repl/panels/ModelPanel.js';
@@ -85,7 +88,7 @@ import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
 import { bindingMatches, keybindingsPath, loadBindings } from '../keybindings/resolve.js';
 import { ToolExpansionContext } from '../components/tools/ToolRow.js';
-import { nextToSend, removeAt, takeAt, type QueuedMessage } from '../utils/messageQueue.js';
+import { enqueue, removeAt, takeAt, type QueuedMessage } from '../utils/messageQueue.js';
 import {
   attachmentFromPath,
   buildOutgoing,
@@ -177,15 +180,13 @@ export const REPL: React.FC<REPLProps> = ({
   const [conversations, setConversations] = useState<ConversationList>(EMPTY_LIST);
   const [pickerKind, setPickerKind] = useState<PickerKind>(null);
   const [pendingAttach, setPendingAttach] = useState<PendingAttach | null>(null);
-  const [registerForm, setRegisterForm] = useState<{
-    channel?: string;
-    accountId?: string;
-  }>({});
+  const [registerForm, setRegisterForm] = useState<RegisterForm>({});
   const { setThemeSetting, currentTheme, colors } = useTheme();
   useLanguage();
   const [channelAccounts, setChannelAccounts] = useState<
     Array<{ channel?: string; account_id?: string; configured?: boolean }>
   >([]);
+  const [channelForms, setChannelForms] = useState<ChannelForms>({});
   const [chosenChannel, setChosenChannel] = useState<string | undefined>(undefined);
   // Per-provider account panel state (the in-TUI account manager): which
   // provider it manages, the fetched list, the account picked for the action
@@ -237,7 +238,7 @@ export const REPL: React.FC<REPLProps> = ({
     }
     return () => { if (timer) clearTimeout(timer); watcher?.close(); };
   }, []);
-  // Messages typed while the turn runs; sent one per turn when it ends.
+  // Messages the Worker has not taken yet. Those it has are in `waiting`.
   const queue = useTurnQueue(conversationId);
   const { queued, setQueued } = queue;
   const privateChat = usePrivateChat(client, conversationId, startsPrivate && !initialConversation);
@@ -266,17 +267,12 @@ export const REPL: React.FC<REPLProps> = ({
   const lowDisk = useLowDisk(client, !!activity, panel?.kind === 'storage');
   const queuedRef = useRef(queued);
   queuedRef.current = queued;
-  // The conversation whose queue waits (`QueueHold`).
-  const [heldConversation, setHeldConversation] = useState<string | undefined>(undefined);
-  const holdRef = useRef<QueueHold | null>(null);
-  const setHold = useCallback((hold: QueueHold | null) => {
-    holdRef.current = hold;
-    setHeldConversation(hold?.sessionId);
-  }, []);
   const typedTextRef = useRef('');
   // The conversation made here that no Worker is known to have.
   const unstoredRef = useRef<string | undefined>(undefined);
-  const [endedTurns, setEndedTurns] = useState(0);
+  /** Counts the answers to a sent message and the ends of turns: the next message may go out. */
+  const [turnChanges, setTurnChanges] = useState(0);
+  const turnChanged = () => setTurnChanges(count => count + 1);
   // Tool output shown whole (the expand key) or folded.
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const agentSetRef = useRef(false);
@@ -340,7 +336,13 @@ export const REPL: React.FC<REPLProps> = ({
   const startTurn = (verb: string) =>
     setActivity({ verb, startedAt: Date.now() });
 
-  const [turn] = useState(() => new TurnLifecycle());
+  const [turn] = useState(() => new TurnLifecycle(turnChanged));
+  const waiting = useWaitingMessages(client, conversationId, queue.expectedBranch(), {
+    isSent: id => transcript.hasRequest(id),
+    giveBack: (message, sessionId) => queue.giveBack([message], sessionId),
+    say: pushSystem,
+  });
+  const waitingRows: QueuedMessage[] = waiting.shown.map(message => ({ id: message.id, text: message.text, attachments: [], waiting: message, compare: message.compare }));
   const leaveView = () => {
     retirePermission();
     viewScope.invalidate();
@@ -378,7 +380,6 @@ export const REPL: React.FC<REPLProps> = ({
       turn.reject('unconfirmed');
     }
     turn.detach();
-    setHold(null);
     if (value) turn.waitForView();
     leaveSelection();
     selectedId.current = value;
@@ -429,7 +430,6 @@ export const REPL: React.FC<REPLProps> = ({
       }
       turn.reject('unconfirmed');
       turn.detach();
-      setHold(null);
       transcript.leave();
       setActivity(null);
       reads.reload();
@@ -438,7 +438,7 @@ export const REPL: React.FC<REPLProps> = ({
   const finishTurn = () => {
     if (turn.executionId && unstoredRef.current === selectedId.current) unstoredRef.current = undefined;
     turn.finish();
-    setEndedTurns(count => count + 1);
+    turnChanged();
     setActivity(null);
   };
 
@@ -451,6 +451,11 @@ export const REPL: React.FC<REPLProps> = ({
     client, conversationId, permissionMode, setPermissionModeState, pushSystem,
     () => selectedId.current === conversationId && !turn.waitingForView ? queue.expectedBranch() : undefined,
   );
+  useShownConversation(client, conversationId);
+  const isElsewhere = (id: string) => {
+    const machine = conversations.rows.find((row) => row.id === id)?.machine_id;
+    return Boolean(machine && machine !== 'local');
+  };
   const reads = useWsEvents({
     client,
     pushSystem, finishTurn, selectQueueBranch,
@@ -467,7 +472,7 @@ export const REPL: React.FC<REPLProps> = ({
     setTokensByConv, setWindowByConv, setTokenStatsByConv,
     setStats, setModel, setAgent, setAgentsList,
     setSettingsRows, setJobsList, setSelectedJob,
-    setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
+    setChannelAccounts, setChannelForms, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
     setPickerKind, setChosenChannel, setChosenAccount,
     setConversationTitle,
@@ -488,13 +493,10 @@ export const REPL: React.FC<REPLProps> = ({
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
     agentSetRef, sessionAliasesPrintRef, sessionAliasesRef,
-    turn, transcript, isInline, holdRef, setHold,
+    turn, transcript, isInline, inFlight: queue.inFlight,
     isDraft: id => id === unstoredRef.current,
     stored: id => { if (id === unstoredRef.current) unstoredRef.current = undefined; },
-    isElsewhere: (id) => {
-      const machine = conversations.rows.find((row) => row.id === id)?.machine_id;
-      return Boolean(machine && machine !== 'local');
-    },
+    isElsewhere,
   });
 
   // ``openprogram --resume <id>`` seeds the id through the launcher
@@ -550,7 +552,7 @@ export const REPL: React.FC<REPLProps> = ({
       return;
     }
     const send = turn.unanswered;
-    const unsent = [...(send?.lost ? [send] : []), ...(queue.returned ?? []), ...queuedRef.current];
+    const unsent = [...(send?.lost ? [send] : []), ...(queue.returned ?? []), ...queuedRef.current.filter(row => !queue.inFlight.has(row))];
     const from = queue.selected;
     const to = conversationId && conversationId === unstoredRef.current && (!send || send.lost)
       ? queue.newDraft : from;
@@ -681,18 +683,31 @@ export const REPL: React.FC<REPLProps> = ({
     }).catch(error => pushSystem(tr(`The model was not changed: ${errorText(error)}`, `未更改模型：${errorText(error)}`)));
   };
 
+  /** Every submitted line, message or command, goes to the up-arrow history.
+   *  A token in a command is not written down. */
+  const record = (text: string) => {
+    if (privateChat.isPrivate || /\s--bearer\s/.test(text)) privateChat.remember(text);
+    else setHistory((h) => {
+      if (h[h.length - 1] === text) return h;
+      appendHistory(text);
+      return [...h, text].slice(-500);
+    });
+  };
   const onSubmit = (text: string, attachments: PendingAttachment[] = [], queuedRow?: QueuedMessage) => {
     if (!text.trim()) return;
     // The models chosen with /compare are for the next message typed.
     const several = queuedRow ? queuedRow.compare : compare.chosen ?? undefined;
-    const park = (parked: string, placed: PendingAttachment[]) => {
-      queue.park(parked, placed, queuedRow, several);
-      if (several && !queuedRow) compare.choose(null);
-    };
-    const expanding = !queuedRow && queuedRef.current.some(row => row.rendering && !row.delivery);
-    const sendChat = (chatText: string, placed: PendingAttachment[] = [], typed?: string) => {
-      if (expanding || selectedId.current !== conversationId || !queue.stillSelected()
-        || client.getState() !== 'connected' || turn.waitingForView || turn.busy) {
+    // An earlier message goes first.
+    const isBehind = !queuedRow && queuedRef.current.some(row => !row.delivery);
+    // The Worker keeps a message until the turn or /compact that runs has ended.
+    const isBeside = turn.busy || (!!activity && !!conversationId);
+    const sendChat = (chatText: string, placed: PendingAttachment[] = [], typed?: string, now = queuedRow?.now) => {
+      const park = (parked: string, files: PendingAttachment[]) => {
+        queue.park(parked, files, queuedRow, several, now);
+        if (several && !queuedRow) compare.choose(null);
+      };
+      if (isBehind || selectedId.current !== conversationId || !queue.stillSelected()
+        || client.getState() !== 'connected' || turn.waitingForView || turn.pending) {
         park(chatText, placed);
         return;
       }
@@ -717,11 +732,11 @@ export const REPL: React.FC<REPLProps> = ({
       }
       const outgoing = buildOutgoing(shown, files);
       const rowId = `u-${randomLocalId()}`;
-      if (!conversationTitle && committed.length === 0) {
+      if (!isBeside && !conversationTitle && committed.length === 0) {
         // Mirror server-side behaviour: first user message becomes the title.
         setConversationTitle(chatText.slice(0, 50) + (chatText.length > 50 ? '…' : ''));
       }
-      startTurn('Thinking');
+      if (!isBeside) startTurn('Thinking');
       // A new conversation gets its id here, as a Web draft does, so the
       // first turn can be stopped by its send before the ack names it.
       const sessionId = conversationId ?? `local_${randomLocalId()}`;
@@ -741,6 +756,8 @@ export const REPL: React.FC<REPLProps> = ({
         client_request_id: requestId,
         agent_id: agent,
         expected_branch_id: expectedBranch,
+        wait: true,
+        ...(now ? { now } : {}),
         text: outgoing.text,
         attachments: outgoing.attachments.length ? outgoing.attachments : undefined,
         thinking_effort: thinkingEffort,
@@ -757,6 +774,12 @@ export const REPL: React.FC<REPLProps> = ({
       if (frame.compare) compare.sentAs(requestId);
       const unreadFiles = several ? filesNote(several.tools ?? 'none', '', files.filter(({ kind }) => kind !== 'image').length, tr) : null;
       if (unreadFiles) pushSystem(unreadFiles);
+      if (isBeside) {
+        const row = { ...(queuedRow ?? enqueue([], shown)[0]!), text: shown, attachments: files, command: typed, compare: frame.compare };
+        const request_id = `${randomLocalId()}${randomLocalId()}`;
+        queue.inFlight.write(row, frame, request_id, () => client.sendNow({ ...frame, request_id, history_version: 3 }));
+        return;
+      }
       transcript.sent(rowId, requestId, drawn);
       const message: SentMessage = {
         frame, text: typed ?? shown, attachments: files, rowId, attempts: 1, resent: !!retry,
@@ -764,15 +787,13 @@ export const REPL: React.FC<REPLProps> = ({
       };
       const recover = queue.recover(frame, message.text, files);
       reads.cancelRefresh();
-      if (holdRef.current?.sessionId === sessionId) setHold(null);
       turn.submit({ sessionId, requestId }, request_id => client.sendNow({ ...frame, request_id, history_version: 3 }), (issue, reason) => {
         transcript.withdraw(rowId);
         if (reason && selectedId.current === sessionId && queue.expectedBranch(sessionId) === expectedBranch) {
           queue.giveBack([{
             id: requestId, text: message.text, attachments: files,
-            retry: issue === 'unconfirmed' ? frame : undefined,
+            retry: issue === 'unconfirmed' ? frame : undefined, compare: frame.compare,
           }], sessionId);
-          if (frame.compare) compare.choose({ tools: 'none', ...frame.compare });
           pushSystem(reason);
         } else recover(issue);
         setActivity(null);
@@ -781,21 +802,12 @@ export const REPL: React.FC<REPLProps> = ({
     };
     // Expansion, command registration and local files may have changed
     // since an unconfirmed send. Its frozen frame is the only safe retry.
-    if (queuedRow?.command || queuedRow?.retry || (!queuedRow && queue.editedRetry(text, attachments))) {
+    if (queuedRow?.command || queuedRow?.retry || queuedRow?.now || (!queuedRow && queue.editedRetry(text, attachments))) {
       sendChat(text, attachments, queuedRow?.command);
       return;
     }
-    // Save EVERY submitted line — chat messages and slash commands —
-    // to up-arrow history. Previously only non-slash-handled inputs
-    // landed in history; slash commands like `/channel` would
-    // disappear after submit and ↑ wouldn't bring them back.
-    // A token in a command is not written down.
-    if (privateChat.isPrivate || /\s--bearer\s/.test(text)) privateChat.remember(text);
-    else setHistory((h) => {
-      if (h[h.length - 1] === text) return h;
-      appendHistory(text);
-      return [...h, text].slice(-500);
-    });
+    // A row was written down when it was typed.
+    if (!queuedRow) record(text);
     // The Worker strips leading spaces before resolving a command. Apply
     // Ink’s explicit Goal start rule to the same inputs.
     if (text.startsWith('/') || /^\s+\/goal(?:\s|$)/i.test(text)) {
@@ -971,14 +983,13 @@ export const REPL: React.FC<REPLProps> = ({
           const executionId = turn.executionId;
           const expectedVersion = turn.version;
           if (!executionId || typeof expectedVersion !== 'number') return false;
-          const target: Omit<SteerCommand, 'action' | 'payload'> = {
+          const target: Omit<ForkCommand, 'action' | 'payload'> = {
             type: 'execution.command',
             command_id: randomLocalId(),
             execution_id: executionId,
             expected_version: expectedVersion,
           };
-          if (operation === 'steer') client.send({ ...target, action: 'execution.steer', payload });
-          else if (operation === 'fork') client.send({ ...target, action: 'execution.fork', payload });
+          if (operation === 'fork') client.send({ ...target, action: 'execution.fork', payload });
           else client.send({ ...target, action: 'execution.retry', payload });
           return true;
         },
@@ -989,6 +1000,7 @@ export const REPL: React.FC<REPLProps> = ({
         },
         requestAliasesPrint: () => { sessionAliasesPrintRef.current = true; },
         submitChat: sendChat,
+        steer: message => sendChat(message, attachments, undefined, true),
       });
       if (handled) return;
       // Not a TUI-local action — try the worker's unified command
@@ -997,7 +1009,7 @@ export const REPL: React.FC<REPLProps> = ({
       // composer's expansion semantics.
       const head = text.trim().split(/\s+/)[0]!.slice(1);
       if (findBackendCommand(head)) {
-        if (expanding) {
+        if (isBehind) {
           queue.park(text, attachments);
           return;
         }
@@ -1020,17 +1032,22 @@ export const REPL: React.FC<REPLProps> = ({
     sendChat(text, attachments);
   };
 
-  // The branch is free again (the turn finished or was stopped): the
-  // oldest queued message becomes the next turn.
+  // The oldest message the Worker does not have goes out, one at a time: the order is that of the answers.
   useEffect(() => {
-    if (activity || turn.busy || turn.waitingForView || connState !== 'connected' || pickerKind || !queued.length) return;
-    if (queue.expectedBranch() === undefined || (heldConversation && heldConversation === conversationId)) return;
-    const [next, rest] = nextToSend(queuedRef.current);
-    if (!next) return;
-    setQueued(rest);
-    onSubmit(next.text, next.attachments, next);
+    const row = queuedRef.current.find(item => !item.delivery);
+    if (!row || row.rendering || queue.inFlight.has(row) || turn.pending || turn.waitingForView
+      || connState !== 'connected' || queue.expectedBranch() === undefined) return;
+    if (row.isLost && !(client.hasCapability(REPEAT_SEND) && !isElsewhere(conversationId!))) {
+      // The Worker may have it, and would not recognise it.
+      setQueued(rows => rows.map(item => (item === row ? { ...row, isLost: undefined, delivery: 'unconfirmed' } : item)));
+      return;
+    }
+    if ((activity || turn.busy) && !row.command && !row.retry && waitsForTurn(row.text)) return;
+    if (row.after && row.after === (turn.executionId ?? (activity ? 'operation' : undefined))) return;
+    setQueued(rows => rows.filter(item => item !== row));
+    onSubmit(row.text, row.attachments, row);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activity, pickerKind, queued, connState, turn.waitingForView, heldConversation, conversationId, endedTurns]);
+  }, [activity, queued, connState, turn.waitingForView, conversationId, turnChanges]);
 
   const onCancel = () => { stopCurrent(); };
 
@@ -1057,7 +1074,7 @@ export const REPL: React.FC<REPLProps> = ({
     client, colors, pushSystem,
     pickerKind, pendingAttach, questions,
     chosenChannel, chosenAccount, conversationId,
-    modelChoice, pickModel, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
+    modelChoice, pickModel, agentsList, harnessesList, projectsList, channelAccounts, channelForms, branchesList,
     settingsRows, jobsList, selectedJob,
     registerForm, qrAscii, qrStatus, conversations,
     contextSearchQuery, searchResults, searchBaseDraft,
@@ -1163,33 +1180,42 @@ export const REPL: React.FC<REPLProps> = ({
       {pickerNode ?? panelNode ?? (
         <PromptInput
           key={queue.selected}
-          onSubmit={onSubmit}
+          onSubmit={(text, files = []) => {
+            if (!(activity || turn.busy) || !waitsForTurn(text)) return onSubmit(text, files);
+            record(text);
+            queue.park(text, files);
+          }}
           busy={!!activity}
           onCancel={onCancel}
-          queued={queued}
-          onQueue={(text, files) => {
-            if (isUrgentSlashCommand(text)) {
-              onSubmit(text, files);
-              return;
-            }
-            queue.park(text, files, undefined, compare.chosen ?? undefined);
-            compare.choose(null);
-          }}
+          queued={[...waitingRows, ...queued]}
           onTakeQueued={(index) => {
-            const [row, rest] = takeAt(queuedRef.current, index);
+            const waits = waitingRows[index]?.waiting;
+            if (waits) { void waiting.withdraw(waits, true); return undefined; }
+            const [row, rest] = takeAt(queuedRef.current, index - waitingRows.length);
+            // It is on its way: a moment later it is the Worker's row, or it is back.
+            if (!row || queue.inFlight.has(row)) return undefined;
             queue.edit(row);
-            if (row?.compare) compare.choose({ tools: 'none', ...row.compare });
+            if (row.compare) compare.choose({ tools: 'none', ...row.compare });
             setQueued(rest);
             return row;
           }}
-          onRemoveQueued={(index) => setQueued((q) => removeAt(q, index))}
+          onRemoveQueued={(index) => {
+            const waits = waitingRows[index]?.waiting;
+            if (waits) void waiting.withdraw(waits, false);
+            else setQueued(rows => (rows[index - waitingRows.length] && !queue.inFlight.has(rows[index - waitingRows.length]!)
+              ? removeAt(rows, index - waitingRows.length) : rows));
+          }}
           onAttachError={pushSystem}
           history={privateChat.isPrivate ? [...history, ...privateChat.history] : history}
           initialDraft={promptDraft}
           onDraftApplied={() => setPromptDraft(undefined)}
           typedText={typedTextRef}
           returned={queue.returned}
-          onReturnedApplied={queue.clearReturned}
+          onReturnedApplied={() => {
+            const several = queue.returned?.find(row => row.compare)?.compare;
+            if (several) compare.choose({ tools: 'none', ...several });
+            queue.clearReturned();
+          }}
           draftKey={queue.selected}
           drafts={queue.drafts}
           conversationId={conversationId}

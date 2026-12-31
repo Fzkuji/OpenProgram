@@ -1138,8 +1138,6 @@ def test_spawned_child_resource_view_uses_persisted_ancestor_limits(
         assert governor.reserve_tokens(child_id, 101).reason_code == (
             "quota.token_exhausted"
         )
-        assert governor.reserve_cost(
-            child_id, 1_000_001, price_known=True,
-        ).reason_code == "quota.cost_exhausted"
+        assert governor.reserve_cost(child_id, 1_000_001).reason_code == "quota.cost_exhausted"
     finally:
         runner.shutdown()

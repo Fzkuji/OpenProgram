@@ -165,7 +165,9 @@ export function useComposerKeyDown({
         if (slash.activeIndex < 0 && typed === "/") return;
         const cmd = slash.activeIndex >= 0
           ? slash.matches[slash.activeIndex]
-          : slash.matches.find((c) => c.name.toLowerCase() === typed) ?? slash.matches[0];
+          : slash.matches.find((c) => c.name.toLowerCase() === typed)
+            // The command meant can be among those still being read.
+            ?? (slash.loading ? undefined : slash.matches[0]);
         if (cmd) selectSlashCommand(cmd);
         return;
       }

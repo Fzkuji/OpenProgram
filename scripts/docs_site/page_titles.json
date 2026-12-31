@@ -183,10 +183,6 @@
     "en": "Self-update rollback",
     "zh": "自更新回退之后"
   },
-  "install/development-checkout.html": {
-    "en": "Development checkout",
-    "zh": "开发 checkout"
-  },
   "integrations/channels.html": {
     "en": "Chat channels",
     "zh": "聊天渠道"

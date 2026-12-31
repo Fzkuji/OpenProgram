@@ -278,8 +278,4 @@ def _unchanged(sessions: list[dict[str, Any]]) -> list[str]:
             if now is not None and now.get("head_id") == row["head"] and not went_on_here(store, row["id"])]
 
 
-def last_undoable() -> Optional[str]:
-    return next((run["id"] for run in reversed(Journal().runs) if not run.get("undone_at")), None)
-
-
-__all__ = ["GONE", "KEPT", "UNDONE", "bring", "found_items", "history", "last_undoable", "scan", "undo"]
+__all__ = ["GONE", "KEPT", "UNDONE", "bring", "found_items", "history", "scan", "undo"]

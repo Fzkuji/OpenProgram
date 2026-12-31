@@ -1,4 +1,4 @@
-/** `/scheduler` for tasks that start when something happens: what came of their checks, a check now, a run now. */
+/** `/scheduler` for tasks that start when something happens: what came of their checks, a check now; and a run now of any task. */
 import {
   activityDetail, activityWords, type EventState,
 } from '../../../web/components/scheduler/event-task-model.ts';
@@ -37,11 +37,15 @@ export function eventStateText(id: string, state: EventState, now = Date.now()):
 
 export async function eventTaskCommand(verb: EventVerb, id: string, say: (text: string) => void): Promise<void> {
   const command = `/scheduler ${verb}`;
-  if (verb !== 'events') say(verb === 'check' ? tr(`Checking ${id}…`, `正在检查 ${id}…`) : tr(`Starting ${id} with the newest…`, `正在用最新内容启动 ${id}…`));
+  if (verb !== 'events') say(verb === 'check' ? tr(`Checking ${id}…`, `正在检查 ${id}…`) : tr(`Starting ${id}…`, `正在启动 ${id}…`));
   try {
     const state = await workerJson<EventState>(
       `/api/scheduler/tasks/${encodeURIComponent(id)}/${verb}`,
       { method: verb === 'events' ? 'GET' : 'POST', timeoutMs: verb === 'events' ? undefined : CHECK_MS });
+    if (verb === 'run' && !state.activity) {
+      say(tr(`Started scheduled task ${id}.`, `已启动定时任务 ${id}。`));
+      return;
+    }
     say((state.busy ? `${tr('Another check of this task is under way.', '此任务的另一次检查正在进行。')}\n` : '') + eventStateText(id, state));
   } catch (error) {
     say(tr(`${command} failed: ${errorText(error)}`, `${command} 失败：${errorText(error)}`));

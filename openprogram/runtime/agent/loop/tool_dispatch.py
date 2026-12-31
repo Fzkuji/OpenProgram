@@ -151,8 +151,6 @@ def _resolve_write_targets(tool: Any, args: Any) -> tuple[_WriteTarget, ...] | N
     targets: list[_WriteTarget] = []
     seen_keys: set[str] = set()
     for raw in raw_paths:
-        if resources.remote_path(raw):
-            return None
         try:
             resolved = resources.local_path(raw)
         except (OSError, ValueError):
@@ -473,11 +471,13 @@ _TOOL_NAME_ALIASES = {"Bash": "bash", "Read": "read", "ToolSearch": "tool_search
 
 
 def _resolve_called_tool(tools: list[AgentTool] | None, call: ToolCall) -> tuple[AgentTool | None, dict]:
-    """Resolve observed Claude spellings only within the turn's allowed tools."""
+    """Resolve observed Claude spellings and former names only within the turn's allowed tools."""
+    from openprogram.runtime.permissions.tool_profiles import FORMER_NAMES
+
     available = {tool.name: tool for tool in (tools or [])}
     tool = available.get(call.name)
     if tool is None:
-        tool = available.get(_TOOL_NAME_ALIASES.get(call.name, ""))
+        tool = available.get(_TOOL_NAME_ALIASES.get(call.name) or FORMER_NAMES.get(call.name, ""))
     args = dict(call.arguments)
     if tool is not None and tool.name == "tool_search":
         if call.name == "ToolSearch" and "query" in args and "select" not in args:
@@ -592,7 +592,7 @@ class SpeculativeReadPool:
             if (
                 call.problem is not None
                 or is_mutating_tool(tool.name, call.checked)
-                or not local_files(call.checked)
+                or not local_files()
                 or getattr(tool, "task_effect", None) is not None
                 or not reads_only(tool, call.checked)
             ):
@@ -700,7 +700,7 @@ class SpeculativeReadPool:
         except Exception:
             _log.debug("Speculative read wait failed for %s (%s)", tool_name, call_id, exc_info=True)
             return None
-        if result is None or not local_files(validated_args):
+        if result is None or not local_files():
             return None
         answer, stamp = result
         if answer.is_error or stamp != await asyncio.to_thread(read_stamp, validated_args):

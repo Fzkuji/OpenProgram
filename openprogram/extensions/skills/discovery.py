@@ -279,67 +279,24 @@ def _read_zip_member_bounded(
     return b"".join(chunks)
 
 
-def _enforce_staged_skill_scan(
-    staged_map: dict[str, bytes],
-    *,
-    skill_name: str,
-    trust_tier: str = "remote-cache",
-    force: bool = False,
-) -> None:
-    """Run static security scan on staged skill bytes before writing them to disk.
+def _write_staged_skill_files(target_dir: Path, staged: list[tuple[Path, str, bytes]]) -> None:
+    """Write a downloaded skill, checked once and pinned with what the check
+    found (``trust.py``). One that is installed with these files stays as it is."""
+    from openprogram.state.safeguards.skill_scanner import check_files
 
-    Raises :class:`SecurityScanBlockedError` when blocked under the active
-    ``skills.install_scan_policy`` unless ``force=True`` (and no unwaivable
-    containment violation exists). When ``force=True`` overrides a blocking
-    verdict, records an audited owner override keyed to the full staged
-    directory digest so any later companion-script tampering invalidates it.
-    """
-    from openprogram.state.safeguards.skill_scanner import (
-        SecurityScanBlockedError,
-        compute_staged_sha256,
-        evaluate_scan_policy,
-        get_install_scan_policy,
-        record_scan_override,
-        scan_staged_files,
-    )
+    from . import trust
 
-    policy = get_install_scan_policy()
-    if policy == "off":
+    files = {rel: data for _out, rel, data in staged}
+    # The loader names a skill by its folder.
+    name = target_dir.relative_to(deep_directory(remote_cache_dir()).resolve()).as_posix()
+    if trust.installed_same("remote-cache", name, target_dir, files):
         return
-    report = scan_staged_files(staged_map, target=skill_name, trust_tier=trust_tier)
-    allowed, detail = evaluate_scan_policy(
-        report,
-        kind="skill",
-        subject=skill_name,
-        policy=policy,
-        force=force,
-    )
-    if not allowed:
-        raise SecurityScanBlockedError(report, f"skill {skill_name!r} refused at install: {detail}")
-    if report.verdict == "block" and force and not report.has_unwaivable_findings:
-        record_scan_override(
-            "skill",
-            f"remote-cache:{skill_name}",
-            compute_staged_sha256(staged_map),
-            reason="install_force_override",
-            findings=report.blocking_findings,
-        )
-
-
-def _write_staged_skill_files(
-    target_dir: Path,
-    staged: list[tuple[Path, str, bytes]],
-    *,
-    skill_name: str,
-    force: bool = False,
-) -> str:
-    staged_map = {rel: data for _out, rel, data in staged}
-    _enforce_staged_skill_scan(staged_map, skill_name=skill_name, force=force)
+    found = check_files(files, kind="skill", subject=name)
     target_dir.mkdir(parents=True, exist_ok=True)
     for out, _rel, data in staged:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
-    return skill_name
+    trust.pin_installed("remote-cache", name, target_dir / "SKILL.md", found)
 
 
 async def _pull_one_indexed(
@@ -348,9 +305,6 @@ async def _pull_one_indexed(
     skill: IndexSkill,
     sem: asyncio.Semaphore,
     namespace: str | None = None,
-    *,
-    force: bool = False,
-    propagate_block: bool = False,
 ) -> str | None:
     try:
         full_name = _apply_namespace(skill.name, namespace)
@@ -365,31 +319,23 @@ async def _pull_one_indexed(
                 file_url = urljoin(base_url.rstrip("/") + "/", quote(rel.lstrip("/"), safe="/"))
                 data = await _get_bytes(client, file_url)
                 staged.append((out, _safe_segment_path(rel), data))
+            _write_staged_skill_files(target_dir, staged)
         except Exception:
             return None
-    try:
-        return _write_staged_skill_files(target_dir, staged, skill_name=full_name, force=force)
-    except PermissionError:
-        if propagate_block:
-            raise
-        return None
-    except Exception:
-        return None
+    return full_name
 
 
 async def _pull_from_index(
     client: httpx.AsyncClient,
     url: str,
     namespace: str | None = None,
-    *,
-    force: bool = False,
 ) -> list[str]:
     raw = await _get_json_text(client, url)
     index = _parse_index(raw, url)
     base = url.rsplit("/", 1)[0] + "/"
     sem = asyncio.Semaphore(_MAX_CONCURRENCY)
     results = await asyncio.gather(
-        *(_pull_one_indexed(client, base, s, sem, namespace, force=force) for s in index.skills),
+        *(_pull_one_indexed(client, base, s, sem, namespace) for s in index.skills),
         return_exceptions=True,
     )
     return [r for r in results if isinstance(r, str)]
@@ -508,8 +454,6 @@ def _write_skill_from_zip(
     skill_dir: str,
     name: str,
     files: list[str],
-    *,
-    force: bool = False,
 ) -> str:
     target_dir = _safe_skill_dir(remote_cache_dir(), name)
     budget = [_MAX_ZIP_TOTAL_BYTES]
@@ -531,15 +475,14 @@ def _write_skill_from_zip(
             continue
         staged.append((out, clean_rel, data))
 
-    return _write_staged_skill_files(target_dir, staged, skill_name=name, force=force)
+    _write_staged_skill_files(target_dir, staged)
+    return name
 
 
 async def _pull_from_github(
     client: httpx.AsyncClient,
     repo: GhRepo,
     namespace: str | None = None,
-    *,
-    force: bool = False,
 ) -> list[str]:
     data, top = await _fetch_repo_zip(client, repo)
     scope = repo.subdir.strip("/")
@@ -552,7 +495,7 @@ async def _pull_from_github(
                 rel_name = rel_name[len(scope) + 1:]
             full_name = _apply_namespace(rel_name, namespace)
             try:
-                pulled.append(_write_skill_from_zip(zf, top, skill_dir, full_name, files, force=force))
+                pulled.append(_write_skill_from_zip(zf, top, skill_dir, full_name, files))
             except Exception:
                 continue
     return pulled
@@ -613,9 +556,6 @@ async def _pull_one_clawhub(
     client: httpx.AsyncClient,
     slug: str,
     namespace: str | None,
-    *,
-    force: bool = False,
-    propagate_block: bool = False,
 ) -> str | None:
     """Download the slug's zip from /api/v1/download and extract SKILL.md
     + companion dirs into the remote-cache."""
@@ -652,21 +592,16 @@ async def _pull_one_clawhub(
                     continue
                 out = _safe_dest(target_dir, rel)
                 staged.append((out, _safe_segment_path(rel), _read_zip_member_bounded(zf, m, remaining_budget=budget)))
-            return _write_staged_skill_files(target_dir, staged, skill_name=full_name, force=force)
-    except PermissionError:
-        if propagate_block:
-            raise
-        return None
+            _write_staged_skill_files(target_dir, staged)
     except Exception:
         return None
+    return full_name
 
 
 async def _pull_from_clawhub(
     client: httpx.AsyncClient,
     ref: ClawHubRef,
     namespace: str | None,
-    *,
-    force: bool = False,
 ) -> list[str]:
     if ref.is_hub_root:
         # "Install all" the hub root: pull the top trending list.
@@ -676,7 +611,7 @@ async def _pull_from_clawhub(
         slugs = [ref.slug]
     pulled: list[str] = []
     for slug in slugs:
-        res = await _pull_one_clawhub(client, slug, namespace, force=force)
+        res = await _pull_one_clawhub(client, slug, namespace)
         if res:
             pulled.append(res)
     return pulled
@@ -708,23 +643,21 @@ def _default_namespace(url: str) -> str:
 async def _pull_async(
     url: str,
     namespace: str | None = None,
-    *,
-    force: bool = False,
 ) -> list[str]:
     ns = namespace if namespace is not None else _default_namespace(url)
     async with _client_for(url) as client:
         # 0. ClawHub registry (clawhub:// or clawhub.ai URL)
         ch = _parse_clawhub(url)
         if ch is not None:
-            return await _pull_from_clawhub(client, ch, namespace=ns, force=force)
+            return await _pull_from_clawhub(client, ch, namespace=ns)
         # 1. Explicit github:// scheme or github.com URL → repo mode
         gh = _parse_github(url)
         if gh is not None:
-            return await _pull_from_github(client, gh, namespace=ns, force=force)
+            return await _pull_from_github(client, gh, namespace=ns)
         # 2. JSON index URL
         if url.endswith(".json"):
             try:
-                return await _pull_from_index(client, url, namespace=ns, force=force)
+                return await _pull_from_index(client, url, namespace=ns)
             except safe_http.SafeHTTPStatusError as e:
                 # Auto-fallback: ``.json`` 404 on raw.githubusercontent.com →
                 # try treating the host repo as a tree.
@@ -738,41 +671,28 @@ async def _pull_async(
                         owner, repo, ref = parts[0], parts[1], parts[2]
                         return await _pull_from_github(
                             client, GhRepo(owner=owner, repo=repo, ref=ref),
-                            namespace=ns, force=force,
+                            namespace=ns,
                         )
                 raise
         # 3. Fall through: try as JSON index by default
-        return await _pull_from_index(client, url, namespace=ns, force=force)
+        return await _pull_from_index(client, url, namespace=ns)
 
 
-def _pin_installed(names: list[str]) -> None:
-    """Pin the texts just written: the person asked for this version, so an
-    earlier pin of the same skill must not refuse it (``trust.py``)."""
-    from . import loader
-    from .trust import trust
-
-    wanted = set(names)
-    for skill in loader._iter_source_skills("remote-cache", remote_cache_dir()):
-        if skill.name in wanted:
-            trust(skill)
-
-
-def pull(url: str, namespace: str | None = None, *, force: bool = False) -> list[str]:
+def pull(url: str, namespace: str | None = None) -> list[str]:
     """Synchronous wrapper. Returns successfully pulled skill names.
 
     Raises a regular Exception on top-level failure (route catches and
-    serialises). Per-skill failures (including static security scan blocks when
-    ``force=False``) are skipped so a partial pull succeeds for safe skills.
+    serialises). Per-skill failures are swallowed so a partial pull is
+    a successful response.
     """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        pulled = asyncio.run(_pull_async(url, namespace, force=force))
+        pulled = asyncio.run(_pull_async(url, namespace))
     else:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            pulled = ex.submit(lambda: asyncio.run(_pull_async(url, namespace, force=force))).result()
-    _pin_installed(pulled)
+            pulled = ex.submit(lambda: asyncio.run(_pull_async(url, namespace))).result()
     return pulled
 
 
@@ -991,15 +911,13 @@ async def _install_one_async(
     url: str,
     name: str,
     namespace: str | None = None,
-    *,
-    force: bool = False,
 ) -> str | None:
     ns = namespace if namespace is not None else _default_namespace(url)
     async with _client_for(url) as client:
         ch = _parse_clawhub(url)
         if ch is not None:
             # ``name`` here is the slug we want to install.
-            return await _pull_one_clawhub(client, name or ch.slug, ns, force=force, propagate_block=True)
+            return await _pull_one_clawhub(client, name or ch.slug, ns)
         gh = _parse_github(url)
         if gh is not None:
             entries = await _browse_github(client, gh)
@@ -1009,9 +927,7 @@ async def _install_one_async(
             full_name = _apply_namespace(match.name, ns)
             data, top = await _fetch_repo_zip(client, gh)
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                return _write_skill_from_zip(
-                    zf, top, match.path, full_name, match.files, force=force,
-                )
+                return _write_skill_from_zip(zf, top, match.path, full_name, match.files)
         # JSON index
         raw = await _get_json_text(client, url)
         index = _parse_index(raw, url)
@@ -1020,30 +936,24 @@ async def _install_one_async(
             return None
         base = url.rsplit("/", 1)[0] + "/"
         sem = asyncio.Semaphore(_MAX_CONCURRENCY)
-        return await _pull_one_indexed(
-            client, base, match, sem, namespace=ns, force=force, propagate_block=True,
-        )
+        return await _pull_one_indexed(client, base, match, sem, namespace=ns)
 
 
 def install_one(
     url: str,
     name: str,
     namespace: str | None = None,
-    *,
-    force: bool = False,
 ) -> str | None:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        installed = asyncio.run(_install_one_async(url, name, namespace, force=force))
+        installed = asyncio.run(_install_one_async(url, name, namespace))
     else:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
             installed = ex.submit(
-                lambda: asyncio.run(_install_one_async(url, name, namespace, force=force))
+                lambda: asyncio.run(_install_one_async(url, name, namespace))
             ).result()
-    if installed:
-        _pin_installed([installed])
     return installed
 
 

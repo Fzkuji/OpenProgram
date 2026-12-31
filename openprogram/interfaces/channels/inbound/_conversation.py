@@ -694,51 +694,28 @@ def _run_turn_body(*, channel: str, account_id: str, ambient: bool,
                                 thread_id=thread_id)
             return None
         return err_text
+    finally:
+        if turn["streamer"] is not None and turn["streamer"].failures:
+            from openprogram.interfaces.channels.delivery import _outbox
+            _outbox.report_failure(channel, account_id, turn["streamer"].target, turn["streamer"].failures[0])
 
 
 def _post(channel: str, account_id: str, target: str, text: str,
           thread_id: Optional[str] = None):
-    """``_transport.post_message``; thread_id 只在有值时传, 不在 thread
-    里时调用形状和以前一样."""
-    from openprogram.interfaces.channels.delivery import _transport
-    if thread_id:
-        return _transport.post_message(channel, account_id, target, text,
-                                       thread_id=thread_id)
-    return _transport.post_message(channel, account_id, target, text)
+    """发一条消息; 平台连不上时留在 :mod:`._outbox`, 连上再发."""
+    from openprogram.interfaces.channels.delivery import _outbox
+    return _outbox.deliver(channel, account_id, target, text, thread_id)
 
 
 def _finish_placeholder(handle, text: str, *,
                         thread_id: Optional[str] = None) -> None:
-    """把占位消息改成最终文本. 按渲染后长度判断: 一条放不下时占位放
-    第一段, 余下新发. edit 失败 (限流重试耗尽 / 占位被删 / 网络) 时整段
-    改成新发 — 回复不能因为 edit 失败而丢."""
-    from openprogram.interfaces.channels.delivery import _transport
-    head, tail = _transport.split_for_edit(
-        handle.platform, text, "\n... (continued ↓)")
-    try:
-        result = _transport.patch_message(
-            handle.platform, handle.account_id, handle.target,
-            handle.message_id, head,
-        )
-    except Exception as e:  # noqa: BLE001
-        result = _transport.SendResult.fail(
-            "unknown", f"{type(e).__name__}: {e}")
-    pending = tail
+    """把占位消息改成最终文本; 放不下的部分新发, 改不了就整段新发
+    (见 :func:`._outbox.deliver`)."""
+    from openprogram.interfaces.channels.delivery import _outbox
+    where = (handle.platform, handle.account_id, handle.target)
+    result = _outbox.deliver(*where, text, thread_id, replaces=handle.message_id)
     if not result.ok:
-        _log.warning("[%s:%s] placeholder edit failed (%s); sending the "
-                     "reply as a new message", handle.platform,
-                     handle.account_id, result.error_kind)
-        pending = text
-    if not pending:
-        return
-    try:
-        sent = _post(handle.platform, handle.account_id, handle.target,
-                     pending, thread_id)
-    except Exception as e:  # noqa: BLE001
-        sent = _transport.SendResult.fail("unknown", f"{type(e).__name__}: {e}")
-    if not sent.ok:
-        _log.warning("[%s:%s] reply send failed: %s: %s", handle.platform,
-                     handle.account_id, sent.error_kind, sent.error_detail)
+        _outbox.report_failure(*where, result)
 
 
 def _run_turn_core(
@@ -802,9 +779,11 @@ def _run_turn_core(
     if progress_stream:
         try:
             from openprogram.interfaces.channels.base import MessageHandle as _MH
-            _result = _post(
-                channel, account_id, str(peer_id), "⏳ working...", thread_id,
-            )
+            from openprogram.interfaces.channels.delivery import _transport
+            # 只有现在就能送到才有用, 所以不经过 _outbox.
+            _result = _transport.post_message(
+                channel, account_id, str(peer_id), "⏳ working...",
+                **({"thread_id": thread_id} if thread_id else {}))
             if _result.ok and _result.message_id:
                 _h = _MH(channel, account_id, str(peer_id), _result.message_id)
                 if _h.editable:
@@ -1401,6 +1380,10 @@ class _BlockStreamer:
     def __init__(self, channel: str, account_id: str, target: str,
                  thread_id: Optional[str] = None, flatten: bool = False) -> None:
         import queue
+
+        # Loaded here, not by the first paragraph: two replies that begin
+        # together would otherwise be sent in the order the import ends.
+        from openprogram.interfaces.channels.delivery import _outbox  # noqa: F401
         self.channel = channel
         self.account_id = account_id
         self.target = target
@@ -1519,21 +1502,9 @@ class _BlockStreamer:
             self._queue.put(text)
 
     def _post(self, text: str) -> None:
-        try:
-            result = _post(
-                self.channel, self.account_id, self.target, text,
-                self.thread_id,
-            )
-            if not result.ok:
-                self.failures.append(result)
-                _log.warning("[%s:%s] send failed: %s",
-                             self.channel, self.account_id, result.error_kind)
-        except Exception as e:  # noqa: BLE001
-            from openprogram.interfaces.channels.delivery import _transport
-            self.failures.append(_transport.SendResult.fail(
-                "unknown", f"{type(e).__name__}: {e}"))
-            _log.warning("[%s:%s] send failed: %s",
-                         self.channel, self.account_id, type(e).__name__)
+        result = _post(self.channel, self.account_id, self.target, text, self.thread_id)
+        if not result.ok:
+            self.failures.append(result)
 
     def _drain(self) -> None:
         while True:
@@ -1590,7 +1561,7 @@ def _deliver_outbound_files(
     传输层四个平台早就写好了 (``_transport.post_file``), 缺的只是这一步.
     三种结局都不静默:
 
-    * 传成功 — 标记从平台文本里删掉 (文件本身已经在对话里了).
+    * 传成功, 或平台连不上、文件留在 _outbox 等着发 — 标记从平台文本里删掉.
     * 平台不支持 (``post_file`` 返回 not_supported) — 标记改写成一句人能读
       的说明加路径, 学 weclaw 的做法; 既不把原始标记漏给用户, 也不假装
       没这回事.
@@ -1600,7 +1571,7 @@ def _deliver_outbound_files(
     markers = find_markers(reply_text)
     if not markers:
         return reply_text
-    from openprogram.interfaces.channels.delivery import _transport
+    from openprogram.interfaces.channels.delivery import _outbox
     out = reply_text
     recorded = set(attached_files)
     # 同一个标记写了两遍也只传一次: 下面的 replace 会把两处一起换掉.
@@ -1612,16 +1583,7 @@ def _deliver_outbound_files(
                 f"(Attachment {name} not sent: the file was not handed over with send_file)",
                 f"(附件 {name} 没有发送：这个文件不是用 send_file 交出的)"))
             continue
-        try:
-            with _named_copy(path, name) as sent:
-                result = (
-                    _transport.post_file(channel, account_id, peer_id, sent,
-                                         thread_id=thread_id)
-                    if thread_id else
-                    _transport.post_file(channel, account_id, peer_id, sent)
-                )
-        except Exception as e:  # noqa: BLE001
-            result = _transport.SendResult.fail("unknown", f"{type(e).__name__}: {e}")
+        result = _outbox.deliver_file(channel, account_id, peer_id, path, name, thread_id)
         if result.ok:
             out = out.replace(marker, "")
             continue
@@ -1634,24 +1596,6 @@ def _deliver_outbound_files(
                         f"(附件 {name} 发送失败：{result.error_kind}；文件在 {path})"))
         out = out.replace(marker, note)
     return _collapse_blank_lines(out)
-
-
-@contextmanager
-def _named_copy(path: str, name: str) -> Iterator[str]:
-    """``path`` 是会话自己保存的文件 (文件名是内容的哈希) 时, 给出一份以 ``name`` 命名的临时副本, 聊天里显示的
-    才是文件的名字; 其他文件原样给出."""
-    import re
-    import shutil
-    import tempfile
-
-    from openprogram.state.store.record.files import is_stored_name
-    if not is_stored_name(os.path.basename(path)) or not os.path.isfile(path):
-        yield path
-        return
-    with tempfile.TemporaryDirectory(prefix="openprogram-send-", ignore_cleanup_errors=True) as folder:
-        copy = os.path.join(folder, re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", name).strip(" .") or os.path.basename(path))
-        shutil.copyfile(path, copy)
-        yield copy
 
 
 def _collapse_blank_lines(text: str) -> str:

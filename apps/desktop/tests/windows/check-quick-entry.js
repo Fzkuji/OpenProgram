@@ -184,7 +184,7 @@ async function main() {
   assert.deepEqual(overlay.workspaces, [false]);
 
   // Own app name should yield null context
-  frontStdout = "OpenProgram Dev\tChat";
+  frontStdout = "OpenProgram\tChat";
   assert.equal(await qe.captureFrontAppContext(), null);
 
   // 5. Submit rejects stranger sender; forwards projectId for new-chat and sessionId for session

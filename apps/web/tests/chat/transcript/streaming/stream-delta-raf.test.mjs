@@ -93,25 +93,22 @@ test("ACK gives the visible pending user row its server id and adds no reply", (
   assert.equal(row.status, "done");
 });
 
-test("run_active with attachments restores the captured draft and keeps a failed row", () => {
+test("run_active gives the message back to its queue row and takes the bubble away", () => {
   const sid = "s_pending_attachment_error";
   let restored = 0;
   reset(sid);
-  pendingSend(sid, "pending_attachment_error", "attach this", { hasAttachments: true, onReject: () => { restored += 1; } });
+  pendingSend(sid, "pending_attachment_error", "attach this", { onReject: () => { restored += 1; } });
   applyChatWsMessage({ type: "chat_response", data: { type: "error", code: "run_active", session_id: sid, msg_id: "rejected_attachment" } });
   assert.equal(restored, 1);
-  assert.equal(rows.readRow(sid, "pending_attachment_error").status, "error");
+  assert.equal(rows.readRow(sid, "pending_attachment_error"), undefined);
 });
 
-test("a rejected send keeps its old row and draws no reply", () => {
+test("a rejected send takes its bubble away and draws no reply", () => {
   const sid = "s_pending_newer_draft";
   reset(sid);
   pendingSend(sid, "pending_newer", "old rejected text", { onReject: () => {} });
   applyChatWsMessage({ type: "chat_response", data: { type: "error", session_id: sid, msg_id: "rejected_newer", reason: "provider" } });
-  const row = rows.readRow(sid, "pending_newer");
-  assert.equal(row.content, "old rejected text");
-  assert.equal(row.status, "error");
-  assert.deepEqual(useSessionStore.getState().messageOrder[sid], ["pending_newer"]);
+  assert.deepEqual(useSessionStore.getState().messageOrder[sid], []);
 });
 
 test("ACK falls back to a local row when a read removed the pending row", () => {

@@ -150,9 +150,9 @@ def test_a_failed_attempt_keeps_its_readable_failure_out_of_events(tmp_path) -> 
     execution_store, execution = _execution(tmp_path)
     attempts = AttemptStore(execution_store)
 
-    ended, _ = _ended_with_failure(attempts, execution, "RuntimeError: the provider dropped the stream")
+    ended, _ = _ended_with_failure(attempts, execution, "RuntimeError: No openai key can be used: the provider dropped the stream")
 
-    assert ended.failure_text == "RuntimeError: the provider dropped the stream"
+    assert ended.failure_text == "RuntimeError: No openai key can be used: the provider dropped the stream"
     assert "failure_text" not in ended.to_dict()
     assert [item.failure_text for item in attempts.list_for_execution(execution.execution_id)] == [ended.failure_text]
     assert not any("provider dropped" in json.dumps(item.payload, default=str)

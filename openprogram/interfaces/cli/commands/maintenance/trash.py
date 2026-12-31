@@ -2,9 +2,7 @@
 
 Without ``--machine`` this computer's trash: its own runs and those of its
 Docker containers, whose trash folders are mounted from here. An SSH host
-keeps its trash on the host; ``--machine <id>`` reads and restores it there. A
-paired mesh computer runs OpenProgram, and its own ``trash`` command lists what
-commands sent to it deleted.
+keeps its trash on the host; ``--machine <id>`` reads and restores it there.
 """
 from __future__ import annotations
 
@@ -16,12 +14,12 @@ from openprogram.host._platform.language import said, tr
 _SCOPE = (
     "Covers rm, rmdir, unlink, find -delete, git clean and Python and Node delete calls "
     "of agent commands, scheduled commands and background jobs, on this computer, in Docker "
-    "containers and on SSH hosts (--machine ID). A paired mesh computer lists its own. Not covered: "
-    "absolute paths such as /bin/rm, rsync --delete, overwriting a file, remote sandboxes, and "
+    "containers and on SSH hosts (--machine ID). Not covered: "
+    "absolute paths such as /bin/rm, rsync --delete, overwriting a file, and "
     "execution.native_delete turned on.",
     "包括 Agent 命令、定时命令和后台作业中的 rm、rmdir、unlink、find -delete、git clean，以及 Python 和 Node 的删除调用；"
-    "适用于这台电脑、Docker 容器和 SSH 主机（--machine ID）。已配对的 Mesh 电脑有自己的列表。不包括：/bin/rm 这样的绝对路径、"
-    "rsync --delete、覆盖文件、远程沙箱，以及打开 execution.native_delete 时的删除。",
+    "适用于这台电脑、Docker 容器和 SSH 主机（--machine ID）。不包括：/bin/rm 这样的绝对路径、"
+    "rsync --delete、覆盖文件，以及打开 execution.native_delete 时的删除。",
 )
 _STATUS = {"available": "可恢复", "restored": "已恢复", "missing": "内容已不存在"}
 _KINDS = {"file": "文件", "directory": "文件夹", "symlink": "符号链接", "unknown": "未知"}
@@ -35,11 +33,6 @@ def _ssh_backend(machine_id: str) -> tuple[Any, str] | tuple[None, str]:
     machine = machines.get_machine(machine_id)
     if machine is None:
         return None, tr(f"No machine {machine_id!r}.", f"没有机器 {machine_id!r}。")
-    if machine.method == "mesh":
-        return None, tr(f"{machine.id} is another OpenProgram computer with a trash of its own; run this command there.",
-                        f"{machine.id} 是另一台运行 OpenProgram 的电脑，有自己的回收站；请在那台电脑上运行此命令。")
-    if machine.method == "remote_sandbox":
-        return None, tr(f"{machine.id} is a remote sandbox, which keeps no trash.", f"{machine.id} 是远程沙箱，没有回收站。")
     if machine.method not in ("ssh", "wsl"):
         return None, ""
     return backend_for(machine), f"{machine.method}:{machine.id}"

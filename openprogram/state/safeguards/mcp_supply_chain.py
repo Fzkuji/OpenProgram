@@ -15,7 +15,6 @@ from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
     SchemaMigration,
-    configured_relational_dialect,
     open_relational_store,
 )
 
@@ -77,58 +76,11 @@ _PIN_MIGRATIONS = (
                 updated_at REAL NOT NULL
             );
         """,
-        sql_postgres="""
-            CREATE TABLE IF NOT EXISTS mcp_tool_pins (
-                pin_key TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL DEFAULT 'default',
-                server_name TEXT NOT NULL,
-                tool_name TEXT NOT NULL,
-                pinned_sha256 TEXT NOT NULL,
-                observed_sha256 TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pinned',
-                manifest_json TEXT NOT NULL,
-                observed_manifest_json TEXT NOT NULL,
-                quarantine_reason TEXT NOT NULL DEFAULT '',
-                injection_hits_json TEXT NOT NULL DEFAULT '[]',
-                approved_by TEXT,
-                approved_at DOUBLE PRECISION,
-                first_seen_at DOUBLE PRECISION NOT NULL,
-                last_seen_at DOUBLE PRECISION NOT NULL,
-                updated_at DOUBLE PRECISION NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_mcp_pins_ws_srv
-                ON mcp_tool_pins(workspace_id, server_name, status);
-
-            CREATE TABLE IF NOT EXISTS mcp_pin_drifts (
-                drift_id BIGSERIAL PRIMARY KEY,
-                workspace_id TEXT NOT NULL DEFAULT 'default',
-                server_name TEXT NOT NULL,
-                tool_name TEXT NOT NULL,
-                event_kind TEXT NOT NULL,
-                previous_sha256 TEXT NOT NULL DEFAULT '',
-                observed_sha256 TEXT NOT NULL,
-                changed_fields_json TEXT NOT NULL DEFAULT '[]',
-                injection_hits_json TEXT NOT NULL DEFAULT '[]',
-                detail TEXT NOT NULL DEFAULT '',
-                ts DOUBLE PRECISION NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_mcp_drifts_ws_ts
-                ON mcp_pin_drifts(workspace_id, ts DESC);
-
-            CREATE TABLE IF NOT EXISTS mcp_pin_policies (
-                workspace_id TEXT PRIMARY KEY,
-                mode TEXT NOT NULL DEFAULT 'tofu',
-                block_poisoned_descriptions INTEGER NOT NULL DEFAULT 1,
-                quarantine_on_drift INTEGER NOT NULL DEFAULT 1,
-                updated_at DOUBLE PRECISION NOT NULL
-            );
-        """,
     ),
     SchemaMigration(
         version=2,
         description="add approved_poisoned_sha256 waiver digest column",
         sql_sqlite="ALTER TABLE mcp_tool_pins ADD COLUMN approved_poisoned_sha256 TEXT NOT NULL DEFAULT '';",
-        sql_postgres="ALTER TABLE mcp_tool_pins ADD COLUMN IF NOT EXISTS approved_poisoned_sha256 TEXT NOT NULL DEFAULT '';",
     ),
 )
 
@@ -286,7 +238,6 @@ class MCPSupplyChainStore:
         store: RelationalStore | None = None,
     ) -> None:
         self._lock = threading.RLock()
-        self.dialect = configured_relational_dialect() if store is None else store.dialect
         resolved = db_path or (get_state_dir() / "audit" / "mcp_supply_chain.sqlite")
         self.db_path = resolved
         if store is not None:
@@ -919,7 +870,6 @@ def has_mcp_supply_chain_store() -> bool:
     cur_dir = str(get_state_dir())
     return (
         (_DEFAULT_PIN_STORE is not None and _DEFAULT_PIN_STATE_DIR == cur_dir)
-        or configured_relational_dialect() == "postgres"
         or (get_state_dir() / "audit" / "mcp_supply_chain.sqlite").exists()
     )
 

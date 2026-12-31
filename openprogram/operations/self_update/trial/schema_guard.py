@@ -24,8 +24,12 @@ from typing import Any
 from openprogram.state.store.record.record import RECORD
 
 SAMPLE_ROWS = 100
-# Key-value bookkeeping that every start of a new revision legitimately rewrites.
-_BOOKKEEPING = frozenset({"store_meta", "sqlite_sequence", "sqlite_stat1"})
+# Key-value bookkeeping that every start of a new revision legitimately rewrites, and statistics that every model
+# request rewrites (``models/usage/ledger.py``): what was last sent, and sums that a trigger makes from ``usage_events``.
+_BOOKKEEPING = frozenset({
+    "store_meta", "sqlite_sequence", "sqlite_stat1",
+    "prefix_baselines", "prefix_baseline_units", "usage_hourly", "usage_derived",
+})
 #: The tables of a record with what a conversation says. The others change with its use: a branch gets a new end, a
 #: finished reply loses its pieces.
 _SAID = ("node", "part", "body", "file")

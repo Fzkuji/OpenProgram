@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-from copy import deepcopy
 import inspect
 import logging
 import threading
@@ -270,8 +269,7 @@ def turn_availability(req, tools) -> dict[str, str]:
 # agent that started it schedules, posts and remembers (Hermes' delegate
 # blocklist, reduced). ``agent`` itself goes by the depth limit.
 DELEGATE_BLOCKED = frozenset({
-    # ``cron`` is the scheduler's older name, still registered.
-    "scheduler", "cron", "remind", "save_routine", "always_on_schedule",
+    "scheduler", "remind", "save_routine", "always_on_schedule",
     "chat_send", "memory_update",
 })
 DELEGATE_BLOCKED_REASON = "a helper reports back; the agent that started it does this"
@@ -362,10 +360,7 @@ def resolve_agent_runtime(
     from openprogram.runtime.conversation import turn_runtime as _dispatcher
 
     event_sink = on_event or (lambda _event: None)
-    agent_profile = (
-        deepcopy(req.profile_snapshot) if req.profile_snapshot is not None
-        else _dispatcher._load_agent_profile(req.agent_id)
-    )
+    agent_profile = _dispatcher.turn_profile(req)
     # Plan's hiding is per provider call (lifecycle.wrap_live_permission), not
     # here: a turn whose mode changes keeps the tools the new mode allows.
     tools = _resolve_tools(agent_profile, req.tools_override, source=req.source)
@@ -441,7 +436,7 @@ def resolve_agent_runtime(
             req.model_override = override
     from openprogram.runtime.conversation.session_settings.session_model import settle_auto_model
     override = settle_auto_model(req, override, saved_model=(saved_runtime_contract or {}).get("model"))
-    model = _dispatcher._resolve_model(agent_profile, override)
+    model = _dispatcher.turn_model(req, agent_profile, override)
     _log.info(
         "turn model session=%r override=%r resolved=%s/%s api=%s",
         getattr(req, "session_id", None),
@@ -1191,6 +1186,9 @@ def _steering_source(req, *, model, db, assistant_msg_id, execution_context):
             "agent_id": req.agent_id,
             "origin": "agent" if from_agent else "person",
         }
+        # A message that waited for its turn keeps the id its client gave it.
+        request_id = {"client_request_id": payload["client_request_id"]} if payload.get("client_request_id") else {}
+        metadata.update(request_id)
         if from_agent:
             metadata["message_origin"] = "agent_delivery"
         from openprogram.state.memory.policy import stamp
@@ -1261,7 +1259,7 @@ def _steering_source(req, *, model, db, assistant_msg_id, execution_context):
             "type":"user_message", "session_id":req.session_id, "msg_id":message_id,
             "content":text, "source":metadata["source"], "steering":True,
             "assistant_msg_id":assistant_msg_id, "command_id":command_id,
-            "timestamp":timestamp, "predecessor":predecessor,
+            "timestamp":timestamp, "predecessor":predecessor, **request_id,
         }
         return [message]
 
@@ -1413,35 +1411,48 @@ def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context, cau
     return _safe_point_hook if safe_point_callback is not None else None
 
 
-def _permission_context_transform(req, continuation, *, budget_guard=None):
-    """Build the transform that enforces per-turn spend caps and appends request/permission context."""
+_PERMISSION_NOTE = "[Runtime permission setting, owner-confirmed version "
+
+
+def _permission_note(req):
+    """What tells the model the permission mode the owner set
+    (``AgentLoopConfig.request_note``): "" while none was set, or while the
+    last such note in the messages is of the mode set now."""
+    def due(messages) -> str:
+        from openprogram.runtime.permissions import current_permission_request
+        current = current_permission_request(req)
+        version = getattr(current, "_permission_version", 0)
+        if not version:
+            return ""
+        text = (
+            f"{_PERMISSION_NOTE}{version}] "
+            f"The current permission mode is {current.permission_mode}. "
+            "Use this current mode instead of earlier mode descriptions. "
+            "Limits on who you are, the owner's rules, and Sandbox when it is on still apply."
+        )
+        said = next((message.content for message in reversed(messages)
+                     if getattr(message, "synthetic_note", False) and isinstance(message.content, str)
+                     and message.content.startswith(_PERMISSION_NOTE)), "")
+        return "" if said == text else text
+
+    return due
+
+
+def _request_context_transform(continuation, *, budget_guard=None):
+    """Build the transform that enforces per-turn spend caps and adds the request's own content."""
     carrier: list = []
 
-    async def _permission_context(messages, _cancel):
+    async def _request_context(messages, _cancel):
         if budget_guard is not None:
             await asyncio.to_thread(budget_guard.check_before_request, messages)
-        from openprogram.models.providers.types import TextContent
-        from openprogram.runtime.agent.loop.message_context import RuntimeNote
-        from openprogram.runtime.permissions import current_permission_request
         from openprogram.runtime.context import Context
         from openprogram.runtime.context.content import add_to_messages
         request_context = Context.current()
         if request_context is not None and continuation is None:
             messages = add_to_messages(request_context, messages, carrier=carrier)
-        current = current_permission_request(req)
-        version = getattr(current, "_permission_version", 0)
-        if not version:
-            return messages
-        return [*messages, RuntimeNote(
-            role="user", content=[TextContent(text=(
-                f"[Runtime permission setting, owner-confirmed version {version}] "
-                f"The current permission mode is {current.permission_mode}. "
-                "Use this current mode instead of earlier mode descriptions. "
-                "Limits on who you are, the owner's rules, and Sandbox when it is on still apply."
-            ))], timestamp=0,
-        )]
+        return messages
 
-    return _permission_context
+    return _request_context
 
 
 def turn_backup_models(req, model) -> list:
@@ -1883,6 +1894,7 @@ def run_loop_blocking(
     finally:
         if _worktree_token is not None:
             reset_worktree(_worktree_token)
+    turn_performance.prepared("resolve_ms")
     # The Programs, and the tool that runs the one its arguments name.
     programs = {
         tool.name: getattr(tool, "_dag_expose", None) or "io"
@@ -1952,7 +1964,7 @@ def run_loop_blocking(
         )
     config = _agent_loop_config(
         req, agent_profile=agent_profile, model=model,
-        transform_context=_permission_context_transform(req, continuation, budget_guard=budget_guard),
+        transform_context=_request_context_transform(continuation, budget_guard=budget_guard),
         get_steering_messages=get_steering_messages,
         safe_point_hook=_safe_point_hook_for(
             req, tools=tools, assistant_msg_id=assistant_msg_id,
@@ -1963,6 +1975,7 @@ def run_loop_blocking(
     if config is not None:
         config.compact_turn = turn_compaction.get("compact_turn")
         config.raise_if_stopped = _stop_between_steps(cancel_event)
+        config.request_note = _permission_note(req)
 
     turn_performance.context_ready(model)
 

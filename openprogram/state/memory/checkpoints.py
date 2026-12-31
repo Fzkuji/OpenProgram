@@ -7,6 +7,7 @@ import logging
 import time
 from pathlib import Path
 
+from ._io import atomic_write
 from .management.transaction import git_commit_state, workspace_write_lock
 from .workspace_layout import runtime_dir
 
@@ -19,13 +20,12 @@ TOPIC = "memory.checkpoint"
 
 def mark_pending(root: Path) -> None:
     """Called under the workspace lock before installing the first edit."""
-    from openprogram.host._platform.atomic_file import atomic_write_text
     path = runtime_dir(root) / "manual-checkpoint.json"
     if path.exists():
         return
     # Preserve the exact pre-edit state, even if it was written outside the UI.
     git_commit_state(root, "memory: before manual editing")
-    atomic_write_text(path, json.dumps({"due": time.time() + INTERVAL_SECONDS}))
+    atomic_write(path, json.dumps({"due": time.time() + INTERVAL_SECONDS}), mode=0o600)
     from openprogram.host._platform import changes
     changes.signal(TOPIC)
 

@@ -1,5 +1,6 @@
 """caption_check with the captioner scripted; plotting scripts read by AST, never run."""
 
+import base64
 import json
 import subprocess
 from pathlib import Path
@@ -65,8 +66,11 @@ def paper(tmp_path):
     (repo / "main.tex").write_text(MAIN)
     (repo / "tables.tex").write_text(TABLES)
     (repo / "refs.bib").write_text(BIB)
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII="
+    )
     for name in ("loss.png", "raw.jpg", "curve.png"):
-        (repo / "figures" / name).write_bytes(b"\x89PNG fake")
+        (repo / "figures" / name).write_bytes(tiny_png)
     (repo / "workflow" / "figures" / "plot_loss.py").write_text(PLOT)
     (repo / "workflow" / "figures" / "plot_ablation.py").write_text(STYLED)
     (repo / "workflow" / "results.tsv").write_text("commit\tmetric\tstatus\nabc\t0.013727\tkeep\n")

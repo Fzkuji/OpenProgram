@@ -137,6 +137,8 @@ export interface Attachment {
   media_type?: string;
   filename?: string;
   source_path?: string;
+  voice?: boolean;
+  duration_ms?: number;
 }
 
 export interface CompareColumn {
@@ -155,6 +157,8 @@ export interface ChatCommand {
   session_id?: string | null;
   request_id?: string;
   client_request_id?: string;
+  wait?: boolean;
+  now?: boolean;
   client?: ClientIdentity;
   agent_id?: string;
   project_id?: string;
@@ -183,13 +187,24 @@ export interface ChatCommand {
   response_format?: unknown;
   max_iterations?: number;
   idempotency_key?: string;
-  fencing_token?: number;
   agent_trial?: boolean;
   agent_config?: Record<string, unknown>;
   agent_overrides?: Record<string, unknown>;
   channel?: string;
   account_id?: string;
   peer?: string;
+}
+
+export interface WaitingMessageCommand {
+  action: "waiting_message";
+  session_id: string;
+  id: string;
+  request_id: string;
+  do: "edit" | "hold" | "release" | "withdraw" | "move" | "now" | "start";
+  text?: string;
+  files?: string[];
+  attachments?: Attachment[];
+  before?: string;
 }
 
 export interface MyDevicesCommand {
@@ -245,6 +260,7 @@ export interface ChatAck {
   msg_id?: string;
   client_request_id?: string;
   text?: string;
+  audioAttachments?: Record<string, unknown>[];
   reply_id?: string;
   execution_id?: string;
   status_version?: number;
@@ -258,6 +274,43 @@ export interface ChatAck {
   retry_request_id?: string | null;
   job_id?: string;
   machine_id?: string;
+}
+
+export interface WaitingFile {
+  name: string;
+  path: string;
+  media_type?: string;
+  size?: number;
+}
+
+export interface WaitingMessage {
+  id: string;
+  branch_id: string;
+  text: string;
+  files: WaitingFile[];
+  compare?: CompareRequest;
+  queued_at: number;
+  state: "waiting" | "into_turn" | "held";
+  waits_for?: "turn" | "answer" | "limit" | "archived" | "restart";
+  until?: number;
+  code?: string;
+  note?: string;
+  editing?: boolean;
+}
+
+export interface ChatWaiting {
+  session_id: string;
+  client_request_id: string;
+  message: WaitingMessage;
+}
+
+export interface WaitingMessages {
+  session_id: string;
+  revision: number;
+  messages: WaitingMessage[];
+  request_id?: string;
+  code?: string;
+  error?: string;
 }
 
 export interface ChatRefusal {
@@ -312,6 +365,7 @@ export interface TurnResult {
   structured_output?: unknown;
   structured_output_mode?: string;
   usage?: TurnUsage;
+  turn_continues?: boolean;
   wire_facts?: unknown[];
   branch_id?: string;
   timestamp?: number;
@@ -533,6 +587,18 @@ export interface ChatAckFrame {
   data: ChatAck;
 }
 
+export interface ChatWaitingFrame {
+  seq?: number;
+  type: "chat_waiting";
+  data: ChatWaiting;
+}
+
+export interface WaitingMessagesFrame {
+  seq?: number;
+  type: "waiting_messages";
+  data: WaitingMessages;
+}
+
 export interface ChatRefusalFrame {
   seq?: number;
   type: "chat_response";
@@ -599,7 +665,6 @@ export const SEND_REFUSALS = {
   forbidden: { message: "The message was not sent: your access does not allow sending in this conversation.", message_zh: "消息未发送：你的访问权限不允许在这个对话中发送消息。", retryable: false },
   invalid_request: { message: "The message was not sent: the Worker could not read the request.", message_zh: "消息未发送：Worker 无法读取这次请求。", retryable: false },
   machine_unreachable: { message: "The message was not sent: the computer that holds this conversation is not connected.", message_zh: "消息未发送：保存这个对话的电脑没有连接。", retryable: true },
-  ui_verification_active: { message: "The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.", message_zh: "消息未发送：OpenProgram 正在检查更新，检查结束后可以重新发送。", retryable: true },
   unknown_action: { message: "The message was not sent: this Worker does not take messages.", message_zh: "消息未发送：这个 Worker 不接收消息。", retryable: false },
   worker_stopping: { message: "The message was not sent: OpenProgram is restarting. Send it again once it is connected.", message_zh: "消息未发送：OpenProgram 正在重启，重新连接后可以重新发送。", retryable: true },
 } as const;

@@ -18,19 +18,13 @@ async def _remote_computer(_proxy: str):
     return await links.open_socket("https://machine.test", "token")
 
 
-async def _mesh_relay(proxy: str):
-    from openprogram.operations.mesh.relay_client import OutboundMeshRelayClient
-
-    return await OutboundMeshRelayClient._default_connector("wss://machine.test/relay", {}, proxy=proxy)
-
-
 async def _realtime(_proxy: str):
     from openprogram.models.gateway import realtime
 
     return await realtime.dial("wss://machine.test/v1/realtime", {}, [])
 
 
-@pytest.mark.parametrize("dial", [_remote_computer, _mesh_relay, _realtime])
+@pytest.mark.parametrize("dial", [_remote_computer, _realtime])
 def test_a_tunnel_lost_during_its_tls_handshake_only_fails_the_dial(monkeypatch, dial):
     errors: list = []
 

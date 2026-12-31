@@ -14,7 +14,6 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi import Request
 
 from openprogram.host._platform import runtime_layout, served_version
-from openprogram.host._platform.dev_releases import Releases
 from openprogram.host._platform.language import said, tr
 from openprogram.host._platform.process_ownership import run_with_deadline
 
@@ -61,13 +60,6 @@ def _installed_revision() -> str:
     """
     import openprogram
 
-    runtime = served_version.serving()
-    if runtime is not None and isinstance(runtime.layout, Releases):
-        # A deploy of a commit that changed nothing installed names it here only.
-        try:
-            return str(runtime.layout.record(runtime.version)["revision"])
-        except (OSError, ValueError, KeyError):
-            pass
     root = Path(openprogram.__file__).resolve().parents[1]
     if (root / ".git").exists():
         return _head_sha()
@@ -314,18 +306,6 @@ def register(app):
             except Exception:
                 return False
 
-        def _check_relational_db() -> bool:
-            try:
-                from openprogram.state.org_hierarchy import get_org_hierarchy_store
-
-                org_store = get_org_hierarchy_store()
-                with org_store._lock:
-                    cur = org_store._conn.execute("SELECT 1")
-                    row = cur.fetchone() if cur is not None else None
-                return row is not None
-            except Exception:
-                return False
-
         def _check_state_backend() -> bool:
             try:
                 from openprogram.state.backend_adapter import get_state_backend_adapter
@@ -340,7 +320,7 @@ def register(app):
                 from openprogram.operations.worker.fleet import get_worker_registry
 
                 reg = get_worker_registry()
-                workers = reg.list_workers(include_dead=False)
+                workers = reg.list_workers()
                 return {"ok": True, "active_workers": len(workers), "draining": draining}
             except Exception:
                 return {"ok": True, "active_workers": 0, "draining": draining}
@@ -351,13 +331,12 @@ def register(app):
             except Exception:
                 return default
 
-        state_ok, db_ok, kv_ok, fleet_info = await asyncio.gather(
+        state_ok, kv_ok, fleet_info = await asyncio.gather(
             _timed(_check_state_dir, False),
-            _timed(_check_relational_db, False),
             _timed(_check_state_backend, False),
             _timed(_check_worker_fleet, {"ok": True, "active_workers": 0, "draining": draining}),
         )
-        ready = (not draining) and bool(state_ok) and bool(db_ok) and bool(kv_ok)
+        ready = (not draining) and bool(state_ok) and bool(kv_ok)
         status_label = "draining" if draining else ("ready" if ready else "not_ready")
         payload = {
             "status": status_label,
@@ -365,7 +344,6 @@ def register(app):
             "checked_at": checked_at,
             "checks": {
                 "state_dir": bool(state_ok),
-                "relational_db": bool(db_ok),
                 "state_backend": bool(kv_ok),
                 "draining": draining,
                 "worker_fleet": fleet_info,
@@ -388,7 +366,7 @@ def register(app):
     @app.get("/readyz")
     @app.get("/healthz/ready")
     async def readyz(request: Request):
-        """Deep Kubernetes readiness probe across draining state, state dir, relational DB & KV backend."""
+        """Deep Kubernetes readiness probe across draining state, state dir & KV backend."""
         ready, full_payload = await _run_deep_readiness_checks()
         auth = request.scope.get("state", {}).get("authority") if isinstance(request.scope.get("state"), dict) else None
         is_authed = isinstance(auth, dict) and bool(auth)
@@ -400,7 +378,6 @@ def register(app):
                 "status": full_payload["status"],
                 "checks": {
                     "state_dir": bool(checks.get("state_dir")),
-                    "relational_db": bool(checks.get("relational_db")),
                     "state_backend": bool(checks.get("state_backend")),
                     "draining": bool(checks.get("draining")),
                 },
@@ -413,7 +390,7 @@ def register(app):
 
     @app.post("/api/system/reload")
     async def system_config_reload(request: Request):
-        """Hot-reload configuration and push live updates to rate limiters and spend caps."""
+        """Hot-reload configuration and push live updates to the subsystems that follow it."""
         from dataclasses import asdict
         from openprogram.interfaces.server.rbac import authorize_route_actor
         from openprogram.interfaces.server.server import register_server_reload_hooks
@@ -474,12 +451,6 @@ def register(app):
         except Exception as exc:  # noqa: BLE001
             info["state_backend"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
-            from openprogram.operations.worker.runner import get_webhook_worker_status
-
-            info["webhook_worker"] = get_webhook_worker_status()
-        except Exception as exc:  # noqa: BLE001
-            info["webhook_worker"] = {"running": False, "error": f"{type(exc).__name__}: {exc}"}
-        try:
             from openprogram.state.trace_context import current_traceparent
 
             info["otel"] = {"trace_context_active": current_traceparent() is not None}
@@ -511,7 +482,7 @@ def register(app):
 
     @app.get("/api/system/workers")
     async def list_worker_fleet(request: Request):
-        """List healthy registered backend workers and queue depths."""
+        """List healthy registered backend workers."""
         denied = _deny_without_read_scope(request)
         if denied is not None:
             return denied
@@ -559,7 +530,7 @@ def register(app):
 
     @app.post("/api/system/drain")
     async def drain_local_worker(request: Request):
-        """Enter graceful drain mode and await active turns/tunnels/PTYs up to timeout_s."""
+        """Enter graceful drain mode and await active turns up to timeout_s."""
         import math
         from openprogram.interfaces.server.rbac import authorize_route_actor
         from openprogram.operations.worker.runner import drain_active_work, register_worker_drain_callback
@@ -616,19 +587,12 @@ def register(app):
             total_w = int(summary.get("total", 0))
             healthy_w = int(summary.get("healthy", 0))
             stale_w = max(0, total_w - healthy_w)
-            queues = summary.get("queues") or {}
-            q_depth = sum(
-                int(q.get("ready", 0))
-                for q in queues.values()
-                if isinstance(q, dict)
-            )
             reg.set_gauge("openprogram_worker_fleet_total", float(total_w))
             reg.set_gauge("openprogram_worker_fleet_healthy", float(healthy_w))
             reg.set_gauge("openprogram_worker_fleet_draining", float(summary.get("draining", 0)))
             reg.set_gauge("openprogram_worker_fleet_stale", float(stale_w))
             reg.set_gauge("openprogram_worker_fleet_active_jobs", float(summary.get("active_jobs", 0)))
             reg.set_gauge("openprogram_worker_fleet_capacity", float(summary.get("total_capacity", 0)))
-            reg.set_gauge("openprogram_worker_queue_depth", float(q_depth))
         except Exception:
             _log.debug("worker fleet metrics skipped", exc_info=True)
         try:

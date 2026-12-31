@@ -14,12 +14,7 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
-from openprogram.state.object_store import (
-    LocalFSObjectStore,
-    ObjectStore,
-    configured_object_store_backend,
-    open_object_store,
-)
+from openprogram.state.object_store import LocalFSObjectStore
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
 MAX_API_FILE_BYTES = 50 * 1024 * 1024
@@ -118,7 +113,6 @@ class ApiFileStore:
         *,
         blobs_dir: Path | str | None = None,
         store: RelationalStore | None = None,
-        object_store: ObjectStore | None = None,
     ) -> None:
         from openprogram.state.paths import get_state_dir
 
@@ -130,12 +124,7 @@ class ApiFileStore:
             else (resolved_db.parent / "blobs")
         )
         self._blobs_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
-        if object_store is not None:
-            self._object_store: ObjectStore = object_store
-        elif configured_object_store_backend() == "s3":
-            self._object_store = open_object_store("api_files")
-        else:
-            self._object_store = LocalFSObjectStore(self._blobs_dir)
+        self._object_store = LocalFSObjectStore(self._blobs_dir)
         self._lock = threading.Lock()
         self._store = store or open_relational_store("api_files", resolved_db)
         self._store.apply_migrations("api_files", _MIGRATIONS)
@@ -184,18 +173,7 @@ class ApiFileStore:
         assert blob_key is not None
 
         with self._lock:
-            self._object_store.put(
-                blob_key,
-                raw,
-                content_type=detected_mime,
-                metadata={
-                    "file_id": file_id,
-                    "filename": clean_name,
-                    "purpose": clean_purpose,
-                    "workspace_id": clean_ws,
-                    "sha256": digest,
-                },
-            )
+            self._object_store.put(blob_key, raw)
             try:
                 with self._store.transaction():
                     self._store.execute(
@@ -270,21 +248,6 @@ class ApiFileStore:
                 return None
             raw = blob_path.read_bytes()
         return meta, raw
-
-    def presign_download(
-        self,
-        file_id: str,
-        *,
-        workspace_id: str | None = None,
-        expires_s: int = 900,
-    ) -> str | None:
-        meta = self.get_file(file_id, workspace_id=workspace_id)
-        if meta is None:
-            return None
-        blob_key = self._blob_key(file_id)
-        if blob_key is None:
-            return None
-        return self._object_store.presign_get(blob_key, expires_s=expires_s)
 
     def list_files(
         self,

@@ -146,7 +146,7 @@
 <h3>跨会话预算归属</h3>
 <p>派生的 Job 可以在不同会话运行。仅沿父任务链接遍历，会漏掉目标会话的上限。每次预留都检查祖先 Job 和这条路径中每个 Job 所属的会话。同一个请求多次经过同一会话，只计入该会话一次。</p>
 <p>预留前读取每个会话当前的令牌和费用上限，在运行表事务内同时检查未结算的预留和实际用量。每个作用域包含下级所有不同的 Job，包括委派给其他会话的工作。资源视图使用相同的归属规则。</p>
-<p>每个作用域按十进制累加已知费用，合计后再向上取整到微美元，用于判断预算和显示资源视图。提供方用量账本保留原始金额。若仍有价格未知的请求未结算，新增的硬性费用上限会阻止后续调用。</p>
+<p>每个作用域按十进制累加已知费用，合计后再向上取整到微美元，用于判断预算和显示资源视图。提供方用量账本保留原始金额。所有费用上限都读取 <code translate="no">models/providers/charges.py</code>：订阅覆盖的调用计为零，价格未知的调用不计入，也不会因此拒绝。</p>
 <p>请求只有在已预留状态下才能开始。派发前收到停止或释放信号，就不能开始新的调用。已归属其他请求的用量记录不能释放本次预留。已开始的调用要保留额度，直到对应的用量得到确认。崩溃后可以重复提交同一条结算记录。</p>
 <p>同步和异步子任务都继承仍在运行的祖先任务的剩余时长。工具调用与模型回合分别计数，每次获准的操作在进程内整条预算链上各扣减一次。工具次数耗尽后，只要模型预算允许，仍可回复文字。</p>
 <p>子任务的显式约束保存在 Job 的 <code translate="no">budget_scopes</code> 记录中。派发、重启和恢复后沿用收窄的工具权限、回合和工具次数上限以及绝对截止时间。显式总时限包含排队时间，Job 运行时长从领取任务开始计算。到期任务在启动驱动前终止。</p>
@@ -164,7 +164,7 @@
 <thead><tr><th scope="col">预算</th><th scope="col">计量</th><th scope="col">调用前</th><th scope="col">调用中和调用后</th><th scope="col">无法强制时</th></tr></thead>
 <tbody>
 <tr><th scope="row">Token</th><td>Provider 输入加输出。缓存读写单列诊断。</td><td>预占输入上界加 <code translate="no">max_output_tokens</code>，输出上限收紧到余额。</td><td>最终 usage 结算并退回差额。未结预占计入。</td><td>无 tokenizer 或安全上界：<code translate="no">quota.accounting_unavailable</code>。</td></tr>
-<tr><th scope="row">成本</th><td>已知的 Provider、模型、费率和实际 token；保留 <code translate="no">cost_source</code>。</td><td>只在价格全部已知时预占 micro-USD 上界。</td><td>按实际 token 和费率结算；聚合返回 <code translate="no">cost_known</code> 和 <code translate="no">unknown_cost_events</code>。</td><td>有预算时，本次或 scope 内有未知价格：<code translate="no">quota.cost_unavailable</code>。无预算时可运行，显示未知，绝不显示 $0。后来的价格表不改写历史。</td></tr>
+<tr><th scope="row">成本</th><td>已知的 Provider、模型、费率和实际 token；保留 <code translate="no">cost_source</code>。</td><td>调用需要付费且价格全部已知时预占 micro-USD 上界；订阅覆盖的调用和未知价格不预占。</td><td>按实际 token 和费率结算；聚合返回 <code translate="no">cost_known</code> 和 <code translate="no">unknown_cost_events</code>。</td><td>有无预算都可运行，显示未知，绝不显示 $0；预算只计已知部分。后来的价格表不改写历史。</td></tr>
 <tr><th scope="row">运行时长</th><td>进入 <code translate="no">live</code> 起的单调时间，不含排队。</td><td>操作超时取其上限与剩余时间的较小者。</td><td>到期设置取消，级联到子任务。</td><td><code translate="no">error.nonpreemptible_operation</code>。</td></tr>
 <tr><th scope="row">空闲时长</th><td>距上次有效活动的单调时间。</td><td>记录调用起点；等待子任务时关联其活动。</td><td>Provider 数据、工具进度和子任务事件算活动。传输 keepalive 不算。</td><td>既无进度也无有界超时的工具属于不可抢占。</td></tr>
 </tbody>
@@ -243,7 +243,6 @@
 <tr><th scope="row"><code translate="no">quota.parent_budget_exhausted</code></th><td>父级余额容不下子限制。</td></tr>
 <tr><th scope="row"><code translate="no">quota.parent_claim_unavailable</code></th><td>可借用的父级 live claim 已不存在，可重试。</td></tr>
 <tr><th scope="row"><code translate="no">quota.token_exhausted</code>、<code translate="no">quota.cost_exhausted</code></th><td>容量不足以预占。</td></tr>
-<tr><th scope="row"><code translate="no">quota.cost_unavailable</code></th><td>设了成本预算，价格未知。</td></tr>
 <tr><th scope="row"><code translate="no">quota.invalid_limits</code></th><td>取值无效，或比父级、会话更宽。</td></tr>
 <tr><th scope="row"><code translate="no">quota.accounting_unavailable</code></th><td>记账不安全。</td></tr>
 <tr><th scope="row"><code translate="no">quota.admission_conflict</code></th><td>身份相同，请求不同。</td></tr>
@@ -369,7 +368,7 @@ Job JSON, added fields: admission_id, budget_scope_id, effective_limits, reason_
 <tr><th scope="row">队列与 live</th><td>排队不占 live；原子交换；跨会话最早可运行；队列满；<code translate="no">stopping</code> 保留 live。</td><td>饥饿、提前释放或 executor 队列无界</td></tr>
 <tr><th scope="row">累计</th><td>任何终态不返还；回滚不计；重试不重复；调低限制。</td><td>累计语义依赖终态或被重试绕过</td></tr>
 <tr><th scope="row">父子</th><td>拒绝超过余额的限制；共享 scope；并发兄弟；多级祖先。</td><td>子任务扩大预算或超支</td></tr>
-<tr><th scope="row">Token 与成本</th><td>安全上界、输出上限、缓存不重复；已知和未知价格；迟到或缺失 usage；结算失败。</td><td>预算只能事后看到，或未知变成零</td></tr>
+<tr><th scope="row">Token 与成本</th><td>安全上界、输出上限、缓存不重复；已知和未知价格；迟到或缺失 usage；结算失败。</td><td>预算只能事后看到、未知显示为零，或订阅覆盖的调用触发费用上限</td></tr>
 <tr><th scope="row">运行与空闲</th><td>不含排队；数据、进度、子活动算活动，keepalive 不算；期限收紧；拒绝不可抢占。</td><td>无法强制，或误停活跃 Job</td></tr>
 <tr><th scope="row">取消与恢复</th><td>用户、父级、会话、预算级联；线程活过升级；每个事务点崩溃；owner 丢失；幂等 reconcile。</td><td>提前释放、后代存活或永久占用</td></tr>
 <tr><th scope="row">可见性</th><td>各界面 DTO 契约；队列位置、共享余额、未知成本、原因、retryable；旧 Job。</td><td>界面不一致，或未知显示为零</td></tr>
@@ -403,7 +402,7 @@ Job JSON, added fields: admission_id, budget_scope_id, effective_limits, reason_
 <tr><th scope="row">Token 与成本</th><td><code translate="no">openprogram/models/providers/streaming/stream.py</code>、<code translate="no">budget.py</code>；<code translate="no">reserve_provider_request</code>；<code translate="no">openprogram/models/usage/ledger.py</code></td><td>逐 Provider 覆盖、延迟结算、故障注入</td></tr>
 <tr><th scope="row">运行与空闲</th><td><code translate="no">openprogram/runtime/jobs/runner/progress.py</code>；<code translate="no">openprogram/models/providers/http_transport/deadline.py</code>；<code translate="no">openprogram/programs/_host/runtime.py</code></td><td>各操作类型的停止确认</td></tr>
 <tr><th scope="row">派生与消息预算</th><td><code translate="no">openprogram/programs/tools/agents/agent/agent/agent.py</code>；<code translate="no">jobs/chain_budgets.py</code>；<code translate="no">openprogram/state/settings.py</code></td><td>显式子分配、兄弟竞争</td></tr>
-<tr><th scope="row">界面</th><td><code translate="no">build_job_resource_view</code>；<code translate="no">interfaces/server/websocket_actions/job.py</code>；<code translate="no">apps/web/lib/execution/job-resource.ts</code>；<code translate="no">apps/cli/src/commands/jobResource.ts</code>；<code translate="no">interfaces/cli/commands/conversations/jobs.py</code>；<code translate="no">tools/agents/agent/list_jobs/</code>、<code translate="no">job_output/</code></td><td>字段与原因一致、旧记录、未知成本展示、恢复状态</td></tr>
+<tr><th scope="row">界面</th><td><code translate="no">build_job_resource_view</code>；<code translate="no">interfaces/server/websocket_actions/job.py</code>；<code translate="no">apps/cli/src/commands/jobResource.ts</code>；<code translate="no">interfaces/cli/commands/conversations/jobs.py</code>；<code translate="no">tools/agents/agent/list_jobs/</code>、<code translate="no">job_output/</code></td><td>字段与原因一致、旧记录、未知成本展示、恢复状态</td></tr>
 <tr><th scope="row">Worker 锁、用量记录</th><td><code translate="no">openprogram/host/worker/lock.py</code>、<code translate="no">paths.py</code>；<code translate="no">openprogram/models/usage/event.py</code>、<code translate="no">recorder.py</code></td><td>无专项</td></tr>
 </tbody>
 </table>

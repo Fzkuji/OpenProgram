@@ -7,7 +7,7 @@ interactive flow:
     $ openprogram channels setup
 
     ? Which channel?
-      ❯ wechat / telegram / discord / slack
+      ❯ wechat / telegram / discord / slack / feishu / dingtalk
     ? Account name? default
     [scan QR / enter token]
     ? Which agent should handle messages? main
@@ -26,10 +26,8 @@ from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.channels import accounts as _accounts
 from openprogram.interfaces.channels import bindings as _bindings
 from openprogram.operations import worker as _worker
-from openprogram.interfaces.cli.setup_sections.prompts import _choose_one, _confirm, _password, _text
-
-
-SUPPORTED = ("wechat", "telegram", "discord", "slack", "feishu", "dingtalk")
+from openprogram.interfaces.cli.commands.background_processes.channels import _login_account
+from openprogram.interfaces.cli.setup_sections.prompts import _choose_one, _confirm, _text
 
 
 def run() -> int:
@@ -50,8 +48,7 @@ def run() -> int:
 
         # Login flow if we don't have working credentials yet.
         if not _accounts.is_configured(channel, account_id):
-            ok = _run_login(channel, account_id)
-            if not ok:
+            if not _login_account(channel, account_id):
                 print(tr(f"\n[setup] login for {channel}:{account_id} did not complete.", f"\n[设置] {channel}:{account_id} 的登录没有完成。"))
                 return 1
         else:
@@ -114,7 +111,7 @@ def run() -> int:
 
 def _pick_channel() -> Optional[str]:
     return _choose_one(tr("Which channel do you want to connect?", "要连接哪个渠道？"),
-                        list(SUPPORTED), default="wechat")
+                        list(_accounts.SUPPORTED_CHANNELS), default="wechat")
 
 
 def _pick_account_id(channel: str) -> Optional[str]:
@@ -164,136 +161,6 @@ def _pick_account_id(channel: str) -> Optional[str]:
             return None
         return name
     return accounts[pick]
-
-
-def _run_login(channel: str, account_id: str) -> bool:
-    """Channel-specific login: WeChat scans QR, telegram/discord/slack
-    each have their own enrollment. WeChat is the only one currently
-    wired into the wizard — others surface a helpful message."""
-    if channel == "wechat":
-        from openprogram.interfaces.channels.implementations.wechat import login_account
-        creds = login_account(account_id)
-        return creds is not None
-    if channel == "telegram":
-        return _telegram_login(account_id)
-    if channel == "discord":
-        return _discord_login(account_id)
-    if channel == "slack":
-        return _slack_login(account_id)
-    if channel == "feishu":
-        return _feishu_login(account_id)
-    if channel == "dingtalk":
-        return _dingtalk_login(account_id)
-    return False
-
-
-def _telegram_login(account_id: str) -> bool:
-    print(tr("\n[telegram] Open https://t.me/BotFather, run /newbot, then paste"
-             " the token below. (Existing tokens fine — just paste the same.)",
-             "\n[telegram] 打开 https://t.me/BotFather，运行 /newbot，然后在下面粘贴令牌。（也可以粘贴已有的令牌。）"))
-    token = _password(tr("Bot token:", "Bot 令牌："))
-    if not token or not token.strip():
-        return False
-    _accounts.save_credentials("telegram", account_id,
-                                {"bot_token": token.strip()})
-    print(tr(f"[telegram] saved token for telegram:{account_id}", f"[telegram] 已保存 telegram:{account_id} 的令牌"))
-    return True
-
-
-def _discord_login(account_id: str) -> bool:
-    print(tr("\n[discord] Create a Discord application + bot at "
-             "https://discord.com/developers/applications. Paste the bot token "
-             "below.",
-             "\n[discord] 在 https://discord.com/developers/applications 创建 Discord 应用和 bot，然后在下面粘贴 bot 令牌。"))
-    token = _password(tr("Bot token:", "Bot 令牌："))
-    if not token or not token.strip():
-        return False
-    _accounts.save_credentials("discord", account_id,
-                                {"bot_token": token.strip()})
-    print(tr(f"[discord] saved token for discord:{account_id}", f"[discord] 已保存 discord:{account_id} 的令牌"))
-    return True
-
-
-def _slack_login(account_id: str) -> bool:
-    """Slack Socket Mode 需要双 token — bot_token (xoxb-) 发消息,
-    app_token (xapp-, scope connections:write) 挂 Socket Mode 长连接.
-    accounts.is_configured 与 SlackChannel.__init__ 都要求两个齐全,
-    只存 bot_token 的账号永远起不来."""
-    print(tr("\n[slack] Create a Slack app at https://api.slack.com/apps, "
-             "install it to your workspace, then paste the Bot User OAuth Token "
-             "(starts with xoxb-).",
-             "\n[slack] 在 https://api.slack.com/apps 创建 Slack 应用并安装到你的工作区，"
-             "然后粘贴 Bot User OAuth Token（以 xoxb- 开头）。"))
-    bot = _password(tr("Bot token (xoxb-...):", "Bot 令牌（xoxb-...）："))
-    if not bot or not bot.strip():
-        return False
-    print(tr("[slack] Now the app-level token: app settings → Basic Information "
-             "→ App-Level Tokens → Generate (scope: connections:write). "
-             "Starts with xapp-. Also enable Socket Mode for the app.",
-             "[slack] 接下来是应用级令牌：应用设置 → Basic Information → App-Level Tokens → Generate"
-             "（scope：connections:write）。它以 xapp- 开头。还要为应用启用 Socket Mode。"))
-    app = _password(tr("App-level token (xapp-...):", "应用级令牌（xapp-...）："))
-    if not app or not app.strip():
-        return False
-    _accounts.save_credentials("slack", account_id,
-                                {"bot_token": bot.strip(),
-                                 "app_token": app.strip()})
-    print(tr(f"[slack] saved bot + app tokens for slack:{account_id}", f"[slack] 已保存 slack:{account_id} 的 bot 令牌和应用级令牌"))
-    return True
-
-
-def _feishu_login(account_id: str) -> bool:
-    print(tr("\n[feishu] Create a custom app in Feishu / Lark Open Platform "
-             "(https://open.feishu.cn or https://open.larksuite.com) and paste "
-             "its App ID and App Secret below.",
-             "\n[feishu] 在飞书 / Lark 开放平台（https://open.feishu.cn 或 https://open.larksuite.com）"
-             "创建企业自建应用，并在下面粘贴 App ID 和 App Secret。"))
-    domain = _choose_one(
-        tr("Platform domain:", "平台域名："),
-        ["feishu", "lark"],
-        default="feishu",
-    ) or "feishu"
-    app_id = _text(tr("App ID (cli_...):", "App ID（cli_...）："), default="")
-    if not app_id or not app_id.strip():
-        return False
-    app_secret = _password(tr("App Secret:", "App Secret："))
-    if not app_secret or not app_secret.strip():
-        return False
-    verification_token = _password(tr("Verification token (optional, press Enter to skip):",
-                                      "Verification Token（可选，直接回车跳过）：")) or ""
-    encrypt_key = _password(tr("Encrypt key (optional, press Enter to skip):",
-                               "Encrypt Key（可选，直接回车跳过）：")) or ""
-    creds = {
-        "domain": domain,
-        "app_id": app_id.strip(),
-        "app_secret": app_secret.strip(),
-    }
-    if verification_token.strip():
-        creds["verification_token"] = verification_token.strip()
-    if encrypt_key.strip():
-        creds["encrypt_key"] = encrypt_key.strip()
-    _accounts.save_credentials("feishu", account_id, creds)
-    print(tr(f"[feishu] saved credentials for feishu:{account_id}", f"[feishu] 已保存 feishu:{account_id} 的凭据"))
-    return True
-
-
-def _dingtalk_login(account_id: str) -> bool:
-    print(tr("\n[dingtalk] Create an Enterprise Internal App bot in DingTalk Open Platform "
-             "(https://open-dev.dingtalk.com) and paste its AppKey and AppSecret below.",
-             "\n[dingtalk] 在钉钉开放平台（https://open-dev.dingtalk.com）创建企业内部应用机器人，"
-             "并在下面粘贴 AppKey 和 AppSecret。"))
-    app_key = _text(tr("AppKey (Client ID):", "AppKey（Client ID）："), default="")
-    if not app_key or not app_key.strip():
-        return False
-    app_secret = _password(tr("AppSecret (Client Secret):", "AppSecret（Client Secret）："))
-    if not app_secret or not app_secret.strip():
-        return False
-    _accounts.save_credentials("dingtalk", account_id, {
-        "app_key": app_key.strip(),
-        "app_secret": app_secret.strip(),
-    })
-    print(tr(f"[dingtalk] saved credentials for dingtalk:{account_id}", f"[dingtalk] 已保存 dingtalk:{account_id} 的凭据"))
-    return True
 
 
 # ---------------------------------------------------------------------------

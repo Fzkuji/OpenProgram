@@ -34,6 +34,9 @@ _log = logging.getLogger(__name__)
 
 DEFAULT_MAX_FILES = 15_000
 _GIT_LIST_TIMEOUT_S = 10.0
+#: What SQLite may leave of a journal once it is folded. A whole index is written in one transaction, so its journal
+#: grows as large as the index.
+_JOURNAL_BYTES = 64 * 1024 ** 2
 
 _SKIP_DIRS = frozenset({
     ".git",
@@ -959,39 +962,6 @@ def resolve_configured_embed_fn() -> tuple[str, Callable[[Sequence[str]], list[l
     return client.model_name, client.embed_texts
 
 
-_DEFAULT_LOCAL_EMBEDDER = LocalSemanticCodeEmbedder()
-
-
-def default_semantic_embed_text_fn() -> Callable[[str], list[float]]:
-    """Return a lazy single-text semantic embedder preserving vector-space identity."""
-    lock = threading.Lock()
-    state: dict[str, Any] = {"resolved": False, "configured": None}
-
-    def _get_configured() -> tuple[str, Callable[[Sequence[str]], list[list[float]]]] | None:
-        if state["resolved"]:
-            return state["configured"]
-        with lock:
-            if not state["resolved"]:
-                state["configured"] = resolve_configured_embed_fn()
-                state["resolved"] = True
-            return state["configured"]
-
-    class _LazyEmbedder:
-        @property
-        def embedding_model_id(self) -> str:
-            cfg = _get_configured()
-            return cfg[0] if cfg is not None else _DEFAULT_LOCAL_EMBEDDER.model_name
-
-        def __call__(self, text: str) -> list[float]:
-            cfg = _get_configured()
-            if cfg is not None:
-                vecs = cfg[1]([text])
-                return vecs[0] if vecs and vecs[0] else []
-            return _DEFAULT_LOCAL_EMBEDDER.embed_text(text)
-
-    return _LazyEmbedder()
-
-
 def _pack_vector(vec: Sequence[float]) -> bytes:
     if not vec:
         return b""
@@ -1518,7 +1488,6 @@ class RepoCodeIndex:
                 self._embed_fn = None
                 self._embedding_model_name = self._embedder.model_name
         repo_hash = hashlib.sha256(str(self.root).encode("utf-8")).hexdigest()[:16]
-        self._repo_hash = repo_hash
         if db_path is None:
             from openprogram.state.paths import get_state_dir
 
@@ -1533,142 +1502,110 @@ class RepoCodeIndex:
         #: The state of the database the ranks were computed for, and the ranks.
         self._ranks: tuple[tuple[int, int], dict[str, float]] | None = None
 
-        from openprogram.state.relational import configured_relational_dialect, open_relational_store
-
-        is_pg = configured_relational_dialect() == "postgres"
-        self._rel: Any = None
-        t_files = self._tbl_for(is_pg, "indexed_files")
-        t_syms = self._tbl_for(is_pg, "symbols")
-        t_imps = self._tbl_for(is_pg, "imports")
-        t_calls = self._tbl_for(is_pg, "call_edges")
-        t_chunks = self._tbl_for(is_pg, "symbol_chunks")
-        t_meta = self._tbl_for(is_pg, "index_meta")
-        id_col = "BIGSERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
-        int64_type = "BIGINT" if is_pg else "INTEGER"
-        blob_type = "BYTEA" if is_pg else "BLOB"
-        idx_prefix = f"ci_{self._repo_hash}_" if is_pg else "idx_"
-        schema_sql = f"""
-            CREATE TABLE IF NOT EXISTS {t_meta} (
+        schema_sql = """
+            CREATE TABLE IF NOT EXISTS index_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS {t_files} (
+            CREATE TABLE IF NOT EXISTS indexed_files (
                 relpath TEXT PRIMARY KEY,
-                mtime_ns {int64_type} NOT NULL,
-                size {int64_type} NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                size INTEGER NOT NULL,
                 lang TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS {t_syms} (
-                id {id_col},
+            CREATE TABLE IF NOT EXISTS symbols (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 relpath TEXT NOT NULL,
                 name TEXT NOT NULL,
                 qualname TEXT NOT NULL,
                 kind TEXT NOT NULL,
-                line {int64_type} NOT NULL,
-                end_line {int64_type},
+                line INTEGER NOT NULL,
+                end_line INTEGER,
                 signature TEXT NOT NULL DEFAULT ''
             );
-            CREATE INDEX IF NOT EXISTS {idx_prefix}symbols_name ON {t_syms}(name);
-            CREATE INDEX IF NOT EXISTS {idx_prefix}symbols_relpath ON {t_syms}(relpath);
-            CREATE TABLE IF NOT EXISTS {t_imps} (
+            CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+            CREATE INDEX IF NOT EXISTS idx_symbols_relpath ON symbols(relpath);
+            CREATE TABLE IF NOT EXISTS imports (
                 relpath TEXT NOT NULL,
                 target TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS {idx_prefix}imports_target ON {t_imps}(target);
-            CREATE TABLE IF NOT EXISTS {t_calls} (
+            CREATE INDEX IF NOT EXISTS idx_imports_target ON imports(target);
+            CREATE TABLE IF NOT EXISTS call_edges (
                 caller TEXT NOT NULL,
                 callee TEXT NOT NULL,
                 relpath TEXT NOT NULL,
-                line {int64_type} NOT NULL
+                line INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS {idx_prefix}calls_caller ON {t_calls}(caller);
-            CREATE INDEX IF NOT EXISTS {idx_prefix}calls_callee ON {t_calls}(callee);
-            CREATE TABLE IF NOT EXISTS {t_chunks} (
-                id {id_col},
+            CREATE INDEX IF NOT EXISTS idx_calls_caller ON call_edges(caller);
+            CREATE INDEX IF NOT EXISTS idx_calls_callee ON call_edges(callee);
+            CREATE TABLE IF NOT EXISTS symbol_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 relpath TEXT NOT NULL,
                 qualname TEXT NOT NULL,
                 kind TEXT NOT NULL,
-                line {int64_type} NOT NULL,
-                end_line {int64_type},
+                line INTEGER NOT NULL,
+                end_line INTEGER,
                 docstring TEXT NOT NULL DEFAULT '',
                 snippet TEXT NOT NULL DEFAULT '',
-                vector_blob {blob_type} NOT NULL,
+                vector_blob BLOB NOT NULL,
                 embedding_model TEXT NOT NULL DEFAULT 'local-code-v1'
             );
-            CREATE INDEX IF NOT EXISTS {idx_prefix}chunks_relpath ON {t_chunks}(relpath);
+            CREATE INDEX IF NOT EXISTS idx_chunks_relpath ON symbol_chunks(relpath);
         """
         self._has_fts5 = False
         self._has_words = False
-        self._has_pgvector = False
-        if is_pg:
-            self._rel = open_relational_store("code_index", self.db_path)
-            self._conn = self._rel
-            with self._lock:
-                self._rel.executescript(schema_sql)
-                with contextlib.suppress(Exception):
-                    self._rel.execute(
-                        f"CREATE INDEX IF NOT EXISTS {idx_prefix}symbols_tok_gin "
-                        f"ON {t_syms} USING GIN (to_tsvector('simple', replace(replace(replace("
-                        f"coalesce(name,'') || ' ' || coalesce(qualname,'') || ' ' || coalesce(relpath,'') "
-                        f"|| ' ' || coalesce(signature,''), '_', ' '), '.', ' '), '/', ' ')))"
-                    )
-                with contextlib.suppress(Exception):
-                    has_ext = self._rel.fetchone("SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1")
-                    if has_ext is not None:
-                        self._rel.execute(f"ALTER TABLE {t_chunks} ADD COLUMN IF NOT EXISTS vector_pg vector")
-                        self._has_pgvector = True
-        else:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
-            self._conn.row_factory = sqlite3.Row
-            with self._lock:
-                self._conn.execute("PRAGMA journal_mode=WAL")
-                self._conn.execute("PRAGMA busy_timeout=5000")
-                self._conn.create_function("python_lower", 1, lambda text: str(text).lower(), deterministic=True)
-                self._conn.executescript(schema_sql)
-                with contextlib.suppress(sqlite3.OperationalError):
-                    fts_cols = {
-                        str(r[1])
-                        for r in self._conn.execute("PRAGMA table_info(symbols_fts)").fetchall()
-                    }
-                    if fts_cols and "tokens" not in fts_cols:
-                        self._conn.execute("DROP TABLE IF EXISTS symbols_fts")
-                    self._conn.execute(
-                        "CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts "
-                        "USING fts5(relpath UNINDEXED, name, qualname, signature, tokens, tokenize='porter unicode61')"
-                    )
-                    self._has_fts5 = True
-                    has_fts_rows = self._conn.execute("SELECT 1 FROM symbols_fts LIMIT 1").fetchone() is not None
-                    if not has_fts_rows:
-                        sym_rows = self._conn.execute(
-                            f"SELECT relpath, name, qualname, signature FROM {t_syms}"
-                        ).fetchall()
-                        if sym_rows:
-                            self._conn.execute("BEGIN IMMEDIATE")
-                            try:
-                                self._conn.executemany(
-                                    "INSERT INTO symbols_fts (relpath, name, qualname, signature, tokens) "
-                                    "VALUES (?, ?, ?, ?, ?)",
-                                    [
-                                        (
-                                            r["relpath"],
-                                            r["name"],
-                                            r["qualname"],
-                                            r["signature"],
-                                            " ".join(
-                                                _tokenize_identifier(
-                                                    f"{r['name']} {r['qualname']} {r['relpath']} {r['signature']}"
-                                                )
-                                            ),
-                                        )
-                                        for r in sym_rows
-                                    ],
-                                )
-                                self._conn.execute("COMMIT")
-                            except Exception:
-                                self._conn.execute("ROLLBACK")
-                                raise
-                self._has_words = self._open_symbol_words()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute(f"PRAGMA journal_size_limit={_JOURNAL_BYTES}")
+            self._conn.create_function("python_lower", 1, lambda text: str(text).lower(), deterministic=True)
+            self._conn.executescript(schema_sql)
+            with contextlib.suppress(sqlite3.OperationalError):
+                fts_cols = {
+                    str(r[1])
+                    for r in self._conn.execute("PRAGMA table_info(symbols_fts)").fetchall()
+                }
+                if fts_cols and "tokens" not in fts_cols:
+                    self._conn.execute("DROP TABLE IF EXISTS symbols_fts")
+                self._conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts "
+                    "USING fts5(relpath UNINDEXED, name, qualname, signature, tokens, tokenize='porter unicode61')"
+                )
+                self._has_fts5 = True
+                has_fts_rows = self._conn.execute("SELECT 1 FROM symbols_fts LIMIT 1").fetchone() is not None
+                if not has_fts_rows:
+                    sym_rows = self._conn.execute(
+                        "SELECT relpath, name, qualname, signature FROM symbols"
+                    ).fetchall()
+                    if sym_rows:
+                        self._conn.execute("BEGIN IMMEDIATE")
+                        try:
+                            self._conn.executemany(
+                                "INSERT INTO symbols_fts (relpath, name, qualname, signature, tokens) "
+                                "VALUES (?, ?, ?, ?, ?)",
+                                [
+                                    (
+                                        r["relpath"],
+                                        r["name"],
+                                        r["qualname"],
+                                        r["signature"],
+                                        " ".join(
+                                            _tokenize_identifier(
+                                                f"{r['name']} {r['qualname']} {r['relpath']} {r['signature']}"
+                                            )
+                                        ),
+                                    )
+                                    for r in sym_rows
+                                ],
+                            )
+                            self._conn.execute("COMMIT")
+                        except Exception:
+                            self._conn.execute("ROLLBACK")
+                            raise
+            self._has_words = self._open_symbol_words()
 
     def _open_symbol_words(self) -> bool:
         """The words of every symbol by word, so that ``hybrid_search`` reads only the entries of its query.
@@ -1705,24 +1642,13 @@ class RepoCodeIndex:
                                [(len(words), number) for number, words in entries])
 
     def _drop_symbols_locked(self, rel: str) -> None:
-        t_syms = self._tbl("symbols")
         if self._has_words:
             self._conn.execute(
-                f"DELETE FROM symbol_words WHERE rowid IN (SELECT id FROM {t_syms} WHERE relpath = ?)", (rel,))
-        self._conn.execute(f"DELETE FROM {t_syms} WHERE relpath = ?", (rel,))
-
-    def _tbl_for(self, is_pg: bool, base: str) -> str:
-        return f"ci_{self._repo_hash}_{base}" if is_pg else base
-
-    def _tbl(self, base: str) -> str:
-        return f"ci_{self._repo_hash}_{base}" if self._rel is not None else base
+                "DELETE FROM symbol_words WHERE rowid IN (SELECT id FROM symbols WHERE relpath = ?)", (rel,))
+        self._conn.execute("DELETE FROM symbols WHERE relpath = ?", (rel,))
 
     @contextlib.contextmanager
     def _tx(self):
-        if self._rel is not None:
-            with self._rel.transaction():
-                yield
-            return
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             yield
@@ -1769,15 +1695,13 @@ class RepoCodeIndex:
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     def _get_meta_locked(self, key: str, default: str | None = None) -> str | None:
-        t_meta = self._tbl("index_meta")
-        row = self._conn.execute(f"SELECT value FROM {t_meta} WHERE key = ? LIMIT 1", (key,)).fetchone()
+        row = self._conn.execute("SELECT value FROM index_meta WHERE key = ? LIMIT 1", (key,)).fetchone()
         return str(row["value"]) if row is not None else default
 
     def _set_meta_locked(self, key: str, value: str) -> None:
-        t_meta = self._tbl("index_meta")
         self._conn.execute(
-            f"""
-            INSERT INTO {t_meta} (key, value) VALUES (?, ?)
+            """
+            INSERT INTO index_meta (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """,
             (key, str(value)),
@@ -2019,19 +1943,15 @@ class RepoCodeIndex:
         ]
 
     def _delete_relpath_locked(self, rel: str) -> bool:
-        t_files = self._tbl("indexed_files")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
-        t_chunks = self._tbl("symbol_chunks")
         existed = self._conn.execute(
-            f"SELECT 1 FROM {t_files} WHERE relpath = ? LIMIT 1",
+            "SELECT 1 FROM indexed_files WHERE relpath = ? LIMIT 1",
             (rel,),
         ).fetchone() is not None
         self._drop_symbols_locked(rel)
-        self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
-        self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
-        self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
-        self._conn.execute(f"DELETE FROM {t_files} WHERE relpath = ?", (rel,))
+        self._conn.execute("DELETE FROM imports WHERE relpath = ?", (rel,))
+        self._conn.execute("DELETE FROM call_edges WHERE relpath = ?", (rel,))
+        self._conn.execute("DELETE FROM symbol_chunks WHERE relpath = ?", (rel,))
+        self._conn.execute("DELETE FROM indexed_files WHERE relpath = ?", (rel,))
         if self._has_fts5:
             with contextlib.suppress(sqlite3.OperationalError):
                 self._conn.execute("DELETE FROM symbols_fts WHERE relpath = ?", (rel,))
@@ -2048,24 +1968,19 @@ class RepoCodeIndex:
         calls: list[tuple[str, str, int]],
         chunk_rows: Sequence[tuple[Any, ...]] | None = None,
     ) -> None:
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
-        t_chunks = self._tbl("symbol_chunks")
         # A file's rows are written and removed together with its own row here, so
         # a file without one has nothing to remove: each file of a first index.
-        if self._conn.execute(f"SELECT 1 FROM {t_files} WHERE relpath = ? LIMIT 1", (rel,)).fetchone() is not None:
+        if self._conn.execute("SELECT 1 FROM indexed_files WHERE relpath = ? LIMIT 1", (rel,)).fetchone() is not None:
             self._drop_symbols_locked(rel)
-            self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
-            self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
-            self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
+            self._conn.execute("DELETE FROM imports WHERE relpath = ?", (rel,))
+            self._conn.execute("DELETE FROM call_edges WHERE relpath = ?", (rel,))
+            self._conn.execute("DELETE FROM symbol_chunks WHERE relpath = ?", (rel,))
             if self._has_fts5:
                 with contextlib.suppress(sqlite3.OperationalError):
                     self._conn.execute("DELETE FROM symbols_fts WHERE relpath = ?", (rel,))
         if syms:
             self._conn.executemany(
-                f"INSERT INTO {t_syms} (relpath, name, qualname, kind, line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO symbols (relpath, name, qualname, kind, line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(s.relpath, s.name, s.qualname, s.kind, s.line, s.end_line, s.signature) for s in syms],
             )
             if self._has_words:
@@ -2090,39 +2005,21 @@ class RepoCodeIndex:
             if chunk_rows is None:
                 chunk_rows = self._build_chunk_rows(rel, self.root / rel, lang, syms)
             if chunk_rows:
-                if self._has_pgvector:
-                    pg_rows = [
-                        (
-                            *cr,
-                            (
-                                "[" + ",".join(f"{float(v):.6f}" for v in _unpack_vector(cr[7])) + "]"
-                                if cr[7]
-                                else None
-                            ),
-                        )
-                        for cr in chunk_rows
-                    ]
-                    self._conn.executemany(
-                        f"INSERT INTO {t_chunks} (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model, vector_pg) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::vector)",
-                        pg_rows,
-                    )
-                else:
-                    self._conn.executemany(
-                        f"INSERT INTO {t_chunks} (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        chunk_rows,
-                    )
+                self._conn.executemany(
+                    "INSERT INTO symbol_chunks (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    chunk_rows,
+                )
         if imps:
-            self._conn.executemany(f"INSERT INTO {t_imps} (relpath, target) VALUES (?, ?)", [(rel, t) for t in imps])
+            self._conn.executemany("INSERT INTO imports (relpath, target) VALUES (?, ?)", [(rel, t) for t in imps])
         if calls:
             self._conn.executemany(
-                f"INSERT INTO {t_calls} (caller, callee, relpath, line) VALUES (?, ?, ?, ?)",
+                "INSERT INTO call_edges (caller, callee, relpath, line) VALUES (?, ?, ?, ?)",
                 [(caller, callee, rel, line) for caller, callee, line in calls],
             )
         self._conn.execute(
-            f"""
-            INSERT INTO {t_files} (relpath, mtime_ns, size, lang) VALUES (?, ?, ?, ?)
+            """
+            INSERT INTO indexed_files (relpath, mtime_ns, size, lang) VALUES (?, ?, ?, ?)
             ON CONFLICT(relpath) DO UPDATE SET mtime_ns = excluded.mtime_ns, size = excluded.size, lang = excluded.lang
             """,
             (rel, mtime_ns, size, lang),
@@ -2147,11 +2044,10 @@ class RepoCodeIndex:
             max_total_bytes=max_total_bytes,
         )
         disk_map = {rel: (path, lang, mtime_ns, size) for rel, path, lang, mtime_ns, size in files}
-        t_files = self._tbl("indexed_files")
         with self._lock:
             existing_rows = {
                 str(r["relpath"]): (int(r["mtime_ns"]), int(r["size"]))
-                for r in self._conn.execute(f"SELECT relpath, mtime_ns, size FROM {t_files}").fetchall()
+                for r in self._conn.execute("SELECT relpath, mtime_ns, size FROM indexed_files").fetchall()
             }
         stale_rels = set(existing_rows) - set(disk_map)
         if truncated or len(files) >= max_files:
@@ -2206,9 +2102,17 @@ class RepoCodeIndex:
                         self._set_meta_locked("warmup_cap", str(max_files))
                         self._set_meta_locked("warmup_truncated", "1")
             self._last_refresh_at = time.monotonic()
+            if reindexed:
+                self._shorten_journal()
         if reindexed or removed:
             invalidate_repo_map_for_root(self.root)
         return {"reindexed": reindexed, "skipped": skipped, "removed": removed}
+
+    def _shorten_journal(self) -> None:
+        """At once, and not at the next write: a process that ends without closing the index leaves its journal."""
+        with contextlib.suppress(OSError, sqlite3.OperationalError):     # a reader holds it; the next refresh tries again
+            if os.path.getsize(f"{self.db_path}-wal") > _JOURNAL_BYTES:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
     def refresh_if_stale(
         self,
@@ -2403,10 +2307,9 @@ class RepoCodeIndex:
         """Deterministic SHA-256 of git HEAD + indexed file mtimes/sizes."""
         h = hashlib.sha256()
         h.update(self._git_head_marker().encode("utf-8"))
-        t_files = self._tbl("indexed_files")
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT relpath, mtime_ns, size FROM {t_files} ORDER BY relpath ASC"
+                "SELECT relpath, mtime_ns, size FROM indexed_files ORDER BY relpath ASC"
             ).fetchall()
         for r in rows:
             h.update(f"\n{r['relpath']}:{int(r['mtime_ns'])}:{int(r['size'])}".encode("utf-8"))
@@ -2535,17 +2438,13 @@ class RepoCodeIndex:
 
     def compute_pagerank(self, *, focus_paths: Sequence[str] = ()) -> dict[str, float]:
         """Compute deterministic file-level PageRank weights over indexed imports and call edges."""
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
         with self._lock:
-            file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
+            file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
             sym_rows = self._conn.execute(
-                f"SELECT relpath, name, qualname, kind, line FROM {t_syms} ORDER BY relpath ASC, line ASC"
+                "SELECT relpath, name, qualname, kind, line FROM symbols ORDER BY relpath ASC, line ASC"
             ).fetchall()
-            imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
-            call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
+            imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
+            call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
         files = [str(r["relpath"]) for r in file_rows]
         ranks, _ = self._compute_pagerank_from_rows(files, sym_rows, imp_rows, call_rows, focus_paths=focus_paths)
         return ranks
@@ -2567,19 +2466,15 @@ class RepoCodeIndex:
                 _REPO_MAP_CACHE.move_to_end(cache_key)
                 return cached
 
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
         with self._lock:
             file_rows = self._conn.execute(
-                f"SELECT relpath FROM {t_files} ORDER BY relpath ASC"
+                "SELECT relpath FROM indexed_files ORDER BY relpath ASC"
             ).fetchall()
             sym_rows = self._conn.execute(
-                f"SELECT relpath, name, qualname, kind, line FROM {t_syms} ORDER BY relpath ASC, line ASC"
+                "SELECT relpath, name, qualname, kind, line FROM symbols ORDER BY relpath ASC, line ASC"
             ).fetchall()
-            imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
-            call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
+            imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
+            call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
 
         files = [str(r["relpath"]) for r in file_rows]
         if not files:
@@ -2614,8 +2509,7 @@ class RepoCodeIndex:
     def search_symbols(self, query: str, *, kind: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         escaped = self._escape_like(query.strip())
         like = f"%{escaped}%"
-        t_syms = self._tbl("symbols")
-        sql = f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms} WHERE (name LIKE ? ESCAPE '\\' OR qualname LIKE ? ESCAPE '\\')"
+        sql = "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols WHERE (name LIKE ? ESCAPE '\\' OR qualname LIKE ? ESCAPE '\\')"
         params: list[Any] = [like, like]
         if kind:
             sql += " AND kind = ?"
@@ -2743,19 +2637,15 @@ class RepoCodeIndex:
     def _rank_every_symbol(
         self, q_lower: str, q_tokens: list[str], focus_set: set[str], kind: str | None, max_results: int,
     ) -> list[dict[str, Any]]:
-        """``hybrid_search`` where the database keeps no entries by word (Postgres): every symbol is read and split."""
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
+        """``hybrid_search`` where SQLite can keep no entries by word: every symbol is read and split."""
         with self._borrow():
             with self._lock:
-                file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
+                file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
                 all_sym_rows = self._conn.execute(
-                    f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms}"
+                    "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols"
                 ).fetchall()
-                imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
-                call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
+                imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
+                call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
 
         sym_rows = [r for r in all_sym_rows if str(r["kind"]) == kind] if kind else all_sym_rows
         if not sym_rows:
@@ -2817,11 +2707,10 @@ class RepoCodeIndex:
         files = [file[len(here):] if os.path.normcase(file).startswith(os.path.normcase(here)) else file
                  for file in files]
         found: dict[tuple[str, int], dict[str, Any]] = {}
-        t_syms = self._tbl("symbols")
         with self._borrow(), self._lock:
             for qualifier, name, by_itself in names:
                 rows = [dict(row) for row in self._conn.execute(
-                    f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms} "
+                    "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols "
                     "WHERE name = ? ORDER BY relpath, line LIMIT 200", (name,)).fetchall()]
                 if qualifier:
                     within = [row for row in rows if row["qualname"].endswith(f"{qualifier}.{name}")
@@ -2840,7 +2729,7 @@ class RepoCodeIndex:
         path = self.root / rel
         with self._borrow(), self._lock:
             row = self._conn.execute(
-                f"SELECT mtime_ns, size FROM {self._tbl('indexed_files')} WHERE relpath = ?", (rel,)).fetchone()
+                "SELECT mtime_ns, size FROM indexed_files WHERE relpath = ?", (rel,)).fetchone()
         try:
             st = path.stat()
             if row is not None and (int(row["mtime_ns"]), int(row["size"])) == (st.st_mtime_ns, st.st_size):
@@ -2852,16 +2741,13 @@ class RepoCodeIndex:
 
     def _ensure_chunks_current(self) -> None:
         model_name = self._embedding_model_name
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_chunks = self._tbl("symbol_chunks")
         with self._lock:
             missing = self._conn.execute(
-                f"""
+                """
                 SELECT DISTINCT f.relpath, f.lang
-                FROM {t_files} f
-                INNER JOIN {t_syms} s ON s.relpath = f.relpath
-                LEFT JOIN {t_chunks} c ON c.relpath = f.relpath AND c.embedding_model = ?
+                FROM indexed_files f
+                INNER JOIN symbols s ON s.relpath = f.relpath
+                LEFT JOIN symbol_chunks c ON c.relpath = f.relpath AND c.embedding_model = ?
                 WHERE c.id IS NULL
                 """,
                 (model_name,),
@@ -2873,7 +2759,7 @@ class RepoCodeIndex:
                 rel = str(mrow["relpath"])
                 lang = str(mrow["lang"])
                 sym_rows = self._conn.execute(
-                    f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms} WHERE relpath = ?",
+                    "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols WHERE relpath = ?",
                     (rel,),
                 ).fetchall()
                 syms = [
@@ -2901,9 +2787,9 @@ class RepoCodeIndex:
         with self._lock:
             with self._tx():
                 for rel, rows_to_insert in built:
-                    self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
+                    self._conn.execute("DELETE FROM symbol_chunks WHERE relpath = ?", (rel,))
                     self._conn.executemany(
-                        f"INSERT INTO {t_chunks} (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
+                        "INSERT INTO symbol_chunks (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         rows_to_insert,
                     )
@@ -2926,57 +2812,21 @@ class RepoCodeIndex:
             q_vecs, q_model = [], self._embedding_model_name
         q_vec = q_vecs[0] if q_vecs else []
 
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
-        t_chunks = self._tbl("symbol_chunks")
         with self._borrow():
             self._ensure_chunks_current()
             with self._lock:
-                total_sym_row = self._conn.execute(f"SELECT COUNT(*) FROM {t_syms}").fetchone()
+                total_sym_row = self._conn.execute("SELECT COUNT(*) FROM symbols").fetchone()
                 total_syms = int(total_sym_row[0] if total_sym_row is not None else 0)
                 prefiltered_syms: list[Any] | None = None
-                pgv_scores: dict[tuple[str, str, int], float] = {}
                 if clean_query and total_syms > 200:
                     fts_terms = [t for t in _tokenize_identifier(clean_query) if t.isalnum() or "_" in t][:8]
-                    if self._has_pgvector and self._rel is not None and q_vec:
-                        vec_lit = "[" + ",".join(f"{float(v):.6f}" for v in q_vec) + "]"
-                        with contextlib.suppress(Exception):
-                            pgv_rows = self._conn.execute(
-                                f"SELECT c.relpath, s.name, c.qualname, s.kind, c.line, s.end_line, s.signature, "
-                                f"1.0 - (c.vector_pg <=> ?::vector) AS cos_sim "
-                                f"FROM {t_chunks} c JOIN {t_syms} s "
-                                f"ON s.relpath = c.relpath AND s.qualname = c.qualname AND s.line = c.line "
-                                f"WHERE c.embedding_model = ? AND c.vector_pg IS NOT NULL "
-                                f"ORDER BY c.vector_pg <=> ?::vector ASC LIMIT 200",
-                                (vec_lit, q_model, vec_lit),
-                            ).fetchall()
-                            if pgv_rows:
-                                prefiltered_syms = pgv_rows
-                                for r in pgv_rows:
-                                    pgv_scores[(str(r["relpath"]), str(r["qualname"]), int(r["line"]))] = float(
-                                        r["cos_sim"] or 0.0
-                                    )
-                    if not prefiltered_syms and self._rel is not None and fts_terms:
-                        pg_query = " | ".join(re.sub(r"[^a-z0-9]", "", t) for t in fts_terms if re.sub(r"[^a-z0-9]", "", t))
-                        if pg_query:
-                            with contextlib.suppress(Exception):
-                                prefiltered_syms = self._conn.execute(
-                                    f"SELECT relpath, name, qualname, kind, line, end_line, signature "
-                                    f"FROM {t_syms} WHERE to_tsvector('simple', replace(replace(replace("
-                                    f"coalesce(name,'') || ' ' || coalesce(qualname,'') || ' ' || coalesce(relpath,'') "
-                                    f"|| ' ' || coalesce(signature,''), '_', ' '), '.', ' '), '/', ' ')) "
-                                    f"@@ to_tsquery('simple', ?) LIMIT 200",
-                                    (pg_query,),
-                                ).fetchall()
-                    elif self._has_fts5 and fts_terms:
+                    if self._has_fts5 and fts_terms:
                         fts_query = " OR ".join(f'"{t}"' for t in fts_terms)
                         with contextlib.suppress(sqlite3.OperationalError):
                             prefiltered_syms = self._conn.execute(
-                                f"SELECT DISTINCT s.relpath, s.name, s.qualname, s.kind, s.line, s.end_line, s.signature "
-                                f"FROM symbols_fts f JOIN {t_syms} s ON s.relpath = f.relpath AND s.qualname = f.qualname "
-                                f"WHERE symbols_fts MATCH ? LIMIT 200",
+                                "SELECT DISTINCT s.relpath, s.name, s.qualname, s.kind, s.line, s.end_line, s.signature "
+                                "FROM symbols_fts f JOIN symbols s ON s.relpath = f.relpath AND s.qualname = f.qualname "
+                                "WHERE symbols_fts MATCH ? LIMIT 200",
                                 (fts_query,),
                             ).fetchall()
                 if prefiltered_syms:
@@ -2984,31 +2834,31 @@ class RepoCodeIndex:
                     cand_rels = sorted({str(r["relpath"]) for r in all_sym_rows})
                     marks = ", ".join("?" for _ in cand_rels)
                     file_rows = self._conn.execute(
-                        f"SELECT relpath FROM {t_files} WHERE relpath IN ({marks}) ORDER BY relpath ASC",
+                        f"SELECT relpath FROM indexed_files WHERE relpath IN ({marks}) ORDER BY relpath ASC",
                         tuple(cand_rels),
                     ).fetchall()
                     imp_rows = self._conn.execute(
-                        f"SELECT relpath, target FROM {t_imps} WHERE relpath IN ({marks})",
+                        f"SELECT relpath, target FROM imports WHERE relpath IN ({marks})",
                         tuple(cand_rels),
                     ).fetchall()
                     call_rows = self._conn.execute(
-                        f"SELECT relpath, callee FROM {t_calls} WHERE relpath IN ({marks})",
+                        f"SELECT relpath, callee FROM call_edges WHERE relpath IN ({marks})",
                         tuple(cand_rels),
                     ).fetchall()
                     chunk_rows = self._conn.execute(
-                        f"SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM {t_chunks} "
+                        f"SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM symbol_chunks "
                         f"WHERE embedding_model = ? AND relpath IN ({marks})",
                         (q_model, *cand_rels),
                     ).fetchall()
                 else:
-                    file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
+                    file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
                     all_sym_rows = self._conn.execute(
-                        f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms}"
+                        "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols"
                     ).fetchall()
-                    imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
-                    call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
+                    imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
+                    call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
                     chunk_rows = self._conn.execute(
-                        f"SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM {t_chunks} WHERE embedding_model = ?",
+                        "SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM symbol_chunks WHERE embedding_model = ?",
                         (q_model,),
                     ).fetchall()
 
@@ -3064,9 +2914,7 @@ class RepoCodeIndex:
             name_low = str(row["name"]).lower()
             qual_low = qual.lower()
             cdoc, csnip, d_vec = chunk_map.get((rel, qual, line), ("", "", []))
-            sim = pgv_scores.get((rel, qual, line))
-            if sim is None:
-                sim = _cosine_similarity(q_vec, d_vec) if q_vec and d_vec else 0.0
+            sim = _cosine_similarity(q_vec, d_vec) if q_vec and d_vec else 0.0
 
             bm25 = 0.0
             if q_tokens:
@@ -3146,10 +2994,9 @@ class RepoCodeIndex:
 
     def find_references(self, symbol: str, *, limit: int = 50) -> list[dict[str, Any]]:
         target = symbol.strip()
-        t_calls = self._tbl("call_edges")
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT caller, callee, relpath, line FROM {t_calls} WHERE callee = ? OR caller = ? ORDER BY relpath ASC, line ASC LIMIT ?",
+                "SELECT caller, callee, relpath, line FROM call_edges WHERE callee = ? OR caller = ? ORDER BY relpath ASC, line ASC LIMIT ?",
                 (target, target, max(1, min(int(limit), 500))),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -3158,7 +3005,6 @@ class RepoCodeIndex:
         visited: set[str] = set()
         frontier = [symbol.strip()]
         edges: list[dict[str, Any]] = []
-        t_calls = self._tbl("call_edges")
         with self._lock:
             for _ in range(max(1, min(int(depth), 5))):
                 next_frontier: list[str] = []
@@ -3167,7 +3013,7 @@ class RepoCodeIndex:
                         continue
                     visited.add(caller)
                     rows = self._conn.execute(
-                        f"SELECT caller, callee, relpath, line FROM {t_calls} WHERE caller = ? OR caller LIKE ? ESCAPE '\\'",
+                        "SELECT caller, callee, relpath, line FROM call_edges WHERE caller = ? OR caller LIKE ? ESCAPE '\\'",
                         (caller, f"%.{self._escape_like(caller)}"),
                     ).fetchall()
                     for r in rows:
@@ -3264,12 +3110,8 @@ class RepoCodeIndex:
         """Compute transitive reverse-import and reverse-call impact across source and test files."""
         max_hops = max(1, min(int(depth), 6))
         limit = max(1, min(int(max_impacted), 1000))
-        t_files = self._tbl("indexed_files")
-        t_syms = self._tbl("symbols")
-        t_imps = self._tbl("imports")
-        t_calls = self._tbl("call_edges")
         with self._lock:
-            file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
+            file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
             files = [str(r["relpath"]) for r in file_rows]
             if not files:
                 return {
@@ -3283,9 +3125,9 @@ class RepoCodeIndex:
                     "reasons": {},
                 }
             file_set = set(files)
-            sym_rows = self._conn.execute(f"SELECT relpath, name, qualname FROM {t_syms}").fetchall()
-            imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
-            call_rows = self._conn.execute(f"SELECT caller, callee, relpath FROM {t_calls}").fetchall()
+            sym_rows = self._conn.execute("SELECT relpath, name, qualname FROM symbols").fetchall()
+            imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
+            call_rows = self._conn.execute("SELECT caller, callee, relpath FROM call_edges").fetchall()
 
         seeds: list[str] = []
         seen_seeds: set[str] = set()
@@ -4034,7 +3876,6 @@ __all__ = [
     "clear_repo_map_cache",
     "clear_tree_sitter_languages",
     "close_pooled_repo_indices",
-    "default_semantic_embed_text_fn",
     "extract_file_outline",
     "find_symbol_span",
     "get_pooled_repo_index",

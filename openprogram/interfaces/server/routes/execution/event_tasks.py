@@ -2,6 +2,7 @@
 
 What such a task can look at, a test of an event before the task is made,
 a task's checks and what came of them, and the accounts the checks read.
+``/run`` starts a task of any type at once.
 Accounts are the owner's to add; their secrets go in and never come out.
 """
 from __future__ import annotations
@@ -51,11 +52,11 @@ async def _fields(request: Request) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _task(task_id: str) -> dict[str, Any]:
+def _task(task_id: str, *, any_type: bool = False) -> dict[str, Any]:
     from openprogram.runtime.scheduler import service
 
     task = service.get_task(task_id)
-    if task is None or task.get("type") != "event":
+    if task is None or not any_type and task.get("type") != "event":
         raise KeyError(task_id)
     return task
 
@@ -96,9 +97,9 @@ def _check(task_id: str) -> dict[str, Any]:
 
 
 def _run(task_id: str) -> dict[str, Any]:
-    from openprogram.runtime.scheduler import event_tasks
+    from openprogram.runtime.scheduler import worker
 
-    return event_tasks.run_newest(_task(task_id))
+    return worker.run_now(_task(task_id, any_type=True))
 
 
 def _try(event: dict[str, Any]) -> dict[str, Any]:

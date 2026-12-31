@@ -407,27 +407,48 @@ def test_a_machine_that_cannot_be_reached_is_named(client, monkeypatch):
 
 def test_file_paths_answers_each_path_in_one_request(client, project, tmp_path, monkeypatch):
     """A reply's paths are checked in one request: absolute and
-    chat-relative paths come back as absolute files; a folder, a missing
-    file and a file outside every root all come back null."""
+    chat-relative paths come back under ``files`` for regular files and
+    ``folders`` for directories; missing paths and paths outside every root
+    come back null in both."""
     deck = project / "sub" / "plan.pptx"
     deck.write_bytes(b"PK")
     outside = tmp_path / "secret.txt"
     outside.write_text("nope")
+    outside_dir = tmp_path / "secret-dir"
+    outside_dir.mkdir()
     from openprogram.runtime.conversation.session_settings import workdir
     monkeypatch.setattr(
         workdir, "runtime_location_for",
         lambda sid, use_context=True: {"workdir": str(project) if sid == "s1" else None},
     )
     monkeypatch.setattr(workdir, "session_workdir_for", lambda _sid: None)
-    asked = [str(deck), "sub/hello.txt", "sub", "sub/missing.pdf", str(outside), "../secret.txt"]
+    asked = [
+        str(deck), "sub/hello.txt", "sub/hello.txt/", "sub", "sub/",
+        "sub/missing.pdf", str(outside), str(outside_dir), "../secret.txt",
+    ]
     r = client.get("/api/file-paths", params={"path": asked, "session_id": "s1"})
     assert r.status_code == 200
-    assert r.json()["files"] == {
+    body = r.json()
+    assert body["files"] == {
         str(deck): str(deck.resolve()),
         "sub/hello.txt": str((project / "sub" / "hello.txt").resolve()),
+        "sub/hello.txt/": None,
         "sub": None,
+        "sub/": None,
         "sub/missing.pdf": None,
         str(outside): None,
+        str(outside_dir): None,
+        "../secret.txt": None,
+    }
+    assert body["folders"] == {
+        str(deck): None,
+        "sub/hello.txt": None,
+        "sub/hello.txt/": None,
+        "sub": str((project / "sub").resolve()),
+        "sub/": str((project / "sub").resolve()),
+        "sub/missing.pdf": None,
+        str(outside): None,
+        str(outside_dir): None,
         "../secret.txt": None,
     }
 

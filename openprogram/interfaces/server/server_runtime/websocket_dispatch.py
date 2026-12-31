@@ -11,6 +11,8 @@ import uuid
 from collections.abc import MutableMapping
 from urllib.parse import parse_qs
 
+from starlette.websockets import WebSocketDisconnect
+
 from openprogram.host import runtime_facts
 from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.host._platform.language import speaking
@@ -172,7 +174,6 @@ async def _send_operation_error(
 
     The stored notices are the owner's: a caller signed in as someone else is
     told on the wire and nothing is kept."""
-    from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.ws_errors import (
         in_reader_language,
         operation_error_frame,
@@ -251,7 +252,6 @@ def _socket_closed_by_server(ws) -> bool:
 
 async def _run_command(ws, cmd: dict) -> None:
     """Run one frame's action and answer its failure on the wire."""
-    from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.rbac import authorize_ws_action
     from openprogram.interfaces.server.remote_machines.forward import refusal
     from openprogram.interfaces.server.ws_errors import OperationError
@@ -313,7 +313,6 @@ async def _run_side_command(ws, cmd: dict, previous) -> None:
     """A read-only frame beside the ordered lane, after the previous frame
     of the same action. A closed socket ends it quietly: the receive loop
     sees the close and tears the connection down."""
-    from starlette.websockets import WebSocketDisconnect
 
     if previous is not None:
         await state.asyncio.wait([previous])
@@ -371,7 +370,6 @@ async def _run_held_command(ws, cmd: dict, previous, ordered) -> None:
     before it.
     """
     from openprogram.operations.worker import services_ready
-    from starlette.websockets import WebSocketDisconnect
 
     if previous is not None:
         await state.asyncio.wait([previous])
@@ -388,11 +386,16 @@ async def _run_held_command(ws, cmd: dict, previous, ordered) -> None:
         _log.debug("held websocket action %r failed", cmd.get("action"), exc_info=True)
 
 
+def _read_voice_cloud_policy() -> str:
+    from openprogram.interfaces.speech.speech_to_text import read_cloud_policy
+    policy, _approved = read_cloud_policy()
+    return policy
+
+
 async def _greet(ws) -> None:
     """What a new connection is told without asking: the export this Worker
     serves (a page of another one reloads), the provider and, once the first
     page of this start has its conversations, the function list."""
-    from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.frontend import export_id
 
     try:
@@ -400,6 +403,13 @@ async def _greet(ws) -> None:
         await ws.send_text(state.json.dumps({"type": "frontend_build", "data": {"id": build}}))
         provider = await state.asyncio.to_thread(state._get_provider_info)
         await ws.send_text(state.json.dumps({"type": "provider_info", "data": provider}, default=str))
+        wanted = getattr(ws, "_frames", None)
+        if wanted is not None and "voice_policy_changed" in wanted:
+            policy = await state.asyncio.to_thread(_read_voice_cloud_policy)
+            await ws.send_text(state.json.dumps({
+                "type": "voice_policy_changed",
+                "data": {"cloud_policy": policy},
+            }))
         deadline = time.monotonic() + first_page.UNOPENED_SECONDS
         while not first_page.served() and time.monotonic() < deadline:  # noqa: ASYNC110 - a threading.Event set from any thread
             await state.asyncio.sleep(0.1)
@@ -414,7 +424,6 @@ async def _greet(ws) -> None:
 
 async def _websocket_handler(ws):
     """WebSocket endpoint for real-time chat streaming."""
-    from starlette.websockets import WebSocketDisconnect
 
     await ws.accept()
 
@@ -562,6 +571,9 @@ async def _websocket_handler(ws):
         from openprogram.interfaces.server.server_runtime import private_chats
 
         private_chats.release(ws)
+        from openprogram.state.store.session import waiting_messages
+
+        await state.asyncio.to_thread(waiting_messages.end_edits_of, ws)
         lifecycle = sys.modules.get("openprogram.interfaces.server.websocket_actions.session.lifecycle")
         if lifecycle is not None:  # loaded by the first question asked
             lifecycle.stop_side_questions(ws)
@@ -803,13 +815,6 @@ async def _handle_ws_command(ws, cmd: dict):
             "code": "worker_stopping", "message": "OpenProgram is restarting. Reconnect before continuing.",
             **_refused_command_identity(cmd),
         }}))
-        return
-    from openprogram.operations.self_update.verification.ui_checks import permits_ws_command
-    if not permits_ws_command(ws, cmd):
-        await ws.send_text(state.json.dumps({
-            "type": "action_error",
-            "data": {"code": "ui_verification_active", **_refused_command_identity(cmd)},
-        }))
         return
     from openprogram.interfaces.server.ws_errors import safe_operation_metadata
 

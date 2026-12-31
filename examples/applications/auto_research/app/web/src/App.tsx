@@ -20,7 +20,8 @@ export interface ProjectRef { name: string; path: string }
 interface Ctx {
   saved: Saved; home: string; projects: ProjectRef[]; view: Overview | null; route: Route; job: Job | null;
   go(route: Route): void; refresh(): Promise<void>;
-  openFolder(): void; openProject(path: string): Promise<boolean>; closeProject(): void; forget(path: string): void;
+  openFolder(): void; openProject(path: string): Promise<boolean>; initRepo(path: string): Promise<boolean>;
+  closeProject(): void; forget(path: string): void;
   check(task: Task, inputs: Record<string, string>): void;
   stop(): void;
   /** Bumped when the project's files may have changed (a check ran, a reply ended). */
@@ -44,6 +45,12 @@ function isChooserUnavailable(message: string) {
 
 /** The backend's error, in the author's words where it is one the author can act on. */
 export function explain(message: string) {
+  const protectedDir = message.match(/(?:ValueError:\s*)?(.+?) is a protected folder and cannot be initialized as a Git repository/);
+  if (protectedDir) return `「${baseName(protectedDir[1])}」是系统或顶层常用目录，不能直接初始化为 Git 仓库，请选具体的项目文件夹。`;
+  const insideRepo = message.match(/(?:ValueError:\s*)?(.+?) is inside an existing Git repository/);
+  if (insideRepo) return `「${baseName(insideRepo[1])}」已经位于另一个 Git 仓库内，请直接打开外层仓库或换一个独立文件夹。`;
+  const hasRepos = message.match(/(?:ValueError:\s*)?(.+?) contains existing Git repositories/);
+  if (hasRepos) return `「${baseName(hasRepos[1])}」下面已包含其他 Git 仓库，请直接打开其中一个子文件夹。`;
   const repo = message.match(/(?:ValueError:\s*)?(.+?) is not a Git repository/);
   if (repo) return `「${baseName(repo[1])}」不是 Git 仓库，没法在里面跑任务。`;
   if (/is not a folder/.test(message)) return "这个文件夹不存在了。";
@@ -66,11 +73,13 @@ export function App() {
   const [route, setRoute] = useState<Route>({ page: "overview" });
   const [job, setJob] = useState<Job | null>(null);
   const [welcomeError, setWelcomeError] = useState("");
+  const [initCandidate, setInitCandidate] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [changes, setChanges] = useState(0);
   const [reading, setReading] = useState<Ctx["reading"]>(null);
   const readingRef = useRef<Ctx["reading"]>(null);
   const jobRef = useRef<Job | null>(null);
+  const initRepoRef = useRef<(path: string) => Promise<boolean>>(async () => false);
 
   const updateJob = (change: (j: Job) => Job) => setJob((j) => (jobRef.current = j ? change(j) : j));
 
@@ -78,7 +87,7 @@ export function App() {
     setProject(path);
     try {
       const v = await op<Overview>("overview");
-      setView(v); setRoute({ page: "overview" }); setWelcomeError(""); setReady(true);
+      setView(v); setRoute({ page: "overview" }); setWelcomeError(""); setInitCandidate(""); setReady(true);
       setSaved(await store((s) => ({
         ...s, project: v.project,
         recent: [{ path: v.project, name: baseName(v.project), branch: v.branch, head: v.head, at: new Date().toISOString() },
@@ -86,12 +95,40 @@ export function App() {
       })));
       return true;
     } catch (e) {
+      const raw = (e as Error).message || "";
       setProject(view?.project || "");
-      if (view) showToast(explain((e as Error).message), { tone: "error" });
-      else setWelcomeError(explain((e as Error).message));
+      if (view) {
+        showToast(explain(raw), {
+          tone: "error",
+          action: /is not a Git repository/.test(raw) ? { label: "初始化 Git 仓库", run: () => { void initRepoRef.current(path); } } : undefined,
+        });
+      } else {
+        setWelcomeError(explain(raw));
+        setInitCandidate(/is not a Git repository/.test(raw) ? path : "");
+      }
       return false;
     }
   }, [view]);
+
+  const initRepo = useCallback(async (path: string) => {
+    try {
+      const res = await op<{ project: string }>("init_repo", { path });
+      const target = res?.project || path;
+      setInitCandidate("");
+      setWelcomeError("");
+      op<{ projects?: ProjectRef[] }>("projects")
+        .then((found) => { if (found?.projects) setProjects(found.projects); })
+        .catch(() => {});
+      return await openProject(target);
+    } catch (e) {
+      const msg = explain((e as Error).message || "");
+      setInitCandidate("");
+      if (view) showToast(msg, { tone: "error" });
+      else setWelcomeError(msg);
+      return false;
+    }
+  }, [view, openProject]);
+  initRepoRef.current = initRepo;
 
   useEffect(() => {
     (async () => {
@@ -194,7 +231,7 @@ export function App() {
   };
 
   const ctx: Ctx = {
-    saved, home, projects, view, route, job, go: setRoute, refresh, openFolder, openProject, closeProject, forget,
+    saved, home, projects, view, route, job, go: setRoute, refresh, openFolder, openProject, initRepo, closeProject, forget,
     check: (task, inputs) => start(task, "check", "run_task", { task: task.name, inputs }),
     changes, touched: () => { setChanges((n) => n + 1); void refresh(); },
     stop: () => { if (jobRef.current?.id) cancel(jobRef.current.id).catch(() => {}); },
@@ -212,9 +249,20 @@ export function App() {
   if (!ready) return <div className="shadcn-scale grid h-full place-items-center text-sm text-text-muted">正在打开…</div>;
   return (
     <AppContext.Provider value={ctx}>
-      {view ? <Workspace /> : <Welcome error={welcomeError} onDismiss={() => setWelcomeError("")} />}
-      <FolderDialog open={browsing} onOpenChange={setBrowsing} start={view?.project || home}
-        onChoose={async (path) => { if (await openProject(path)) setBrowsing(false); }} />
+      {view ? <Workspace /> : (
+        <Welcome
+          error={welcomeError}
+          initCandidate={initCandidate}
+          onDismiss={() => { setWelcomeError(""); setInitCandidate(""); }}
+        />
+      )}
+      <FolderDialog
+        open={browsing}
+        onOpenChange={setBrowsing}
+        start={view?.project || home}
+        onChoose={async (path) => { if (await openProject(path)) setBrowsing(false); }}
+        onInitRepo={async (path) => { if (await initRepo(path)) setBrowsing(false); }}
+      />
     </AppContext.Provider>
   );
 }

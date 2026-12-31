@@ -35,8 +35,6 @@ part):
   and time limits;
 * ``runtime.harness_link`` — for ``conversation``: the outside agent a turn
   runs in;
-* ``runtime.evals_link`` — for ``execution``: the playbook distilled from a
-  speculative search;
 * ``runtime.permission_link`` — for ``events``: whether a tool call is one
   that the condition of a hook names; for ``permissions``: the record of the
   files that an approved tool changes without naming them; for
@@ -50,12 +48,9 @@ the lower layers see.
 """
 from __future__ import annotations
 
-import os
-import sys
 from typing import Any
 
 from openprogram.host import runtime_facts as host_runtime_facts
-from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import event_sink
 from openprogram.state.facts import execution as execution_facts
 from openprogram.state.store.current import register_current_store_resolver
@@ -342,12 +337,6 @@ def _scheduled_tasks():
     return service.list_tasks()
 
 
-def _notify_unless_shown(notice_id: str, title: str, message: str, unless=None) -> None:
-    from openprogram.runtime.scheduler import reminders
-
-    reminders.notify_unless_shown(notice_id, title, message, unless=unless)
-
-
 def _stop_overdue(now: float):
     from openprogram.runtime.scheduler import time_limits
 
@@ -440,237 +429,6 @@ def _claude_process_error():
     from openprogram.runtime.harnesses.claude_code import client
 
     return client.ClaudeError
-
-
-async def _dispatch_trigger_swarm(
-    *,
-    project_id: str,
-    session_id: str,
-    workspace_id: str,
-    tasks: list[dict],
-    max_concurrency: int = 2,
-    total_budget_usd: float | None = None,
-    swarm_orchestrator=None,
-    swarm_executor=None,
-) -> str:
-    from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import (
-        SwarmTaskSpec,
-        get_swarm_orchestrator,
-    )
-
-    orch = swarm_orchestrator or get_swarm_orchestrator()
-    specs = [
-        SwarmTaskSpec(
-            task_id=str(item.get("task_id") or f"t_{idx + 1}"),
-            title=str(item.get("title") or f"Trigger task {idx + 1}"),
-            prompt=str(item.get("prompt") or ""),
-            role=str(item.get("role") or "implementer"),
-            depends_on=tuple(str(d) for d in (item.get("depends_on") or ())),
-        )
-        for idx, item in enumerate(tasks)
-    ]
-    swarm = orch.create_swarm(
-        project_id=project_id,
-        session_id=session_id,
-        workspace_id=workspace_id,
-        tasks=specs,
-        max_concurrency=max_concurrency,
-        total_budget_usd=total_budget_usd,
-    )
-    if swarm_executor is not None:
-        await orch.run_swarm(swarm.swarm_id, executor=swarm_executor)
-    return swarm.swarm_id
-
-
-def _distill_speculative_run(
-    search_id: str,
-    workspace_id: str,
-    org_id: str | None,
-    speculative_store,
-):
-    from openprogram.runtime.evals.playbook_distiller import PlaybookDistiller
-
-    return PlaybookDistiller().distill_from_speculative_run(
-        search_id,
-        workspace_id=workspace_id,
-        org_id=org_id,
-        speculative_store=speculative_store,
-    )
-
-
-def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
-    import asyncio
-    import contextlib
-    import os
-    import subprocess
-    from pathlib import Path
-    from openprogram.models.providers.streaming.background_llm import background_model
-    from openprogram.runtime.execution.speculative_agent_executor import (
-        SpeculativeAgentExecutor,
-        build_sandbox_winner_promoter,
-        git_apply,
-    )
-    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
-
-    def _git(folder: Path, *args: str, timeout: float = 5.0, check: bool = False) -> subprocess.CompletedProcess[bytes]:
-        return run_with_deadline(
-            ["git", *LONG_PATH_OPTIONS, *args],
-            cwd=str(folder), timeout=timeout, check=check,
-        )
-
-    del prior_reason
-    pair = background_model()
-    if pair is None:
-        return None
-    provider, model_id = pair
-    model_uri = f"{provider}:{model_id}"
-    ws_root = Path(os.getcwd()).resolve()
-    is_git = False
-    try:
-        top = _git(ws_root, "rev-parse", "--show-toplevel", timeout=2.0)
-        if top.returncode == 0 and top.stdout.strip():
-            ws_root = Path(os.fsdecode(top.stdout.strip())).resolve()
-            is_git = True
-    except Exception:
-        is_git = False
-    if not is_git:
-        return None
-
-    async def _model_caller(mid: str, prompt: str, temp: float, ctx: dict[str, Any]) -> dict[str, Any]:
-        del mid, ctx
-        from openprogram.runtime.agent.runtime import Runtime
-
-        def _invoke() -> str:
-            rt = Runtime(model=model_uri)
-            try:
-                res = rt.exec(
-                    content=[{"type": "text", "text": prompt}],
-                    toolset="none",
-                    max_iterations=1,
-                    temperature=temp,
-                )
-                return "" if res is None else str(res)
-            finally:
-                with contextlib.suppress(Exception):
-                    rt.close()
-
-        txt = await asyncio.to_thread(_invoke)
-        return {"output_text": txt, "edited_files": list(paths)}
-
-    def _safe_worktree_dir(sandbox_id: str) -> Path:
-        import re
-
-        sid = str(sandbox_id or "").strip()
-        if not sid or sid in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", sid):
-            raise ValueError(f"invalid speculative sandbox_id: {sandbox_id!r}")
-        base_dir = (ws_root / ".git" / "op_spec_repair").resolve()
-        wt = (base_dir / sid).resolve()
-        if wt.parent != base_dir:
-            raise ValueError(f"speculative worktree escapes base dir: {sandbox_id!r}")
-        return wt
-
-    def _worktree(sandbox_id: str) -> Path:
-        wt_dir = _safe_worktree_dir(sandbox_id)
-        if not wt_dir.exists():
-            wt_dir.parent.mkdir(parents=True, exist_ok=True)
-            _git(ws_root, "worktree", "add", "--detach", str(wt_dir), "HEAD", check=True)
-        return wt_dir
-
-    def _sandbox_patch(sandbox_id: str, patch: str, check: bool, workspace_id: str) -> dict[str, Any] | None:
-        del workspace_id
-        if os.name != "nt":
-            return None
-        try:
-            return git_apply(_worktree(sandbox_id), patch, check)
-        except Exception as exc:
-            return {"exit_code": 1, "stdout": "", "stderr": f"{type(exc).__name__}: {exc}"}
-
-    def _workspace_patch(_sandbox_id: str, patch: str, check: bool, _ws: str) -> dict[str, Any] | None:
-        return git_apply(ws_root, patch, check) if os.name == "nt" else None
-
-    def _sandbox_exec(sandbox_id: str, cmd: str, workspace_id: str) -> dict[str, Any]:
-        del workspace_id
-        try:
-            proc = run_with_deadline(
-                _shell_cmd(cmd),
-                cwd=str(_worktree(sandbox_id)),
-                encoding="utf-8", errors="replace",
-                text=True,
-                timeout=10.0,
-            )
-            return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
-        except Exception as exc:
-            return {"exit_code": 1, "stdout": "", "stderr": f"{type(exc).__name__}: {exc}"}
-
-    def _sandbox_diff(sandbox_id: str, workspace_id: str) -> dict[str, Any]:
-        del workspace_id
-        try:
-            wt_dir = _safe_worktree_dir(sandbox_id)
-        except ValueError:
-            return {"diff_text": "", "lines_changed": 0, "files_changed": 0}
-        if not wt_dir.exists():
-            return {"diff_text": "", "lines_changed": 0, "files_changed": 0}
-        # The files' own bytes, CRLF and other encodings included: ``git_apply``
-        # turns the text back into the same bytes.
-        dtxt = _git(wt_dir, "diff").stdout.decode("utf-8", "surrogateescape")
-        return {
-            "diff_text": dtxt,
-            "lines_changed": len([ln for ln in dtxt.splitlines() if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))]),
-            "files_changed": len({ln[6:].strip() for ln in dtxt.splitlines() if ln.startswith("+++ b/")}),
-        }
-
-    test_cmd = os.environ.get("OPENPROGRAM_SPECULATIVE_TEST_CMD", "").strip() or None
-    executor = SpeculativeAgentExecutor(
-        verify_paths=tuple(paths),
-        execution_mode="live",
-        allow_patch_apply=True,
-        model_caller=_model_caller,
-        sandbox_exec_fn=_sandbox_exec,
-        sandbox_patch_fn=_sandbox_patch,
-        sandbox_diff_fn=_sandbox_diff,
-        test_command=test_cmd,
-        workspace_root=ws_root,
-    )
-    base_promoter = build_sandbox_winner_promoter(
-        sandbox_exec_fn=lambda _sbx, cmd, _ws: _local_exec(ws_root, cmd),
-        sandbox_patch_fn=_workspace_patch,
-    )
-
-    def _cleanup_worktree_sync(sbx_id: str) -> None:
-        wt_dir = _safe_worktree_dir(sbx_id)
-        if wt_dir.exists():
-            _git(ws_root, "worktree", "remove", "--force", str(wt_dir))
-        _git(ws_root, "worktree", "prune")
-
-    async def _cleanup_sandbox(sbx_id: str) -> None:
-        if not sbx_id:
-            return
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(_cleanup_worktree_sync, sbx_id)
-
-    async def _promote_and_cleanup(run: dict[str, Any], branch: dict[str, Any]) -> dict[str, Any]:
-        sbx_id = str(((run.get("config") or {}).get("base_sandbox_id") or "")).strip()
-        try:
-            return await base_promoter(run, branch)
-        finally:
-            await _cleanup_sandbox(sbx_id)
-
-    executor.cleanup_sandbox = _cleanup_sandbox
-    executor.winner_promoter = _promote_and_cleanup
-    return executor
-
-
-def _shell_cmd(cmd: str) -> list[str]:
-    if sys.platform == "win32":
-        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", cmd]
-    return ["/bin/sh", "-c", cmd]
-
-
-def _local_exec(root: Any, cmd: str) -> dict[str, Any]:
-
-
-    proc = run_with_deadline(_shell_cmd(cmd), cwd=str(root), encoding="utf-8", errors="replace", text=True, timeout=10.0)
-    return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
 
 
 def _file_changes(tool_name: str, arguments: Any) -> Any:
@@ -1089,14 +847,12 @@ def _run_agent_hook(req: Any) -> str:
 
 
 def _register_runtime_parts() -> None:
-    from openprogram.runtime import conversation_link, evals_link, harness_link, permission_link, scheduler_link
-    from openprogram.runtime.verification.gates import register_file_changes, register_speculative_repair_factory
+    from openprogram.runtime import conversation_link, harness_link, permission_link, scheduler_link
+    from openprogram.runtime.verification.gates import register_file_changes
 
-    evals_link.register(distill_speculative_run=_distill_speculative_run)
     permission_link.register(rule_fits=_rule_fits, recorded_files=_recorded_files,
                              card_fields=_card_fields, written_targets=_written_targets,
                              skill_rules_allow=_skill_rules_allow)
-    register_speculative_repair_factory(_make_speculative_repair_executor)
     register_file_changes(_file_changes)
 
     conversation_link.register(
@@ -1113,13 +869,11 @@ def _register_runtime_parts() -> None:
         subscribe_idle=_subscribe_idle,
         attach_card=_attach_card,
         write_attach_placeholder=_write_attach_placeholder,
-        dispatch_trigger_swarm=_dispatch_trigger_swarm,
     )
     scheduler_link.register(
         run_ended=_run_ended,
         close_run_pages=_close_run_pages,
         scheduled_tasks=_scheduled_tasks,
-        notify_unless_shown=_notify_unless_shown,
         stop_overdue=_stop_overdue,
         limited_runs_open=_limited_runs_open,
     )

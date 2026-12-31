@@ -128,22 +128,19 @@ def test_missing_permissions_block_all_three_modes(monkeypatch, mode, capability
 
 
 def test_guide_mode_realtime_tools_operate_nothing_and_prompts_follow_mode():
-    guide = {"annotate", "overlay", "remain_silent"}
+    guide = {"show", "remain_silent"}
     assert {tool["name"] for tool in realtime_tools_for_mode("dry-run")} == guide
     from openprogram.programs.applications.live_control import host
-    expected = guide | {"run_task", "quick_step", "computer_status", "manage_tasks", "use_tool"}
-    if host.system() == "darwin":
-        expected.update({"show_app", "app_action"})
-    assert {t["name"] for t in realtime_tools_for_mode("drive")} == expected
-    if host.system() == "darwin":
-        expected.update({"window_steps", "act_batch", "observe"})
-    assert {t["name"] for t in realtime_tools_for_mode("background")} == expected
-    assert "annotate" in voice_prompt("dry-run") and "run_task" not in voice_prompt("dry-run")
-    assert "run_task" in voice_prompt("background") and "Guide mode" not in voice_prompt("background")
-
+    expected = guide | {"act", "look", "task", "computer_status", "use_tool"}
     for mode in ("drive", "background"):
-        assert ("show_app" in voice_prompt(mode)) == (host.system() == "darwin")
-        assert ("window_steps" in voice_prompt(mode)) == (mode == "background" and "window_steps" in expected)
+        tools = {t["name"]: t for t in realtime_tools_for_mode(mode)}
+        assert set(tools) == expected
+        windows = host.system() == "darwin" and mode == "background"
+        # Single windows are named only where they can be operated in the background.
+        assert ("app" in tools["act"]["parameters"]["properties"]) == windows
+        assert ("apps" in tools["look"]["parameters"]["properties"]) == windows
+    assert "show" in voice_prompt("dry-run") and "task" not in voice_prompt("dry-run")
+    assert "task" in voice_prompt("background") and "Guide mode" not in voice_prompt("background")
     # RealtimeLiveSession connects with mode-scoped tools & prompt.
     captured: dict[str, object] = {}
 

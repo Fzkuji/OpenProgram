@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[4]
 
 def test_the_signing_script_needs_no_openprogram_package(tmp_path):
     # -I and -S: neither the working folder nor site-packages is on the path,
-    # as with the system Python that scripts/local-instances/install-dev-app.sh uses.
+    # as with the Python of an older installation that runs the script by its path.
     bare = [sys.executable, "-I", "-S"]
     probe = subprocess.run([*bare, "-c", "import openprogram"], cwd=tmp_path, capture_output=True, timeout=60)
     assert probe.returncode, "openprogram is importable here, so this test shows nothing"

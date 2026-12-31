@@ -20,6 +20,59 @@ class NoFileManager(OSError):
     """This host has no file manager to show a file in; the message says why."""
 
 
+# macOS bundle/package directories that LaunchServices or Finder would launch
+# or open in another app instead of showing a folder listing.
+_MACOS_BUNDLE_EXTENSIONS = frozenset({
+    ".action", ".app", ".appex", ".bundle", ".component", ".dext", ".driver",
+    ".framework", ".kext", ".key", ".mdimporter", ".mpkg", ".numbers",
+    ".pages", ".pkg", ".plugin", ".prefpane", ".qlgenerator", ".rtfd",
+    ".saver", ".scptd", ".wdgt", ".workflow", ".xcodeproj", ".xcworkspace",
+    ".xpc",
+})
+
+
+def _is_macos_bundle(target: str) -> bool:
+    cleaned = target.rstrip("/")
+    if os.path.splitext(cleaned)[1].lower() in _MACOS_BUNDLE_EXTENSIONS:
+        return True
+    return os.path.isfile(os.path.join(cleaned, "Contents", "Info.plist"))
+
+
+def open_folder_command(target: str, platform: str | None = None,
+                        which: Callable[[str], str | None] | None = None,
+                        environ: Mapping[str, str] | None = None) -> list[str] | str:
+    """The command that opens directory ``target`` in a file manager window.
+
+    On macOS, Finder opens normal directories directly via its bundle id;
+    application and document bundles fall back to ``open -R`` so opening a
+    folder link never launches an app or script package.
+
+    On Windows, Explorer receives one quoted command line so paths with
+    spaces or commas open the folder directly.
+
+    On Linux, ``xdg-open`` opens the directory in the desktop file manager.
+    """
+    platform = sys.platform if platform is None else platform
+    environ = os.environ if environ is None else environ
+    if platform == "darwin":
+        if _is_macos_bundle(target):
+            return ["open", "-R", target]
+        return ["open", "-b", "com.apple.finder", target]
+    if platform == "win32":
+        norm = ntpath.normpath(target)
+        if '"' in norm:
+            raise ValueError("path cannot contain quotes")
+        return f'explorer.exe "{norm}"'
+    if not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY")):
+        raise NoFileManager(Both("This computer has no graphical session to open the folder in.",
+                                 "这台电脑没有桌面会话，无法打开文件夹。"))
+    opener = (which or shutil.which)("xdg-open")
+    if opener is None:
+        raise NoFileManager(Both("Opening a folder on Linux needs xdg-open (the xdg-utils package).",
+                                 "在 Linux 上打开文件夹需要 xdg-open（xdg-utils 软件包）。"))
+    return [opener, target]
+
+
 def reveal_command(target: str, platform: str | None = None,
                    which: Callable[[str], str | None] | None = None,
                    environ: Mapping[str, str] | None = None) -> list[str] | str:

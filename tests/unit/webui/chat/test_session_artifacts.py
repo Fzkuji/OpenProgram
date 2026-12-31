@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 from openprogram.interfaces.server.websocket_actions.session import (
     ACTIONS,
@@ -114,27 +115,8 @@ def test_extract_session_artifacts_dedupes_and_orders_newest_first():
             },
         },
     ]
-    branches = [
-        {
-            "branch_id": "b-main",
-            "head_msg_id": "h-main",
-            "name": "main",
-            "active": True,
-            "sub_agent": False,
-        },
-        {
-            "branch_id": "b-sub",
-            "head_msg_id": "h-sub-2",
-            "name": "Explorer",
-            "active": False,
-            "sub_agent": True,
-            "updated_at": 260.0,
-        },
-    ]
-
     result = artifacts_mod.extract_session_artifacts(
         rows,
-        branches=branches,
         project_id="proj-1",
         project_path="/repo",
     )
@@ -147,9 +129,30 @@ def test_extract_session_artifacts_dedupes_and_orders_newest_first():
         "https://example.com/docs",
     ]
     assert result["sources"][2]["label"] == "OpenProgram Docs"
-    assert {s["id"] for s in result["subagents"]} == {"exec-1", "b-sub"}
+    assert [s["id"] for s in result["subagents"]] == ["exec-1"]
     assert result["project_id"] == "proj-1"
     assert result["project_path"] == "/repo"
+
+
+def test_a_running_sub_agent_is_listed_once_with_the_state_of_its_card(tmp_path):
+    from openprogram.state.store.session.session_store import SessionStore
+
+    store, sid = SessionStore(tmp_path / "projects"), "s1"
+    store.create_session(sid, agent_id="main", title="t")
+    store.append_message(sid, {"id": "u1", "role": "user", "content": "q"})
+    store.append_message(sid, {"id": "a1", "role": "assistant", "content": "a", "predecessor": "u1"})
+    card = {"role": "assistant", "display": "runtime", "function": "attach", "content": ""}
+    store.append_message(sid, {**card, "id": "c1", "predecessor": "a1", "attach": {
+        "session_id": sid, "label": "scout", "status": "running", "job_id": "j1", "execution_id": "j1"}}, advance_head=False)
+    # The branch the sub-agent works on, and a card that hangs off that branch.
+    store.append_message(sid, {"id": "j1_user", "role": "user", "content": "task", "predecessor": None, "source": "agent_spawn"}, advance_head=False)
+    store.append_message(sid, {"id": "j1_reply", "role": "assistant", "content": "…", "predecessor": "j1_user"}, advance_head=False)
+    store.append_message(sid, {**card, "id": "c2", "predecessor": "j1_reply", "attach": {
+        "session_id": sid, "label": "nested", "status": "running", "job_id": "j2"}}, advance_head=False)
+    store.append_message(sid, {"id": "u2", "role": "user", "content": "more", "predecessor": "a1"})
+
+    found = artifacts_mod.session_artifacts(store, sid)["subagents"]
+    assert [(each["id"], each["status"], each["card_id"], each["anchor_id"]) for each in found] == [("j1", "running", "c1", "a1")]
 
 
 def test_handle_get_session_artifacts_ws_contract(monkeypatch):
@@ -174,8 +177,8 @@ def test_handle_get_session_artifacts_ws_contract(monkeypatch):
                 }],
             }]
 
-        def list_branches(self, session_id):
-            return []
+        def graph(self, session_id):
+            return SimpleNamespace(messages=lambda: [])
 
     monkeypatch.setattr(session_database, "default_db", lambda: _DB())
 

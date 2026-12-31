@@ -992,24 +992,6 @@ def watch_for(operated: Operated, seconds: float) -> threading.Thread | None:
     return thread
 
 
-def under(path: str) -> Operated:
-    """``operated`` for the application whose bundle is ``path``, read from the process table alone."""
-    import ctypes
-
-    root = str(path).rstrip("/") + "/"
-    try:
-        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
-    except OSError:
-        return lambda pid: False
-
-    def operated(pid: int) -> bool:
-        buffer = ctypes.create_string_buffer(4096)
-        length = libproc.proc_pidpath(ctypes.c_int(pid), buffer, ctypes.c_uint32(len(buffer)))
-        return length > 0 and buffer.value.decode("utf-8", "replace").startswith(root)
-
-    return operated
-
-
 def bundles(*identifiers: str) -> Operated:
     """``operated`` for applications named by bundle identifier."""
     wanted = {identifier for identifier in identifiers if identifier}
@@ -1096,25 +1078,5 @@ def named(query: str) -> Operated:
     return operated
 
 
-def main(argv: list[str] | None = None) -> int:
-    """``front.py <application bundle path> <seconds>``: keep the front while that application comes up.
-
-    The scripts that reinstall the App run this file by itself with the
-    system Python, so it needs nothing outside the standard library; the
-    window order is put back only where the frameworks for it load.
-    """
-    arguments = sys.argv[1:] if argv is None else argv
-    if len(arguments) != 2:
-        sys.stderr.write(f"{main.__doc__}\n")
-        return 2
-    thread = watch_for(under(arguments[0]), float(arguments[1]))
-    if thread is not None:
-        thread.join()
-    return 0
-
-
 __all__ = ["APP_BUNDLES", "LAUNCH_LINGER_SECONDS", "Taken", "Watch", "bundles", "desktop", "disturbed", "forward",
-           "kept", "named", "note", "programs", "restack", "starting", "under", "watch_for"]
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+           "kept", "named", "note", "programs", "restack", "starting", "watch_for"]

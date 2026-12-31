@@ -126,12 +126,6 @@ async def _mcp_call_tool(server: str, tool: str, arguments):
     return result.model_dump(by_alias=True, exclude_none=True, mode="json")
 
 
-def _observe_turn_ended(**kwargs) -> None:
-    from openprogram.extensions.skills import evolution
-
-    evolution.maybe_schedule_after_turn(**kwargs)
-
-
 def _list_plugin_hooks(cwd: str | None = None) -> list[dict]:
     """Enumerate plugin-declared hooks with trust metadata for read-only dry-run inspection.
 
@@ -249,7 +243,6 @@ def register() -> None:
     from openprogram.runtime.commands import registry as command_registry
 
     extension_link.register_skills(_Skills())
-    extension_link.register_turn_observer(_observe_turn_ended)
     part_ports.fill("openprogram.runtime.events.hook_tester", list_plugin_hooks=_list_plugin_hooks)
     command_registry.register_source("plugin", _sync_plugin_commands)
     command_registry.register_source("skill", _sync_skill_commands, for_project=_project_skill_commands)

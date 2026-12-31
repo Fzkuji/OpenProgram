@@ -88,7 +88,7 @@ function pinsAndStartsAtLogin() {
   assert.equal(own.invoke("app:start-at-login", false), false);
 
   for (const other of [
-    shell({ app: { isPackaged: false } }), shell({ shell: { development: true } }), shell({ shell: { platform: "darwin" } }),
+    shell({ app: { isPackaged: false } }), shell({ shell: { platform: "darwin" } }),
   ]) {
     assert.equal(other.invoke("app:start-at-login", true), null);
     assert.deepEqual(other.calls, []);

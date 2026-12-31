@@ -81,11 +81,6 @@ def _stopping(monkeypatch):
     monkeypatch.setattr(server, "_server_stopping", stop)
 
 
-def _verifying(monkeypatch):
-    monkeypatch.setattr("openprogram.operations.self_update.verification.ui_checks.permits_ws_command",
-                        lambda *_: False)
-
-
 def _no_action(monkeypatch):
     monkeypatch.setattr(server, "WS_ACTIONS", {})
 
@@ -100,13 +95,12 @@ def _away(monkeypatch, opens=None):
     monkeypatch.setattr(forward, "target", lambda cmd: ("machine", cmd))
     monkeypatch.setattr(forward.links, "ambiguous", lambda _sid: False)
     monkeypatch.setattr(forward, "_is_local", lambda _sid: False)
-    monkeypatch.setattr(forward.mesh_bridge, "is_mesh_peer", lambda _machine: False)
     monkeypatch.setattr(forward.Upstream, "_open", opens or closed)
 
 
 @pytest.mark.usefixtures("_handler_must_not_run")
 @pytest.mark.parametrize("prepare, code", [
-    (_forbidden, "forbidden"), (_stopping, "worker_stopping"), (_verifying, "ui_verification_active"),
+    (_forbidden, "forbidden"), (_stopping, "worker_stopping"),
     (_no_action, "unknown_action"), (_away, "machine_unreachable"),
 ])
 def test_a_send_refused_before_its_handler_is_answered_once_with_its_identifiers(monkeypatch, prepare, code):

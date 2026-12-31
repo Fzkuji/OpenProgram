@@ -33,9 +33,9 @@ globalThis.CloseEvent ??= class extends Event {};
 
 const { createElement } = await import("react");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-const { useSendQueue, forgetQueuedSends, selectedSendBranch } = await import("../../../lib/chat/send/send-queue.ts");
+const { useSendQueue, enqueueMessage, forgetQueuedSends, selectedSendBranch } = await import("../../../lib/chat/send/send-queue.ts");
 const { useWS } = await import("../../../lib/net/ws/use-ws.ts");
-const { sendChatMessage } = await import("../../../components/chat/composer/submit/send-chat-message.ts");
+await import("../../../components/chat/composer/submit/send-chat-message.ts");
 const { requestSessionLoad } = await import("../../../lib/runtime-bridge/session/session-load.ts");
 const { checkoutBranch } = await import("../../../lib/runtime-bridge/session/checkout.ts");
 const { forkAndEditNode } = await import("../../../lib/runtime-bridge/dag/interaction/node/inspector.ts");
@@ -46,9 +46,13 @@ const wire = () => connections.at(-1);
 const sentBy = (action) => connections.flatMap((socket) => socket.frames).filter((frame) => frame.action === action && frame.session_id === sid);
 const chats = () => sentBy("chat").map((frame) => [frame.text, frame.expected_branch_id, frame.permission_mode]);
 const reads = () => sentBy("load_session");
-const queue = () => (useSendQueue.getState().queues[sid] ?? []).map((row) => row.text);
-const send = (text) => sendChatMessage({ sessionId: sid, text, thinking: "medium", webSearchEnabled: false });
-const enqueue = (text) => useSendQueue.getState().enqueue(sid, { text, thinking: "medium", webSearchEnabled: false, background: false });
+const queue = () => (useSendQueue.getState().queues[sid] ?? []).filter((row) => !row.sending).map((row) => row.text);
+const draft = (text) => ({ text, thinking: "medium", webSearchEnabled: false, background: false });
+/** As the composer does: refused while the selected branch is not read. */
+const send = (text) => selectedSendBranch(sid) !== undefined && Boolean(enqueueMessage(sid, draft(text)));
+const enqueue = (text) => useSendQueue.getState().enqueue(sid, draft(text));
+/** A Worker of an earlier version takes a message only for the branch selected there. */
+const announce = (...capabilities) => receive({ type: "worker_capabilities", data: { protocol: 1 }, server: { capabilities } });
 const shown = () => {
   const { active_branch_id: branch, permission_mode: mode, permission_version: version } = store().composerSettingsBySession[sid];
   return [branch, mode, version];
@@ -93,6 +97,7 @@ beforeEach(async () => {
     view = await render(createElement(function Socket() { useWS(); return null; }));
     await settle(); wire().readyState = 1; wire().onopen(); await settle();
   }
+  await announce("repeat_send");
   sid = `branch-${count += 1}`;
   sequence = 0;
   store().upsertConversation({ id: sid, title: "chat" });
@@ -103,7 +108,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   forgetQueuedSends([sid]);
-  store().setRunningTaskFor(sid, null, "always");
+  store().setRunningTaskFor(sid, null);
   store().removeConversation(sid);
 });
 after(async () => { await view?.unmount(); });
@@ -137,6 +142,15 @@ test(`${how}: a read of the branch left cannot bring it back or send for it (${l
   assert.deepEqual(queue(), ["for A"], "the waiting message of A stays to be edited or removed");
   assert.equal(reads().length, 3);
   assert.equal(useSendQueue.getState().beginEdit(sid, useSendQueue.getState().queues[sid][0].id), true);
+});
+
+test("a Worker that keeps messages gets one for its own branch, whichever is shown", async () => {
+  await switches.WebSocket("B");
+  await receive(loaded("B", reads().at(-1)));
+  useSendQueue.getState().enqueue(sid, { ...draft("for A"), branchId: "A" });
+  await announce("waiting_messages", "repeat_send");
+  assert.deepEqual(chats(), [["for A", "A", "inherit"]]);
+  assert.deepEqual(text(), ["text of B"], "nothing of it is drawn on the branch shown");
 });
 
 test("a queued message goes out once, when its branch is shown again", async () => {
@@ -209,8 +223,10 @@ test("a connection lost during a switch: the next one reads the branch, and the 
   await receive(loaded("A", old));
   assert.equal(selectedSendBranch(sid), undefined);
   assert.deepEqual(chats(), []);
+  await announce("repeat_send");
   await receive(loaded("B", reads().at(-1)));
   assert.deepEqual(shown(), ["B", "bypass", 1]);
+  assert.deepEqual(chats(), []);
   assert.deepEqual(queue(), ["for A"]);
 });
 

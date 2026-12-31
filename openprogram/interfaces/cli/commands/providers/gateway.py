@@ -87,15 +87,13 @@ def _cmd_connect(agent_id: str, *, model: str | None = None, as_json: bool = Fal
     agent = find(agent_id)
     if agent is None:
         return _not_found(agent_id, as_json)
-    from openprogram.host._platform.keychain import explicit_act
     from openprogram.models.gateway.kept_picks import kept
 
     values = {**kept(agent.id), **({"model": model} if model else {})}  # the agent's own choices stay
     if note := engine.sign_in_note(agent):
         print(note, file=sys.stderr)
     try:
-        with explicit_act():
-            res = engine.connect(agent.id, values)
+        res = engine.connect(agent.id, values)
     except Exception as exc:
         return emit_error(said(exc), as_json=as_json)
     if as_json:
@@ -111,12 +109,9 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
     agent = find(agent_id)
     if agent is None:
         return _not_found(agent_id, as_json)
-    from openprogram.host._platform.keychain import explicit_act
-
     try:
         cli_follow.leave(agent.id)  # else the next Worker start connects it again
-        with explicit_act():
-            res = engine.disconnect(agent.id)
+        res = engine.disconnect(agent.id)
     except Exception as exc:
         return emit_error(said(exc), as_json=as_json)
     if as_json:
@@ -131,12 +126,9 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
 def _cmd_disconnect_all(*, as_json: bool = False) -> int:
     from openprogram.models.gateway.agents import cli_follow, engine
 
-    from openprogram.host._platform.keychain import explicit_act
-
     for desktop in cli_follow.FOLLOWERS:
         cli_follow.leave(desktop)
-    with explicit_act():
-        errors = engine.disconnect_all()
+    errors = engine.disconnect_all()
     if errors:
         return emit_error("; ".join(errors), as_json=as_json)
     if as_json:

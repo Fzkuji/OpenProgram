@@ -6,20 +6,25 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>写入模型</strong></th><td>写入并整理 Memory。<strong>自动</strong>：每个对话用它聊天的模型写入；整理用最近使用的模型，再默认 Agent 的。</td></tr>
-<tr><th scope="row"><strong>自动写入</strong></th><td>把已结束的对话变成 Topic 记录</td></tr>
-<tr><th scope="row"><strong>写入频率</strong></th><td>累积约 8K、16K 或 32K token 后写入</td></tr>
-<tr><th scope="row"><strong>写入后校验</strong></th><td>针对刚记录的一条事实提问，在 Memory 副本中查找，找不到就修复 Topic。默认关闭：每次写入至少多三次模型调用，每次修复再多三次。</td></tr>
+<tr><th scope="row"><strong>写入模型</strong></th><td>写入并整理 Memory（<code translate="no">memory.writer.model</code>）。<strong>自动</strong>：每个对话用它聊天的模型写入；整理用最近使用的模型，再默认 Agent 的。选择轻量快速模型可降低后台写入开销。</td></tr>
+<tr><th scope="row"><strong>事实提取模型</strong></th><td>可选的轻量模型（<code translate="no">memory.writer.extract_model</code>），仅用于第一阶段事实提取；留空时复用写入模型。</td></tr>
+<tr><th scope="row"><strong>自动写入</strong></th><td>把已结束的对话变成 Topic 记录（<code translate="no">memory.writer.enabled</code>）。</td></tr>
+<tr><th scope="row"><strong>写入时机</strong></th><td><code translate="no">memory.writer.trigger</code>：<strong>自动</strong>（默认）在上下文压缩、达到轮次或 Token 阈值时及时写入；<strong>仅上下文压缩时</strong>只在压缩时写入；<strong>按对话 Token 量</strong>仅按写入频率触发。</td></tr>
+<tr><th scope="row"><strong>写入频率</strong></th><td>累积约 8K、16K 或 32K token 后写入（<code translate="no">memory.writer.trigger_tokens</code>）。</td></tr>
+<tr><th scope="row"><strong>闲置多久后写入</strong></th><td>对话无人操作多少分钟后把未写入轮次刷新进记忆（<code translate="no">memory.writer.idle_minutes</code>，默认 20 分钟）。</td></tr>
+<tr><th scope="row"><strong>写入导入的对话</strong></th><td>是否把从 Claude Code、Codex、Cursor 等工具导入的对话也写入记忆（<code translate="no">memory.writer.imported_sessions</code>，默认关闭）。关闭时仍可通过 <code translate="no">search_sessions</code> 检索原对话。</td></tr>
+<tr><th scope="row"><strong>每日整理上限</strong></th><td>每份记忆工作区每天整理最多消耗的 Token 数（<code translate="no">memory.organize.daily_tokens</code>，默认 300,000；0 表示不设上限）。</td></tr>
+<tr><th scope="row"><strong>写入后校验</strong></th><td>针对刚记录的一条事实提问，在 Memory 副本中查找，找不到就修复 Topic（<code translate="no">memory.writer.verify</code>）。默认关闭：每次写入至少多三次模型调用，每次修复再多三次。</td></tr>
 </tbody>
 </table>
-<p id="daily-token-cap">每份记忆（个人的、每个项目的、每个 Agent 的）每天整理最多用 3,000,000 个 Token。用完的那份等到第二天从停下的地方继续，其他记忆照常，写入始终不受限制。用 <code translate="no">openprogram config set memory.organize.daily_tokens &lt;数量&gt;</code> 修改，设为 0 不设上限。</p>
+<p id="daily-token-cap">每份记忆（个人的、每个项目的、每个 Agent 的）每天整理默认最多用 300,000 个 Token。用完的那份等到第二天从停下的地方继续，其他记忆照常，写入始终不受限制。可在设置页或通过 <code translate="no">openprogram config set memory.organize.daily_tokens &lt;数量&gt;</code> 修改，设为 0 不设上限。</p>
 <p class="note"><code translate="no">openprogram memory status</code> 在 <code translate="no">verification</code> 下报告：通过、已修复、未修复、出错的数量和最近一次。</p>
 <h2 id="recall">检索</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>检索方法</strong></th><td><strong>自动</strong>（默认）：本机嵌入可用时自动启用混合检索，否则回退到 BM25 + 中日韩分词。<strong>Agent</strong>：不自动加入，模型用工具读取。<strong>关键词</strong>：BM25。<strong>语义</strong>：embedding。<strong>混合</strong>：两者合并。</td></tr>
-<tr><th scope="row"><strong>嵌入模型</strong></th><td>通过 <code translate="no">memory.retrieval.embedding_model</code> 配置可选本机 ONNX 预设（<code translate="no">multilingual-e5-small</code>、<code translate="no">bge-small-zh</code>、<code translate="no">paraphrase-multilingual-minilm</code>）、Hugging Face 仓库 ID 或本机目录；留空使用默认编码器。</td></tr>
+<tr><th scope="row"><strong>检索方法</strong></th><td><strong>自动</strong>（默认）：本机嵌入可用时自动启用混合检索，否则回退到 BM25 + 中日韩分词。<strong>Agent</strong>：不自动加入，模型用工具读取。<strong>关键词</strong>：BM25。<strong>语义</strong>：embedding。<strong>混合</strong>：两者经校准融合合并。</td></tr>
+<tr><th scope="row"><strong>嵌入模型</strong></th><td>可在设置页直接选择本机 ONNX 预设（<code translate="no">memory.retrieval.embedding_model</code>）：默认 <code translate="no">all-MiniLM-L6-v2</code>（仅英文，启用时会显示提示徽章）、<code translate="no">multilingual-e5-small</code>（推荐中英双语/多语）、<code translate="no">bge-small-zh</code>、<code translate="no">paraphrase-multilingual-minilm</code>，或通过配置指定 Hugging Face 仓库 ID / 本机 ONNX 目录。</td></tr>
 <tr><th scope="row"><strong>混合权重</strong></th><td><strong>关键词优先</strong> 70/30，<strong>均衡</strong> 50/50，<strong>语义优先</strong> 30/70。<strong>自动</strong>：消息含日期、引号短语或名称时偏向关键词，否则均衡。仅混合时生效。</td></tr>
 <tr><th scope="row"><strong>同主题加权</strong></th><td>一个 Topic 有多段匹配时提高排名。默认开启。仅混合时生效。</td></tr>
 <tr><th scope="row"><strong>检索数量</strong></th><td>每轮最多加入的记录数：3、5、8 或 10</td></tr>
@@ -47,8 +52,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>每次聊天注入核心记忆</strong></th><td>把精简的 Core 视图加入每个系统提示</td></tr>
-<tr><th scope="row"><strong>Recent 视图大小</strong></th><td>Recent 视图保留的最新记录数</td></tr>
+<tr><th scope="row"><strong>每次聊天注入核心记忆</strong></th><td>把精简的 Core 视图加入每个系统提示（<code translate="no">memory.core.inject</code>）。</td></tr>
+<tr><th scope="row"><strong>核心记忆 Token 预算</strong></th><td>从 <code translate="no">topics/core.md</code> 渲染进 <code translate="no">MEMORY.md</code> 的正文 Token 上限（<code translate="no">memory.core.max_tokens</code>，默认 2,000）。来源脚注不计入预算，已置顶的核心条目优先渲染。</td></tr>
+<tr><th scope="row"><strong>Recent 视图大小</strong></th><td>Recent 视图保留的最新记录数（<code translate="no">memory.recent.limit</code>）。</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="memory.zh.html">查看和编辑 Memory</a></p>

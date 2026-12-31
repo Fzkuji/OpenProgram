@@ -1,8 +1,8 @@
 """Web Push from this computer to the owner's phones and browsers.
 
 A phone that opens OpenProgram over https, usually added to its Home Screen,
-subscribes here; when a top-level conversation needs the owner, has a reply
-ready or stops with an error, this computer encrypts a short notice and
+subscribes here; when the owner is to be told something there
+(``owner_notices.py`` decides), this computer encrypts a short notice and
 posts it to that browser's push service (Apple, Google, Mozilla, Microsoft).
 No server of ours sits in between: the key pair that signs the requests
 (VAPID, RFC 8292) is made on this computer, and the payload is encrypted
@@ -36,8 +36,12 @@ _TEXT = {
     "attention": ("A conversation needs you", "有对话在等你"),
     "replies": ("A reply is ready", "回复好了"),
     "failures": ("A conversation stopped with an error", "有对话出错停下了"),
+    "report": ("A new report is ready", "有新的报告"),
+    "reminder": ("A reminder is due", "提醒到了"),
     "test": ("Notifications are on", "通知已打开"),
 }
+# The switch a notice without one of its own goes by.
+_SWITCH = {"report": "replies", "reminder": "attention"}
 # Push services browsers subscribe to. A subscription naming any other host is
 # refused, so a page cannot make this computer post to an address it chose.
 _PUSH_HOSTS = ("push.apple.com", "fcm.googleapis.com", "push.services.mozilla.com", "notify.windows.com")
@@ -48,12 +52,8 @@ _MAX_PAYLOAD = 3000
 
 _lock = threading.Lock()
 _stores_lock = threading.Lock()
-_non_empty_lock = threading.Lock()
-_sent: dict[str, int] = {}
 _device_alive: Callable[[str], bool] | None = None
-_stores: dict[tuple[str, str], Any] = {}
-_non_empty_hints: dict[tuple[str, str], tuple[bool, float]] = {}
-_NEGATIVE_HINT_TTL_S = 5.0
+_stores: dict[str, Any] = {}
 
 
 def set_device_check(alive: Callable[[str], bool] | None) -> None:
@@ -165,30 +165,16 @@ def subscription_id(endpoint: str) -> str:
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:24]
 
 
-def _store_cache_key() -> tuple[str, str]:
-    from openprogram.state.relational import configured_relational_dialect
-
-    return (configured_relational_dialect(), str(_dir()))
-
-
-def _set_non_empty_hint(cache_key: tuple[str, str], value: bool) -> None:
-    with _non_empty_lock:
-        if len(_non_empty_hints) >= 32:
-            _non_empty_hints.clear()
-        _non_empty_hints[cache_key] = (bool(value), time.monotonic())
-
-
 def _get_store():
-    from openprogram.state.relational import configured_relational_dialect, open_relational_store
+    from openprogram.state.relational import open_relational_store
 
     push_dir = _dir()
-    dialect = configured_relational_dialect()
-    cache_key = (dialect, str(push_dir))
+    cache_key = str(push_dir)
     with _stores_lock:
         store = _stores.get(cache_key)
         if store is not None:
             return store
-    created = open_relational_store("web_push", push_dir / "web_push.db", dialect=dialect)
+    created = open_relational_store("web_push", push_dir / "web_push.db")
     with created.transaction():
         created.execute(
             """
@@ -209,8 +195,7 @@ def _get_store():
             "CREATE INDEX IF NOT EXISTS idx_web_push_device_id ON web_push_subscriptions(device_id)"
         )
         cnt_row = created.fetchone("SELECT COUNT(*) AS cnt FROM web_push_subscriptions")
-        cnt_existing = int((cnt_row or {}).get("cnt") or 0)
-        if cnt_existing == 0:
+        if not int((cnt_row or {}).get("cnt") or 0):
             legacy_path = push_dir / "subscriptions.json"
             try:
                 raw_legacy = json.loads(legacy_path.read_text(encoding="utf-8")) if legacy_path.is_file() else {}
@@ -248,8 +233,6 @@ def _get_store():
                             now_ts,
                         ),
                     )
-                    cnt_existing += 1
-        _set_non_empty_hint(cache_key, cnt_existing > 0)
     evicted = None
     with _stores_lock:
         existing_store = _stores.get(cache_key)
@@ -406,7 +389,6 @@ def save_subscription(subscription: dict, *, device_id: str | None, lang: str,
                     now_ts,
                 ),
             )
-    _set_non_empty_hint(_store_cache_key(), True)
     return {"categories": chosen}
 
 
@@ -419,8 +401,6 @@ def remove_subscription(endpoint: str) -> bool:
             return False
         with store.transaction():
             store.execute("DELETE FROM web_push_subscriptions WHERE sub_id = ?", (key,))
-        rem = store.fetchone("SELECT 1 FROM web_push_subscriptions LIMIT 1")
-    _set_non_empty_hint(_store_cache_key(), rem is not None)
     return True
 
 
@@ -436,8 +416,6 @@ def forget_devices(alive: Callable[[str], bool]) -> None:
             with store.transaction():
                 for sid in dead_ids:
                     store.execute("DELETE FROM web_push_subscriptions WHERE sub_id = ?", (sid,))
-            rem = store.fetchone("SELECT 1 FROM web_push_subscriptions LIMIT 1")
-            _set_non_empty_hint(_store_cache_key(), rem is not None)
 
 
 # ── sending ──────────────────────────────────────────────────────────
@@ -462,78 +440,42 @@ def _post(record: dict[str, Any], kind: str, session_id: str | None, tag: str) -
         "Content-Encoding": "aes128gcm",
         "Content-Type": "application/octet-stream",
         "TTL": str(_TTL_SECONDS),
-        "Urgency": "high" if kind in {"attention", "failures"} else "normal",
+        "Urgency": "high" if kind in {"attention", "failures", "reminder"} else "normal",
         "Topic": hashlib.sha256(tag.encode()).hexdigest()[:32],
     }
     with httpx.Client(trust_env=False, timeout=10.0, follow_redirects=False) as client:
         return client.post(record["endpoint"], content=payload, headers=headers).status_code
 
 
-def _fallback_mesh_wake(
-    kind: str,
-    *,
-    session_id: str | None,
-    tag: str,
-    failed_records: list[dict[str, Any]],
-) -> int:
-    """Relay wake notice over E2EE P2P mesh peers when Web Push endpoints are blocked/unreachable."""
-    from openprogram.state.mesh_use import mesh_in_use
+def _targets(kind: str, only_endpoint: str | None = None) -> list[dict[str, Any]]:
+    if _device_alive is not None:
+        forget_devices(_device_alive)
+    with _lock:
+        subscriptions = _load()
+    return [
+        record for record in subscriptions.values()
+        if valid_endpoint(record.get("endpoint"))
+        and (record["endpoint"] == only_endpoint if only_endpoint
+             else _SWITCH.get(kind, kind) in record.get("categories", ()))
+    ]
 
-    if not failed_records or not mesh_in_use():
-        return 0
-    try:
-        from openprogram.operations.mesh.coordinator import get_mesh_coordinator
 
-        coord = get_mesh_coordinator()
-    except Exception:
-        return 0
-    notices: dict[str, Any] = {}
-    for lang_key in sorted({str(rec.get("lang") or "en") for rec in failed_records}):
-        try:
-            notices[lang_key] = json.loads(_payload(kind, lang_key, session_id, tag).decode("utf-8"))
-        except Exception:
-            continue
-    wake_payload = {
-        "type": "mesh.web_push_wake",
-        "kind": kind,
-        "session_id": session_id,
-        "tag": tag,
-        "device_ids": [str(rec["device_id"]) for rec in failed_records if rec.get("device_id")],
-        "notices": notices,
-        "ts": time.time(),
-    }
-    try:
-        res = coord.submit_continuity_push(wake_payload, timeout_s=1.5)
-        ok_cnt = int((res or {}).get("ok") or 0)
-        if ok_cnt > 0:
-            _log.info("web push P2P mesh wake delivered via %d paired peer(s)", ok_cnt)
-        return min(len(failed_records), max(0, ok_cnt))
-    except Exception:
-        _log.debug("web push P2P mesh wake fallback failed", exc_info=True)
-        return 0
+def takes(kind: str) -> bool:
+    """Whether any browser or phone is told of ``kind``."""
+    return bool(_targets(kind))
 
 
 def send(kind: str, *, session_id: str | None = None, tag: str | None = None,
          only_endpoint: str | None = None) -> int:
     """Post one notice to every subscription that takes ``kind``; returns how many accepted."""
-    if _device_alive is not None:
-        forget_devices(_device_alive)
-    with _lock:
-        subscriptions = _load()
-    targets = [
-        record for record in subscriptions.values()
-        if valid_endpoint(record.get("endpoint"))
-        and (record["endpoint"] == only_endpoint if only_endpoint else kind in record.get("categories", ()))
-    ]
+    targets = _targets(kind, only_endpoint)
     eff_tag = tag or f"{kind}:{session_id or ''}"
     accepted, gone = 0, []
-    failed_records: list[dict[str, Any]] = []
     for record in targets:
         try:
             status = _post(record, kind, session_id, eff_tag)
         except Exception as exc:  # noqa: BLE001 - one phone's failure never stops the others
             _log.info("web push to %s failed: %s", urlsplit(record["endpoint"]).hostname, type(exc).__name__)
-            failed_records.append(record)
             continue
         if status in (404, 410):
             gone.append(record["endpoint"])
@@ -541,64 +483,10 @@ def send(kind: str, *, session_id: str | None = None, tag: str | None = None,
             accepted += 1
         else:
             _log.info("web push to %s answered %s", urlsplit(record["endpoint"]).hostname, status)
-            failed_records.append(record)
     for endpoint in gone:
         remove_subscription(endpoint)
-    if failed_records and only_endpoint is None:
-        accepted += _fallback_mesh_wake(
-            kind,
-            session_id=session_id,
-            tag=eff_tag,
-            failed_records=failed_records,
-        )
     return accepted
 
 
-def kind_of(frame: dict) -> tuple[str, str, str] | None:
-    """What an ``execution.updated`` frame tells the owner, if anything:
-    ``(kind, session_id, dedupe key)``. Only top-level conversations count."""
-    if not isinstance(frame, dict) or frame.get("type") != "execution.updated":
-        return None
-    execution = frame.get("execution") or {}
-    if execution.get("parent_execution_id") or not execution.get("session_id"):
-        return None
-    status, reason = execution.get("status"), execution.get("reason_code")
-    if status == "paused" and reason in {"wait_open", "system_access_required"}:
-        kind = "attention"
-    elif status == "completed":
-        kind = "replies"
-    elif status == "failed":
-        kind = "failures"
-    else:
-        return None
-    return kind, str(execution["session_id"]), f"{execution.get('execution_id')}:{execution.get('status_version')}"
-
-
-def on_frame(frame: dict) -> None:
-    """Event-bus hook: send in the background, once per execution version."""
-    found = kind_of(frame)
-    if found is None:
-        return
-    kind, session_id, key = found
-    cache_key = _store_cache_key()
-    with _non_empty_lock:
-        hint = _non_empty_hints.get(cache_key)
-    if (
-        hint is not None
-        and hint[0] is False
-        and cache_key[0] != "postgres"
-        and (time.monotonic() - hint[1]) < _NEGATIVE_HINT_TTL_S
-    ):
-        return
-    with _lock:
-        if key in _sent:
-            return
-        if len(_sent) > 2048:
-            _sent.clear()
-        _sent[key] = 1
-    threading.Thread(target=send, args=(kind,), kwargs={"session_id": session_id},
-                     daemon=True, name="web-push").start()
-
-
-__all__ = ["CATEGORIES", "encrypt", "forget_devices", "kind_of", "on_frame", "public_key",
-           "remove_subscription", "save_subscription", "send", "set_device_check", "subscription_id", "valid_endpoint"]
+__all__ = ["CATEGORIES", "encrypt", "forget_devices", "public_key", "remove_subscription", "save_subscription", "send",
+           "set_device_check", "subscription_id", "takes", "valid_endpoint"]

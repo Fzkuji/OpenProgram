@@ -15,7 +15,9 @@ BiDi agent for Firefox. All three answer the same ``tabs``, ``select`` and
 Tabs. Playwright MCP numbers the tabs it attached, and the numbers shift
 when one closes, so every tab gets an id here (``tk3fa``) that stays the
 same across calls: the connection stamps each page with a key, and the key
-names the id. When the extension connects again, its pages carry new keys;
+names the id. A Chromium browser's answers carry its tabs, so a step lists
+them only when they do not hold the tab it is for; the call names that tab
+and is refused, with nothing sent, once the tab is gone. When the extension connects again, its pages carry new keys;
 a new key takes over the id of a page no longer seen at the same address,
 so the ids survive reconnecting. A number or an unknown id answers
 ``BAD_ARGUMENT:`` with the open tabs. Each agent has its own current tab
@@ -330,17 +332,39 @@ class UserBrowser(Provider):
     def _step(self, session, action: str, args: dict, call: Call) -> tuple[str, list[bytes], Any, bool]:
         named = str(args.pop("tab", "") or "").strip()
         table = _table(call.conversation, self.name)
-        row = None
-        if action not in ("list_tabs", "create_tab"):
+        whole = bool(args.pop("full", False)) if action == "get_state" else False
+        if action in ("list_tabs", "create_tab"):
+            return self._on_tab(session, table, action, args, call, None, whole)
+        for listed_now in (False, True):
             # Choosing the tab sends nothing to a page; a connection that breaks here leaves the step unsent.
             try:
-                rows = identify(table, self.name, session.tabs())
-                if action != "close_tab":
-                    row = self._select(session, table, named, call, rows)
-                elif named:
-                    row = self._find(rows, named)
+                rows = self._rows(session, table, named, call, afresh=listed_now)
+                row = (self._select(session, table, named, call, rows) if action != "close_tab"
+                       else self._find(rows, named) if named else None)
             except self.extension.Lost as exc:
                 raise _Unsent(str(exc)) from exc
+            try:
+                return self._on_tab(session, table, action, dict(args), call, row, whole)
+            except self.extension.TabMoved:
+                # Nothing was sent: once more, from a new listing.
+                if listed_now:
+                    raise errors.BadArgument(f"the tabs changed while tab {row['id']} was chosen; nothing was sent. "
+                                             f"{self._open_tabs(identify(table, self.name, session.tabs()))}") from None
+        raise AssertionError("unreachable")
+
+    def _rows(self, session, table: _Table, named: str, call: Call, *, afresh: bool) -> list[dict[str, Any]]:
+        """The open tabs: as the last answer told them where they hold the tab the step is for, else listed."""
+        known = None if afresh else getattr(session, "known", None)
+        if known:
+            rows = identify(table, self.name, known)
+            wanted = named or tabs._current.get(self._agent(call))
+            if any(row["id"] == wanted if wanted else row.get("current") for row in rows):
+                return rows
+        return identify(table, self.name, session.tabs())
+
+    def _on_tab(self, session, table: _Table, action: str, args: dict, call: Call, row: dict[str, Any] | None,
+                whole: bool) -> tuple[str, list[bytes], Any, bool]:
+        """The step on the tab chosen for it."""
         if call.sites is not None:
             site_access.before(call.sites, action, args, lambda forms: (str((row or {}).get("url") or ""), ""))
         if action == "list_tabs":
@@ -351,7 +375,7 @@ class UserBrowser(Provider):
         if action == "create_tab":
             result = session.run("create_tab", args)
             self._raise(result, action)
-            rows = identify(table, self.name, session.tabs())
+            rows = identify(table, self.name, getattr(session, "known", None) or session.tabs())
             opened = next((row for row in rows if row.get("current")), None)
             if opened is not None:
                 with _guard:
@@ -361,7 +385,7 @@ class UserBrowser(Provider):
         if action == "close_tab":
             if row is None:
                 raise errors.BadArgument("close_tab closes only a tab the call names: pass tab (or top-level title), an id from list_tabs.")
-            result = session.run("close_tab", {"index": row["index"]})
+            result = session.run("close_tab", {"index": row["index"], "key": row["key"]})
             self._raise(result, action)
             with _guard:
                 for key in [key for key, tab in table.ids.items() if tab == row["id"]]:
@@ -376,7 +400,6 @@ class UserBrowser(Provider):
                     tabs._current.pop(self._agent(call))
             return f"closed tab {row['id']} · {row.get('title') or '(untitled)'} · {row.get('url') or ''}", [], \
                 {"ok": True, "tab": row["id"]}, False
-        whole = bool(args.pop("full", False)) if action == "get_state" else False
         result = session.run(action, args)
         if row is not None:
             self._shown(call, action, result, row)
@@ -415,7 +438,8 @@ class UserBrowser(Provider):
                 row = next((item for item in rows if item.get("current")), None)
             if row is None:
                 raise errors.BadArgument(f"{self._no_tab()}; create_tab(url) opens one.")
-        if not row.get("current") and not session.select(row["index"], str(row.get("url") or "")):
+        # Website rules are about the address the tab was listed at: the step holds only there.
+        if not session.select(row, at_url=call.sites is not None):
             raise errors.BadArgument(f"tab {row['id']} could not be selected: the tabs changed while it was "
                                      f"chosen. {self._open_tabs(identify(table, self.name, session.tabs()))}")
         session.tab = row["id"]

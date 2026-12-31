@@ -58,12 +58,6 @@ def validate_plan(value, request) -> dict:
     return deepcopy(value)
 
 
-def required_ui_protocol(checks) -> int:
-    """Capability floor for an already validated frozen plan."""
-    return max((3 if check.get("interaction", {}).get("kind") == "view" else
-                2 if "interaction" in check else 1 for check in checks), default=1)
-
-
 def resolve_check(plan, check_id) -> dict:
     if isinstance(check_id, str):
         for check in plan["checks"]:

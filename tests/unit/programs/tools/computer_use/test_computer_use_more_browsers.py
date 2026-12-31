@@ -342,10 +342,10 @@ def test_safari_lists_every_tab_and_acts_on_the_front_one_until_another_is_selec
         ("https://a.test/", False), ("https://b.test/", True), ("https://c.test/", False)]
     browser._evaluate("1")
     assert "windows.byId(7).tabs[1]" in fake_safari["scripts"][-1]
-    assert browser.select(2, "https://c.test/")
+    assert browser.select(rows[2])
     browser._evaluate("1")
     assert "windows.byId(9).tabs[0]" in fake_safari["scripts"][-1]
-    assert not browser.select(0, "https://elsewhere.test/")
+    assert not browser.select({**rows[0], "url": "https://elsewhere.test/"})
     assert safari.connected("s") and not safari.connected("other")
     safari.close_session("s")
     assert not safari.connected("s")

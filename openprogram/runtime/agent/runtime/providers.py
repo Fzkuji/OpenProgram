@@ -422,6 +422,11 @@ class ProvidersOperations:
         program_role = in_program_role or standalone_role
         if program_role:
             system_prompt = _current_instructions.get() or ""
+            if agent_tools:
+                # The names of the tools it can load are in no other place of its request.
+                from openprogram.runtime.context.prompt_assembly.components import deferred_tools_text
+
+                system_prompt = "\n\n".join(filter(None, (system_prompt, deferred_tools_text(agent_tools))))
         else:
             system_prompt = _exec_system_prompt(
                 getattr(self, "system", "") or "",
@@ -565,6 +570,7 @@ class ProvidersOperations:
 
         async def context_transform(messages, cancel_event):
             # Resolve on each provider request, before its budget checks.
+            from openprogram.models.providers.shared.message_history import is_from_someone
             from openprogram.runtime.context.content import add_to_messages, render_blocks
             rendered_blocks = render_blocks(request_context)
             named_blocks = [block.model_dump() for block in rendered_blocks]
@@ -589,7 +595,7 @@ class ProvidersOperations:
                     requests.append({"blocks": [dict(block, text=block["text"][:8000]) for block in named_blocks]})
                     request_content = next((message.model_dump(mode="json")
                                             for message in reversed(result)
-                                            if getattr(message, "role", None) == "user"), None)
+                                            if is_from_someone(message)), None)
                     store.update(node_id, metadata={"context_requests": requests,
                                                     "request_content": request_content})
             return result

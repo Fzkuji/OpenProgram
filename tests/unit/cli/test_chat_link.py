@@ -40,12 +40,6 @@ def test_the_message_is_read_from_standard_input_and_limited(capsys, monkeypatch
     assert "at most 10,000" in capsys.readouterr().err
 
 
-def test_the_development_app_has_its_own_scheme(capsys, monkeypatch):
-    from openprogram.state import paths
-    monkeypatch.setattr(paths, "get_active_profile", lambda: "dev")
-    assert printed(capsys, "hi") == "openprogram-dev://new?message=hi"
-
-
 def test_a_link_too_long_for_a_browser_on_windows_is_printed_with_a_warning(capsys):
     args = build_parser().parse_args(["chat-link", "字" * 300])
     assert chat_link.run(args) == 0

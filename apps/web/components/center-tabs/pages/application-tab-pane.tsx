@@ -6,7 +6,7 @@ import { useSessionStore } from "@/lib/session-store";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { HISTORY_PROTOCOL } from "@/lib/chat/history/session-history";
 import { setApplicationNote } from "@/lib/chat/send/application-notes";
-import { enqueueMessage, useSendQueue } from "@/lib/chat/send/send-queue";
+import { enqueueMessage } from "@/lib/chat/send/send-queue";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { pushPath } from "@/lib/nav/shallow-nav";
@@ -194,7 +194,6 @@ export function ApplicationTabPane({ instanceId }: { instanceId: string }) {
           const text = typeof params.text === "string" ? params.text.trim().slice(0, 16_000) : "";
           if (!text) throw new Error("A message is required");
           if (!enqueueMessage(sid, { text, thinking: "", webSearchEnabled: false, background: true })) throw new Error("The message was not queued");
-          useSendQueue.getState().drain(sid);
           result = true;
         } else if (method === "chat.hint") {
           // The empty composer's placeholder: what to say here.

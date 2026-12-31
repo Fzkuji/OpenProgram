@@ -126,7 +126,7 @@ def _assert_operation_error_data(
                 "action": "add_channel_account",
                 "channel": "telegram",
                 "account_id": "account-1",
-                "token": "not-a-real-token",
+                "credentials": {"bot_token": "not-a-real-token"},
             },
             "channel",
         ),

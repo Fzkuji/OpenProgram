@@ -8,7 +8,7 @@ from openprogram.models.providers.types import TextContent
 
 
 def _prepare(plan):
-    return {"action": "prepare", "worktree_id": "wt_1", "candidate_sha": "a" * 40, "goal": "docs",
+    return {"action": "prepare", "task": "task-1", "goal": "docs",
             "assertions": ["the page names help"], "verification_plan": plan}
 
 
@@ -22,7 +22,7 @@ def test_self_update_prepare_checks_its_plan_before_approval():
     import openprogram.programs.tools.system.self_update  # noqa: F401 — registers its check
     assert prechecks.problem("self_update", _prepare(_check())) is None
     assert "verification_plan" in prechecks.problem("self_update", _prepare(_check(budget=4_000_000)))
-    assert "candidate_sha" in prechecks.problem("self_update", {**_prepare(None), "candidate_sha": "HEAD"})
+    assert "goal" in prechecks.problem("self_update", {**_prepare(None), "goal": " "})
     assert prechecks.problem("self_update", {"action": "status"}) is None
 
 

@@ -1,31 +1,20 @@
-"""One-shot main-window capture requests owned by the active verifier Job."""
+"""Capture the trial's page for the active verifier Job, and check saved captures."""
 from __future__ import annotations
 
 import base64
-from copy import deepcopy
 import hashlib
 import json
 import math
-import os
-from pathlib import Path
-import re
 import secrets
 import subprocess
 import struct
 import sys
-import threading
 import time
 import zlib
 
 from ..types import UpdatePhase
-from ..types import DEFAULT_APP_PATH
 
 UI_PROTOCOL = 1
-UI_INTERACTION_PROTOCOL = 1
-UI_VIEW_PROTOCOL = 1
-MAX_CAPTURE_BYTES = 1572864
-_pending = {}
-_lock = threading.RLock()
 
 
 def _validate_png(raw, width, height):
@@ -69,63 +58,6 @@ def _validate_png(raw, width, height):
     if (len(pixels) != stride * height or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail
             or any(pixels[row] > 4 for row in range(0, len(pixels), stride))):
         raise ValueError("invalid PNG pixel data")
-
-
-def admit_plan(plan, request):
-    # Under sealed versions there is no installed App to name; the trial's port is the target.
-    if not request.controller_version and any(check["entry"] == "ui:main" for check in plan["checks"]):
-        from ..delivery.package_protocol import validate_ui_package
-        from .native_checks import runtime_identity
-        from .verification_plan import required_ui_protocol
-        package = validate_ui_package(Path(DEFAULT_APP_PATH))
-        if package["protocol"] < required_ui_protocol(plan["checks"]):
-            raise ValueError("App does not support guarded UI interactions")
-        runtime_identity(Path(DEFAULT_APP_PATH))
-        _main_connection()
-
-
-def _main_connection():
-    from openprogram.host.resources.desktop_link import registered_desktop_windows
-    matches = [(ws, revision) for ws, name, revision in registered_desktop_windows() if name == "main"]
-    if len(matches) != 1:
-        raise ValueError("one registered main Desktop connection is required")
-    return matches[0]
-
-
-def _live(store, update_id, grant):
-    from .verification_channel import host_pid
-    from .verification_channel import load_grant
-    from .verification_channel import _check_job
-    from openprogram.runtime.jobs.store import load_job
-    from openprogram.runtime.jobs.types import JobStatus
-    with store._locked():
-        record = store._load_active_unlocked()
-        if record is None or record.request.update_id != update_id or load_grant(store, record) != grant:
-            raise ValueError("UI verifier authorization changed")
-        job = load_job(record.request.session_id, grant["job_id"])
-        _check_job(store, record, grant, job)
-        if host_pid(record, grant) != os.getpid() or job.status is not JobStatus.RUNNING or job.cancel_requested_at is not None:
-            raise ValueError("UI verifier is no longer running")
-        return record
-
-
-def _process_identity(identity):
-    app_pid, renderer_pid = identity["app_pid"], identity["renderer_pid"]
-    if any(type(pid) is not int or pid <= 0 for pid in (app_pid, renderer_pid)):
-        raise ValueError("invalid Desktop process identity")
-    def field(pid, name):
-        try:
-            return subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", name + "="],
-                                           text=True, timeout=2).strip()
-        except subprocess.SubprocessError:
-            raise ValueError("Desktop process is unavailable") from None
-    app = "/Applications/OpenProgram.app"
-    executable, renderer = field(app_pid, "comm"), field(renderer_pid, "comm")
-    if (executable != app + "/Contents/MacOS/OpenProgram" or not renderer.startswith(app + "/Contents/Frameworks/")
-            or not renderer.endswith("/OpenProgram Helper (Renderer)") or field(renderer_pid, "ppid") != str(app_pid)):
-        raise ValueError("capture does not belong to the default App processes")
-    return dict(app_pid=app_pid, renderer_pid=renderer_pid, executable=executable,
-                app_started=field(app_pid, "lstart"), renderer_started=field(renderer_pid, "lstart"))
 
 
 def validate_capture(body, contract):
@@ -200,43 +132,6 @@ def validate_capture(body, contract):
             raise ValueError("UI scroll or restoration did not match the approved operation")
 
 
-def exchange(store, *, update_id, nonce, principal_id, body=None):
-    from openprogram.runtime.permissions.authority import owner_principal_id
-    if principal_id != owner_principal_id() or not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{64}", nonce):
-        raise ValueError("UI request is unavailable")
-    with _lock:
-        entry = _pending.get(nonce)
-        if entry is None or entry["update_id"] != update_id or entry["root"] != store.root:
-            raise ValueError("UI request is unavailable")
-        _live(store, update_id, entry["grant"])
-        if time.monotonic() >= entry["end"] or _main_connection() != entry["connection"]:
-            raise ValueError("UI request expired or connection changed")
-        if body is None:
-            if entry["claimed"]:
-                raise ValueError("UI request was already claimed")
-            entry["claimed"] = True
-            return {k: v for k, v in entry["contract"].items() if k != "issued_at"}
-        if not entry["claimed"] or entry["capture"] is not None:
-            raise ValueError("UI request cannot accept another result")
-        validate_capture(body, entry["contract"])
-        encoded = json.dumps(body, allow_nan=False)
-        if entry["grant"]["token"] in encoded:
-            raise ValueError("capture contains a private credential")
-        entry["process"] = _process_identity(body["identity"])
-        entry["capture"] = deepcopy(body)
-        return {"ok": True, "nonce": nonce}
-
-
-def permits_ws_command(ws, command):
-    with _lock:
-        for entry in _pending.values():
-            if entry["connection"][0] is ws:
-                return isinstance(command, dict) and (
-                    command.get("action") == "webtab_result"
-                    or command.get("action") == "cancel_job" and command.get("job_id") == entry["grant"]["job_id"])
-    return True
-
-
 _PAGE_CAPTURE = """
 import base64, json, sys
 url = sys.stdin.read().strip()
@@ -268,7 +163,7 @@ print(json.dumps({"png": base64.b64encode(shot).decode(), "nodes": nodes or [{"r
 """
 
 
-def _observe_trial_page(store, record, check, grant):
+def observe_ui(record, check, grant):
     """A trial has no App window; its page is captured on the trial's port."""
     from openprogram.host.security.backend_endpoint import build_owner_auth_url
     from openprogram.host.security.backend_endpoint import read_active_web_access, read_web_token
@@ -276,8 +171,10 @@ def _observe_trial_page(store, record, check, grant):
     from .system_probe import browser_environment, trial_target
 
     if "interaction" in check:
-        raise ValueError("a trial captures the page only; UI interactions run after the switch")
+        raise ValueError("a trial captures the page only")
     target = trial_target(record)
+    if target is None:
+        raise ValueError("UI checks run in the trial")
     seconds = min(check["timeout_seconds"], grant["deadline"] - time.time())
     if seconds <= 0:
         raise TimeoutError("UI verification deadline expired")
@@ -307,69 +204,6 @@ def _observe_trial_page(store, record, check, grant):
         raise ValueError("worker changed during capture")
     return {"system_gate": after, "observation": {"entry": "ui:main", "status": 200, "content_type": "application/json",
                                                   "body": json.dumps(capture, allow_nan=False), "observed_at": now}}
-
-
-def observe_ui(store, record, check, grant):
-    from .native_checks import runtime_identity
-    from ..delivery.package_protocol import validate_ui_package
-    from .verification_plan import required_ui_protocol
-    from .system_probe import _probe_system
-    from openprogram.host.resources.desktop_link import request_on_ws
-    if check.get("interaction", {}).get("kind") == "test_object":
-        raise ValueError("test_object UI interaction is no longer supported")
-    if record.state.phase is UpdatePhase.TRIAL:
-        return _observe_trial_page(store, record, check, grant)
-    connection = _main_connection()
-    now = time.time()
-    seconds = min(check["timeout_seconds"], grant["deadline"] - now)
-    if seconds <= 0:
-        raise TimeoutError("UI verification deadline expired")
-    end = time.monotonic() + seconds
-    def remaining():
-        _live(store, record.request.update_id, grant)
-        value = end - time.monotonic()
-        if value <= 0 or _main_connection() != connection:
-            raise ValueError("UI verification expired or disconnected")
-        return value
-    app = Path(DEFAULT_APP_PATH)
-    package = validate_ui_package(app)
-    if package["protocol"] < required_ui_protocol([check]):
-        raise ValueError("App does not support guarded UI interactions")
-    runtime = runtime_identity(app, expected_revision=record.request.candidate_sha)
-    before = _probe_system(record, record.request.candidate_sha, remaining())
-    nonce = secrets.token_hex(32)
-    contract = dict(schema=UI_PROTOCOL, nonce=nonce, update_id=record.request.update_id, attempt=record.state.attempt,
-                    session_id=record.request.session_id, candidate_sha=record.request.candidate_sha,
-                    worker_pid=grant["worker_pid"], check_id=check["id"], issued_at=now,
-                    deadline=now + seconds, max_output_bytes=check["max_output_bytes"], action="capture")
-    if "interaction" in check:
-        contract["interaction"] = deepcopy(check["interaction"])
-    entry = dict(update_id=record.request.update_id, root=store.root, grant=grant, end=end,
-                 connection=connection, contract=contract, claimed=False, capture=None)
-    with _lock:
-        if _pending:
-            raise ValueError("another main-window capture is active")
-        _pending[nonce] = entry
-    try:
-        reply = request_on_ws(connection[0], {"op": "self_update_capture", "window_id": "main", "nonce": nonce}, remaining())
-        remaining()
-        with _lock:
-            capture = deepcopy(entry["capture"])
-        if not reply.get("ok") or capture is None:
-            raise ValueError("Desktop did not return an authorized main-window capture")
-        if (_process_identity(capture["identity"]) != entry["process"] or validate_ui_package(app) != package
-                or runtime_identity(app, expected_revision=record.request.candidate_sha) != runtime):
-            raise ValueError("Desktop identity changed during capture")
-        after = _probe_system(record, record.request.candidate_sha, remaining())
-        if before["worker_pid"] != after["worker_pid"]:
-            raise ValueError("worker changed during capture")
-        remaining()
-        return {"system_gate": after, "observation": {"entry": "ui:main", "status": 200,
-            "content_type": "application/json", "body": json.dumps(capture, allow_nan=False),
-            "observed_at": capture["observed_at"]}}
-    finally:
-        with _lock:
-            _pending.pop(nonce, None)
 
 
 def validate_observation(observation, record, check, grant):

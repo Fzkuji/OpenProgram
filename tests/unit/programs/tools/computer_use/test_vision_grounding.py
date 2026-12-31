@@ -15,7 +15,6 @@ import pytest
 
 from openprogram.host import machines
 from openprogram.models.providers.types import AssistantMessage, TextContent
-from openprogram.programs.tools.computer_use import sandbox_visual
 from openprogram.programs.tools.computer_use.computer_use import errors, vision_grounding as vg
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base
@@ -64,7 +63,6 @@ def test_vision_grounding_is_not_eagerly_imported_at_module_top_level():
     cu_root = Path(vg.__file__).resolve().parent
     checked_files = [
         cu_root.parent / "__init__.py",
-        cu_root.parent / "sandbox_visual.py",
         cu_root / "__init__.py",
         cu_root / "tool.py",
         cu_root / "actions" / "vocabulary.py",
@@ -265,6 +263,30 @@ def test_grounder_raises_unavailable_when_unconfigured(monkeypatch):
     assert grounder.auto_fallback_enabled() is False
     with pytest.raises(vg.GroundingUnavailable, match="computer_use.vision_model"):
         grounder.ground(_make_png(200, 100), "OK button")
+
+
+@pytest.mark.parametrize("family", ["window", "screen"])
+def test_pointing_by_description_is_offered_only_while_a_vision_model_can_do_it(family, monkeypatch):
+    from openprogram.models.providers.catalog import models
+    from openprogram.programs.tools.computer_use.computer_use import type_guides
+    from openprogram.programs.tools.computer_use.computer_use.actions import vocabulary
+
+    surface = vocabulary.Surface(family, family, frozenset({"tree", "pixels", "pointer"}))
+
+    def offered() -> set[bool]:
+        return {"target_description" in type_guides._family_text(family),
+                "target_description" in surface.signature("click")}
+    configured, listed = {}, {}
+    monkeypatch.setattr(vg, "read_grounding_config", lambda: configured)
+    monkeypatch.setattr(models, "find_model_ref", listed.get)
+    assert offered() == {False}
+    # A model that is named but gone, or that takes no images, cannot locate anything either.
+    configured["model"] = "acme/eyes"
+    assert offered() == {False}
+    listed["acme/eyes"] = SimpleNamespace(input=["text"])
+    assert offered() == {False}
+    listed["acme/eyes"] = SimpleNamespace(input=["text", "image"])
+    assert offered() == {True}
 
 
 def test_grounder_rejects_text_only_model():
@@ -587,68 +609,7 @@ def test_local_screen_semantic_click_tracks_retina_dpi_and_enforces_refused_app(
     assert len(clicks) == 1
 
 
-# ----------------------------------------------------------------- sandbox_visual integration
-
-def test_sandbox_visual_act_grounds_target_description_and_ref_fallback(monkeypatch):
-    png = _make_png(640, 480)
-    executed: list[tuple[str, dict]] = []
-
-    class FakeMgr:
-        def __init__(self, *, fail_ref: bool = False):
-            self.fail_ref = fail_ref
-
-        def capture_snapshot(self, visual_id, **_kw):
-            return {
-                "visual_id": visual_id,
-                "viewport_width": 640,
-                "viewport_height": 480,
-                "dpi_scale": 1.0,
-                "frame": {"data_b64": base64.b64encode(png).decode("ascii")},
-                "a11y_tree": [],
-            }
-
-        def execute_action(self, visual_id, *, action, args, **_kw):
-            executed.append((action, dict(args or {})))
-            if self.fail_ref and args and args.get("ref"):
-                raise ValueError("ref not found in empty a11y tree")
-            return {"ok": True, "action": action, "args": args}
-
-    grounder = vg.VisionGrounder(
-        stream_fn=_stream_returning(
-            {"found": True, "x": 320, "y": 240, "bbox": [300, 220, 340, 260], "confidence": 0.92, "label": "Play", "reason": "button"}
-        )
-    )
-
-    monkeypatch.setattr(sandbox_visual, "_visual_mgr", lambda: FakeMgr())
-    with vg.using_grounder(grounder):
-        out = asyncio.run(
-            sandbox_visual._visual_act(
-                "vis-1",
-                "click",
-                {"target_description": "Play button", "ground_visual": True},
-            )
-        )
-    assert out.is_error is False
-    parsed = json.loads(out.text)
-    assert parsed["args"] == {"x": 320, "y": 240}
-    assert parsed["vision_grounding"]["confidence"] == 0.92
-
-    # Ref fallback when ref lookup fails on empty a11y tree:
-    executed.clear()
-    monkeypatch.setattr(sandbox_visual, "_visual_mgr", lambda: FakeMgr(fail_ref=True))
-    with vg.using_grounder(grounder):
-        fallback_out = asyncio.run(
-            sandbox_visual._visual_act(
-                "vis-1",
-                "click",
-                {"ref": "e99", "target_description": "Play button"},
-            )
-        )
-    assert fallback_out.is_error is False
-    assert len(executed) == 2
-    assert executed[0][1] == {"ref": "e99"}
-    assert executed[1][1] == {"x": 320, "y": 240}
-
+# ----------------------------------------------------------------- arguments and replies
 
 def test_ground_visual_flag_without_description_rejected():
     with pytest.raises(errors.BadArgument):
@@ -715,71 +676,6 @@ def test_app_provider_does_not_swallow_permission_badarg_or_notanswering_on_ax_f
     assert len(fake.act_calls) == 1
     assert fake.get_state_calls == []
     assert vision_calls == []
-
-
-def test_sandbox_visual_extracts_nested_manager_snapshot_and_maps_hidpi_to_css_viewport(monkeypatch):
-    """Finding 2: real VisualSessionManager.capture_snapshot() shape and CSS viewport logical coordinates."""
-    hidpi_png = _make_png(2560, 1600)
-    executed: list[tuple[str, dict]] = []
-
-    class RealShapeMgr:
-        def capture_snapshot(self, visual_id, **_kw):
-            return {
-                "session": {
-                    "visual_id": visual_id,
-                    "viewport_width": 1280,
-                    "viewport_height": 800,
-                    "status": "active",
-                },
-                "snapshot": {
-                    "frame": {
-                        "seq": 1,
-                        "width": 2560,
-                        "height": 1600,
-                        "mime_type": "image/png",
-                        "data_b64": base64.b64encode(hidpi_png).decode("ascii"),
-                        "digest": "abc",
-                        "delta_changed": True,
-                        "url": "https://example.com",
-                        "title": "Demo",
-                        "captured_at": 1.0,
-                    },
-                    "url": "https://example.com",
-                    "title": "Demo",
-                    "dom_hash": "h",
-                    "dom_text": "",
-                    "a11y_tree": [],
-                },
-                "taint": {},
-                "takeover_trigger": {},
-            }
-
-        def execute_action(self, visual_id, *, action, args, **_kw):
-            executed.append((action, dict(args or {})))
-            return {"ok": True, "action": action, "args": args}
-
-    # Check _extract_snapshot_frame directly against real nested layout.
-    mgr = RealShapeMgr()
-    raw_bytes, vw, vh, dpi = sandbox_visual._extract_snapshot_frame(mgr.capture_snapshot("vis-real"))
-    assert raw_bytes == hidpi_png
-    assert (vw, vh) == (1280.0, 800.0)
-    assert dpi == pytest.approx(2.0)
-
-    # Model receives downscaled 1568x980 image; returning its exact center (784, 490)
-    # must dispatch CSS viewport logical coordinates (640, 400), NOT 2560x1600 physical pixels (1280, 800)!
-    grounder = vg.VisionGrounder(
-        stream_fn=_stream_returning(
-            {"found": True, "x": 784, "y": 490, "bbox": None, "confidence": 0.94, "label": "Submit", "reason": "center"}
-        )
-    )
-    monkeypatch.setattr(sandbox_visual, "_visual_mgr", lambda: mgr)
-    with vg.using_grounder(grounder):
-        out = asyncio.run(
-            sandbox_visual._visual_act("vis-real", "click", {"target_description": "Submit"})
-        )
-    assert out.is_error is False
-    assert len(executed) == 1
-    assert executed[0][1] == {"x": 640, "y": 400}
 
 
 def test_osworld_multi_step_batch_grounds_per_step_on_fresh_screenshots(monkeypatch):

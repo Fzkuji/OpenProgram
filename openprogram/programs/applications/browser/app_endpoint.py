@@ -1,7 +1,7 @@
 """Where the OpenProgram App's own browser listens for CDP.
 
 The desktop shell (Electron) exposes a CDP endpoint (see
-``apps/desktop/main/instance.js``); the tab driver attaches to it to operate
+``apps/desktop/main.js``); the tab driver attaches to it to operate
 the App's web tabs.
 """
 from __future__ import annotations
@@ -9,18 +9,6 @@ from __future__ import annotations
 from typing import Optional
 
 APP_DEBUG_PORT = 9223
-
-
-def app_debug_port() -> int:
-    """The CDP port of the App that serves this profile.
-
-    The development App (profile ``dev``) listens on its own port, so its
-    tab driver never attaches to the stable App's tabs.
-    """
-    from openprogram.operations.worker.dev_instance import DEV_APP_DEBUG_PORT, DEV_PROFILE
-    from openprogram.state.paths import get_active_profile
-
-    return DEV_APP_DEBUG_PORT if get_active_profile() == DEV_PROFILE else APP_DEBUG_PORT
 
 
 def desktop_app_ws_url(timeout: float = 0.6) -> Optional[str]:
@@ -33,7 +21,7 @@ def desktop_app_ws_url(timeout: float = 0.6) -> Optional[str]:
     """
     import json
     import urllib.request
-    base = f"http://127.0.0.1:{app_debug_port()}"
+    base = f"http://127.0.0.1:{APP_DEBUG_PORT}"
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"{base}/json/version", timeout=timeout) as resp:

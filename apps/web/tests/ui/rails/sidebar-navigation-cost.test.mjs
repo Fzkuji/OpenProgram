@@ -455,6 +455,42 @@ test('details of a kept list are asked for once the page is connected, not befor
   assert.match(host.textContent, /Because\./);
 });
 
+test('a running chat this page holds says what it does from its own rows, and is asked about rarely', async t => {
+  installDom();
+  window.matchMedia = q => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  let asked = 0;
+  globalThis.sidebarWs = async (action, payload) => {
+    if (action !== 'get_session_glance') return { items: [] };
+    asked += 1;
+    return { session_id: payload.session_id, prompt: 'Why?', reply: '', turns: 1, now: [{ type: 'thinking', text: '' }] };
+  };
+  const { SessionDetail, useSessionStore } = await bundle('sidebar-detail-held', [
+    "export {SessionDetail} from './components/sidebar/sessions/session-detail';",
+    "export {useSessionStore} from './lib/session-store';",
+  ].join('\n'), offline);
+  const { act, createElement, mount, host } = await view(t);
+  const { QueryClient, QueryClientProvider, environmentManager } = await import('@tanstack/react-query');
+  environmentManager.setIsServer(() => false);
+  t.after(() => environmentManager.setIsServer(() => true));
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
+  t.after(() => client.clear());
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 5, 20) });
+  const tick = ms => act(async () => { t.mock.timers.tick(ms); });
+  const reply = (command) => ({ messageOrder: { a: ['r'] }, rowsByView: { a: { r: { id: 'r', role: 'assistant', status: 'streaming',
+    blocks: [{ type: 'tool', tool: 'bash', tool_call_id: 'c', state: 'running', input: JSON.stringify({ command }) }] } } } });
+  useSessionStore.setState({ wsStatus: 'open', currentSessionId: 'a', conversations: { a: { id: 'a', title: 'First' } },
+    runningTasks: { a: { session_id: 'a', started_at: Date.now() / 1000 } }, ...reply('make one') });
+  await mount(createElement(QueryClientProvider, { client }, createElement(SessionDetail, { detailClickRef: { current: null } })));
+  const doing = () => host.querySelector('[data-detail-doing]')?.textContent ?? '';
+  assert.match(doing(), /make one/);
+  await act(() => { useSessionStore.setState(reply('make two')); });
+  assert.match(doing(), /make two/, 'at once, without asking the server');
+  for (let second = 0; second < 9; second += 1) await tick(1_000);
+  assert.equal(asked, 1);
+  for (let second = 0; second < 3; second += 1) await tick(1_000);
+  assert.equal(asked, 2);
+});
+
 test('conversation details redraw only when their displayed time changes', async t => {
   installDom();
   globalThis.sidebarWs = async () => ({ items: [] });

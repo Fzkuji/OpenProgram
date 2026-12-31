@@ -1,7 +1,7 @@
 """Warn when the installed git hooks lag the versioned ones.
 
 Hooks live in ``.git/hooks``, outside the repository, and are synced by
-``scripts/git-hooks/install.sh`` on every deploy and publish.
+``scripts/git-hooks/install.sh`` on every stable update and publish.
 """
 
 from __future__ import annotations

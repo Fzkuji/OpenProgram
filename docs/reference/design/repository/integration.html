@@ -41,4 +41,15 @@
 </table>
 
 <h2 id="delivery">Delivery</h2>
-<p><code translate="no">openprogram dev deploy</code>; see <a href="../distribution/dev-instance.html">Stable and development instances</a>. App acceptance uses the development instance, the <code translate="no">dev</code> profile on port <code translate="no">18200</code>; the stable App is the official release and changes only through its own updater.</p>
+<p>A change is accepted in the stable App: <code translate="no">/Applications/OpenProgram.app</code>, port <code translate="no">18100</code>, data in <code translate="no">~/.openprogram</code>. When no task runs there, install the commit from the main checkout, open the changed control, and check what it shows.</p>
+<pre translate="no"><code>scripts/local-instances/update-stable.py [ref]</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">What <code translate="no">update-stable.py</code> does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Commit</th><td>Takes the files of <code translate="no">ref</code>, <code translate="no">dev</code> by default, onto the App's own line of history (<code translate="no">~/.openprogram/runtime/repo</code>, branch <code translate="no">local</code>). The Git hooks of the checkout are brought up to date</td></tr>
+<tr><th scope="row">Build and trial</th><td>Builds the version beside the running one and tries it on a copy of the data, as for an <a href="../runtime/self-update.html#trial">update</a>. <code translate="no">--fast</code> and <code translate="no">--skip-trial</code> only import it, unless it declares a destructive migration</td></tr>
+<tr><th scope="row">Switch</th><td>Restarts the Worker on it and watches for two minutes (<code translate="no">--observe</code>). A version that does not serve is taken back by itself</td></tr>
+<tr><th scope="row">What stays</th><td>The App bundle and its signature. The next release replaces the commit or carries it over</td></tr>
+</tbody>
+</table>
+<p>Experiments that could damage data or stop tasks use a copy or test data. The <code translate="no">dev</code> branch has no installation of its own.</p>

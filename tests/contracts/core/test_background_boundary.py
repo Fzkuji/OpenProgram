@@ -28,7 +28,6 @@ SERVER = {
     "thread openprogram-visualizer": "the server's event loop",
     "thread _open": "opens the browser once the port answers, then ends",
     "call OwnerAuthState.start": "makes the owner's authentication state; starts nothing",
-    "call start_owner_turn": "a turn asked for by a queued message, not background work",
     "call start_event_effects": "delivers the execution store's events to conversations",
     "call start_async_writer": "writes the event log that every request appends to",
     "call start_following": "follows shown windows of other applications; begins with the first one",
@@ -52,7 +51,6 @@ SERVER = {
     "call first_page_served": "lets the Utility host's scheduled jobs begin",
     "call update_outdated_later": "installs optional features' updates in a process of their own",
     # As long as the Worker runs.
-    "task _run_mesh_transport": "holds the connections to paired computers, while there is one",
     "call transcript_publisher.start": "sends the changes of open conversations to pages",
     "call sender.start": "sends the changes of the conversation list to pages",
     "call availability.start": "asks GitHub for the newest release once a day",
@@ -95,8 +93,7 @@ RUNNER = {
     "call _start_always_on": "wakes always-on Agents, which are turns of this process",
     "call start_nightly_reorganizer": "memory passes read and write conversations and call models",
     "call start_idle_session_watcher": "memory passes read and write conversations and call models",
-    "call _WH_WORKER.start": "delivers events over the network",
-    "call start_control_plane_daemons": "runs workflows, timers and batches, which are turns",
+    "call start_control_plane_daemons": "runs batches, which are turns, and checks pull requests under repair",
     "call fleet_reg.start_heartbeat_loop": "reports this process to the fleet",
     # Watching.
     "call start_subscription_catalog_refresher": "asks providers for their models over the network",

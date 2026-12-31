@@ -18,7 +18,6 @@ await build({
     export { useWebTabPip } from "./lib/browser/web-tab/web-tab-pip-store";
     export { topLevelTabs } from "./lib/browser/web-tab/web-page-management";
     export { resetBrowserResources, getPreviewPreference, hideResourcePreview } from "./lib/chat/resources/session-resources";
-    export { useBrowserControlStore, resetBrowserControl } from "./lib/browser/control/browser-control";
     export { useTerminalResources } from "./lib/desktop/terminal-resources";
     export { setLocale } from "./lib/i18n";
     export { executeInterface } from "./lib/framework/commands";
@@ -52,6 +51,7 @@ await build({
           export function surfaceOriginForChat() { return undefined; }
           export function surfaceRefForChat() { return null; }
           export function wakeShownWebViews() {}
+          export const workbenchTerminals = () => [];
         ` };
       }
       return { contents: `export const useSessionResources = () => globalThis.resourceBackend || { rows: [], currentBranchId: "br-a", currentBranchName: "Research", unavailable: false, loaded: true };` };
@@ -76,7 +76,7 @@ const { createRoot } = await import("react-dom/client");
 const {
   SessionResourcesPanel, useCenterTabs, useWebTabPip, topLevelTabs,
   resetBrowserResources, getPreviewPreference, hideResourcePreview,
-  useBrowserControlStore, resetBrowserControl, setLocale, useTerminalResources,
+  setLocale, useTerminalResources,
   executeInterface,
 } = await import(pathToFileURL(bundle));
 
@@ -495,42 +495,6 @@ function mountPanel() {
   const root = createRoot(host);
   return { host, root };
 }
-
-test("pending close notices use plain pause failure labels without internal counts", async () => {
-  resetBrowserResources();
-  resetBrowserControl();
-  const session = { id: "s:a", kind: "session", sessionId: "a", title: "Chat A" };
-  useCenterTabs.setState({ tabs: [session], activeId: session.id, groups: [], splitWebTabId: null });
-  globalThis.resourceBackend = {
-    rows: [], currentBranchId: "br-a", currentBranchName: "Research", unavailable: false, loaded: true,
-  };
-  const pending = {
-    tabId: "w:a", resourceId: "page-a", generation: 1,
-    associationIds: ["assoc-a", "assoc-b"], executionIds: ["exec-a"],
-  };
-  const { host, root } = mountPanel();
-  try {
-    useBrowserControlStore.setState({ pendingCloses: [{ ...pending }] });
-    await act(async () => root.render(createElement(SessionResourcesPanel)));
-    assert.match(host.textContent, /Waiting for Agent to pause before closing the page…/);
-    assert.doesNotMatch(host.textContent, /references|executions|2|1/);
-
-    useBrowserControlStore.setState({ pendingCloses: [{ ...pending, error: "Stop unconfirmed" }] });
-    await act(async () => root.render(createElement(SessionResourcesPanel)));
-    assert.match(host.textContent, /Could not pause Agent\. The page is still open\./);
-    assert.doesNotMatch(host.textContent, /Stop unconfirmed|Unknown/);
-
-    useBrowserControlStore.setState({ pendingCloses: [{ ...pending, error: "Unknown" }] });
-    await act(async () => root.render(createElement(SessionResourcesPanel)));
-    assert.match(host.textContent, /Could not confirm the page status\. Check the connection and try again\./);
-    assert.doesNotMatch(host.textContent, /Stop unconfirmed|Unknown|Could not pause Agent/);
-  } finally {
-    await act(async () => root.unmount()); host.remove();
-    useCenterTabs.setState({ tabs: [], activeId: null, groups: [], splitWebTabId: null });
-    resetBrowserControl();
-    resetBrowserResources();
-  }
-});
 
 test("restore statuses stay on the original branch with localized labels", async () => {
   resetBrowserResources();

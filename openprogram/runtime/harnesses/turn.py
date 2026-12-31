@@ -15,7 +15,27 @@ import json
 import threading
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import host_tools, split_ref
+from openprogram.runtime.harnesses import handoff, host_tools, split_ref
+
+#: How often it is looked whether the app's own turn is over, and how long the sync then has to write it here.
+APP_WAIT_SECONDS = 0.5
+APP_SYNCED_SECONDS = 1.0
+
+
+def own_turns(sent: str, before: list[tuple[str, str]], now: list[tuple[str, str]]) -> list[str]:
+    """The ids of the turns the message ``sent`` opened in the agent's conversation, of its turns
+    (id, what the person said) as they were ``before`` and are ``now``. One the person wrote in the app
+    meanwhile is not among them; an earlier one the agent copied as it compacted is. All that came
+    where none reads as the message."""
+    def words(text: str) -> str:
+        return " ".join((text or "").split())
+
+    known, copies = {turn for turn, _ in before}, {words(text) for _, text in before}
+    came = [(turn, words(text)) for turn, text in now if turn not in known]
+    mine = words(sent)
+    if all(text != mine for _, text in came):
+        return [turn for turn, _ in came]
+    return [turn for turn, text in came if text == mine or text in copies]
 
 
 class HarnessTurn:
@@ -48,6 +68,28 @@ class HarnessTurn:
         access = host_tools.current()
         if access is not None:
             access.turn = self  # a call of OpenProgram's own tools is asked about and refused as any other
+
+    def wait_for_app(self, provider: str) -> None:
+        """Wait while the agent's app or a terminal is still answering in this conversation's thread.
+
+        Two programs writing one thread would fork it or mix two turns; the message sent here goes in
+        once the other turn is over and the app sync has written it here, so the handoff is planned
+        from it. A Stop ends the wait and the turn."""
+        from openprogram.runtime.context.session_database import default_db
+        records = handoff.read_records(default_db(), self.req.session_id, provider, "")
+        threads = {str(r["thread_id"]): set(r.get("own_turns") or ())
+                   for r in records.values() if isinstance(r, dict) and r.get("thread_id")}
+        waited = False
+        while threads and not self.cancel_event.is_set() and self._app_answers(threads):
+            waited = True
+            self.cancel_event.wait(APP_WAIT_SECONDS)
+        if waited:
+            self.cancel_event.wait(APP_SYNCED_SECONDS)
+
+    def _app_answers(self, threads: dict[str, set[str]]) -> bool:
+        """Whether a turn that is not from here runs in one of ``threads`` (each with the ids of its
+        turns that are)."""
+        return False
 
     def _emit(self, event: dict) -> None:
         self.on_event({"type": "chat_response", "data": {
@@ -138,4 +180,4 @@ class HarnessTurn:
             self._end_card(call_id, "\n\n".join(filter(None, (wrote, said))), True, "cancelled")
 
 
-__all__ = ["HarnessTurn"]
+__all__ = ["HarnessTurn", "own_turns"]

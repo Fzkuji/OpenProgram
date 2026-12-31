@@ -197,7 +197,7 @@ function outsideNeedsAFullWindow() {
 async function handsOverLinks() {
   const link = "openprogram://new?message=a%20b&project=p";
   assert.equal(newChatLink(link), link);
-  assert.equal(newChatLink("OPENPROGRAM-DEV://new/?message=x"), "openprogram-dev://new/?message=x");
+  assert.equal(newChatLink("OPENPROGRAM://new/?message=x"), "openprogram://new/?message=x");
   for (const other of ["openprogram://s/abc", "openprogram://new/x", "https://new?message=x", "new?message=x", "", null,
     `openprogram://new?message=${"x".repeat(200_000)}`]) assert.equal(newChatLink(other), null, String(other).slice(0, 40));
   assert.equal(parseSessionFromUrl(link), null, "it opens no conversation");

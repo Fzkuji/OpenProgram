@@ -182,9 +182,9 @@ async def batch_update_sessions(
                 row = db.get_session(target_id)
                 if not row:
                     return None
-                was = bool(row.get("archived"))
+                before = bool(row.get("archived")), bool(row.get("pinned"))
                 db.update_session(target_id, **clean_fields)
-                return True, was
+                return before
 
             try:
                 res = await run_for_conversation(sid, _write)
@@ -196,7 +196,7 @@ async def batch_update_sessions(
                 continue
             if res is None:
                 continue
-            _, was_archived = res
+            was_archived, was_pinned = res
             updated_ids.append(sid)
             with _s._sessions_lock:
                 if sid in _s._sessions:
@@ -205,6 +205,8 @@ async def batch_update_sessions(
                 _close_browser_tabs(sid)
             if has_archived and target_archived != was_archived:
                 archive_transitions.append((sid, target_archived))
+            if sync_external and "pinned" in clean_fields and bool(clean_fields["pinned"]) != was_pinned:
+                await run_for_conversation(sid, _tell_pinned, sid, bool(clean_fields["pinned"]))
     finally:
         if archive_transitions:
             from openprogram.runtime.conversation.always_on.runtime import archive_changed
@@ -215,6 +217,11 @@ async def batch_update_sessions(
                 if sync_external:
                     await run_for_conversation(sid, schedule_sync, sid, flag)
     return updated_ids
+
+
+def _tell_pinned(session_id: str, pinned: bool) -> None:
+    from openprogram.runtime.harnesses.archive_sync import schedule_sync
+    schedule_sync(session_id, pinned=pinned)
 
 
 def _emit_archived_session_end(session_id: str) -> None:

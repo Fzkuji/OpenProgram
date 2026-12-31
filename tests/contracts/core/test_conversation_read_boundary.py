@@ -98,10 +98,12 @@ WRITE = frozenset({
 MAY_READ_EACH = {
     "openprogram.interfaces.cli.commands.conversations.trace:build_trace_report":
         "reports the calls and usage of every conversation of a trace directory, on command",
+    "openprogram.interfaces.cli.commands.maintenance.memory:cmd_flush":
+        "on command, flushes conversations whose stored facts show pending unwritten memory turns",
+    "openprogram.interfaces.server.routes.settings.memory:register.flush_memory._do_flush":
+        "on request, flushes up to five conversations whose stored facts show pending unwritten memory turns",
     "openprogram.interfaces.server.routes.settings.routing:_session_lanes":
         "draws the branches of the eight most recent conversations; a changed one is read off the request",
-    "openprogram.operations.mesh.session_sync:export_local_sessions_to_mesh":
-        "copies the messages of recent conversations to paired computers; keeps none in memory",
     "openprogram.operations.self_update.delivery.owner_notice:tell":
         "writes one line into the owner's latest conversation and stops there",
     "openprogram.programs.applications.live_control.recall:_requests_elsewhere":
@@ -280,7 +282,7 @@ def _memory_status() -> None:
     from openprogram.state.memory.retrieval import inspect
 
     writer = inspect.status(store.ensure())["writer"]
-    assert writer["pending_turns"] == 9 and "pending_turns_unknown" not in writer
+    assert writer["pending_turns"] == 6 and "pending_turns_unknown" not in writer
 
 
 def _always_on_inbox() -> None:

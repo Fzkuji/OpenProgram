@@ -14,8 +14,6 @@ import { installDom } from "../../../_support/dom.mjs";
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
-    "@/lib/mobile/native-menu": "export const armNativePress = () => {}; export const nativeMenus = () => false;",
-    "@/lib/mobile/bridge": "export const haptic = () => {};",
     "framework7-react": "export const Actions = () => null; export const ActionsButton = () => null; export const ActionsGroup = () => null; export const ActionsLabel = () => null;",
   },
 });
@@ -32,10 +30,10 @@ describe("touch user-bubble message actions (EXEC-02)", () => {
       <div class="message-content">
         <div class="user-md">Hello</div>
         <div class="message-actions user-msg-actions">
-          <button type="button" class="message-action-btn" aria-label="Copy" data-symbol="doc.on.doc"><svg></svg></button>
-          <button type="button" class="message-action-btn" aria-label="Edit message" data-symbol="square.and.pencil"><svg></svg></button>
-          <button type="button" class="message-action-btn" aria-label="Rewind to here" data-symbol="arrow.uturn.backward"><svg></svg></button>
-          <button type="button" class="message-nav-btn" aria-label="Previous version" data-symbol="chevron.left"><svg></svg></button>
+          <button type="button" class="message-action-btn" aria-label="Copy"><svg></svg></button>
+          <button type="button" class="message-action-btn" aria-label="Edit message"><svg></svg></button>
+          <button type="button" class="message-action-btn" aria-label="Rewind to here"><svg></svg></button>
+          <button type="button" class="message-nav-btn" aria-label="Previous version"><svg></svg></button>
         </div>
       </div>
     `;

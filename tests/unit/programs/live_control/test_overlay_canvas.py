@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+from openprogram.programs.applications.live_control.act import SHOW, drawing
 from openprogram.programs.applications.live_control.commands import (
     MUTATING,
     Command,
@@ -12,7 +13,6 @@ from openprogram.programs.applications.live_control.commands import (
 )
 from openprogram.programs.applications.live_control.executor import LiveExecutor
 from openprogram.programs.applications.live_control.frames import Frame
-from openprogram.programs.applications.live_control.realtime import TOOLS as REALTIME_TOOLS
 from openprogram.programs.applications.live_control.session import (
     ANNOTATION_TTL_S,
     LiveControlSession,
@@ -87,6 +87,12 @@ def test_parse_overlay_commands_and_non_mutating():
     bad_color = parse_line('overlay text t1 center "hi" color=url(javascript:alert(1))')
     assert isinstance(bad_color, Rejected)
     assert "color" in bad_color.reason
+
+
+def test_a_text_in_quotes_is_never_an_option():
+    card = parse_line('overlay card c1 center 400 200 "x = 3" title="E=mc2" color=#fff')
+    assert (card.args["text"], card.args["title"], card.args["color"]) == ("x = 3", "E=mc2", "#fff"), card
+    assert parse_line('overlay update c1 "y=2" size=40').args == {"op": "update", "id": "c1", "text": "y=2", "fontSize": 40}
 
 
 def test_executor_overlay_scales_coordinates_and_emits_persistent_payloads():
@@ -213,8 +219,9 @@ def test_session_overlay_persistence_in_place_update_context_and_model_switch():
 
 
 def test_realtime_tools_expose_overlay_canvas():
-    names = {t.get("name") for t in REALTIME_TOOLS}
-    assert "overlay" in names
-    overlay_tool = next(t for t in REALTIME_TOOLS if t.get("name") == "overlay")
-    props = overlay_tool["parameters"]["properties"]
-    assert {"op", "kind", "id", "text", "fontSize", "scale", "color", "bg"}.issubset(props.keys())
+    """Every kind of drawing the voice model is told about is a line that can be read."""
+    for line in ('mark 10 20 "Here"', 'mark #3 "Here"', 'text t center "Hello"', 'card c 10 20 200 90 "Body" title="Title"',
+                 'circle o 10 20 30 "A"', 'box b 1 2 30 40', 'arrow a 1 2 30 40 "Go"', 'pin p #3 "B"',
+                 'update t x=10 color=red', "remove t", "clear"):
+        assert line.split()[0] in SHOW["description"]
+        assert parse_line(drawing(line)).verb in ("annotate", "overlay"), line

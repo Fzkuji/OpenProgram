@@ -2,9 +2,9 @@ import { execFile } from 'child_process';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { BackendClient } from '../ws/client.js';
-import type { ForkPayload, RetryPayload, SteerPayload } from '../ws/wire.generated.js';
+import type { ForkPayload, RetryPayload } from '../ws/wire.generated.js';
 import type { FastCapability, PermissionMode, PickerKind, ThinkingEffort } from '../screens/repl/types.js';
-import { ALL_THINKING_EFFORTS } from '../screens/repl/types.js';
+import { ALL_THINKING_EFFORTS, CHANNELS } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
 import { padCells } from '../theme/paint.js';
 import { stringWidth } from '../runtime/ink/stringWidth.js';
@@ -17,7 +17,6 @@ import { chooseLanguage } from '../utils/languageSetting.js';
 
 /** An execution command typed as a slash command, with its payload. */
 type ExecutionRequest =
-  | ['steer', SteerPayload]
   | ['fork', ForkPayload]
   | ['retry', RetryPayload];
 
@@ -91,6 +90,8 @@ export interface SlashContext {
   requestAliasesPrint?: () => void;
   /** Submit a generated user turn (used by /review). */
   submitChat?: (text: string) => void;
+  /** Send a message that the running turn reads at its next step. */
+  steer?: (text: string) => void;
 }
 
 const helpText = (): string => {
@@ -104,7 +105,7 @@ const helpText = (): string => {
 
 const attachUsage = () => (
   tr('Usage: /attach <channel> <account> <peer>\n', '用法：/attach <channel> <account> <peer>\n') +
-  tr('  channel : wechat | telegram | discord | slack\n', '  channel : wechat | telegram | discord | slack\n') +
+  tr(`  channel : ${CHANNELS.join(' | ')}\n`, `  channel : ${CHANNELS.join(' | ')}\n`) +
   tr('  account : the account_id you registered (e.g. "default", "work")\n', '  account : 注册的 account_id（例如 "default"、"work"）\n') +
   tr('  peer    : the channel-side user/chat id (wxid_xxx, chat_id, …)\n', '  peer    : 渠道侧的用户或聊天 ID（wxid_xxx、chat_id 等）\n') +
   '\n' +
@@ -306,8 +307,8 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       const message = args.join(' ').trim();
       if (!message) {
         ctx.pushSystem(tr('Usage: /steer <instruction>', '用法：/steer <instruction>'));
-      } else if (!ctx.submitExecutionCommand?.('steer', { message })) {
-        ctx.pushSystem(tr('Steer unavailable: no current execution version.', '无法使用 steer：没有当前执行版本。'));
+      } else {
+        ctx.steer?.(message);
       }
       return true;
     }
@@ -858,7 +859,8 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         return true;
       }
       // Chat channels have their own guided picker (account → QR / token).
-      if (['wechat', 'telegram', 'discord', 'slack'].includes(target)) {
+      if (CHANNELS.includes(target)) {
+        ctx.client.send({ action: 'list_channel_accounts' });
         ctx.openPicker('channel');
         return true;
       }

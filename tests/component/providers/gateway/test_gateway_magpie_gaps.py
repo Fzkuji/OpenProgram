@@ -89,8 +89,6 @@ def _run(coro):
 def test_list_kinds_reads_the_query_as_magpie_does() -> None:
     from openprogram.models.gateway.media import KINDS, list_kinds
     assert list_kinds(None) == {"chat"}
-    assert list_kinds(None, cherry=True) == set(KINDS)
-    assert list_kinds(None, cherry=True, text_format=True) == {"chat"}
     assert list_kinds(["image, embedding", "rerank"]) == {"image", "embedding", "rerank"}
     assert list_kinds(["all"]) == set(KINDS)
     with pytest.raises(GatewayError) as refused:
@@ -116,9 +114,7 @@ def test_models_route_lists_the_kinds_asked_for(vendor) -> None:
     with _app() as client:
         plain = client.get("/gateway/openai/v1/models").json()
         media = client.get("/gateway/openai/v1/models?kind=image,embedding").json()
-        cherry = client.get("/gateway/openai/v1/models", headers={"user-agent": "Mozilla/5.0 CherryStudio/1.5.0"}).json()
-        pasted = client.get("/gateway/openai/v1/models?format=text",
-                            headers={"user-agent": "Mozilla/5.0 CherryStudio/1.5.0"}).json()
+        every = client.get("/gateway/openai/v1/models?kind=all").json()
         bad = client.get("/gateway/openai/v1/models?kind=audio")
     assert [m["id"] for m in plain["data"]] == [m["id"] for m in MODELS]
     by_id = {m["id"]: m for m in media["data"]}
@@ -132,9 +128,8 @@ def test_models_route_lists_the_kinds_asked_for(vendor) -> None:
     assert image["openprogram_label"] == "google/gemini-2.5-flash-image · Openrouter"
     embedding = by_id["openai/text-embedding-3-small"]
     assert embedding["native_endpoints"] == ["/v1/embeddings"] and embedding["context_window"] == 8192
-    kinds = {m.get("kind", "chat") for m in cherry["data"]}
+    kinds = {m.get("kind", "chat") for m in every["data"]}
     assert kinds == {"chat", "image", "video", "embedding", "rerank"}
-    assert {m.get("kind", "chat") for m in pasted["data"]} == {"chat"}
     assert bad.status_code == 400 and 'kind "audio"' in bad.json()["error"]["message"]
 
 
@@ -306,16 +301,12 @@ def test_an_unknown_path_names_what_the_gateway_serves(vendor) -> None:
 
 # The names agents read
 
-def test_cindy_is_never_offered_ultra_and_reads_provider_qualified_names(models) -> None:
+def test_a_name_is_told_with_its_provider(models) -> None:
     from openprogram.models.gateway import model_information
     models([{"id": "openai/gpt-5", "provider": "openai", "provider_label": "OpenAI", "name": "GPT-5",
              "reasoning": True, "thinking_levels": ["low", "high", "max", "ultra"]}])
-    entry = model_information.models_list("cindy")["data"][0]
-    assert entry["reasoning_levels"] == ["low", "high", "max"]
-    assert entry["display_name"] == "GPT-5 · OpenAI"
     other = model_information.models_list("dsh")["data"][0]
     assert other["name"] == "GPT-5 · OpenAI" and "ultra" in other["reasoning_levels"]
-    assert model_information.models_list("dim")["data"][0]["display_name"] == "GPT-5 · OpenAI"
 
 
 def test_claude_code_discovery_is_shown_aliases_it_keeps(models) -> None:
@@ -335,19 +326,7 @@ def test_claude_code_discovery_is_shown_aliases_it_keeps(models) -> None:
     assert [m["id"] for m in plain] == [m["id"] for m in MODELS] + ["anthropic/claude-sonnet-4-5"]
 
 
-# Cursor Private Inference and Codex under another app
-
-class _Request:
-    def __init__(self, headers: dict[str, str]) -> None:
-        self.headers = headers
-        self.scope: dict[str, Any] = {}
-        self.query_params = None
-
-
-def test_any_cursor_user_agent_is_cursor_private_inference() -> None:
-    from openprogram.models.gateway.attribution import CURSOR_LOCAL, agent_of
-    assert agent_of(_Request({"user-agent": "Cursor-CLI/1.2"}), "openai-chat") == CURSOR_LOCAL
-    assert agent_of(_Request({"user-agent": "cursor/0.50"}), "openai-chat") == CURSOR_LOCAL
+# Codex under another app
 
 
 def test_codex_under_claude_code_or_t3_code_is_codex() -> None:
@@ -356,17 +335,6 @@ def test_codex_under_claude_code_or_t3_code_is_codex() -> None:
     assert codex_for_host({"originator": "T3 Code", "x-codex-turn-metadata": "{}"})
     assert not codex_for_host({"user-agent": "Claude Code/1.0"})
     assert not codex_for_host({"user-agent": "Zed/1.0", "x-codex-window-id": "w"})
-
-
-def test_cursor_is_told_vision_only_when_it_is_known(monkeypatch) -> None:
-    from openprogram.models.gateway import model_information
-    from openprogram.models.providers.catalog.sources import models_dev
-    monkeypatch.setattr(models_dev, "lookup", lambda provider, model: None)
-    unknown = model_information.cursor_local_model({}, {"id": "x/y", "api": "openai-completions"})
-    assert "supports_vision" not in unknown["capabilities"]
-    monkeypatch.setattr(models_dev, "lookup", lambda provider, model: {"input_modalities": ["text"]})
-    known = model_information.cursor_local_model({}, {"id": "x/y", "api": "openai-completions"})
-    assert known["capabilities"]["supports_vision"] is False
 
 
 # Effort and sampling
@@ -474,8 +442,7 @@ def test_chat_response_format_and_web_search(provider, monkeypatch) -> None:  # 
 
 def test_effort_ladder_ssot_supports_ultra_and_persistent_everywhere() -> None:
     from openprogram.models.auth import held_accounts
-    from openprogram.models.gateway import conversion as cv, model_information
-    from openprogram.models.gateway.agents import opencode_format, zed
+    from openprogram.models.gateway import conversion as cv
     from openprogram.models.gateway.codex import app as codex_app
     from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
     from openprogram.runtime.harnesses.thinking_effort import _LEVEL_ORDER
@@ -483,7 +450,6 @@ def test_effort_ladder_ssot_supports_ultra_and_persistent_everywhere() -> None:
     assert "ultra" in EFFORT_RANK and "persistent" in EFFORT_RANK
     assert cv.EFFORT_RANK == EFFORT_RANK
     assert codex_app.EFFORT_RANK == EFFORT_RANK
-    assert opencode_format.EFFORT_RANK == EFFORT_RANK
     assert held_accounts.EFFORT_RANK == EFFORT_RANK
     assert [lvl for lvl in sorted(_LEVEL_ORDER, key=_LEVEL_ORDER.__getitem__)] == list(EFFORT_RANK)
 
@@ -505,11 +471,6 @@ def test_effort_ladder_ssot_supports_ultra_and_persistent_everywhere() -> None:
     assert cv.reasoning_level(with_p, "persistent") == "persistent"
     assert cv.reasoning_level(with_p, "ultra") == "ultra"
 
-    # OpenCode, Zed, Cindy, and held_accounts handle persistent cleanly.
-    assert opencode_format.thinking_budget("persistent") == 32000
-    assert opencode_format.messages_own("persistent", {"thinking": {"type": "enabled", "budget_tokens": 32000}})
-    assert zed.effort({"reasoning": True, "thinking_levels": ["low", "persistent"]}) == "high"
-    assert model_information.cindy_levels(["low", "high", "max", "ultra", "persistent"]) == ["low", "high", "max"]
+    # held_accounts handles persistent cleanly.
     refusal = '{"error":{"param":"reasoning_effort","message":"Unsupported value: \'persistent\' is not supported. Supported values are: \'low\', \'high\'."}}'
     assert held_accounts.effort_refused(refusal, "persistent") == (["low", "high"], True)
-

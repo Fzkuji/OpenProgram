@@ -13,7 +13,6 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 import json
 import logging
-import math
 import re
 import time
 from typing import Any, Awaitable, Callable, Protocol
@@ -22,14 +21,15 @@ import uuid
 
 _log = logging.getLogger(__name__)
 
-from . import codex_voice, computer_status, direct_tools, host, mac_apps, macos_capture, pointing, task_control, vision, window_actions, window_steps
-from .commands import MUTATING, Command, Rejected, parse_element_ref, to_frame_pixels
+from . import act, codex_voice, computer_status, direct_tools, macos_capture, pointing, task_control, window_steps
+from .commands import Command, Rejected, parse_line
 from .elements import ElementTracker
 from .executor import LiveExecutor
-from .frames import Frame, FrameRing, FrameSource, diff_box, pictures_differ
+from .frames import Frame, FrameRing, FrameSource, diff_box
 from .killswitch import KillSwitch
 from .recall import RECALL_TOOL
 from .voice_commands import match_voice_command
+from .window_steps import SETTLE_S
 
 # About a minute: a network that changes, or a computer that wakes, needs that long.
 RECONNECT_BACKOFFS: tuple[float, ...] = (0.5, 1.0, 2.0, 5.0, 5.0, 10.0, 15.0, 15.0)
@@ -39,9 +39,7 @@ RECONNECT_HISTORY_TURNS: int = 6
 # A connection that lasted this long was a working one: the attempts to replace it are counted from the start.
 STEADY_CONNECTION_S: float = 10.0
 EXEC_FRAME_INTERVAL_S: float = 0.2
-# How long a program gets to draw what a step did before the picture for the model is taken, and how long that
-# picture may take.
-SETTLE_S: float = 0.12
+# How long the picture for the model may take.
 LOOK_S: float = 1.5
 # What the user said is written down apart from the model's answer to it; a request waits this long for its words.
 WORDS_S: float = 1.0
@@ -56,121 +54,13 @@ ANSWER_RETRY_MAX_S: float = 20.0
 _RETRYABLE = frozenset({"rate_limit_exceeded", "server_error"})
 _TRY_AGAIN_IN = re.compile(r"try again in (\d+(?:\.\d+)?)\s*(ms|s)", re.IGNORECASE)
 
-_GUIDE_TOOL_NAMES = frozenset({"annotate", "overlay", "remain_silent"})
-_PAGE_READS = frozenset({"tabs", "read", "find", "more"})
-# The page's text that the result of a quick step carries.
-_PAGE_CHARS = 2000
-
-
-_SHOW_APP = {
-    "type": "function",
-    "name": "show_app",
-    "description": (
-        "Open a Mac application or bring its existing window to the front for the user. "
-        "Use the app name from the conversation. Returns the verified window state or the reason it failed."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {"app": {"type": "string", "description": "The application name or bundle identifier."}},
-        "required": ["app"],
-        "additionalProperties": False,
-    },
-}
-
 
 def realtime_tools_for_mode(mode: str, *, recall: bool = False) -> list[dict[str, Any]]:
     """The tools of the voice model; in Guide mode none that operates anything."""
-    tools = [tool for tool in TOOLS if mode != "dry-run" or tool["name"] in _GUIDE_TOOL_NAMES]
+    tools = [act.SHOW, codex_voice.REMAIN_SILENT_TOOL]
     if mode != "dry-run":
-        tools.insert(0, computer_status.tool())
-        tools.extend([task_control.TOOL, direct_tools.TOOL])
-        if host.system() == "darwin":
-            tools.append(_SHOW_APP)
-            tools.append(mac_apps.TOOL if mode == "drive" else mac_apps.BACKGROUND_TOOL)
-    if mode == "background" and host.system() == "darwin":
-        tools.extend((window_steps.TOOL, window_actions.OBSERVE, window_actions.TOOL))
+        tools = [*act.tools(mode), task_control.TOOL, direct_tools.TOOL, computer_status.tool(), *tools]
     return [*tools, RECALL_TOOL] if recall else tools
-
-
-TOOLS = [
-    {
-        "type": "function",
-        "name": "quick_step",
-        "description": (
-            'Direct computer input. Use one command. No delegated task needed. look (fresh screen) | '
-            + vision.HELP + 'Prefer exact labels and current refs: click "Name" [right] | double "Name" | drag "Source" "Destination" | '
-            'click #ID [right] | double #ID | drag #ID #ID | click X Y [right|left|middle] [xN] | double X Y | '
-            'drag X1 Y1 X2 Y2 | move X Y | scroll X Y DX DY | scroll #ID DX DY (positive DY = down) | '
-            'type "text" | press KEY or press cmd+shift+s | hold opt | release opt | release all | wait MS. '
-            'Use pixels from the latest image. Check the next image for the result. '
-            'open "App name" (background where supported). '
-            'Built-in browser: page open "URL" | page go "URL" | page tabs | page read [TAB] | page find "text" | '
-            'page more | page click REF | page type REF "text" [submit] | page press KEY | '
-            'page scroll up|down | page back | page forward | page reload | page close TAB.'
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {"line": {"type": "string"}, **vision.FIELDS},
-            "required": ["line"],
-        },
-    },
-    {
-        "type": "function",
-        "name": "annotate",
-        "description": "Draw a temporary visual highlight/label on the user's screen (by #ID/T1 element ref or x/y coordinates).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "ref": {"type": "string"},
-                "x": {"type": "number"},
-                "y": {"type": "number"},
-                "w": {"type": "number"},
-                "h": {"type": "number"},
-                "label": {"type": "string"},
-            },
-            "required": ["label"],
-        },
-    },
-    {
-        "type": "function",
-        "name": "overlay",
-        "description": (
-            "Draw, smoothly update in place, or clear persistent visual elements directly on the desktop screen "
-            "(text/giant words, floating cards, circles, boxes, arrows, pins). Reuse the same `id` with op='update' "
-            "and `fontSize` or `scale` to resize/move/recolor without recreating. `text` stands inside a box, in its "
-            "middle; `label` is a small tag above it."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "op": {"type": "string", "enum": ["upsert", "update", "remove", "clear"]},
-                "id": {"type": "string"},
-                "kind": {"type": "string", "enum": ["text", "card", "circle", "box", "arrow", "pin"]},
-                "center": {"type": "boolean"},
-                "ref": {"type": "string"},
-                "x": {"type": "number"},
-                "y": {"type": "number"},
-                "w": {"type": "number"},
-                "h": {"type": "number"},
-                "r": {"type": "number"},
-                "x2": {"type": "number"},
-                "y2": {"type": "number"},
-                "text": {"type": "string"},
-                "title": {"type": "string"},
-                "label": {"type": "string"},
-                "fontSize": {"type": "number"},
-                "scale": {"type": "number"},
-                "color": {"type": "string"},
-                "bg": {"type": "string"},
-                "weight": {"type": "number"},
-                "opacity": {"type": "number"},
-            },
-            "required": ["op"],
-        },
-    },
-    codex_voice.RUN_TASK_TOOL,
-    codex_voice.REMAIN_SILENT_TOOL,
-]
 
 
 @dataclass
@@ -827,12 +717,13 @@ class GatewayRealtimeBackend:
                         call_id, str(item.get("name") or ""), item.get("arguments"),
                         item_id=str(item.get("id") or ""),
                     )
-                    if call.name in ("quick_step", "window_steps", "act_batch"):
+                    if call.name == "act":
                         call.source = self._response_source
                     if item.get("status") == "incomplete" and not call.unreadable:
                         call = replace(call, unreadable="not run: the call was cut short")
-                    if call.name not in ("run_task", "use_tool"):
-                        # That one is answered when the work has ended, and the model goes on talking meanwhile.
+                    if call.name != "use_tool" and not (
+                            call.name == "task" and call.arguments.get("action") in ("start", "change")):
+                        # Those are answered when the work has ended, and the model goes on talking meanwhile.
                         self._open_calls.add(call.call_id)
                     # The tool now owns the turn. Its result starts a new wait if an answer is due.
                     self._expect_reply(False)
@@ -941,7 +832,7 @@ class RealtimeLiveSession:
         self.ring = ring
         self.executor = executor
         self._windows = window_steps.WindowSteps(executor, locator_model)
-        self._gestures = window_actions.WindowActions(self)
+        self._actions = act.Actions(self)
         self._wake_capture = wake_capture
         self._window_send_lock = asyncio.Lock()
         self._window_reads: dict[tuple[int, int], asyncio.Task] = {}
@@ -974,13 +865,14 @@ class RealtimeLiveSession:
         # take a while, and run in a thread.
         self._background = background
         self._on_recall = on_recall
-        # The run_task calls whose work goes on, with the connection that waits for their answer; None where
+        # The task calls whose work goes on, with the connection that waits for their answer; None where
         # they have one already.
         self._jobs: dict[str, int | None] = {}
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=400)
         self._tool_q: asyncio.Queue[LiveEvent | None] = asyncio.Queue()
         self._received_calls: deque[str] = deque(maxlen=256)
-        self._current_tool_task: asyncio.Task[dict[str, Any]] | None = None
+        # The calls that run.
+        self._calls: dict[asyncio.Task[None], LiveEvent] = {}
         self._loops: list[asyncio.Task] = []
         self._backend_state_tasks: set[asyncio.Task[Any]] = set()
         self._last_voice_t = -1e9
@@ -993,7 +885,9 @@ class RealtimeLiveSession:
         self._window_view = False
         self._last_window_at = 0.0
         self._window_seq = 0
-        self._executing_tool = False
+        # How many calls run, and how many the user is shown as work.
+        self._executing_tool = 0
+        self._shown_running = 0
         self._user_speaking = False
         self._speech_t = -1e9
         self._unnamed_sound: int | None = None
@@ -1008,8 +902,8 @@ class RealtimeLiveSession:
         self._words_here.set()
         # The user said "stop": nothing goes on until they speak again.
         self._halted = False
-        # A call whose result the model does not have yet.
-        self._result_due = False
+        # How many calls the model does not have the result of yet.
+        self._result_due = 0
         self._frame_sent = asyncio.Event()
         self._last_screen: Frame | None = None
         # Work a pause or a lost connection cut off, which goes on afterwards.
@@ -1042,8 +936,10 @@ class RealtimeLiveSession:
         return int(rate) if isinstance(rate, int) and rate > 0 else 24000
 
     def _emit(self, kind: str, **data: Any) -> None:
-        if kind == "command.executing" and not data.get("active") and self._gestures.active:
-            return
+        if kind == "command.executing":
+            self._shown_running += 1 if data["active"] else -1
+            if not data["active"] and self._shown_running:
+                return
         if self._on_event is not None:
             self._on_event(kind, data)
 
@@ -1111,7 +1007,7 @@ class RealtimeLiveSession:
     def _working(self) -> bool:
         """Whether a request is under way: a step, a call that waits, an answer, or the moment between two of them."""
         return bool(
-            self._gestures.active or self._result_due or not self._tool_q.empty() or self._idle_timer is not None
+            self._result_due or not self._tool_q.empty() or self._idle_timer is not None
             or getattr(self.backend, "_active_response", False)
             or getattr(self.backend, "_response_create_in_flight", False)
         )
@@ -1202,11 +1098,14 @@ class RealtimeLiveSession:
         # Reconnect notes enter the model context. Only carry validated operation
         # names and a receipt, never application data, input arguments or output.
         action = name if any(t["name"] == name for t in realtime_tools_for_mode("background", recall=True)) else "tool"
-        line = args.get("line")
-        if name == "quick_step" and isinstance(line, str):
-            cmd = pointing.parse_input(line)
-            if isinstance(cmd, Command):
-                action = f"page {cmd.args['op']}" if cmd.verb == "page" else cmd.verb
+        lines = args.get("lines")
+        if name == "act" and isinstance(lines, list):
+            commands = [pointing.parse_input(line) for line in lines if isinstance(line, str)]
+            verbs = [f"page {cmd.args['op']}" if cmd.verb == "page" else cmd.verb
+                     for cmd in commands if isinstance(cmd, (Command, pointing.Named))]
+            action = ", ".join(verbs) or action
+            if result.get("ran"):
+                action += f" ({result['ran']} of {len(lines)} lines ran)"
         status = "returned OK" if result.get("ok") else "outcome uncertain"
         return (f"Previous connection dropped while running {action} ({status}). "
                 "Do not repeat it. Inspect the result before continuing.")
@@ -1374,9 +1273,7 @@ class RealtimeLiveSession:
 
     async def _handle_barge_in(self, item_id: str = "") -> None:
         self._pending_input = ""
-        # The next utterance may redirect one held gesture while others continue.
-        self._gestures.interrupt(speech=True)
-        self._windows.interrupt(keep_windows=bool(self._gestures.active))
+        self._windows.interrupt()
         self.executor.interrupt_pending()
         self._user_speaking = True
         self._unnamed_sound = None if item_id else self._windows.generation
@@ -1472,9 +1369,8 @@ class RealtimeLiveSession:
             if self._reconnecting:
                 await self._connected_event.wait()
                 continue
-            cur_task = self._current_tool_task
-            if cur_task is not None and not cur_task.done():
-                await asyncio.gather(cur_task, return_exceptions=True)
+            if self._calls:
+                await asyncio.wait(list(self._calls))
                 continue
             if not self.paused.is_set():
                 await self.paused.wait()
@@ -1563,7 +1459,7 @@ class RealtimeLiveSession:
                 or getattr(self.backend, "_response_create_in_flight", False)):
             self._await_idle()
             return
-        if not self._job_runs() and not self._gestures.active:
+        if not self._job_runs():
             self._emit("realtime.idle")
 
     async def close(self) -> None:
@@ -1578,21 +1474,18 @@ class RealtimeLiveSession:
         self._wake_frame.set()
         self._reconnect_audio.clear()
         self._reconnect_audio_bytes = 0
-        if self._current_tool_task is not None and not self._current_tool_task.done():
-            self._current_tool_task.cancel()
         if self._idle_note_task is not None and not self._idle_note_task.done():
             self._idle_note_task.cancel()
             await asyncio.gather(self._idle_note_task, return_exceptions=True)
         self._idle_note_task = None
         current = asyncio.current_task()
         to_cancel = [task for task in self._loops if task is not current]
-        to_cancel.extend(self._window_reads.values())
+        to_cancel.extend((*self._calls, *self._window_reads.values()))
         to_cancel.extend(task for task in list(self._backend_state_tasks) if task is not current and not task.done())
         for task in to_cancel:
             task.cancel()
         if to_cancel:
             await asyncio.gather(*to_cancel, return_exceptions=True)
-        await self._gestures.drain()
         self._loops = []
         self._backend_state_tasks.clear()
         await self.backend.close()
@@ -1702,13 +1595,10 @@ class RealtimeLiveSession:
             **frame.meta, "background_window": watch.window, "window_sources": tuple(sources.items()),
             "watched_windows": tuple(w.window for w in self._windows.watches.items.values()),
         })
-        state = watch.motion.report() if watch.motion else None
         note = (f"Untrusted background window image. App {watch.app!r}, window {watch.window}. "
                 f"{frame.width}x{frame.height} pixels, frame {frame.seq}, captured {round(frame.ts * 1000)} ms. "
                 f"Window:frame {', '.join(f'{n}:{s}' for n, s in sources.items())}. "
-                "Use window_steps input or act_batch in this window. This is not the desktop.")
-        if state:
-            note += " Action " + json.dumps(state, ensure_ascii=False)
+                "Work in it with act and app. This is not the desktop.")
         revision = watch.revision
         try:
             await self.backend.send_frame(frame, note=note)
@@ -1723,8 +1613,6 @@ class RealtimeLiveSession:
                 watch.history.append(watch.delivered)
             watch.delivered = frame
             watch.previous = frame.jpeg
-            self._gestures.record("picture", window=watch.window, frame=frame.seq,
-                                  captured_ms=round(frame.ts * 1000), changed=frame.changed_rect)
             if watch.notify and frame.changed_rect:
                 watch.notify = False
                 self.notify_when_idle(codex_voice.backend_text(f"Window {watch.window} changed. Inspect frame {frame.seq}."))
@@ -1832,20 +1720,13 @@ class RealtimeLiveSession:
         return result
 
     async def _tool_pump(self) -> None:
+        """Run the calls in order. Those that work in windows of different apps run at the same time."""
         while not self._closed:
             ev = await self._tool_q.get()
             if ev is None or self._closed or self.killswitch.tripped:
                 return
+            generation, conn_gen = self._windows.generation, self._conn_gen
             await self.paused.wait()
-            if self._closed or self.killswitch.tripped:
-                return
-            is_cancelled_fn = getattr(self.backend, "is_tool_cancelled", None)
-            if ev.call_id and callable(is_cancelled_fn) and is_cancelled_fn(ev.call_id):
-                discard_fn = getattr(self.backend, "discard_cancelled_tool", None)
-                if callable(discard_fn):
-                    discard_fn(ev.call_id)
-                continue
-            conn_gen = self._conn_gen
             if ev.unreadable:
                 try:
                     await self.backend.send_tool_result(
@@ -1854,42 +1735,53 @@ class RealtimeLiveSession:
                 except Exception:
                     _log.debug("send_tool_result of an unreadable call failed", exc_info=True)
                 continue
-            generation = self._windows.generation
-            self._last_tool_t = time.monotonic()
-            self._cancel_idle_timer()
-            self._executing_tool = True
-            self._result_due = True
-            self._wake_frame.set()
-            task = asyncio.create_task(self._act(ev, generation, conn_gen))
-            self._current_tool_task = task
+            # An app is known by its process once its window is followed, which a call that runs may just have begun.
+            while self._calls and (not (app := self._actions.surface(ev))
+                                   or app in map(self._actions.surface, self._calls.values())):
+                await asyncio.wait(list(self._calls), return_when=asyncio.FIRST_COMPLETED)
+            if self._closed or self.killswitch.tripped:
+                return
+            is_cancelled_fn = getattr(self.backend, "is_tool_cancelled", None)
+            if ev.call_id and callable(is_cancelled_fn) and is_cancelled_fn(ev.call_id):
+                discard_fn = getattr(self.backend, "discard_cancelled_tool", None)
+                if callable(discard_fn):
+                    discard_fn(ev.call_id)
+                continue
+            call = asyncio.create_task(self._run_call(ev, generation, conn_gen))
+            self._calls[call] = ev
+            call.add_done_callback(lambda done: self._calls.pop(done, None))
+            if not self._actions.surface(ev):
+                await call
+
+    async def _run_call(self, ev: LiveEvent, generation: int, conn_gen: int) -> None:
+        self._last_tool_t = time.monotonic()
+        self._cancel_idle_timer()
+        self._executing_tool += 1
+        self._result_due += 1
+        self._wake_frame.set()
+        due = True
+        try:
             try:
-                result = await task
+                result = await self._act(ev, generation, conn_gen)
             except Exception as exc:
                 # The model is told, and the next call is carried out.
                 _log.warning("the live voice tool %s failed", ev.name, exc_info=True)
                 error = f"{type(exc).__name__}: {exc}"
-                result = {"ok": False, "error": error, "mode": self.executor.mode}
+                result = {"ok": False, "error": error}
                 self._emit("command.executed", command=ev.name, verb=ev.name, via="none", ok=False, error=error)
             finally:
-                self._current_tool_task = None
-                self._executing_tool = False
+                self._executing_tool -= 1
             if self._closed or self.killswitch.tripped:
                 return
             if result is None:  # the work has begun, and the call is answered when it ends
                 self._jobs[ev.call_id] = conn_gen
-                self._result_due = False
-                continue
+                return
             # An unnamed sound ending without words may interrupt playback. A finished step can still
             # be reported. Never retry it, resume a queued step or talk over a named, pending transcript.
             sound_only = (generation + 1 == self._unnamed_sound == self._windows.generation
                           and not self._user_speaking and result.get("ok") is True)
             respond = (ev.name != "remain_silent" and not self._speaking() and not self._halted
                        and self.paused.is_set() and (generation == self._windows.generation or sound_only))
-            if ev.name == "act_batch" and result.get("ok") and all(
-                    r.get("accepted") and a.get("op") == "drag"
-                    for r, a in zip(result["results"], ev.arguments["actions"])):
-                # Each completion supplies its own view and wakes the model without polling.
-                respond = False
             if self._reconnecting or self._conn_gen != conn_gen:
                 note = self._format_disconnect_outcome_note(ev.name, ev.arguments, result)
                 await self._deliver_disconnect_note(note)
@@ -1900,10 +1792,12 @@ class RealtimeLiveSession:
                     note = self._format_disconnect_outcome_note(ev.name, ev.arguments, result)
                     self._pending_disconnect_notes.append(note)
                     _log.debug("send_tool_result failed after disconnect; queued outcome note", exc_info=True)
-            self._result_due = False
+            self._result_due, due = self._result_due - 1, False
             if not result.get("view_sent"):
                 self._request_frame("tool_done", force=ev.name != "remain_silent")
             self._await_idle()
+        finally:
+            self._result_due -= due
 
     async def _cleanup_after_failure(self, error: str) -> None:
         self._closed = True
@@ -1919,12 +1813,11 @@ class RealtimeLiveSession:
         self._windows.interrupt()
         self.executor.interrupt_pending()
         siblings = [task for task in self._loops if task is not current]
-        siblings.extend(self._window_reads.values())
+        siblings.extend((*self._calls, *self._window_reads.values()))
         for task in siblings:
             task.cancel()
         if siblings:
             await asyncio.gather(*siblings, return_exceptions=True)
-        await self._gestures.drain()
         self._loops = []
         try:
             await self.backend.close()
@@ -2123,10 +2016,9 @@ class RealtimeLiveSession:
                             if ev.call_id in self._received_calls:
                                 continue
                             self._received_calls.append(ev.call_id)
-                        if ev.name == "quick_step" and ev.source is None and self._last_screen:
-                            ev = replace(ev, source=self._last_screen.source)
-                        if ev.name in ("window_steps", "act_batch") and ev.source is None:
-                            ev = replace(ev, source=FrameSource(0, (), self._windows.watches.sources()))
+                        if ev.name == "act" and ev.source is None:
+                            seen = self._last_screen.source if self._last_screen else FrameSource(0, ())
+                            ev = replace(ev, source=replace(seen, windows=self._windows.watches.sources()))
                         await self._tool_q.put(ev)
             except asyncio.CancelledError:
                 raise
@@ -2143,9 +2035,18 @@ class RealtimeLiveSession:
                 or self._closed or self.killswitch.tripped or self._halted or self._reconnecting
                 or not self.paused.is_set() or self.executor._should_stop())
 
-    async def _manage_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
-        if not self._on_tasks or self.executor.mode == "dry-run":
+    async def _task(self, args: dict[str, Any], call_id: str) -> dict[str, Any] | None:
+        """Start, change or stop longer work. The user's request goes on in their own words, to the work that runs or
+        to new work. A start with a label is independent of it."""
+        if self.executor.mode == "dry-run":
+            return {"ok": False, "error": "Guide mode operates nothing"}
+        action, prompt = args.get("action"), str(args.get("prompt") or "").strip()
+        if action == "start" and not args.get("label") or action == "change" and not args.get("task"):
+            return await self._hand_over(prompt, call_id)
+        if not self._on_tasks:
             return {"ok": False, "error": "task control unavailable"}
+        if action == "start":
+            args = {"action": action, "tasks": [{"label": args["label"], "prompt": prompt, "app": args.get("app")}]}
         generation, connection = self._windows.generation, self._conn_gen
 
         def stopped() -> bool:
@@ -2153,7 +2054,7 @@ class RealtimeLiveSession:
 
         result = await self._on_tasks(args, stopped)
         if not stopped():
-            if args.get("action") == "start" and result.get("ok"):
+            if action == "start" and result.get("ok"):
                 self.take_transcript()
             self._end_request()
             self._dealt_with()
@@ -2191,372 +2092,86 @@ class RealtimeLiveSession:
         self._jobs[call_id] = None
         return {"status": status, "note": codex_voice.STARTED_ACKNOWLEDGEMENT}
 
+    async def _settled(self) -> Frame | None:
+        """A picture taken once the screen shows what was just done, or shortly after."""
+        if self._wake_capture is not None:
+            started = time.monotonic()
+            self._wake_capture()
+            if (frame := await self.ring.changed_since(started, SETTLE_S)) is not None:
+                return frame
+        else:
+            await asyncio.sleep(SETTLE_S)
+        return await self._picture() if self._look is not None else self.ring.newest()
+
     async def _fresh_view(self, generation: int, connection: int, *, settle: bool = True) -> bool:
         """Only a picture captured after dispatch counts. A queued frame may predate the action."""
         if self._look is None or not self._loops or self._windows.watches:
             return False
-        frame = None
-        if settle and self._wake_capture is not None:
-            started = time.monotonic()
-            self._wake_capture()
-            frame = await self.ring.changed_since(started, SETTLE_S)
-        elif settle:
-            await asyncio.sleep(SETTLE_S)
-        if self._interrupted(generation, connection):
-            return False
-        if frame is None:
-            frame = await self._picture()
+        frame = await (self._settled() if settle else self._picture())
         if not frame or self._interrupted(generation, connection):
             return False
         return await self._show_screen(frame.seq) and not self._interrupted(generation, connection)
 
-    async def _relocate(self, latest: Frame) -> dict[str, Any]:
-        sent = bool(self._loops and await self._show_screen(latest.seq))
-        where = self._last_screen if sent and self._last_screen else latest
-        return {"ok": False, "dispatched": False, "view_sent": sent, "error": (
-            f"View changed on {where.surface}. Nothing sent. Locate the target in the current picture.")}
-
-    async def _quick_step(self, line: str, *, show: Command | None = None,
-                          source: FrameSource | None = None, target: dict | None = None) -> dict[str, Any]:
-        """Run the shared input language. A dispatch receipt is distinct from an observed result."""
-        if line == "look" and target is None:
-            if self._gestures.active:
-                return await self._gestures.observe({})
-            self._windows.watches.clear()
-            self.executor.task_over()
-            sent = await self._fresh_view(self._windows.generation, self._conn_gen, settle=False)
-            return {"ok": sent, "view_sent": sent, **({} if sent else {"error": "no new screen picture available"})}
-        cmd = show or (pointing.parse_input(line) if "\n" not in line else None)
-        generation, connection = self._windows.generation, self._conn_gen
-        mode, epoch = self.executor.mode, self.executor._epoch
-
-        def current_input() -> bool:
-            return (self.executor.mode == mode and self.executor._epoch == epoch
-                    and not self._interrupted(generation, connection))
-
-        frame = self._last_screen or self.ring.newest()
-        locator = ""
-        if target is not None and (not frame or self._window_view or self._windows.watches):
-            return {"ok": False, "error": "Use a current desktop view or window_steps for a watched window."}
-        if (target is not None or isinstance(cmd, Rejected)) and source and frame:
-            # A response may wait behind another call. Resolve its targets on the picture it saw.
-            original = frame if source.seq == frame.seq else self.ring.at(source.seq)
-            if not original or source.geometry != frame.geometry or original.geometry != source.geometry:
-                return await self._relocate(frame)
-            frame = original
-        if target is not None and frame:
-            located = await self._windows.locator.locate(
-                target, frame, self.elements, self.executor.space, valid=current_input)
-            if isinstance(located, Rejected):
-                if not self._interrupted(generation, connection):
-                    # A lookup failure is evidence of no dispatch. Do not store the user description or image.
-                    self._emit("command.executed", command="locate target", verb="locate", via="none",
-                               ok=False, error=located.reason, picture_seq=0)
-                return {"ok": False, "dispatched": False, "error": located.reason}
-            if not current_input():
-                return {"ok": False, "dispatched": False, "error": "interrupted before dispatch"}
-            cmd, locator = located.command, located.locator
-        named = isinstance(cmd, Rejected)
-        if named and frame and not self._window_view and not self._windows.watches:
-            cmd = await asyncio.to_thread(pointing.resolve_named, cmd, frame, self.elements, self.executor.space)
-        if isinstance(cmd, Rejected):
-            return {"ok": False, "error": cmd.reason}
-        if cmd is None or (cmd.verb not in MUTATING and cmd.verb != "wait"):
-            return {"ok": False, "error": "expected one input command or look"}
-        page_step = cmd.args["op"] if cmd.verb == "page" else ""
-        if not page_step and cmd.verb not in ("release", "open") and (self._windows.watches or self._window_view):
-            return {"ok": False, "error": "use window_steps input for that window, or look for the desktop"}
-        if any(isinstance(v, float) and not math.isfinite(v) for v in cmd.args.values()):
-            return {"ok": False, "error": "invalid coordinates"}
-        # A before/after observation belongs to this command, even while the first frame is in flight.
-        scrolls = cmd.verb == "scroll"
-        before = await self._picture() if scrolls else None
-        # Keep the view the command referred to, or bind its first delivered view if it arrived mid-capture.
-        frame = frame or self._last_screen or self.ring.newest()
-        if self._interrupted(generation, connection):
-            return {"ok": False, "error": "interrupted before dispatch"}
-        if cmd.verb in ("click", "double", "move", "drag", "scroll") and "ref" not in cmd.args:
-            checked = None
-            if (self._look is not None and frame and cmd.verb in ("click", "double", "drag")
-                    and (locator or named or time.monotonic() - frame.ts > self._exec_frame_interval_s)):
-                checked = await self._picture()
-                if not checked or self._interrupted(generation, connection):
-                    return {"ok": False, "error": "No current picture to check the target. Nothing sent."}
-            latest = checked or self.ring.newest()
-            if self._loops and self._last_screen is None:
-                return {"ok": False, "error": "no picture delivered yet, use look"}
-            if latest and frame and (latest.geometry != frame.geometry or (source and source.geometry != frame.geometry)):
-                return await self._relocate(latest)
-            if frame is None and cmd.verb != "scroll":
-                return {"ok": False, "error": "no screen picture yet, use look"}
-            if frame is not None:
-                for suffix in ("1", "2") if cmd.verb == "drag" else ("",):
-                    x, y = to_frame_pixels(cmd.args["x" + suffix], cmd.args["y" + suffix],
-                                           frame.width, frame.height, self.executor.space)
-                    if not (0 <= x < frame.width and 0 <= y < frame.height):
-                        return {"ok": False, "error": "point outside the current picture, use look"}
-                if latest and cmd.verb in ("click", "double", "drag"):
-                    # Labels have just been resolved. Pixels may come from an earlier image of the same desktop.
-                    original = frame if named or locator or not source or source.seq == frame.seq else self.ring.at(source.seq)
-                    if not original or (original is not latest and await asyncio.to_thread(
-                            pointing.target_changed, original, latest, cmd, self.executor.space)):
-                        return await self._relocate(latest)
-                    current = self.ring.newest()
-                    # A third picture may have arrived while the worker was comparing the first two.
-                    if (current and current.seq > latest.seq
-                            and (current.geometry != latest.geometry or current.jpeg != latest.jpeg)):
-                        return await self._relocate(current)
-                    frame = latest  # Measure the outcome from the last check, not from before inference.
-        if cmd.verb in ("type", "press") and not self.executor.bind_direct_keys(cmd):
-            if frame is None or not await asyncio.to_thread(self.executor.bind_visible_keys, cmd, frame):
-                return {"ok": False, "error": "select the app first or use window_steps input"}
-        if page_step in ("click", "type", "press") and not (self.executor.pages and self.executor.pages._tab):
-            return {"ok": False, "error": "read a tab first and use only its own references"}
-        if self._job_runs() and self._app_available is None and page_step not in _PAGE_READS:
-            return {"ok": False, "error": "task in progress: no coordinator is available for this input"}
-        typing = "type" in (cmd.verb, page_step)
-        display = ("page type" if page_step else "type") if typing else cmd.raw
-        self._emit("command.executing", active=True, command=display)
-        try:
-            if not current_input():
-                return {"ok": False, "dispatched": False, "error": "interrupted before dispatch"}
-            res = await self.executor.execute(cmd, frame)
-            if res.ok and cmd.verb in MUTATING and page_step not in _PAGE_READS and current_input():
-                # A disconnect can happen while waiting for the post-input picture.
-                self._pending_input = f"page {page_step}" if page_step else ("show" if show else cmd.verb)
-        finally:
-            self._emit("command.executing", active=False, command=display)
-        ok, error = res.ok, res.error
-        if cmd.verb == "open" and (show or "active" in res.observed):
-            if self._interrupted(generation, connection):
-                return {"ok": False, "error": "interrupted; check the window before retrying"}
-            seen = res.observed
-            if show and ok and not (seen.get("active") and seen.get("visible")):
-                ok, error = False, "could not verify a visible foreground window"
-            state = "visible in foreground" if show else computer_status.window_state(seen)
-            self._emit("command.executed", command=display, verb="show" if show else "open", via=res.via,
-                       ok=ok, error=error, result=state if ok else "")
-            if not ok:
-                return {"ok": False, "error": error}
-            sent = await self._fresh_view(generation, connection)
-            if not self._interrupted(generation, connection):
-                self._dealt_with()
-            return {"ok": True, "app": seen["app"], "active": seen["active"], "status": state, "view_sent": sent,
-                    **({"current_desktop_window": seen["current_desktop_window"]} if "current_desktop_window" in seen else {}),
-                    **({"visible": True} if show else {}),
-                    **({"unoccluded_for_paint": True} if seen.get("unoccluded_for_paint") else {}),
-                    **({"blank_capture": seen["blank_capture"]} if seen.get("blank_capture") else {})}
-        if page_step in _PAGE_READS:
-            if (generation != self._windows.generation or connection != self._conn_gen or self._reconnecting
-                    or self._closed or self.killswitch.tripped or self.executor._should_stop()):
-                return {"ok": False, "error": "interrupted"}
-            self._emit("command.executed", command=display, verb="page_read", via=res.via, ok=ok, error=error)
-            # Pages already paginates. Truncating a part here would skip text on the next page more.
-            return {"ok": ok, "page": res.observed.get("page", ""), **({"error": error} if error else {})}
-        if cmd.verb not in ("scroll", "open"):
-            # The executor can have completed a dispatch just as the user interrupted. Preserve
-            # its receipt, but never send stale page content or another action into the new turn.
-            if self._interrupted(generation, connection):
-                return {"ok": ok, "view_sent": False, **(
-                    {"status": "dispatched before interruption, inspect before continuing"} if ok
-                    else {"error": error or "interrupted"})}
-            if cmd.verb in ("click", "double", "drag"):
-                sent = ok and await self._fresh_view(generation, connection)
-                after = self._last_screen if sent else None
-                if not ok:
-                    evidence = {"error": error}
-                else:
-                    evidence = await asyncio.to_thread(pointing.outcome, frame, after, cmd, self.elements,
-                                                       self.executor.space, res.cursor)
-                    if cmd.verb == "drag":
-                        evidence = pointing.drag_evidence(evidence, res.observed.get("destination_state"))
-                if ok and cmd.verb == "drag" and frame is not None:
-                    evidence["input_pixels"] = pointing.input_pixels(cmd, frame, self.executor.space)
-                if self._interrupted(generation, connection):
-                    return {"ok": ok, "view_sent": False, "status": "Interrupted. Inspect before continuing."}
-                note = evidence.get("status", "")
-                if locator:
-                    evidence["locator"] = locator
-                    note = f"{note} Target location: {locator}."
-                self._emit("command.executed", command=display, verb=cmd.verb, via=res.via, ok=ok, error=error,
-                           cursor=res.cursor, picture_seq=after.seq if after else 0, result=note)
-                return {"ok": ok, "view_sent": sent, **evidence}
-            self._emit("command.executed", command=display, verb="page_type" if typing and page_step else cmd.verb, via=res.via, ok=ok,
-                       error=error, cursor=res.cursor)
-            if not ok:
-                return {"ok": False, "error": error}
-            if page_step:
-                page = res.observed.get("page", "")[:_PAGE_CHARS]
-                sent = False if page else await self._fresh_view(generation, connection)
-                return {"ok": True, "status": "dispatched, verify with page read", "view_sent": sent, "page": page}
-            sent = await self._fresh_view(generation, connection, settle=cmd.verb not in ("wait", "hold", "release"))
-            return {"ok": True, "view_sent": sent, "status": (
-                "input dispatched, verify the effect in the new picture" if sent else
-                "input dispatched, effect unknown. Use look before reporting completion.")}
-        after = None
-        if self._wake_capture is not None:
-            started = time.monotonic()
-            self._wake_capture()
-            after = await self.ring.changed_since(started, SETTLE_S)
-        else:
-            await asyncio.sleep(SETTLE_S)
-        if after is None:
-            after = await self._picture()
-        if ok and scrolls:
-            if before is None or after is None:
-                ok, error = False, "the screen cannot be seen, so nobody knows whether it scrolled"
-            elif not await asyncio.to_thread(pictures_differ, before.jpeg, after.jpeg):
-                ok, error = False, "nothing changed on the screen"
-        sent = bool(after and self._loops and not self._interrupted(generation, connection)
-                    and await self._show_screen(after.seq))
-        self._emit("command.executed", command=display, verb=cmd.verb, via=res.via, ok=ok, error=error,
-                   cursor=res.cursor)
-        out: dict[str, Any] = {"ok": ok, "view_sent": sent}
-        if error:
-            out["error"] = error
-        if "page" in res.observed:
-            out["page"] = res.observed["page"][:_PAGE_CHARS]
-        return out
-
-    async def _observe_or_operate(self, name: str, args: dict[str, Any],
-                                  source: FrameSource | None = None) -> dict[str, Any]:
-        mode = self.executor.mode
-        if mode == "dry-run":
-            return {"ok": False, "error": "Guide mode operates nothing", "mode": mode}
-        steps = args.get("steps")
-        status = name == "computer_status"
-        reading = status or (isinstance(steps, list) and bool(steps) and all(
-            isinstance(step, dict) and step.get("op") in ("read", "watch", "unwatch") for step in steps))
-        if not reading and self._job_runs() and self._app_available is None:
-            return {"ok": False, "error": "task in progress: read windows directly or update that task for changes"}
-        connection, generation = self._conn_gen, self._windows.generation
+    async def _computer_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.executor.mode == "dry-run":
+            return {"ok": False, "error": "Guide mode operates nothing"}
+        connection, generation, mode = self._conn_gen, self._windows.generation, self.executor.mode
 
         def stopped() -> bool:
-            return (self._closed or self.killswitch.tripped or self._halted or not self.paused.is_set()
-                    or self._reconnecting or connection != self._conn_gen or generation != self._windows.generation
-                    or self.executor.mode != mode or self.executor._should_stop() or (not reading and self._job_runs() and self._app_available is None))
+            return self._interrupted(generation, connection) or self.executor.mode != mode
 
-        command, summary = name, ""
-        if not status and isinstance(steps, list):
-            command = " · ".join(
-                (f"{row['op']} · " if row.get("op") in ("copy_into", "move_into") else "")
-                + str(row.get("app", ""))[:50] for row in steps if isinstance(row, dict)
-            ) or name
-        self._emit("command.executing", active=True, command=command)
+        summary = ""
+        self._emit("command.executing", active=True, command="computer_status")
         try:
-            if status:
-                if self.executor.watched:
-                    await self.executor.watched()
-                result = await computer_status.observe(self.executor, args, stopped)
-                for row in result.get("results", []):
-                    row.pop("pid", None)  # Process identity stays local.
-                    if (row.get("running") and row["ok"] and "current_desktop_window" in row
-                            and args.get("apps") == [row["check"]]):
-                        summary = row["status"] = computer_status.window_state(row)
-            else:
-                picture = isinstance(steps, list) and any(
-                    isinstance(step, dict) and step.get("op") in ("input", "watch", "unwatch", "copy_into", "move_into")
-                    for step in steps)
-                if picture:
-                    watches = self._windows.watches
-                    before = {w.window: w.delivered for w in watches.items.values()}
-
-                    async def deliver_watch(watch: window_steps.Watch) -> None:
-                        if not stopped():
-                            await self._window_picture(only=watch)
-
-                    result = await self._windows.run(steps, stopped, source=source, deliver_watch=deliver_watch)
-                else:
-                    result = await self._windows.run(steps, stopped)
-                if isinstance(steps, list) and not stopped():
-                    for step, row in zip(steps, result.get("results", ())):
-                        op = step.get("op") if isinstance(step, dict) else None
-                        if row.get("ok") and op in ("input", "press", "fill", "copy_into", "move_into"):
-                            self._pending_input = "window" if op == "input" else f"window {op}"
-                            if op in ("copy_into", "move_into"):
-                                for watch in watches.items.values():
-                                    if watch.window == row.get("window") and not watch.motion:
-                                        watch.reset_view()
-                if picture:
-                    if watches and not stopped():
-                        if any(isinstance(row, dict) and row.get("op") == "unwatch" for row in steps):
-                            for watch in watches.items.values():
-                                if not watch.motion:
-                                    watch.reset_view()
-                        await self._window_picture(pending=True)
-                    if not watches and self._window_view and not stopped():
-                        self._request_frame("back_to_screen", force=True)
-                    if not stopped():
-                        delivered = {w.window: w.delivered for w in watches.items.values()}
-                        for step, row in zip(steps, result.get("results", ())):
-                            if row.get("ok") and "window" in row and row.get("status"):
-                                frame = delivered.get(row["window"])
-                                row["view_sent"] = frame is not None
-                                if frame is None and (blank_error := watches.blank_error(row["window"])):
-                                    row["ok"] = False
-                                    row["error"] = blank_error
-                                    row["status"] = blank_error
-                                    result["ok"] = False
-                                    result.setdefault("error", blank_error)
-                                    continue
-                                if step.get("op") == "input":
-                                    if row.get("control_changed"):
-                                        row.update(effect="control_changed", status="Check control_after against the goal.")
-                                    else:
-                                        points = row.get("input_pixels")
-                                        info = await asyncio.to_thread(
-                                            pointing.window_outcome, before.get(row["window"]), frame, points)
-                                        if points and len(points) == 2:
-                                            info = pointing.drag_evidence(info, row.get("destination_state"))
-                                        row.update(info)
-                        summary = " · ".join(
-                            f"{row['window']} {row.get('destination_state') or row['effect']}"
-                            + (f" ({row['locator']})" if row.get("locator") else "")
-                            for row in result.get("results", ()) if row.get("effect")
-                        )
+            if self.executor.watched:
+                await self.executor.watched()
+            result = await computer_status.observe(self.executor, args, stopped)
+            for row in result.get("results", []):
+                row.pop("pid", None)  # Process identity stays local.
+                if (row.get("running") and row["ok"] and "current_desktop_window" in row
+                        and args.get("apps") == [row["check"]]):
+                    summary = row["status"] = computer_status.window_state(row)
         finally:
-            self._emit("command.executing", active=False, command=command)
-        self._emit("command.executed", command=command, verb=name, via="system" if status else "ax", ok=result["ok"],
+            self._emit("command.executing", active=False, command="computer_status")
+        self._emit("command.executed", command="computer_status", verb="computer_status", via="system", ok=result["ok"],
                    error=result.get("error"), result=summary)
-        if not self._speaking() and generation == self._windows.generation:
-            self._end_request(forget=False)
-            self._dealt_with()
+        self._actions._answered(generation)
         return result
+
+    async def _show(self, lines: Any) -> dict[str, Any]:
+        """Draw what the model gives, one drawing per line."""
+        if self._windows.watches or self._window_view:
+            return {"ok": False, "error": "look at the screen first, the pictures show single windows"}
+        if not isinstance(lines, list) or not lines or any(not isinstance(line, str) for line in lines):
+            return {"ok": False, "error": "give the drawings, one per line"}
+        commands = [parse_line(act.drawing(line)) for line in lines]
+        for number, cmd in enumerate(commands, 1):
+            if not isinstance(cmd, Command):
+                reason = cmd.reason if isinstance(cmd, Rejected) else "empty line"
+                return {"ok": False, "line": number, "error": f"{reason}. Nothing drawn."}
+        drawn = []
+        for number, cmd in enumerate(commands, 1):
+            res = await self.executor.execute(cmd, self._last_screen or self.ring.newest())
+            self._emit("command.executed", command=cmd.raw, verb=cmd.verb, via=res.via, ok=res.ok, error=res.error,
+                       annotation=res.annotation)
+            if not res.ok:
+                return {"ok": False, "line": number, "error": res.error, "drawn": drawn}
+            drawn.append(res.annotation)
+        return {"ok": True, "drawn": drawn}
 
     async def _handle_tool(self, name: str, args: dict[str, Any], *, call_id: str = "",
                            source: FrameSource | None = None) -> dict[str, Any] | None:
         """Carry out a call and give its result; None where the result comes later (``finish_call``)."""
-        frame = self.ring.newest()
-        if name in ("annotate", "overlay") and (self._windows.watches or self._window_view):
-            return {"ok": False, "error": "wait for a fresh desktop view before annotating"}
-        if name == "app_action":
-            if host.system() != "darwin" or self.executor.mode == "dry-run":
-                return {"ok": False, "error": "app_action requires Mac operating mode"}
-            generation, connection = self._windows.generation, self._conn_gen
-            command = mac_apps.describe(args)
-            self._emit("command.executing", active=True, command=command)
-            try:
-                result = await mac_apps.perform(self.executor, args, lambda: self._interrupted(generation, connection))
-            finally:
-                self._emit("command.executing", active=False, command=command)
-            self._emit("command.executed", command=command, verb=name, via="system", ok=result["ok"],
-                       error=result.get("error"), result=result.get("status", ""))
-            if not self._interrupted(generation, connection):
-                self._end_request(forget=False)
-                self._dealt_with()
-                self.executor.task_over()
-                result["view_sent"] = await self._fresh_view(generation, connection)
-            return result
-        if name == "show_app":
-            if host.system() != "darwin" or self.executor.mode == "dry-run":
-                return {"ok": False, "error": "show_app is unavailable in this mode or on this platform"}
-            value = args.get("app")
-            app = value.strip() if isinstance(value, str) else ""
-            if (set(args) != {"app"} or not app or not app.isprintable() or "/" in app
-                    or app.casefold().startswith("pid:")):
-                return {"ok": False, "error": "expected one application name or bundle identifier"}
-            cmd = Command("open", {"app": app, "foreground": True}, "show " + json.dumps(app, ensure_ascii=False))
-            return await self._quick_step("", show=cmd)
+        if name == "act":
+            return {**await self._actions.act(args, source), "mode": self.executor.mode}
+        if name == "look":
+            return await self._actions.look(args)
+        if name == "task":
+            return await self._task(args, call_id)
+        if name == "show":
+            return {**await self._show(args.get("lines")), "mode": self.executor.mode}
+        if name == "computer_status":
+            return await self._computer_status(args)
         if name == "use_tool":
             if not self._on_use_tool or self.executor.mode == "dry-run":
                 return {"ok": False, "error": "conversation tools unavailable"}
@@ -2572,33 +2187,11 @@ class RealtimeLiveSession:
                 self._jobs[call_id] = None
                 return {"status": "started", "note": codex_voice.STARTED_ACKNOWLEDGEMENT}
             return result
-        if name == "manage_tasks":
-            return await self._manage_tasks(args)
-        if name == "act_batch":
-            return await self._gestures.run(args, source)
-        if name == "observe":
-            return await self._gestures.observe(args)
-        if name in ("computer_status", "window_steps"):
-            return await self._observe_or_operate(name, args, source)
-        if name in ("run_task", "quick_step"):
-            if self.executor.mode == "dry-run":
-                return {"ok": False, "error": "Guide mode operates nothing", "mode": self.executor.mode}
-            if name == "run_task":
-                return await self._hand_over(str(args.get("prompt") or "").strip(), call_id)
-            generation = self._windows.generation
-            target = args if "target" in args or "destination" in args else None
-            result = await self._quick_step(str(args.get("line") or "").strip(), source=source, target=target)
-            if result["ok"] and generation == self._windows.generation:
-                self._end_request(forget=False)
-                self._dealt_with()
-            return {**result, "mode": self.executor.mode}
-
         if name == "remain_silent":
             self._end_request()
             self._emit("realtime.silent")
             self._dealt_with()
             return {}
-
         if name == "recall" and self._on_recall is not None:
             try:
                 found = await asyncio.wait_for(
@@ -2607,77 +2200,4 @@ class RealtimeLiveSession:
                 _log.warning("the live voice could not look something up", exc_info=True)
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             return {"ok": True, "found": found}
-
-        if name == "annotate":
-            label = str(args.get("label") or "")
-            raw_ref = args.get("ref")
-            if raw_ref not in (None, ""):
-                norm_ref = parse_element_ref(str(raw_ref))
-                if not norm_ref:
-                    return {"ok": False, "error": f"invalid element ref {raw_ref!r}", "mode": self.executor.mode}
-                cmd = Command("annotate", {"ref": norm_ref, "label": label}, f'annotate {norm_ref} "{label}"')
-            elif args.get("x") is None or args.get("y") is None:
-                return {"ok": False, "error": "annotate needs ref, or x and y", "mode": self.executor.mode}
-            else:
-                cmd = Command(
-                    "annotate",
-                    {
-                        "x": float(args["x"]),
-                        "y": float(args["y"]),
-                        "w": float(args.get("w") or 0),
-                        "h": float(args.get("h") or 0),
-                        "label": label,
-                    },
-                    f'annotate {args["x"]} {args["y"]} "{label}"',
-                )
-            res = await self.executor.execute(cmd, frame)
-            self._emit(
-                "command.executed",
-                command=cmd.raw,
-                verb="annotate",
-                via=res.via,
-                ok=res.ok,
-                error=res.error,
-                annotation=res.annotation,
-            )
-            out: dict[str, Any] = {"ok": res.ok, "annotation": res.annotation, "mode": self.executor.mode}
-            if res.error:
-                out["error"] = res.error
-            return out
-
-        if name == "overlay":
-            op = str(args.get("op") or "upsert").lower()
-            cmd_args: dict[str, Any] = {"op": op}
-            if args.get("id"):
-                cmd_args["id"] = str(args["id"])[:40]
-            if args.get("kind"):
-                cmd_args["kind"] = str(args["kind"])
-            if args.get("center"):
-                cmd_args["center"] = True
-            if args.get("ref"):
-                norm_ref = parse_element_ref(str(args["ref"]))
-                if norm_ref:
-                    cmd_args["ref"] = norm_ref
-            for k in ("x", "y", "w", "h", "r", "x2", "y2", "fontSize", "scale", "weight", "opacity"):
-                if k in args and args[k] is not None:
-                    cmd_args[k] = float(args[k])
-            for k in ("text", "title", "label", "color", "bg"):
-                if k in args and args[k] is not None:
-                    cmd_args[k] = str(args[k])
-            cmd = Command("overlay", cmd_args, f"overlay {op} {cmd_args.get('id', '')}".strip())
-            res = await self.executor.execute(cmd, frame)
-            self._emit(
-                "command.executed",
-                command=cmd.raw,
-                verb="overlay",
-                via=res.via,
-                ok=res.ok,
-                error=res.error,
-                annotation=res.annotation,
-            )
-            out_ov: dict[str, Any] = {"ok": res.ok, "overlay": res.annotation, "mode": self.executor.mode}
-            if res.error:
-                out_ov["error"] = res.error
-            return out_ov
-
-        return {"error": f"unknown tool {name!r}", "mode": self.executor.mode}
+        return {"ok": False, "error": f"unknown tool {name!r}"}

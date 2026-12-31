@@ -10,7 +10,7 @@ import { create } from "zustand";
 
 import { answered, isPermanent, readKept, retrySoon } from "@/lib/abilities/kept-read";
 import { queueComposerPrompt } from "@/lib/chat/composer-inbox";
-import { enqueueMessage, useSendQueue } from "@/lib/chat/send/send-queue";
+import { enqueueMessage } from "@/lib/chat/send/send-queue";
 import { translateText } from "@/lib/i18n";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { navigate } from "@/lib/nav/navigate";
@@ -169,7 +169,6 @@ export function saveAsRoutine(sessionId: string): void {
   const text = "/routine save";
   if (useSessionStore.getState().runningTasks[sessionId]) {
     enqueueMessage(sessionId, { text, thinking: "", webSearchEnabled: false, background: false });
-    useSendQueue.getState().drain(sessionId);
   } else {
     queueComposerPrompt(sessionId, { text, autoSend: true });
   }

@@ -116,7 +116,7 @@
 <ul>
 <li>on Windows, which has no fork;</li>
 <li>in a systemd service, where each command keeps the scope <code translate="no">openprogram-managed-&lt;id&gt;.scope</code>: neither the service's stop nor another command that runs out of memory reaches it;</li>
-<li>in a Worker that uses Postgres or sets <code translate="no">PYTHONSAFEPATH</code> (see <a href="#implementation-status">what it loads</a>);</li>
+<li>in a Worker that sets <code translate="no">PYTHONSAFEPATH</code> (see <a href="#implementation-status">what it loads</a>);</li>
 <li>for a command on another machine, which is counted there by its process handle;</li>
 <li>when no host could be started.</li>
 </ul>
@@ -183,7 +183,7 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Without a terminal</th><td>The command's shell leads its own process group, with stdin <code translate="no">/dev/null</code>; no second interpreter is started. SIGINT and SIGTERM reach it even when the worker was started with them ignored (a script's <code translate="no">&amp;</code>)</td></tr>
-<tr><th scope="row">What a supervisor loads</th><td><a href="#command-host">With an interpreter of its own</a> it runs with <code translate="no">python -S</code> in the package's folder; it and the host load only the standard library and what a supervisor uses (with Postgres, without <code translate="no">-S</code>: the driver is an installed package; or with <code translate="no">PYTHONSAFEPATH</code>, which keeps the folder out of the search path; or on Windows)</td></tr>
+<tr><th scope="row">What a supervisor loads</th><td><a href="#command-host">With an interpreter of its own</a> it runs with <code translate="no">python -S</code> in the package's folder; it and the host load only the standard library and what a supervisor uses (without <code translate="no">-S</code> under <code translate="no">PYTHONSAFEPATH</code>, which keeps the folder out of the search path; or on Windows)</td></tr>
 <tr><th scope="row">Windows</th><td>No <code translate="no">group_guard</code>: the supervisor starts the command in a Job Object with stdin on the null device, or in a pseudo console with <code translate="no">tty</code>, and runs in a console without a window itself</td></tr>
 <tr><th scope="row">Windows, end of a command</th><td>When its shell and every process attached to its console have ended, as a POSIX command ends with its process group. A detached process does not keep it running: one without a console (<code translate="no">DETACHED_PROCESS</code>, a GUI program), or one with a console of its own once the output is closed. The reply says how many such processes still run (<code translate="no">detached</code> in the record)</td></tr>
 <tr><th scope="row">Windows, stop</th><td>While the command runs, a stop, an interrupt or the session cap ends every process it started, detached ones included. Processes still running when the command has ended are left alone</td></tr>

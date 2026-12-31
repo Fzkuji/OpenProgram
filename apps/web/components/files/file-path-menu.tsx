@@ -36,10 +36,10 @@ import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
-import { fileName, relativeTo } from "@/lib/files/prose-file-paths";
+import { fileName, folderName, relativeTo } from "@/lib/files/prose-file-paths";
 import { useCodeEditors } from "@/lib/files/code-editors";
 import { useChatFilesHere } from "@/lib/files/files-here";
-import { canRevealFiles, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
+import { canRevealFiles, openFolderLabel, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
 import { EditorContextItems } from "./open-in-editor";
 import { PinToWorkbenchMenuItems } from "@/components/workbench/pin-to-workbench";
 
@@ -55,19 +55,22 @@ export function canOpenInDefaultApp(): boolean {
   return canBrowseLocalFiles() && typeof window.openprogramDesktop?.openFileInDefaultApp === "function";
 }
 
-export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: {
-  /** The file's absolute path. */
+export function FilePathMenuContent({ path, kind = "file", line, sessionId, project, onOpen }: {
+  /** The file's or folder's absolute path. */
   path: string;
+  kind?: "file" | "folder";
   /** The line the chat names with it (`app.py:12`). */
   line?: number;
   sessionId?: string;
   project?: FileMenuProject | null;
-  /** Open preview; left out where the file has nothing to preview. */
+  /** Open preview (for a file) or open in file manager (for a folder). */
   onOpen?: () => void;
 }) {
   const { text } = useTranslation();
+  const isFolder = kind === "folder";
   const relative = relativeTo(path, project?.path);
   const here = useChatFilesHere(sessionId);
+  const localFileManager = here && canRevealFiles();
   // Known before the menu opens, so its editor rows are there at once.
   useCodeEditors();
   const copy = (value: string) => {
@@ -76,7 +79,11 @@ export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: 
     });
   };
   const reveal = async () => {
-    if (!(await revealAbsolutePath(path, sessionId))) showToast(text("Couldn't show this file.", "无法显示该文件。"), { tone: "error" });
+    if (!(await revealAbsolutePath(path, sessionId))) {
+      showToast(isFolder
+        ? text("Couldn't show this folder.", "无法显示该文件夹。")
+        : text("Couldn't show this file.", "无法显示该文件。"), { tone: "error" });
+    }
   };
   const openDefault = async () => {
     const opened = await window.openprogramDesktop?.openFileInDefaultApp?.(path).catch(() => false);
@@ -84,26 +91,35 @@ export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: 
   };
   return (
     <ContextMenuContent className="min-w-[200px]" onCloseAutoFocus={event => event.preventDefault()}>
-      {onOpen ? <ContextMenuItem onSelect={onOpen}><MenuRow glyph="eye" label={text("Open preview", "打开预览")} /></ContextMenuItem> : null}
+      {onOpen && (!isFolder || localFileManager) ? (
+        <ContextMenuItem onSelect={onOpen}>
+          <MenuRow
+            glyph={isFolder ? "folder-open" : "eye"}
+            label={isFolder ? openFolderLabel(text) : text("Open preview", "打开预览")}
+          />
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuSub>
         <ContextMenuSubTrigger><MenuRow glyph="copy" label={text("Copy", "复制")} /></ContextMenuSubTrigger>
         <ContextMenuSubContent className="min-w-[160px]">
           <ContextMenuItem onSelect={() => copy(path)}><MenuRow glyph="copy" label={text("Absolute path", "绝对路径")} /></ContextMenuItem>
           <ContextMenuItem disabled={!relative} onSelect={() => { if (relative) copy(relative); }}><MenuRow glyph="copy" label={text("Relative path", "相对路径")} /></ContextMenuItem>
-          <ContextMenuItem onSelect={() => copy(fileName(path))}><MenuRow glyph="file-text" label={text("Filename", "文件名")} /></ContextMenuItem>
+          <ContextMenuItem onSelect={() => copy(isFolder ? folderName(path) : fileName(path))}>
+            <MenuRow glyph={isFolder ? "folder-open" : "file-text"} label={isFolder ? text("Folder name", "文件夹名称") : text("Filename", "文件名")} />
+          </ContextMenuItem>
         </ContextMenuSubContent>
       </ContextMenuSub>
-      {here && canRevealFiles()
+      {localFileManager
         ? <ContextMenuItem onSelect={() => void reveal()}><MenuRow glyph="folder-path-connect" label={revealLabel(text)} /></ContextMenuItem>
         : null}
-      {here ? <EditorContextItems path={path} line={line} /> : null}
-      {here && canOpenInDefaultApp()
+      {here ? <EditorContextItems path={path} line={isFolder ? undefined : line} folder={isFolder} /> : null}
+      {!isFolder && here && canOpenInDefaultApp()
         ? <ContextMenuItem onSelect={() => void openDefault()}><MenuRow glyph="square-arrow-right-up" label={text("Open in default app", "用默认应用打开")} /></ContextMenuItem>
         : null}
-      {here && sessionId && /\.html?$/i.test(path)
+      {!isFolder && here && sessionId && /\.html?$/i.test(path)
         ? <ContextMenuItem onSelect={() => openShareDialog({ kind: "page", path, sessionId })}><MenuRow glyph="square-share-line" label={text("Share by link…", "用链接分享…")} /></ContextMenuItem>
         : null}
-      {here && project && relative ? <PinToWorkbenchMenuItems projectId={project.id} filePath={relative} /> : null}
+      {!isFolder && here && project && relative ? <PinToWorkbenchMenuItems projectId={project.id} filePath={relative} /> : null}
       {sessionId ? <>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => appendToComposer(sessionId, fileMention(relative ?? path))}>

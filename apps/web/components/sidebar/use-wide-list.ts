@@ -55,16 +55,18 @@ export const lineRoomFor = (width: number): number => lineLayoutFor(width, 0).pi
 
 let columns = 0;
 let lineRoom = 1;
-let fieldPinnedCap = 0;
+let fieldPinnedCap = -1;
 const listeners = new Set<() => void>();
 let observer: ResizeObserver | null = null;
 
-/** Takes the figures of a list this wide; whether one of them is new. */
+/** Takes the figures of a list this wide; whether one of them is new.
+ *  In narrow mode (`columns === 0`), `lineRoom` and `fieldPinnedCap` are
+ *  clamped to idle constants so narrow drags emit zero subscriber wakes. */
 function take(listWidth: number): boolean {
   const width = listWidth - LIST_INSET_PX;
   const next = columnsFor(width);
-  const room = lineRoomFor(width);
-  const cap = fieldPinnedCapFor(width);
+  const room = next ? lineRoomFor(width) : 1;
+  const cap = next ? fieldPinnedCapFor(width) : -1;
   if (next === columns && room === lineRoom && cap === fieldPinnedCap) return false;
   columns = next;
   lineRoom = room;
@@ -99,10 +101,10 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** The list's columns of cards. The layout follows this figure, not the width
- *  itself (`wide:` and --list-columns, tailwind.css), so every part changes in
- *  one render and what stays can move there (moves.tsx). `#convSection` keeps the
- *  open sidebar's width while the rail is collapsed, so this does not change
- *  as the rail opens and closes. */
+ *  itself (`wide:` in tailwind.css), so every part changes in one render and
+ *  what stays can move there (moves.tsx). `#convSection` keeps the open
+ *  sidebar's width while the rail is collapsed, so this does not change as the
+ *  rail opens and closes. */
 export const useListColumns = (): number => useSyncExternalStore(subscribe, () => columns, () => 0);
 
 /** As `useListColumns`, of the line over the list: how many pinned programs it has room for.

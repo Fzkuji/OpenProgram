@@ -40,8 +40,6 @@ import { displayTitle, wsSend, type LegacyConv } from "@/components/sidebar/sess
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { LOCAL_ID, projectMachineId, useMachines } from "@/lib/machines/store";
-import { haptic, mobileBridge } from "@/lib/mobile/bridge";
-import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { navigate } from "@/lib/nav/navigate";
 import { projectTitles } from "@/lib/projects/duplicate-names";
 import { listSessionProjects } from "@/lib/projects/list-projects";
@@ -62,7 +60,6 @@ import { PhoneProjectMenu } from "./phone-project-menu";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { backTo } from "./phone-router";
 import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
-import { cachedProjects, cacheProjects } from "@/lib/mobile/session-list-cache";
 import { chatTime } from "@/lib/mobile/chat-time";
 import { preloadSession, sessionHeld } from "@/lib/tabs/navigation/preload-session";
 import { requestMoreSessions } from "@/lib/net/ws/session-list-requests";
@@ -106,10 +103,7 @@ function sameProjectList(a: ProjectGroupSource[] | null, b: ProjectGroupSource[]
 /** The project registry, read again when it or a binding changes
  *  (`project-changed`) or the connection opens. */
 function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean } {
-  const [projects, setProjects] = useState<ProjectGroupSource[]>(() => {
-    knownProjects ??= cachedProjects<ProjectGroupSource>();
-    return knownProjects ?? [];
-  });
+  const [projects, setProjects] = useState<ProjectGroupSource[]>(() => knownProjects ?? []);
   const [loaded, setLoaded] = useState<boolean>(() => knownProjects !== null);
   const open = useSessionStore((s) => s.wsStatus === "open");
   const read = useCallback(() => {
@@ -117,7 +111,7 @@ function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean }
       .then((data) => {
         const next = data?.projects;
         if (next) {
-          if (!sameProjectList(knownProjects, next)) { knownProjects = next; cacheProjects(next); }
+          if (!sameProjectList(knownProjects, next)) knownProjects = next;
           // The same registry again changes nothing on screen.
           setProjects((shown) => sameProjectList(shown, next) ? shown : next);
         }
@@ -205,15 +199,11 @@ function setChatFlags(id: string, flags: { archived?: boolean; pinned?: boolean 
 
 const HOLD_MS = 450;
 
-/** A long press on a row opens its chat's menu (Paseo, 450ms): iOS's own
- *  in the phone app, Framework7's action sheet in a browser. A swipe on
- *  the row is Framework7's swipeout. Returns whether the click that ends
+/** A long press on a row opens its chat's menu (Paseo, 450ms),
+ *  Framework7's action sheet. A swipe on the row is Framework7's swipeout. Returns whether the click that ends
  *  the press is the press's own. */
-function useLongPress(row: RefObject<{ el: HTMLElement | null } | null>, conv: LegacyConv, onMenu: (id: string, run?: RowAction) => void) {
-  const { t } = useTranslation();
+function useLongPress(row: RefObject<{ el: HTMLElement | null } | null>, conv: LegacyConv, onMenu: (id: string) => void) {
   const swallow = useRef(false);
-  const flags = useRef(conv);
-  flags.current = conv;
   useEffect(() => {
     const el = row.current?.el;
     if (!el) return;
@@ -229,47 +219,28 @@ function useLongPress(row: RefObject<{ el: HTMLElement | null } | null>, conv: L
       cancel();
       // Read the chat while the finger is down: most are here by the tap.
       if (!sessionHeld(conv.id)) preloadSession(conv.id);
-      if (nativeMenus()) {
-        const run = (action: RowAction) => () => onMenu(conv.id, action);
-        armNativePress(el, [
-          { title: "", inline: true, children: [
-            { title: flags.current.pinned ? t("sidebar.unpin") : t("sidebar.pin"), icon: flags.current.pinned ? "pin.slash" : "pin", run: run("p") },
-            { title: t("sidebar.rename"), icon: "pencil", run: run("r") },
-            { title: t("sidebar.copy_link"), icon: "link", run: run("c") },
-            { title: flags.current.archived ? t("sidebar.unarchive") : t("sidebar.archive"), icon: "archivebox", run: run("a") },
-          ] },
-          { title: t("sidebar.delete"), icon: "trash", destructive: true, run: run("d") },
-        ]);
-        return;
-      }
       timer = window.setTimeout(() => {
         timer = 0;
         swallow.current = true;
-        haptic("medium");
         onMenu(conv.id);
       }, HOLD_MS);
     };
     const onMove = (event: TouchEvent) => {
       if (Math.hypot(event.touches[0].clientX - x0, event.touches[0].clientY - y0) <= 8) return;
       cancel();
-      if (nativeMenus()) armNativePress(null);
-    };
-    const onEnd = () => {
-      cancel();
-      if (nativeMenus()) armNativePress(null);
     };
     el.addEventListener("touchstart", onStart, { passive: true });
     el.addEventListener("touchmove", onMove, { passive: true });
-    el.addEventListener("touchend", onEnd);
-    el.addEventListener("touchcancel", onEnd);
+    el.addEventListener("touchend", cancel);
+    el.addEventListener("touchcancel", cancel);
     return () => {
       cancel();
       el.removeEventListener("touchstart", onStart);
       el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", onEnd);
-      el.removeEventListener("touchcancel", onEnd);
+      el.removeEventListener("touchend", cancel);
+      el.removeEventListener("touchcancel", cancel);
     };
-  }, [row, conv.id, onMenu, t]);
+  }, [row, conv.id, onMenu]);
   return swallow;
 }
 
@@ -279,7 +250,7 @@ type RowAction = "p" | "r" | "c" | "a" | "d";
 /** A chat's row: Framework7's media-list row, its title and time, its
  *  state and the latest message under it. A swipe right shows Pin, a
  *  swipe left Archive, as Mail and Telegram do. */
-function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowAction) => void }) {
+function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string) => void }) {
   const { t, text, locale } = useTranslation();
   const { conv, state } = row;
   // Framework7 hands its components' elements as `el`.
@@ -313,12 +284,12 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
       {conv.harness ? <span slot="after-start" className="phone-chat-mark" data-not-f7><AgentMark harness={conv.harness} size={13} fit="contain" /></span> : null}
       {state === "working" ? <span slot="after"><Preloader size={14} /></span> : null}
       <SwipeoutActions left>
-        <SwipeoutButton color="orange" close onClick={() => { haptic("success"); setChatFlags(conv.id, { pinned: !conv.pinned }); }}>
+        <SwipeoutButton color="orange" close onClick={() => setChatFlags(conv.id, { pinned: !conv.pinned })}>
           {conv.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
         </SwipeoutButton>
       </SwipeoutActions>
       <SwipeoutActions right>
-        <SwipeoutButton color="blue" close onClick={() => { haptic("success"); setChatFlags(conv.id, { archived: true }); }}>
+        <SwipeoutButton color="blue" close onClick={() => setChatFlags(conv.id, { archived: true })}>
           {text("Archive", "归档")}
         </SwipeoutButton>
       </SwipeoutActions>
@@ -332,9 +303,9 @@ ChatRow.displayName = "f7-list-item-chat";
 /** A chat's menu from its row's long press: the same actions as the
  *  details page, for this chat (chat/pane/session-actions-menu.tsx), as
  *  Framework7's action sheet. */
-function ChatRowMenu({ id, run }: { id: string; run?: RowAction }) {
+function ChatRowMenu({ id }: { id: string }) {
   const { t, text } = useTranslation();
-  const [open, setOpen] = useState(!run);
+  const [open, setOpen] = useState(true);
   const here = typeof window === "undefined" ? "" : window.location.pathname + window.location.search;
   const { conv, title, actions, rename, remove } = useSessionActions(() => {
     // Deleting it must not leave the list for another chat.
@@ -345,13 +316,6 @@ function ChatRowMenu({ id, run }: { id: string; run?: RowAction }) {
     r: () => askRename(text, title, rename),
     d: () => askDelete(text, title, remove),
   };
-  // Picked from iOS's menu: run it here.
-  const ran = useRef(false);
-  useEffect(() => {
-    if (!run || ran.current) return;
-    ran.current = true;
-    runs[run]();
-  });
   const button = (label: string, action: RowAction, color?: string) => (
     <ActionsButton color={color} onClick={runs[action]}>{label}</ActionsButton>
   );
@@ -401,8 +365,8 @@ function liveFirst(rows: Row[]): Row[] {
 
 function ChatRows({ rows, sections }: { rows: Row[]; sections?: boolean }) {
   const { text } = useTranslation();
-  const [menu, setMenu] = useState<{ id: string; n: number; run?: RowAction } | null>(null);
-  const onMenu = useCallback((id: string, run?: RowAction) => setMenu((prev) => ({ id, run, n: (prev?.n ?? 0) + 1 })), []);
+  const [menu, setMenu] = useState<{ id: string; n: number } | null>(null);
+  const onMenu = useCallback((id: string) => setMenu((prev) => ({ id, n: (prev?.n ?? 0) + 1 })), []);
   const shown = useFirstScreen(sections ? liveFirst(rows) : rows);
   // Telegram's chat list: one plain list, no section titles.
   return (
@@ -410,7 +374,7 @@ function ChatRows({ rows, sections }: { rows: Row[]; sections?: boolean }) {
       <List dividersIos mediaList className="phone-tg-list">
         {shown.map((row) => <ChatRow key={row.conv.id} row={row} onMenu={onMenu} />)}
       </List>
-      {menu ? <ChatRowMenu key={menu.n} id={menu.id} run={menu.run} /> : null}
+      {menu ? <ChatRowMenu key={menu.n} id={menu.id} /> : null}
     </>
   );
 }
@@ -648,7 +612,6 @@ function PhoneProjects() {
   const chatCounts = useSessionStore((s) => s.counts?.projects);
   const socket = useSessionStore((s) => s.wsStatus);
   const [query, setQuery] = useState("");
-  const computer = mobileBridge()?.computer;
   // One computer at a time: this one (with its SSH and Docker machines),
   // or a computer it is linked to (phone-computer-switcher.tsx).
   const shown = useShownMachine();
@@ -717,13 +680,9 @@ function PhoneProjects() {
           <PhoneComputerSwitcher
             slot="left"
             online={socket === "open"}
-            status={computer
-              ? `${computer.name} · ${socket === "open"
-                ? computer.via === "lan" ? text("Same Wi-Fi", "同一 Wi-Fi") : text("Anywhere", "远程")
-                : text("Connecting…", "正在连接…")}`
-              : socket === "open" ? text("Connected", "已连接") : text("Connecting…", "正在连接…")}
+            status={socket === "open" ? text("Connected", "已连接") : text("Connecting…", "正在连接…")}
           />
-          {/* Telegram's compose; Settings is the tab bar's. */}
+          {/* Telegram's compose. */}
           <Link slot="right" iconOnly className="phone-tg-compose" aria-label={text("New chat", "新对话")} onClick={newChat}>
             <SquarePen size={22} aria-hidden="true" />
           </Link>
@@ -747,9 +706,7 @@ function PhoneProjects() {
             <ListItem link title={text("Programs, Skills & Knowledge", "程序、技能与知识库")} onClick={() => navigate("/programs")} />
             <ListItem link title={text("Applications", "应用")} onClick={() => navigate("/applications")} />
             <ListItem link title={text("Memory", "记忆")} onClick={() => navigate("/memory")} />
-            {!mobileBridge() ? (
-              <ListItem link title={t("user.settings")} onClick={() => navigate("/settings/general")} />
-            ) : null}
+            <ListItem link title={t("user.settings")} onClick={() => navigate("/settings/general")} />
           </List>
         </>
       ) : null}

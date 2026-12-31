@@ -25,8 +25,11 @@ from openprogram.state.store.session.external_import.model import (
     CODEX,
     CURSOR,
     DEEPSEEK_HARNESS,
+    GEMINI_CLI,
     HERMES,
 )
+
+_really_open = app_archive.app_open
 
 
 @pytest.fixture
@@ -40,6 +43,25 @@ def store(tmp_path):
 def _enable_archive_sync(monkeypatch):
     monkeypatch.setattr(app_archive, "sync_enabled", lambda: True)
     monkeypatch.setattr(app_removals, "in_trash", lambda: set())
+    monkeypatch.setattr(app_archive, "app_open", lambda agent: False)
+    monkeypatch.setattr(app_archive, "_waits", {})
+
+
+def _tell(store, sid, archived=None, *, title=None, pinned=None, notify=False, **homes):
+    """The person changes it here, and its apps are told."""
+    fields = {"archived": archived, "title": title, "pinned": pinned}
+    store.update_session(sid, **{name: value for name, value in fields.items() if value is not None})
+    app_archive.schedule_sync(sid, archived, title=title, pinned=pinned, store=store)
+    return _again(store, sid, notify=notify, **homes)
+
+
+def _again(store, sid, *, notify=False, **homes):
+    with app_archive.Apps(**homes) as apps:
+        return app_archive.deliver(sid, apps, store=store, notify=notify)
+
+
+def _untold(store, sid):
+    return app_removals.untold(store.get_session(sid))
 
 
 # -- Codex -------------------------------------------------------------------
@@ -79,13 +101,17 @@ def test_codex_archive_and_unarchive_syncs_all_branches_and_catalog(tmp_path, st
     catalog_db = _make_codex_catalog(codex_home, ["th-1", "th-2"])
 
     calls: list[tuple[str, dict]] = []
+    servers = []
 
     class FakeServer:
         def __init__(self):
             self.closed = False
+            servers.append(self)
 
         def request(self, method, params=None, **_kwargs):
             calls.append((method, params))
+            if method == "thread/name/set":
+                return {}
             tid = params["threadId"]
             con = sqlite3.connect(str(codex_home / "state_5.sqlite"))
             con.execute("UPDATE threads SET archived = ? WHERE id = ?",
@@ -108,14 +134,15 @@ def test_codex_archive_and_unarchive_syncs_all_branches_and_catalog(tmp_path, st
             "branch-2": {"thread_id": "th-2"},
         }},
     )
-    outcomes = app_archive.sync_session_archive("s-codex", True, store=store, codex_home=codex_home)
+    outcomes = _tell(store, "s-codex", True, codex_home=codex_home)
     assert all(o.status == app_archive.SYNCED for o in outcomes)
     assert calls == [
         ("thread/archive", {"threadId": "th-1"}),
         ("thread/archive", {"threadId": "th-2"}),
     ]
+    assert [server.closed for server in servers] == [True]      # one for all of them
     row = store.get_session("s-codex")
-    assert row[app_archive.SYNC_FIELD]["status"] == app_archive.SYNCED
+    assert app_removals.untold(row) == {}
     assert row["imported_from"][app_removals.FLAG] is True
 
     con = sqlite3.connect(str(catalog_db))
@@ -124,13 +151,12 @@ def test_codex_archive_and_unarchive_syncs_all_branches_and_catalog(tmp_path, st
 
     # Idempotent when already archived
     calls.clear()
-    outcomes = app_archive.sync_session_archive("s-codex", True, store=store, codex_home=codex_home)
+    outcomes = _tell(store, "s-codex", True, codex_home=codex_home)
     assert all(o.status == app_archive.SYNCED for o in outcomes)
     assert calls == []
 
     # Unarchive propagates and clears archived_in_app
-    store.update_session("s-codex", archived=False)
-    outcomes = app_archive.sync_session_archive("s-codex", False, store=store, codex_home=codex_home)
+    outcomes = _tell(store, "s-codex", False, codex_home=codex_home)
     assert all(o.status == app_archive.SYNCED for o in outcomes)
     assert calls == [
         ("thread/unarchive", {"threadId": "th-1"}),
@@ -138,8 +164,14 @@ def test_codex_archive_and_unarchive_syncs_all_branches_and_catalog(tmp_path, st
     ]
     assert app_removals.FLAG not in store.get_session("s-codex")["imported_from"]
 
+    # A new name goes there too.
+    calls.clear()
+    _tell(store, "s-codex", title="Renamed", codex_home=codex_home)
+    assert calls == [("thread/name/set", {"threadId": tid, "name": "Renamed"}) for tid in ("th-1", "th-2")]
+    assert _untold(store, "s-codex") == {}
 
-def test_codex_deferred_when_thread_locked(tmp_path, store, monkeypatch) -> None:
+
+def test_codex_waits_while_the_thread_is_locked(tmp_path, store, monkeypatch) -> None:
     from openprogram.state.store.session.external_import import codex_threads
 
     codex_home = tmp_path / "codex"
@@ -150,9 +182,9 @@ def test_codex_deferred_when_thread_locked(tmp_path, store, monkeypatch) -> None
         "s-locked", "main", title="Codex", source=CODEX, archived=True,
         imported_from={"agent": CODEX, "source_id": "th-locked"},
     )
-    [outcome] = app_archive.sync_session_archive("s-locked", True, store=store, codex_home=codex_home)
-    assert outcome.status == app_archive.DEFERRED
-    assert store.get_session("s-locked")[app_archive.SYNC_FIELD]["status"] == app_archive.DEFERRED
+    [outcome] = _tell(store, "s-locked", True, codex_home=codex_home)
+    assert (outcome.status, outcome.until) == (app_archive.WAITING, app_archive.REPLY)
+    assert _untold(store, "s-locked") == {"archived": True}
 
 
 # -- Antigravity -------------------------------------------------------------
@@ -168,13 +200,14 @@ def test_antigravity_app_archives_when_running_defers_when_closed_and_skips_agy(
     posted: list[tuple[Path, str, bool]] = []
     running = [True]
 
-    def fake_set_archived(cid: str, archived: bool, *, app_home=None, timeout=15.0):
+    def fake_update(cid: str, annotations: dict, *, app_home=None, timeout=15.0):
         if not running[0]:
             return None
-        posted.append((Path(app_home), cid, archived))
+        posted.append((Path(app_home), cid, annotations["archived"]))
         return True
 
-    monkeypatch.setattr(ag_client, "set_archived", fake_set_archived)
+    monkeypatch.setattr(ag_client, "update_annotations", fake_update)
+    monkeypatch.setattr(ag_client, "hub", lambda app_home=None: (4242, "tok") if running[0] else None)
     monkeypatch.setattr(ag_client, "running", lambda *a, **kw: pytest.fail("must not launch Antigravity.app"))
 
     # 1. Antigravity App running -> synced immediately
@@ -182,29 +215,28 @@ def test_antigravity_app_archives_when_running_defers_when_closed_and_skips_agy(
         "s-ag", "main", title="AG", source=ANTIGRAVITY, archived=True,
         imported_from={"agent": ANTIGRAVITY, "source_id": "conv-app", "path": str(ag_home / "brain/conv-app/t.jsonl")},
     )
-    [outcome] = app_archive.sync_session_archive(
-        "s-ag", True, store=store, antigravity_homes=[ag_home, agy_home],
-    )
+    [outcome] = _tell(store, "s-ag", True, antigravity_homes=[ag_home, agy_home])
     assert outcome.status == app_archive.SYNCED
     assert posted == [(ag_home, "conv-app", True)]
 
     # 2. Antigravity App closed -> deferred, never launches app
     running[0] = False
-    store.update_session("s-ag", archived=False)
-    [outcome] = app_archive.sync_session_archive(
-        "s-ag", False, store=store, antigravity_homes=[ag_home, agy_home],
-    )
-    assert outcome.status == app_archive.DEFERRED
-    assert store.get_session("s-ag")[app_archive.SYNC_FIELD]["status"] == app_archive.DEFERRED
+    [outcome] = _tell(store, "s-ag", False, antigravity_homes=[ag_home, agy_home])
+    assert (outcome.status, outcome.until) == (app_archive.WAITING, app_archive.OPEN)
+    kept = store.get_session("s-ag")[app_removals.TELLS]
+    assert _untold(store, "s-ag") == {"archived": False}
 
-    # 3. App comes back online -> flush_pending replays unarchive once backoff elapses
+    # 3. However often it is looked at, a closed app uses up no tries; once it is open it is told
+    monkeypatch.setattr(app_archive, "_enqueue", lambda sids, **_kw: [
+        _again(store, sid, antigravity_homes=[ag_home, agy_home]) for sid in sids])
+    for _ in range(30):
+        assert app_archive.retry_pending(store) == []
+        _again(store, "s-ag", antigravity_homes=[ag_home, agy_home])
+    assert store.get_session("s-ag")[app_removals.TELLS] == kept
     running[0] = True
-    attempted = app_archive.flush_pending(
-        store=store, antigravity_homes=[ag_home, agy_home], now=time.time() + 60.0,
-    )
-    assert attempted == 1
+    assert app_archive.retry_pending(store) == ["s-ag"]
     assert posted[-1] == (ag_home, "conv-app", False)
-    assert store.get_session("s-ag")[app_archive.SYNC_FIELD]["status"] == app_archive.SYNCED
+    assert _untold(store, "s-ag") == {}
 
     # 4. agy CLI session -> unsupported
     store.create_session(
@@ -212,10 +244,7 @@ def test_antigravity_app_archives_when_running_defers_when_closed_and_skips_agy(
         imported_from={"agent": ANTIGRAVITY, "source_id": "conv-agy", "path": str(agy_home / "brain/conv-agy/t.jsonl")},
         harness_threads={"antigravity-harness": {"main": {"thread_id": "conv-agy", "via": "agy"}}},
     )
-    [outcome] = app_archive.sync_session_archive(
-        "s-agy", True, store=store, antigravity_homes=[ag_home, agy_home],
-    )
-    assert outcome.status == app_archive.UNSUPPORTED
+    assert _tell(store, "s-agy", True, antigravity_homes=[ag_home, agy_home]) == []
 
 
 def test_antigravity_inbound_archived_flag_in_conversations_fts(tmp_path, store, monkeypatch) -> None:
@@ -285,9 +314,7 @@ def test_claude_desktop_archives_json_while_cli_is_unsupported(tmp_path, store) 
         "s-cc-app", "main", title="CC", source=CLAUDE_CODE, archived=True,
         imported_from={"agent": CLAUDE_CODE, "source_id": "cc-desktop"},
     )
-    [outcome] = app_archive.sync_session_archive(
-        "s-cc-app", True, store=store, claude_app=claude_app, claude_homes=[claude_home],
-    )
+    [outcome] = _tell(store, "s-cc-app", True, claude_app=claude_app, claude_homes=[claude_home])
     assert outcome.status == app_archive.SYNCED
     assert json.loads(meta_path.read_text())["isArchived"] is True
 
@@ -295,11 +322,8 @@ def test_claude_desktop_archives_json_while_cli_is_unsupported(tmp_path, store) 
     reg_dir = claude_home / "sessions"
     reg_dir.mkdir(parents=True)
     (reg_dir / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "cc-desktop"}))
-    store.update_session("s-cc-app", archived=False)
-    [outcome] = app_archive.sync_session_archive(
-        "s-cc-app", False, store=store, claude_app=claude_app, claude_homes=[claude_home],
-    )
-    assert outcome.status == app_archive.DEFERRED
+    [outcome] = _tell(store, "s-cc-app", False, claude_app=claude_app, claude_homes=[claude_home])
+    assert (outcome.status, outcome.until) == (app_archive.WAITING, app_archive.REPLY)
     assert json.loads(meta_path.read_text())["isArchived"] is True
 
     # CLI session -> unsupported and transcript untouched
@@ -307,9 +331,7 @@ def test_claude_desktop_archives_json_while_cli_is_unsupported(tmp_path, store) 
         "s-cc-cli", "main", title="CLI", source=CLAUDE_CODE, archived=True,
         imported_from={"agent": CLAUDE_CODE, "source_id": "cc-cli", "path": str(cli_transcript)},
     )
-    [outcome] = app_archive.sync_session_archive(
-        "s-cc-cli", True, store=store, claude_app=claude_app, claude_homes=[claude_home],
-    )
+    [outcome] = _tell(store, "s-cc-cli", True, claude_app=claude_app, claude_homes=[claude_home])
     assert outcome.status == app_archive.UNSUPPORTED
     assert cli_transcript.exists()
 
@@ -329,24 +351,23 @@ def test_deepseek_harness_updates_workspace_json_and_skips_acp_only(tmp_path, st
         "s-dsh", "main", title="DSH", source=DEEPSEEK_HARNESS, archived=True,
         imported_from={"agent": DEEPSEEK_HARNESS, "source_id": "dsh-1"},
     )
-    [outcome] = app_archive.sync_session_archive("s-dsh", True, store=store, dsh_home=dsh_home)
+    [outcome] = _tell(store, "s-dsh", True, dsh_home=dsh_home)
     assert outcome.status == app_archive.SYNCED
     data = json.loads(ws_path.read_text())
     assert data["global"]["archivedSessionIds"] == ["dsh-1"]
     assert data["tables"]["workspaces"]["ws-1"]["sessionIds"] == ["dsh-1"]
 
-    store.update_session("s-dsh", archived=False)
-    [outcome] = app_archive.sync_session_archive("s-dsh", False, store=store, dsh_home=dsh_home)
+    [outcome] = _tell(store, "s-dsh", False, dsh_home=dsh_home)
     assert outcome.status == app_archive.SYNCED
     assert json.loads(ws_path.read_text())["global"]["archivedSessionIds"] == []
 
-    # ACP-only session not in workspace.json -> unsupported
+    # ACP-only session: the app does not have it
     store.create_session(
         "s-dsh-acp", "main", title="ACP", archived=True,
         harness_threads={"deepseek-harness": {"main": {"thread_id": "dsh-acp-only"}}},
     )
-    [outcome] = app_archive.sync_session_archive("s-dsh-acp", True, store=store, dsh_home=dsh_home)
-    assert outcome.status == app_archive.UNSUPPORTED
+    [outcome] = _tell(store, "s-dsh-acp", True, dsh_home=dsh_home)
+    assert outcome.status == app_archive.ABSENT
 
 
 # -- Cursor (inbound only) & Hermes / Gemini CLI (unsupported) ---------------
@@ -417,13 +438,12 @@ def test_cursor_inbound_is_archived_and_outbound_unsupported(tmp_path, store, mo
     assert store.get_session(sid1)["archived"] is False
 
     # Outbound on Cursor, Hermes, Gemini CLI -> unsupported
-    for sid, agent in (("s-cur", CURSOR), ("s-her", HERMES), ("s-gem", app_archive.GEMINI_CLI)):
+    for sid, agent in (("s-cur", CURSOR), ("s-her", HERMES), ("s-gem", GEMINI_CLI)):
         store.create_session(
             sid, "main", title=sid, archived=True,
             imported_from={"agent": agent, "source_id": f"{sid}-ext"},
         )
-        [outcome] = app_archive.sync_session_archive(sid, True, store=store)
-        assert outcome.status == app_archive.UNSUPPORTED
+        assert _tell(store, sid, True) == [] and _untold(store, sid) == {}
 
 
 # -- Anti-ping-pong, settings toggle, trash exclusion ------------------------
@@ -440,45 +460,84 @@ def test_pending_outbound_prevents_inbound_ping_pong(tmp_path, store, monkeypatc
     )
     put_entry(store, "s-pp", ANTIGRAVITY, "conv-pp", {"turns": 1})
 
-    # User unarchives in OpenProgram while Antigravity App is closed
-    store.update_session("s-pp", archived=False)
-    app_archive.schedule_sync("s-pp", False, store=store)
-    row = store.get_session("s-pp")
-    assert row[app_archive.SYNC_FIELD]["status"] == app_archive.PENDING
-    assert app_removals.FLAG not in row["imported_from"]
-
-    # Even if outbound is deferred (app closed), inbound app_removals must NOT re-archive s-pp
-    monkeypatch.setattr(ag_client, "set_archived", lambda *a, **kw: None)
-    app_archive.sync_session_archive("s-pp", False, store=store, antigravity_homes=[ag_home])
-    assert store.get_session("s-pp")[app_archive.SYNC_FIELD]["status"] == app_archive.DEFERRED
-
-    changed = app_removals.follow(store, {ANTIGRAVITY: lambda _id, _e: True})
-    assert changed == set()
+    # User unarchives in OpenProgram while Antigravity App is closed: what the app shows archives nothing.
+    monkeypatch.setattr(ag_client, "update_annotations", lambda *a, **kw: None)
+    _tell(store, "s-pp", False, antigravity_homes=[ag_home])
+    assert _untold(store, "s-pp") == {"archived": False}
+    assert app_removals.follow(store, {ANTIGRAVITY: lambda _id, _e: True}) == set()
     assert store.get_session("s-pp")["archived"] is False
 
 
-def test_one_taken_out_of_the_archive_here_is_not_archived_by_what_was_read_before(tmp_path, store, monkeypatch) -> None:
-    """The follow process says what the apps show before the Worker tells them what waited."""
-    from openprogram.state.store.session.external_import.live import Writer
-
-    archived = {"th-1"}
-    follower = Follower(codex_home=tmp_path / "codex", claude_homes=[], claude_app=tmp_path / "app",
-                        dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[])
-    monkeypatch.setattr(follower, "_archived_threads", lambda: set(archived))
-    monkeypatch.setattr(app_archive, "_sync_codex", lambda target, archive, **_kw: (
-        archived.discard(target.source_id), app_archive.Outcome(app_archive.SYNCED, "", target))[1])
-    monkeypatch.setattr(app_removals, "_outbound_flusher", app_archive.flush_pending)
+def test_what_was_read_of_an_app_before_it_was_told_changes_nothing_here(store) -> None:
     store.create_session("s-1", "main", title="Codex", source=CODEX, archived=False,
-                         imported_from={"agent": CODEX, "source_id": "th-1"})
-    store.update_session("s-1", **{app_archive.SYNC_FIELD: {"desired": False, "status": app_archive.PENDING, "tries": 0}})
+                         imported_from={"agent": CODEX, "source_id": "th-1"},
+                         **{app_removals.TELLS: {"updated_at": 100.0}})
     put_entry(store, "s-1", CODEX, "th-1", {"turns": 1})
-    writer = Writer(store)
+    still_archived = {CODEX: lambda _id, _e: True}
+    assert app_removals.follow(store, still_archived, {CODEX: 99.0}) == set()
+    assert app_removals.follow(store, still_archived, {CODEX: 101.0}) == {"s-1"}
+
+
+@pytest.mark.parametrize("others", [
+    {"harness_threads": {"hermes-harness": {"main": {"thread_id": "h-1"}}}},
+    {"harness_threads": {"codex-harness": {"main": {"thread_id": "th-1", "left_threads": ["th-old"]}}}},
+])
+def test_one_archived_here_stays_archived_whatever_else_shows_it(tmp_path, store, monkeypatch, others) -> None:
+    told = []
+    monkeypatch.setattr(app_archive.Apps, "_codex", lambda self, target, changes: (
+        told.append(target.source_id), app_archive.Outcome(app_archive.SYNCED))[1])
+    store.create_session("s-1", "main", title="Codex", source=CODEX,
+                         imported_from={"agent": CODEX, "source_id": "th-1"}, **others)
+    for agent, thread in ((CODEX, "th-1"), (CODEX, "th-old"), (HERMES, "h-1")):
+        put_entry(store, "s-1", agent, thread, {"turns": 1})
+    _tell(store, "s-1", True)
+    shows = {CODEX: lambda one, _e: one in told, HERMES: lambda _one, _e: False if "hermes-harness" in str(others) else None}
     for _ in range(2):
-        writer.removals(follower.standing())
-        assert store.get_session("s-1")["archived"] is False
-    assert archived == set()
-    archived.add("th-1")  # archived in Codex: followed as before
-    assert writer.removals(follower.standing()) == {"s-1"}
+        app_removals.follow(store, shows)
+        assert store.get_session("s-1")["archived"] is True
+
+
+@pytest.mark.parametrize("agent", [CLAUDE_CODE, DEEPSEEK_HARNESS])
+def test_an_open_app_is_not_written_over_and_is_told_the_moment_it_closes(tmp_path, store, monkeypatch, agent) -> None:
+    claude = tmp_path / "Claude" / "claude-code-sessions" / "acct" / "org" / "local_1.json"
+    dsh = tmp_path / "dsh" / "storages" / "workspace.json"
+    kept = {claude: {"cliSessionId": "one", "title": "Fix", "isArchived": False},
+            dsh: {"global": {}, "tables": {"workspaces": {"w": {"sessionIds": ["one"]}}}}}
+    for path, content in kept.items():
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    homes = {"claude_app": tmp_path / "Claude", "claude_homes": [], "dsh_home": tmp_path / "dsh"}
+    opened = [True]
+    monkeypatch.setattr(app_archive, "app_open", lambda agent: opened[0])
+    monkeypatch.setattr(app_archive, "_enqueue", lambda sids, **_kw: [_again(store, sid, **homes) for sid in sids])
+    store.create_session("s-1", "main", title="Fix", imported_from={"agent": agent, "source_id": "one"})
+    heard = []
+    monkeypatch.setattr(app_archive, "_result_listener", lambda sid, state: heard.append((sid, state)))
+    [outcome] = _tell(store, "s-1", True, title="Done", notify=True, **homes)
+    assert (outcome.status, outcome.until) == (app_archive.WAITING, app_archive.CLOSED)
+    assert [(state["until"], state["app"]) for _, state in heard] == [
+        ("app_closed", "Claude" if agent == CLAUDE_CODE else "DeepSeek Harness")]
+    assert app_archive.retry_pending(store) == []
+    assert {path: json.loads(path.read_text()) for path in kept} == kept
+    opened[0] = False
+    app_archive._on_closed((agent,))
+    if agent == CLAUDE_CODE:
+        assert json.loads(claude.read_text()) == {"cliSessionId": "one", "title": "Done", "isArchived": True}
+    else:
+        assert json.loads(dsh.read_text()) == {**kept[dsh], "global": {"archivedSessionIds": ["one"]}}
+    assert _untold(store, "s-1") == {} and len(heard) == 1
+
+
+def test_an_app_that_cannot_be_looked_for_counts_as_open(monkeypatch) -> None:
+    import subprocess
+    from openprogram.models.gateway.agents import running
+    monkeypatch.setattr(running.sys, "platform", "darwin")
+    monkeypatch.setattr(running, "app_bundles", lambda _app: [Path("/Applications/Claude.app")])
+    monkeypatch.setattr(running, "_executable", lambda bundle: bundle / "Contents/MacOS/Claude")
+    for code, opened in ((1, False), (3, True)):
+        monkeypatch.setattr(app_archive, "_asked_open", {})
+        monkeypatch.setattr(subprocess, "run", lambda *a, code=code, **_k: subprocess.CompletedProcess(a, code, "", ""))
+        assert _really_open(CLAUDE_CODE) is opened
 
 
 def test_sync_disabled_and_trash_skipped(tmp_path, store, monkeypatch) -> None:
@@ -487,7 +546,7 @@ def test_sync_disabled_and_trash_skipped(tmp_path, store, monkeypatch) -> None:
         "s-off", "main", title="Off", source=CODEX, archived=True,
         imported_from={"agent": CODEX, "source_id": "th-off"},
     )
-    assert app_archive.sync_session_archive("s-off", True, store=store, codex_home=tmp_path / "codex") == []
+    assert _tell(store, "s-off", True, codex_home=tmp_path / "codex") == []
 
     monkeypatch.setattr(app_archive, "sync_enabled", lambda: True)
     monkeypatch.setattr(app_removals, "in_trash", lambda: {f"{CODEX}:th-trashed"})
@@ -498,35 +557,47 @@ def test_sync_disabled_and_trash_skipped(tmp_path, store, monkeypatch) -> None:
     assert app_archive.resolve_targets(store.get_session("s-trash")) == []
 
 
-def test_result_listener_fires_only_when_notify_and_deferred_or_failed(tmp_path, store, monkeypatch) -> None:
-    from openprogram.runtime.harnesses.antigravity import client as ag_client
+def test_an_error_is_tried_again_and_then_given_up_and_said(store, monkeypatch) -> None:
+    def broken(self, target, changes):
+        raise RuntimeError("no such call")
 
-    ag_home = tmp_path / "antigravity"
-    ag_home.mkdir()
-    notified: list[tuple[str, dict]] = []
-    app_archive.install(on_result=lambda sid, state: notified.append((sid, state)))
-    try:
-        store.create_session(
-            "s-n1", "main", title="N1", source=ANTIGRAVITY, archived=True,
-            imported_from={"agent": ANTIGRAVITY, "source_id": "c-n1", "path": str(ag_home / "brain/c-n1/t.jsonl")},
-        )
-        # Deferred with notify=False -> silent (reconcile retries don't spam)
-        monkeypatch.setattr(ag_client, "set_archived", lambda *a, **kw: None)
-        app_archive.sync_session_archive("s-n1", True, store=store, antigravity_homes=[ag_home], notify=False)
-        assert notified == []
+    monkeypatch.setattr(app_archive.Apps, "_codex", broken)
+    heard = []
+    monkeypatch.setattr(app_archive, "_result_listener", lambda sid, state: heard.append(state["status"]))
+    store.create_session("s-1", "main", title="One", imported_from={"agent": CODEX, "source_id": "th-1"})
+    _tell(store, "s-1", True, notify=True)
+    for tried in range(1, app_archive.MAX_TRIES):
+        assert _untold(store, "s-1") == {"archived": True} and heard == [], tried
+        _again(store, "s-1")
+    assert _untold(store, "s-1") == {} and heard == [app_archive.FAILED]
+    assert store.get_session("s-1")["archived"] is True
 
-        # Deferred with notify=True -> listener fires
-        app_archive.sync_session_archive("s-n1", True, store=store, antigravity_homes=[ag_home], notify=True)
-        assert len(notified) == 1
-        assert notified[0][0] == "s-n1"
-        assert notified[0][1]["status"] == app_archive.DEFERRED
 
-        # Synced with notify=True -> silent
-        monkeypatch.setattr(ag_client, "set_archived", lambda *a, **kw: True)
-        app_archive.sync_session_archive("s-n1", True, store=store, antigravity_homes=[ag_home], notify=True)
-        assert len(notified) == 1
-    finally:
-        monkeypatch.setattr(app_archive, "_result_listener", None)
+def test_one_its_app_no_longer_has_stays_as_the_person_put_it(store) -> None:
+    store.create_session("s-1", "main", title="One", imported_from={"agent": CURSOR, "source_id": "c-1"})
+    put_entry(store, "s-1", CURSOR, "c-1", {"turns": 1})
+    _tell(store, "s-1", True)
+    gone = {CURSOR: lambda _id, _e: True}
+    assert app_removals.follow(store, gone) == set()
+    _tell(store, "s-1", False)
+    assert app_removals.follow(store, gone) == set()
+    assert store.get_session("s-1")["archived"] is False
+    # Archived again before the app was looked at, which shows it after all.
+    _tell(store, "s-1", True)
+    assert app_removals.follow(store, {CURSOR: lambda _id, _e: False}) == set()
+    assert store.get_session("s-1")["archived"] is True
+
+
+def test_what_an_earlier_version_gave_up_on_is_told_after_all(store, monkeypatch) -> None:
+    kept = {"desired": True, "status": "deferred", "tries": 20, "updated_at": 1.0}
+    assert app_removals.untold({app_removals.TELLS: kept}) == {"archived": True}
+    assert app_removals.untold({app_removals.TELLS: {**kept, "status": "synced"}}) == {}
+    # Its tries are not counted on.
+    monkeypatch.setattr(app_archive.Apps, "_codex", lambda *_a: app_archive.Outcome(app_archive.FAILED, "busy"))
+    store.create_session("s-1", "main", title="One", archived=True, imported_from={"agent": CODEX, "source_id": "th-1"},
+                         **{app_removals.TELLS: kept})
+    _again(store, "s-1")
+    assert store.get_session("s-1")[app_removals.TELLS]["tries"] == 1 and _untold(store, "s-1") == {"archived": True}
 
 
 def test_a_deepseek_session_is_locked_while_its_lock_file_is(tmp_path) -> None:
@@ -564,24 +635,18 @@ def test_antigravity_annotations_sync_title_and_pin_without_launching_closed_app
         "s-ag-ann", "main", title="Renamed", source=ANTIGRAVITY, pinned=True,
         imported_from={"agent": ANTIGRAVITY, "source_id": "conv-ann", "path": str(ag_home / "brain/conv-ann/t.jsonl")},
     )
-    [out] = app_archive.sync_antigravity_annotations(
-        "s-ag-ann", title="Renamed", pinned=True, store=store, antigravity_homes=[ag_home, agy_home],
-    )
+    [out] = _tell(store, "s-ag-ann", title="Renamed", pinned=True, antigravity_homes=[ag_home, agy_home])
     assert out.status == app_archive.SYNCED
     assert sent == [(ag_home, "conv-ann", {"title": "Renamed", "pinned": True})]
 
     running[0] = False
-    [deferred] = app_archive.sync_antigravity_annotations(
-        "s-ag-ann", pinned=False, store=store, antigravity_homes=[ag_home, agy_home],
-    )
-    assert deferred.status == app_archive.DEFERRED
+    [deferred] = _tell(store, "s-ag-ann", pinned=False, antigravity_homes=[ag_home, agy_home])
+    assert deferred.status == app_archive.WAITING
+    assert _untold(store, "s-ag-ann") == {"pinned": False}
 
     store.create_session(
         "s-agy-ann", "main", title="CLI", source=ANTIGRAVITY,
         imported_from={"agent": ANTIGRAVITY, "source_id": "conv-cli", "path": str(agy_home / "brain/conv-cli/t.jsonl")},
         harness_threads={"antigravity-harness": {"main": {"thread_id": "conv-cli", "via": "agy"}}},
     )
-    [unsupported] = app_archive.sync_antigravity_annotations(
-        "s-agy-ann", title="CLI", store=store, antigravity_homes=[ag_home, agy_home],
-    )
-    assert unsupported.status == app_archive.UNSUPPORTED
+    assert _tell(store, "s-agy-ann", title="CLI", antigravity_homes=[ag_home, agy_home]) == []

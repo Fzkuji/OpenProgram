@@ -211,7 +211,7 @@ def test_channels_local_guard_rejects_forwarded_and_accounts_routes_enforce_it()
     # proving accounts/bindings routes now enforce _require_local_request.
     res = client.post(
         "/api/channels/accounts",
-        json={"channel": "telegram", "account_id": "default", "token": "123:abc"},
+        json={"channel": "telegram", "account_id": "default", "credentials": {"bot_token": "123:abc"}},
     )
     assert res.status_code == 403
     res_bind = client.post(

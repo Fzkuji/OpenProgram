@@ -68,13 +68,6 @@ _MIGRATIONS = (
             CREATE INDEX IF NOT EXISTS idx_api_batches_claim_lease
                 ON api_batches(status, lease_expires_at);
         """,
-        sql_postgres="""
-            ALTER TABLE api_batches ADD COLUMN IF NOT EXISTS claimed_by TEXT;
-            ALTER TABLE api_batches ADD COLUMN IF NOT EXISTS lease_expires_at BIGINT;
-            ALTER TABLE api_batches ADD COLUMN IF NOT EXISTS authority_json TEXT;
-            CREATE INDEX IF NOT EXISTS idx_api_batches_claim_lease
-                ON api_batches(status, lease_expires_at);
-        """,
     ),
 )
 
@@ -357,16 +350,15 @@ class BatchJobStore:
         now = int(time.time())
         lease_until = now + max(10, int(lease_ttl_s))
         claimer = str(worker_id or "worker")
-        skip_locked = " FOR UPDATE SKIP LOCKED" if self._store.dialect == "postgres" else ""
         with self._lock:
             with self._store.transaction():
                 row = self._store.fetchone(
-                    f"""
+                    """
                     SELECT batch_id FROM api_batches
                     WHERE status = 'validating'
                        OR (status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
                     ORDER BY created_at ASC
-                    LIMIT 1{skip_locked}
+                    LIMIT 1
                     """,
                     (now,),
                 )

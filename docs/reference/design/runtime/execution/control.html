@@ -617,7 +617,7 @@
 <tbody>
 <tr><th scope="row">Resending a stale-version stop</th><td>The terminal UI and <code translate="no">--print</code> resend a stale-refused stop only to a Worker that does not announce <code translate="no">cancel_ignores_version</code>. The branch is deleted once both local Workers announce it; the remote-server branch stays until the next release.</td></tr>
 <tr><th scope="row">The Job runner's own stop</th><td>The Job runner's own stop (Activity's Job cancel, a Job's budget) still finds descendant Jobs by walking <code translate="no">parent_job_id</code> itself, because it keeps each Job's queue, inbox and resource bookkeeping; it does not yet take the shared finder. A function run with only a session-graph record stops the graph nodes it called through the graph's own caller links.</td></tr>
-<tr><th scope="row">Signal latency</th><td>With the two polls a stop reached cancelled in a median of about 160 ms on the dev Worker. The direct wakeup is not yet measured there.</td></tr>
+<tr><th scope="row">Signal latency</th><td>With the two polls a stop reached cancelled in a median of about 160 ms. The direct wakeup is not yet measured.</td></tr>
 <tr><th scope="row">Effect of the stop note</th><td>Whether the model continues from the cut after "continue" is not yet measured on real requests; the wording follows the peers.</td></tr>
 <tr><th scope="row"><code translate="no">--print</code> on Windows</th><td>The Ctrl-Break test sends the event to a real child process on Windows and is part of the Windows contracts of a release.</td></tr>
 </tbody>

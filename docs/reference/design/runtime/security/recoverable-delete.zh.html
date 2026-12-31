@@ -1,5 +1,5 @@
 <title>可恢复删除</title>
-<meta name="description" content="agent 命令删掉的内容如何进入每次运行自己的回收站：本机、Docker 容器、SSH 主机和已配对协同电脑，哪些拦不住，回收站保留多久。">
+<meta name="description" content="agent 命令删掉的内容如何进入每次运行自己的回收站：本机、Docker 容器、SSH 主机和已配对电脑，哪些拦不住，回收站保留多久。">
 <h1>可恢复删除</h1>
 
 <svg class="fig-wide" viewBox="0 0 680 200" aria-label="对话轮次、定时任务或后台运行里的删除命令经过拦截层，文件被移进这次运行在文件所在机器上的回收站；openprogram trash list 和 restore 再把它读回来。">
@@ -39,13 +39,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">机器</th><th scope="col">方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">本机</th><td>PATH 上的一个文件夹：<code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>（Python），<code translate="no">find</code> 和 <code translate="no">git</code>（shell，只在 <code translate="no">-delete</code> 和 <code translate="no">clean</code> 时才启动 Python）；Python 用 <code translate="no">sitecustomize</code>，它只在自己加载期间把 OpenProgram 的安装文件夹放进模块搜索路径；Node 用预加载脚本，同时更新 ES 模块的导出</td></tr>
+<tr><th scope="row">本机</th><td>PATH 上的一个文件夹：<code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>（Python），<code translate="no">find</code> 和 <code translate="no">git</code>（shell，只在 <code translate="no">-delete</code> 和 <code translate="no">clean</code> 时才启动 Python）；Python 用 <code translate="no">sitecustomize</code>，它只在自己加载期间把 OpenProgram 的安装文件夹放进模块搜索路径；Node 用预加载脚本，同时更新 ES 模块的导出。预加载脚本自己把文件重命名进回收站；只有做不到时（例如跨文件系统）才启动 Python</td></tr>
 <tr><th scope="row">Docker 容器</th><td>命令前加一段 POSIX shell 前导，每个版本只安装一次 <code translate="no">remote_delete.sh</code>。回收站是本机的一个文件夹，按原路径挂进容器，所以容器重建后还在，并和本机回收站一起列出。</td></tr>
 <tr><th scope="row">SSH 主机</th><td>同一段前导；回收站在主机的 <code translate="no">$HOME/.openprogram/trash</code>。<code translate="no">openprogram trash list --machine</code> 和 <code translate="no">restore --machine</code> 通过 SSH 后端执行。</td></tr>
-<tr><th scope="row">已配对协同电脑</th><td>请求里写明删除所属的 owner、run 和来源。那台电脑的 OpenProgram 用它给自己的 agent 用的同一拦截层启动命令，文件存进它自己回收站的 <code translate="no">trash/mesh-&lt;session&gt;/&lt;turn&gt;</code>；那里的 <code translate="no">origin.json</code> 记着发送方的节点 id。</td></tr>
+<tr><th scope="row">已配对电脑</th><td>用 <code translate="no">device</code> 发到那里的命令不属于那台电脑的任何轮次，没有绑定回收站，直接删除。在那里工作的 Agent 和在本机一样绑定，使用那台电脑自己的回收站。</td></tr>
 </tbody>
 </table>
-<p class="note">前导需要 <code translate="no">sh</code>、<code translate="no">cat</code>、<code translate="no">mv</code>、<code translate="no">od</code> 和 <code translate="no">awk</code>。远端的 Python 和 Node 调用拦截层的 <code translate="no">rm</code> 和 <code translate="no">rmdir</code>。</p>
+<p class="note">前导需要 <code translate="no">sh</code>、<code translate="no">cat</code>、<code translate="no">mv</code>、<code translate="no">od</code> 和 <code translate="no">awk</code>。远端的 Python 调用拦截层的 <code translate="no">rm</code> 和 <code translate="no">rmdir</code>，Node 只在重命名做不到时调用。</p>
 <p class="note">在 Windows 上，PATH 上的文件夹 <code translate="no">shims/bin</code> 里是 <code translate="no">rm.lnk</code> 这样的只读快捷方式，脚本在 <code translate="no">shims/commands</code>。MSYS 和 Cygwin 的程序把这种快捷方式当作符号链接，所以 Git Bash 和它启动的 shell 会执行这些脚本。</p>
 <p class="note">PowerShell、<code translate="no">cmd</code> 和其他原生程序会跳过这些快捷方式，执行真正的命令；名为 <code translate="no">git</code> 的脚本文件在那里会被当作文档打开。命令的 <code translate="no">PATHEXT</code> 不含 <code translate="no">.LNK</code>，否则原生程序会打开这些快捷方式。</p>
 
@@ -76,7 +76,6 @@
 <tr><th scope="row">远端 git clean 的带引号路径</th><td>shell 拦截层直接拒绝，不去猜；本机会解码</td></tr>
 <tr><th scope="row">SSH 登录 shell 是 fish 或 csh</th><td>前导是 POSIX shell</td></tr>
 <tr><th scope="row">一次性的 <code translate="no">docker run</code></th><td>只有对话容器挂了回收站</td></tr>
-<tr><th scope="row">远程沙箱</th><td>命令由服务在随沙箱一起结束的机器上运行，那里不留回收站</td></tr>
 </tbody>
 </table>
 <p class="note">Sandbox 补不上这些缺口。Seatbelt 和 bubblewrap 只能按路径允许或禁止 <code translate="no">unlink</code>；禁止会弄坏 git 锁、编辑器和构建工具，允许则什么也留不下。seccomp 看不到路径。</p>
@@ -109,7 +108,7 @@
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>30。运行文件夹这么久没有写入就删掉；0 表示一直保留。</td></tr>
-<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>5120。回收站超过这个大小时先删最早的运行；0 表示不限。正在开始的运行不会被删。</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>5120。超过 24 小时的内容大于这个上限时，先删除单独就超过上限的运行，再从最早的开始删除；0 表示不限。最近 24 小时内的运行不会因大小被删除。</td></tr>
 <tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>false。打开后命令直接删除。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram trash clean</code></th><td>立即按两个限制清理</td></tr>
 </tbody>

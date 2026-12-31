@@ -32,20 +32,16 @@ function follow(channel: string, account: string): void {
   const key = `${channel}:${account}`;
   if (followed?.key === key) return;
   stop();
-  // A "reconnecting" mark runs out on its own; read once more then.
-  let recheck: ReturnType<typeof setTimeout> | undefined;
   const current = () => followed?.key === key;
 
   function probe(): void {
     if (!current()) return;
     fetch(`/api/channels/${encodeURIComponent(channel)}/${encodeURIComponent(account)}/status`, { cache: "no-store" })
-      .then((reply) => reply.json() as Promise<{ alive?: unknown; state?: unknown; recheck_in?: unknown }>)
+      .then((reply) => reply.json() as Promise<{ alive?: unknown; state?: unknown }>)
       .then((status) => {
         if (!current()) return;
-        show(status.alive ? "ok" : status.state === "unknown" ? "warn" : "err");
-        clearTimeout(recheck);
-        recheck = typeof status.recheck_in === "number"
-          ? setTimeout(probe, (status.recheck_in + 0.5) * 1000) : undefined;
+        // One that reconnects by itself is not one that stopped.
+        show(status.alive ? "ok" : status.state === "unknown" || status.state === "reconnecting" ? "warn" : "err");
       })
       .catch(() => { if (current()) show("err"); });
   }
@@ -53,6 +49,6 @@ function follow(channel: string, account: string): void {
   const off = onChanged("channels", (keys) => {
     if (keys === null || keys.includes(key)) probe();
   });
-  followed = { key, stop() { off(); clearTimeout(recheck); } };
+  followed = { key, stop: off };
   probe();
 }

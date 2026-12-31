@@ -160,6 +160,31 @@ def test_the_next_message_resumes_the_chat_in_its_folder(cursor_agent):
     assert _record(cursor_agent)["own_turns"] == [t.turn_id for t in session.turns] and len(session.turns) == 2
 
 
+def test_what_a_terminal_asked_meanwhile_is_not_the_engines_own():
+    from openprogram.runtime.harnesses.turn import own_turns
+    before = [("a", "first"), ("b", "second")]
+    assert own_turns("from here", before, [*before, ("c", "from a terminal"), ("d", " from  here\n")]) == ["d"]
+    assert own_turns("from here", before, [("a2", "first"), ("d", "from here")]) == ["a2", "d"]   # compacted
+    assert own_turns("from here", before, [*before, ("c", "from here, reworded")]) == ["c"]
+
+
+def test_a_message_waits_for_the_turn_a_terminal_has_running(cursor_agent, monkeypatch):
+    from openprogram.models.gateway.agents import running
+    from openprogram.runtime.harnesses.cursor.engine import CursorTurn
+    from openprogram.state.store.session.external_import import cursor
+    cursor_agent.script([[_say("one")]])
+    _run(_request("first"))
+    [chat_id, own] = [_record(cursor_agent)[key] for key in ("thread_id", "own_turns")]
+    turn = CursorTurn.__new__(CursorTurn)
+    commands = ["node /x/cursor-agent/versions/1/index.js"]
+    monkeypatch.setattr(running, "list_running", lambda _pattern: [(1.0, command) for command in commands])
+    assert not turn._app_answers({chat_id: set()})      # nothing runs
+    monkeypatch.setattr(cursor, "activity", lambda _store: object())
+    assert turn._app_answers({chat_id: set()}) and not turn._app_answers({chat_id: set(own)})
+    commands[:] = ["/x/cursor-agent -p --output-format stream-json"]
+    assert not turn._app_answers({chat_id: set()})
+
+
 def test_turns_said_here_reach_the_chat_before_the_message(cursor_agent):
     cursor_agent.script([[_say("ok")]])
     history = [{"id": "h1", "role": "user", "content": "earlier question"},

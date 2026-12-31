@@ -42,7 +42,7 @@ ROOT = Path("openprogram")
 
 # Group packages hold related first-level packages and carry no README of
 # their own; the packages inside them get one each.
-GROUPS = ("surfaces", "host", "models", "state", "extensions", "operations", "runtime")
+GROUPS = ("interfaces", "host", "models", "state", "extensions", "operations", "runtime")
 
 
 def _package_dirs(root: Path = ROOT) -> list[Path]:

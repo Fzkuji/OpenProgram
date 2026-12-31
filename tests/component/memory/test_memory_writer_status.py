@@ -480,7 +480,7 @@ def test_the_number_is_the_one_counted_from_the_messages(
     if workspace:
         (ensure_runtime_dir(root) / "workspace-id").write_text(workspace)
     counted = counted_from_the_messages(db, workspace)
-    assert counted == {"branches": 4, "scheduled": 2, "deleted": 2, "speakers": 1,
+    assert counted == {"branches": 3, "scheduled": 2, "deleted": 2, "speakers": 1,
                        "imported": 3 if imported else 1, "written": left, "draft": 0}
     db.close()
     first = _another(db)

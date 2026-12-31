@@ -33,7 +33,7 @@ listed. As magpie reads them (``internal/sessions/hermes.go``,
 A turn's ``turn_id`` is the row id of the person's message that opens it (the
 first copy's, so a compaction does not change it): the engine here
 (``runtime.harnesses.hermes``) keeps the ids of the turns it ran
-(``turn_ids``), and the app sync does not write those twice.
+(``user_turns``), and the app sync does not write those twice.
 
 A turn runs while its last row is the person's message, a tool's result, or
 an assistant's tool calls not all answered (``activity``); an answer with no
@@ -49,6 +49,7 @@ import sqlite3
 import sys
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -173,25 +174,24 @@ def _chains(con: sqlite3.Connection) -> list[dict[str, Any]]:
     return chains
 
 
+#: What each store listed when it was last read.
+_chains_of: dict[Path, list[dict[str, Any]]] = {}
+
+
 def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
-    """Every conversation the person had with Hermes (subagents' left out), newest first."""
+    """Every conversation the person had with Hermes (subagents' left out), newest first. A store
+    that cannot be read now lists what it did before: its conversations were not deleted."""
     found: list[Conversation] = []
     for home in homes if homes is not None else default_homes():
         path = Path(home) / "state.db"
         if not path.is_file():
             continue
         try:
-            con = _connect(path)
-        except sqlite3.Error:
-            continue
-        try:
-            chains = _chains(con)
+            with closing(_connect(path)) as con:
+                _chains_of[path] = _chains(con)
         except sqlite3.Error:
             _log.debug("Hermes store %s not read", path, exc_info=True)
-            continue
-        finally:
-            con.close()
-        for chain in chains:
+        for chain in _chains_of.get(path, ()):
             found.append(Conversation(chain["id"], path, chain["cwd"], chain["title"], chain["at"],
                                       chain["sessions"]))
     return sorted(found, key=lambda c: c.updated_at, reverse=True)
@@ -370,24 +370,9 @@ def turn_id(row_id: int) -> str:
     return f"message:{row_id}"
 
 
-def last_row_id(path: Path) -> int:
-    """The newest message row in the store, 0 when it has none (or no store yet)."""
-    if not Path(path).is_file():
-        return 0
-    con = _connect(Path(path))
-    try:
-        cols = _columns(con, "messages")
-        if not cols:
-            return 0
-        found = con.execute(f"SELECT MAX({_pick(cols, 'id', 'rowid')}) FROM messages").fetchone()
-    finally:
-        con.close()
-    return int(found[0]) if found and found[0] else 0
-
-
-def turn_ids(path: Path, session_id: str, after: int) -> list[str]:
-    """The ids of the turns the person's messages after row ``after`` open in a session
-    and the sessions an older Hermes compacted it into."""
+def user_turns(path: Path, session_id: str) -> list[tuple[str, str]]:
+    """The turns the person's messages open in a session and the sessions an older Hermes compacted
+    it into: each one's id and what the message says."""
     if not Path(path).is_file():
         return []
     con = _connect(Path(path))
@@ -405,11 +390,11 @@ def turn_ids(path: Path, session_id: str, after: int) -> list[str]:
                 chain.append(str(child[0]))
         rowid = _pick(mcols, "id", "rowid")
         marks = ", ".join("?" for _ in chain)
-        rows = con.execute(f"SELECT {rowid} FROM messages WHERE role = 'user' AND {rowid} > ? "
-                           f"AND session_id IN ({marks}) ORDER BY {rowid}", (after, *chain)).fetchall()
+        rows = con.execute(f"SELECT {rowid}, {_pick(mcols, 'content', _EMPTY)} FROM messages WHERE role = 'user' "
+                           f"AND session_id IN ({marks}) ORDER BY {rowid}", chain).fetchall()
     finally:
         con.close()
-    return [turn_id(int(row[0])) for row in rows]
+    return [(turn_id(int(row[0])), _content(str(row[1] or ""))[0]) for row in rows]
 
 
 def parse(conversation: Conversation) -> ExternalSession:
@@ -472,6 +457,7 @@ def parse(conversation: Conversation) -> ExternalSession:
     session.model, session.model_provider = model, provider
     if not session.title and session.turns:
         session.title = session.turns[0].user_text.strip().splitlines()[0][:80]
+        session.title_is_fallback = True
     return session
 
 

@@ -299,6 +299,36 @@ def is_quota_spent(text: str) -> bool:
     return _daily_quota(low) or (any(m in low for m in _PERMANENT_MARKERS_QUOTA) and not _short_limit(low))
 
 
+#: A limit of one model, in the refusal's own words.
+_MODEL_LIMIT = re.compile(
+    r"\b(?:on|for) (?:this|the requested) model\b|\bmodel: ?[\w@]|\bper[ _-]?model\b"
+    r"|\b(?:opus|sonnet|haiku) (?:[\w-]+ )?limit\b", re.IGNORECASE)
+#: A limit of the whole account, key or plan.
+_ACCOUNT_LIMIT = re.compile(
+    r"\b(?:your|this|the) (?:account|organization|org|project|workspace|team|plan|subscription|api key)\b"
+    r"|usage[ _]limit|用量上限|exceeded your current quota", re.IGNORECASE)
+
+
+def limit_covers_account(text: str, status: Optional[int] = None, model: str = "") -> bool:
+    """Whether a refusal for a limit says that the whole account is held.
+
+    Google names the scope in ``quotaId``; a balance or credit is always the
+    account's; otherwise the words decide. A refusal that names neither a
+    model nor the account counts as the limit of the model that was asked.
+    """
+    text = text or ""
+    ids = [quota.lower() for quota in _QUOTA_ID.findall(text)]
+    if ids:
+        ids = [quota for quota in ids if "perday" in quota] or ids
+        return any("model" not in quota for quota in ids)
+    low = text.lower()
+    if status == 402 or any(m in low for m in BILLING_MARKERS if m != "exceeded your current quota"):
+        return True
+    if _MODEL_LIMIT.search(text) or (model and model.lower() in low):
+        return False
+    return bool(_ACCOUNT_LIMIT.search(text)) or is_plan_limit(text)
+
+
 # Exception class names that always mean "network layer hiccup". Kept
 # as names (not isinstance) so we don't have to import httpx /
 # requests at module load — providers that never use them won't pay

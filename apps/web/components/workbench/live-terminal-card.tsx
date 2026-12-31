@@ -9,10 +9,12 @@
  * `TerminalResourceView` instead of spawning a second shell.
  *
  * Shells spawn lazily only after the card enters live mode (or the user clicks
- * Start) and stay alive across card selection changes until the card unmounts.
+ * Start) and keep running while the card is not drawn; it attaches again when
+ * it comes back. Stop, removing the card (workbench-preview.tsx) and closing
+ * the board's tab (bridge-terminals.ts) end them.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Terminal as XTermTerminal } from "@xterm/xterm";
 import { ExternalLink, Play, RotateCcw, Square, TerminalSquare } from "lucide-react";
 import { TerminalContextMenu } from "@/components/center-tabs/pages/terminal-context-menu";
@@ -23,7 +25,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { replayTerminalHistory } from "@/lib/desktop/terminal-replay";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { useTranslation } from "@/lib/i18n";
-import { formatCardCwd, workbenchTerminalId, type CanvasTerminalNode } from "@/lib/workbench/live-cards";
+import { formatCardCwd, type CanvasTerminalNode } from "@/lib/workbench/live-cards";
 import styles from "./workbench-preview.module.css";
 
 type CardTerminalStatus = "idle" | "starting" | "running" | "exited" | "error";
@@ -31,11 +33,14 @@ type CardTerminalStatus = "idle" | "starting" | "running" | "exited" | "error";
 export function LiveTerminalCard({
   node,
   projectId,
+  ptyId,
   live,
   onOpenTab,
 }: {
   node: CanvasTerminalNode;
   projectId: string;
+  /** The id of the shell this card runs (workbenchTerminalId). */
+  ptyId: string;
   live: boolean;
   onOpenTab?: () => void;
 }) {
@@ -73,17 +78,19 @@ export function LiveTerminalCard({
     );
   }
 
-  return <ShellTerminalCard node={node} projectId={projectId} live={live} onOpenTab={onOpenTab} />;
+  return <ShellTerminalCard node={node} projectId={projectId} ptyId={ptyId} live={live} onOpenTab={onOpenTab} />;
 }
 
 function ShellTerminalCard({
   node,
   projectId,
+  ptyId,
   live,
   onOpenTab,
 }: {
   node: CanvasTerminalNode;
   projectId: string;
+  ptyId: string;
   live: boolean;
   onOpenTab?: () => void;
 }) {
@@ -93,11 +100,12 @@ function ShellTerminalCard({
 
   const bridge = desktopBridge();
   const api = bridge?.terminal;
-  const ptyId = useMemo(() => workbenchTerminalId(node.id, node.terminalId), [node.id, node.terminalId]);
 
-  // Spawn lazily once the card first enters live mode (or user clicks Start).
-  const [activated, setActivated] = useState(live);
-  if (live && !activated) setActivated(true);
+  // Spawn lazily once the card first enters live mode (or user clicks Start);
+  // a shell that is already running is attached to at once.
+  const running = useTerminalResources((s) => s.rows[ptyId]?.status === "running");
+  const [activated, setActivated] = useState(live || running);
+  if ((live || running) && !activated) setActivated(true);
 
   const [restartNonce, setRestartNonce] = useState(0);
   const [status, setStatus] = useState<CardTerminalStatus>("idle");
@@ -133,7 +141,6 @@ function ShellTerminalCard({
     let themeObserver: MutationObserver | undefined;
     let terminal: XTermTerminal | undefined;
     let input: import("@xterm/xterm").IDisposable | undefined;
-    let startedHere = false;
 
     const unsubscribe = api.onData((payload) => {
       if (payload.id !== ptyId || !terminal || !replayed) return;
@@ -208,7 +215,6 @@ function ShellTerminalCard({
         rows: terminal.rows,
       });
       if (disposed) {
-        if (result.ok) api.stop(ptyId);
         terminal.dispose();
         return;
       }
@@ -219,7 +225,6 @@ function ShellTerminalCard({
         terminal.options.cursorBlink = false;
         return;
       }
-      startedHere = true;
       if (result.start_cwd) setStartedIn(result.start_cwd);
       setStatus("running");
 
@@ -240,7 +245,7 @@ function ShellTerminalCard({
       if (document.head) {
         themeObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
       }
-      terminal.focus();
+      if (!result.reused) terminal.focus();
     })().catch(() => {
       if (!disposed) {
         setErrorCode("terminal_renderer_failed");
@@ -256,7 +261,6 @@ function ShellTerminalCard({
       input?.dispose();
       terminal?.dispose();
       if (terminalRef.current === terminal) terminalRef.current = null;
-      if (startedHere) api.stop(ptyId);
     };
   }, [activated, api, cwdReady, ptyId, restartNonce, targetCwd]);
 

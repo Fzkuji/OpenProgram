@@ -49,8 +49,6 @@ const handlers = new Map(Object.entries<FrameHandlers[string]>({
   event: ignore,
   provider_info: ignore,
   provider_changed: ignore,
-  // Answers the request that waits for it (lib/chat/send/steer-message.ts).
-  steer_ack: ignore,
 }));
 
 export function receiveFrame(frame: Frame, connection: FrameConnection): void {

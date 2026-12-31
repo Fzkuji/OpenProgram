@@ -86,7 +86,7 @@ def test_transcribe_posts_wav_to_the_openai_endpoint(monkeypatch, no_local):
     # The request goes through the managed transport, never a bare httpx call.
     monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", fake_safe_client)
     monkeypatch.setattr("httpx.post", None)
-    with patch("openprogram.state.user.config.read_config", return_value=_cfg(language="zh")):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(language="zh", cloud_policy="cloud_allowed")):
         result = voice.transcribe(b"RIFF....")
     assert result == {"text": "你好", "engine": "openai", "model": "gpt-4o-mini-transcribe"}
     assert sent["consumer"] == "tool.voice_api.fixed" and sent["timeout"] == 120
@@ -113,7 +113,7 @@ def test_a_refused_phrase_carries_its_reason(monkeypatch, no_local, status, code
     monkeypatch.setattr(voice, "_provider_key", lambda pid: "sk" if pid == "groq" else None)
     monkeypatch.setattr("openprogram.host.security.safe_http.safe_client",
                         lambda *_, **__: contextlib.nullcontext(types.SimpleNamespace(post=lambda *a, **k: answer)))
-    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="groq")):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="groq", cloud_policy="cloud_allowed")):
         with pytest.raises(voice.VoiceError) as failed:
             voice.transcribe(b"RIFF")
     assert (failed.value.code, failed.value.service) == (code, "Groq")
@@ -366,7 +366,7 @@ def test_transcribe_normalizes_language_and_auto_omits_http_language_and_prompt(
             return Response()
 
     monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda *_a, **_k: FakeClient())
-    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="groq", language="zh")):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="groq", language="zh", cloud_policy="cloud_allowed")):
         assert voice.transcribe(b"RIFF", language="auto")["text"] == "hello"
         assert voice.transcribe(b"RIFF", language="EN")["text"] == "hello"
         assert voice.transcribe(b"RIFF", language="zh-CN")["text"] == "hello"
@@ -414,6 +414,7 @@ def test_reading_aloud_names_its_engine_and_returns_audio(monkeypatch, no_local)
     routes.register(app)
     client = TestClient(app)
     monkeypatch.setattr(voice, "_provider_key", lambda _: None)
+    monkeypatch.setattr(voice, "read_cloud_policy", lambda **_: ("cloud_allowed", frozenset()))
     monkeypatch.setattr(text_to_speech, "_read_tts_cfg", lambda: {"provider": "elevenlabs", "api_key_env": "OPENAI_API_KEY"})
     asked = []
     monkeypatch.setattr(text_to_speech, "_api_key", lambda name: asked.append(name) or None)
@@ -457,12 +458,12 @@ def test_a_refusal_of_the_voice_service_is_told_by_its_reason(monkeypatch, statu
             return types.SimpleNamespace(status_code=status)
 
     monkeypatch.setattr(safe_http, "safe_client", lambda _consumer: Client())
+    monkeypatch.setattr(voice, "read_cloud_policy", lambda **_: ("cloud_allowed", frozenset()))
     monkeypatch.setattr(text_to_speech, "_api_key", lambda _name: "key")
     monkeypatch.setattr(text_to_speech, "_read_tts_cfg", lambda: {"provider": "elevenlabs"})
     with pytest.raises(text_to_speech.SpeechError) as raised:
         text_to_speech.audio("hi")
     assert (raised.value.code, raised.value.service) == (code, "ElevenLabs")
-    assert text_to_speech.synthesize("hi") is None
 
 
 def test_a_voice_service_that_is_not_offered_gives_a_reason(monkeypatch):

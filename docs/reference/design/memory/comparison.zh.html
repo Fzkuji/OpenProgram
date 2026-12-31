@@ -20,8 +20,8 @@
 <tr><th scope="row">存储</th><td>只用文件</td><td>claude-code</td><td>openclaw 加索引，hermes 加外部服务</td></tr>
 <tr><th scope="row">谁来写</th><td>对话之外的 Agent</td><td>codex、openclaw</td><td>hermes 靠主模型记得去写</td></tr>
 <tr><th scope="row">写什么</th><td>原文和蒸馏事实</td><td>claude-code、codex、pi-mono</td><td>只有我们给每条陈述加指向原文的脚注</td></tr>
-<tr><th scope="row">检索</th><td>默认自动混合（本机 ONNX 嵌入可用时启用 BM25 + 向量混合，否则回退 BM25 + 中日韩分词）</td><td>openclaw（混合）、hermes 与 codex（词法回退）</td><td>零配置自动回退；支持多语/双语 ONNX 预设</td></tr>
-<tr><th scope="row">常驻块</th><td><code translate="no">topics/core.md</code> 在 2000 token 内渲染进 <code translate="no">MEMORY.md</code></td><td>规范内容与预算分离，同 claude-code、codex、openclaw</td><td>什么都不删</td></tr>
+<tr><th scope="row">检索</th><td>默认自动校准混合（本机 ONNX 嵌入可用时启用带中日韩编码器保护的 BM25 + 向量混合，否则回退 BM25 + 中日韩分词），并由面向原始聊天记录的原生 <code translate="no">search_sessions</code> 互补</td><td>openclaw（混合）、hermes（全文会话搜索）与 codex（词法回退）</td><td>零配置自动回退、针对纯英文编码器的中日韩保护、可解释召回诊断，以及原生会话检索互补</td></tr>
+<tr><th scope="row">常驻块</th><td><code translate="no">topics/core.md</code> 在 <code translate="no">memory.core.max_tokens</code>（默认 2000 去脚注 token）内渲染进 <code translate="no">MEMORY.md</code>，支持显式块置顶</td><td>规范内容与预算分离，同 claude-code、codex、openclaw</td><td>什么都不删；报告被裁块并支持用户可控置顶</td></tr>
 <tr><th scope="row">夜间整理</th><td>有</td><td>codex、openclaw</td><td>只写不整理，文件会无限增长</td></tr>
 <tr><th scope="row">会话结构</th><td>单会话内的 DAG</td><td>pi-mono</td><td>其余是线性，或分叉成新文件</td></tr>
 <tr><th scope="row">游标</th><td>每个节点上的工作区标记</td><td>无</td><td>由会话结构决定，见 <a href="#branch">分支</a></td></tr>
@@ -256,7 +256,7 @@
 <tr><th scope="row">openclaw <code translate="no">MEMORY.md</code></th><td>10000 字符</td><td>只移除自动晋升的段落，最旧的先删；手写内容不动</td><td>返回移除的日期</td></tr>
 <tr><th scope="row">openclaw 启动注入层</th><td>每文件 12000，共 60000 字符</td><td>头 75%、尾 25%。<code translate="no">AGENTS.md</code>：头 45%、正则选出的关键行 35%、尾 15%。</td><td>系统提示词警告，默认每次都加</td></tr>
 <tr><th scope="row">hermes-agent</th><td>2200 和 1375 字符</td><td>拒绝写入；模型用 replace 或 remove 腾空间</td><td>向模型返回用量和上限</td></tr>
-<tr><th scope="row">OpenProgram</th><td>2000 token，用 tiktoken 计数</td><td>按文件顺序渲染段落，放不下下一段就停。<code translate="no">topics/core.md</code> 不变。</td><td>报告被略去的内容；仍可检索</td></tr>
+<tr><th scope="row">OpenProgram</th><td>可配置的 <code translate="no">memory.core.max_tokens</code>（默认 2000 token，用 tiktoken 在去脚注文本上计数）</td><td>先渲染显式置顶的块，再按文件顺序渲染其余段落，放不下下一段就停。<code translate="no">topics/core.md</code> 不变。</td><td>在 API、Web 界面和 CLI 报告注入 token、置顶 ID 与被裁块；被裁内容仍可检索</td></tr>
 <tr><th scope="row">opencode、pi-mono</th><td><code translate="no">AGENTS.md</code> 不限，已确认</td><td>—</td><td>—</td></tr>
 <tr><th scope="row">pi-ai、weclaw</th><td>没有块；weclaw 是配置好的固定提示词</td><td>—</td><td>—</td></tr>
 </tbody>
@@ -337,7 +337,7 @@
 <thead><tr><th scope="col">来自</th><th scope="col">做法</th><th scope="col">我们</th></tr></thead>
 <tbody>
 <tr><th scope="row">codex-cli</th><td>写入者从带重试计数和上次水位的 SQLite 表取租约，先查额度</td><td>按会话跨进程互斥，工作区只在短事务内加锁。空闲监视器按影响范围（对话、记忆库、登录）把失败记在 <code translate="no">ingest-state.json</code>。写入者状态和 <code translate="no">memory_writer_failed</code> 帧报告这些失败</td></tr>
-<tr><th scope="row">codex-cli</th><td>模型在回复中嵌入隐藏标记，指明用了哪条记忆；服务端计数后去掉。计数用于整理时排序。</td><td>已实现：隐私保护的召回与隐藏引用计数（<code translate="no">recall-usage.json</code>，只存块 ID、主题路径和时间戳）接入整理优先级与提示、<code translate="no">MEMORY.md</code> 地图活跃度及 <code translate="no">topics/core.md</code> 超预算筛选，30 天未被引用的陈旧事实自然衰减</td></tr>
+<tr><th scope="row">codex-cli</th><td>模型在回复中嵌入隐藏标记，指明用了哪条记忆；服务端计数后去掉。计数用于整理时排序。</td><td>改造采纳：隐私保护的使用计数（<code translate="no">recall-usage.json</code>，只存不透明的块 ID、主题路径和时间戳）记录显式 <code translate="no">memory_get</code> 读取，用于整理优先级与陈旧度提示（<code translate="no">topics/core.md</code> 豁免陈旧衰减）。<code translate="no">MEMORY.md</code> 地图渲染保持缓存稳定（仅依赖 <code translate="no">recent_events.jsonl</code>），Core 超预算则按显式置顶和文件顺序筛选，不依赖易变使用计数</td></tr>
 <tr><th scope="row">openclaw</th><td>去重记录两份，互相校验</td><td>只有节点标记；Topic 脚注也指向这些消息，但不互相校验</td></tr>
 <tr><th scope="row">pi-mono</th><td>离开分支时生成摘要</td><td>未实现</td></tr>
 </tbody>
@@ -347,7 +347,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项目</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td><code translate="no">topics/core.md</code> 作为常驻规范来源、每节点工作区标记、会话边界的活分支枚举、保留 Source 引用的 Topic 脚注、<code translate="no">auto</code> 及时写入（轮次/token/20 分钟闲置并跳过单轮寒暄）、<code translate="no">auto</code> 自动混合检索与可配置多语 ONNX 预设、以及隐私保护的召回与引用使用反馈接入整理</td></tr>
+<tr><th scope="row">已实现</th><td>带去脚注 token 预算与显式置顶的 <code translate="no">topics/core.md</code> 常驻规范来源、每节点工作区标记、会话边界的活分支枚举、保留 Source 引用的 Topic 脚注、<code translate="no">auto</code> 及时写入（轮次/token/20 分钟闲置、跳过单轮寒暄与项目/个人双层路由）、带中日韩编码器保护与多语 ONNX 预设的校准 <code translate="no">auto</code> 混合检索、原生 <code translate="no">search_sessions</code>/<code translate="no">list_sessions</code> 互补，以及显式读取引用反馈接入整理（<code translate="no">core.md</code> 豁免且 <code translate="no">fit_map</code> 保持缓存稳定）</td></tr>
 <tr><th scope="row">未实现</th><td>基于 Topic 自述的无索引选择、head 变化时直接通知写入者（而不是轮后阈值或闲置监视）</td></tr>
 </tbody>
 </table>

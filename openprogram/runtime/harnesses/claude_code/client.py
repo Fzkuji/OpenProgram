@@ -58,11 +58,6 @@ def app_dir() -> Path:
     return claude_app_dir()
 
 
-def _absolute_env(name: str) -> str:
-    value = os.environ.get(name) or ""
-    return value if value and os.path.isabs(value) else ""
-
-
 def _version_key(text: str) -> tuple:
     return tuple(int(part) for part in re.findall(r"\d+", text)[:4])
 

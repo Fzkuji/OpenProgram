@@ -1,5 +1,6 @@
 """Update maintenance uses canonical pause ownership and durable queues."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,13 @@ def test_queued_jobs_do_not_block_update(monkeypatch):
     )
     monkeypatch.setattr(supervisor.time, "sleep", lambda _: None)
     assert supervisor._wait_for_quiescence(supervisor.time.time() + 1)
+
+
+def _ask_for_a_checkpoint(updates):
+    """What the controller does before it closes admission (``switch.request_checkpoint``)."""
+    from openprogram.operations.self_update.control.switch import CHECKPOINT_REQUESTED
+
+    updates._write_json(updates.root / "su_test" / CHECKPOINT_REQUESTED, {"schema": 1, "at": time.time()})
 
 
 def _environment(tmp_path, monkeypatch):
@@ -79,6 +87,8 @@ def _environment(tmp_path, monkeypatch):
     updates.create(_request())
     updates.transition("su_test", UpdatePhase.BUILDING)
     updates.transition("su_test", UpdatePhase.READY)
+    updates.transition("su_test", UpdatePhase.ACTIVATING)
+    _ask_for_a_checkpoint(updates)
     return updates, runner, service, attempt
 
 
@@ -89,7 +99,7 @@ def test_an_update_does_not_pause_a_check_in_to_continue_it(tmp_path, monkeypatc
 
     _updates, runner, _service, _attempt = _environment(tmp_path, monkeypatch)
     monkeypatch.setattr(policy, "is_check_in", lambda _store, _execution_id: True)
-    enter_maintenance("su_test")
+    enter_maintenance("su_test", deadline=time.time() + 60)
     restart.reconcile(runner)
     assert runner._execution_store.get_execution("active").status.value == "running"
 
@@ -106,7 +116,7 @@ def test_update_pause_survives_restart_and_continues_once(tmp_path, monkeypatch,
     from openprogram.runtime.execution.driver import DriverRegistry
 
     updates, runner, service, attempt = _environment(tmp_path, monkeypatch)
-    enter_maintenance("su_test")
+    enter_maintenance("su_test", deadline=time.time() + 60)
     restart.reconcile(runner)
     current = runner._execution_store.get_execution("active")
     assert current.status.value == "pausing"
@@ -125,7 +135,6 @@ def test_update_pause_survives_restart_and_continues_once(tmp_path, monkeypatch,
     assert paused.checkpoint_head_id
     restart.reconcile(runner)
     assert runner._execution_store.get_execution("active").status.value == "paused"
-    import time
     completed_at = time.time() + update_duration
     with monkeypatch.context() as clock:
         clock.setattr(time, "time", lambda: completed_at)
@@ -175,7 +184,7 @@ def test_update_leaves_a_turn_another_process_owns(tmp_path, monkeypatch):
     with runner._execution_store._transaction() as connection:
         connection.update("executions", {"owner_lease_json": json.dumps(
             {"process_owner": {"instance": "a-scheduled-run", "pid": 1, "started": "then"}})}, execution_id="active")
-    enter_maintenance("su_test")
+    enter_maintenance("su_test", deadline=time.time() + 60)
     restart.reconcile(runner)
     assert runner._execution_store.get_execution("active").status.value == "running"
     assert not runner._execution_store.list_commands("active")
@@ -198,7 +207,7 @@ def test_user_pause_is_not_claimed_by_update(tmp_path, monkeypatch):
             actor={"surface": "user"},
         )
     )
-    enter_maintenance("su_test")
+    enter_maintenance("su_test", deadline=time.time() + 60)
     restart.reconcile(runner)
     updates.transition("su_test", UpdatePhase.ABORTED)
     leave_maintenance("su_test")
@@ -223,7 +232,8 @@ def test_maintenance_keeps_job_queued_until_release(
     updates.create(_request())
     updates.transition("su_test", UpdatePhase.BUILDING)
     updates.transition("su_test", UpdatePhase.READY)
-    enter_maintenance("su_test")
+    updates.transition("su_test", UpdatePhase.ACTIVATING)
+    enter_maintenance("su_test", deadline=time.time() + 60)
     runner = JobRunner(max_workers=1)
     try:
         job_id = runner.spawn_job("p1", "preserve queued work", "main")

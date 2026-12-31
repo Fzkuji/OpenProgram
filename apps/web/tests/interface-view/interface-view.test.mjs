@@ -119,13 +119,11 @@ test("the cover follows the text of the page, and leaves nothing behind", async 
   text.remove();
   await later();
   assert.deepEqual(covered(), ["bob@example.com"], "a removed text is let go");
-  assert.equal(cover.withoutPersonal("Ask anna@example.com on ANNA-PC"), "Ask ••• on •••");
 
   store.changeHere({ hidePersonal: false });
   assert.equal(highlights.has("personal"), false);
   assert.ok(!field.hasAttribute("data-personal-value"));
   assert.equal(localStorage.getItem("openprogram.personal-names"), null, "the names are not kept once it is off");
-  assert.equal(cover.withoutPersonal("anna@example.com"), "anna@example.com");
   stop();
 });
 

@@ -7,7 +7,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">What it shows</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Settings → Storage</strong>, in the App, a browser or a phone</th><td>The free space, the size of each kind of data, and the conversations by size. The first visit measures by itself; later the last sizes are there at once, and sizes older than a day are measured again. <strong>Cancel</strong> ends a measurement and keeps the last one</td></tr>
+<tr><th scope="row"><strong>Settings → Storage</strong>, in the App, a browser or a phone</th><td>The free space, the size of each kind of data, the copies made before an <a href="../capabilities/self-update.html#data">update</a>, and the conversations by size. The first visit measures by itself; later the last sizes are there at once, and sizes older than a day are measured again. <strong>Cancel</strong> ends a measurement and keeps the last one</td></tr>
 <tr><th scope="row"><code translate="no">/storage</code> in the <a href="../interfaces/tui.html">terminal chat</a></th><td>The same, with clearing and the conversations</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage</code><span class="arg"><code translate="no">--measure</code> measures now</span><span class="arg"><code translate="no">--json</code></span></th><td>The same as a table</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>, default 20</span></th><td>The largest conversations. <code translate="no">openprogram sessions delete ID</code> deletes one</td></tr>
@@ -25,7 +25,7 @@
 <tr><th scope="row"><code translate="no">logs</code></th><td>The logs of OpenProgram and its background service</td><td>A problem report can no longer say what happened before. The security audit log stays</td></tr>
 <tr><th scope="row"><code translate="no">trash</code></th><td>Files that agents and the Files page deleted, files Git ignored in worktrees that were merged or discarded, and deleted sessions of other agents. The last ten minutes stay</td><td>They can no longer be restored</td></tr>
 <tr><th scope="row"><code translate="no">snapshots</code></th><td>The <a href="backup.html#project-snapshots">copies of project folders</a> around commands</td><td>Rewind can no longer restore what commands and agents changed until now</td></tr>
-<tr><th scope="row"><code translate="no">backups</code></th><td>Automatic <a href="backup.html">backups</a> and those from before a restore, except the newest one</td><td>Those archives. Backups you made or added stay</td></tr>
+<tr><th scope="row"><code translate="no">backups</code></th><td>Automatic <a href="backup.html">backups</a> and those from before a restore, except the newest one; copies made before an update, except the newest one</td><td>Those archives and copies. Backups you made or added stay</td></tr>
 <tr><th scope="row"><code translate="no">browser</code></th><td>The screen and sound recordings of agents</td><td>Those recordings. Sign-ins, history and drafts stay; the App clears them in <strong>Settings → Browser</strong></td></tr>
 <tr><th scope="row"><code translate="no">former</code></th><td>The files of conversations from before their conversion to the present form</td><td>Only an earlier version could still open them. Refused while a conversation waits for its conversion</td></tr>
 </tbody>
@@ -58,9 +58,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Data</th><th scope="col">Kept</th></tr></thead>
 <tbody>
-<tr><th scope="row">Trash</th><td>30 days (<code translate="no">execution.trash_retention_days</code>) and 5 GB (<code translate="no">execution.trash_max_mb</code>)</td></tr>
+<tr><th scope="row">Trash</th><td>30 days (<code translate="no">execution.trash_retention_days</code>) and 5 GB (<code translate="no">execution.trash_max_mb</code>). What was deleted in the last 24 hours stays whatever its size</td></tr>
 <tr><th scope="row">Project snapshots</th><td>30 days and 5 GB</td></tr>
-<tr><th scope="row">Automatic backups</th><td>The newest five</td></tr>
+<tr><th scope="row">Automatic backups</th><td>The newest two</td></tr>
+<tr><th scope="row">Copies made before an update that rewrites data</th><td>The newest one. Older ones go once the new version has run for two days</td></tr>
 <tr><th scope="row">Versions of OpenProgram</th><td>The one in use and the last five</td></tr>
 <tr><th scope="row">Logs</th><td>16 MB each, then a new file; the former one stays until the next change</td></tr>
 <tr><th scope="row">Preview pictures</th><td>200 MB, the oldest go first</td></tr>

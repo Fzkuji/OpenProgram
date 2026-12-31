@@ -301,12 +301,10 @@ def _seen_inside(hidden: list[str], cwd: str) -> list[str]:
     An installation keeps its Python in the state folder, and so are the
     working folders of conversations without a project.
     """
-    from openprogram.host._platform.dev_releases import read_by_children
-
     executable = os.path.abspath(sys.executable)
     bundle = executable.find(".app/Contents/MacOS/")
     program = executable[:bundle + len(".app")] if bundle >= 0 else os.path.dirname(executable)
-    roots = [os.path.realpath(path) for path in (sys.prefix, sys.base_prefix, program, *read_by_children(), cwd)]
+    roots = [os.path.realpath(path) for path in (sys.prefix, sys.base_prefix, program, cwd)]
     folders = [os.path.realpath(folder) for folder in hidden]
     # A folder that is hidden itself, or lies around a hidden one, is not opened by standing in it.
     return [root for root in dict.fromkeys(roots)
@@ -478,7 +476,6 @@ async def _dispatch_broker_frame(
             await send_reply({"id": req_id, "result": err_item})
 
 
-_MESH_RETURN_MARKER = "__OP_PTC_RES__:"
 _CONTAINER_FRAME_PREFIX = "__OP_PTC_FRAME__:"
 
 _CONTAINER_COLD_BOOTSTRAP = r"""
@@ -701,155 +698,10 @@ async def run_ptc_code(
     workspace_id: str | None = None,
     session_id: str | None = None,
     use_warm_pool: bool | None = None,
-    mesh_node_id: str | None = None,
 ) -> PTCResult:
-    """Execute Python *code* in an OS-sandbox-isolated, container, or mesh interpreter with tool RPC."""
+    """Execute Python *code* in an OS-sandbox-isolated or container interpreter with tool RPC."""
     started = time.monotonic()
     eff_mode = isolation_mode or os.environ.get("OPENPROGRAM_PTC_ISOLATION", "os_sandbox")
-    if mesh_node_id is not None and str(mesh_node_id).strip():
-        target_nid = str(mesh_node_id).strip()
-        from openprogram.host.backend.mesh import MeshExecutionBackend, get_mesh_ptc_rpc_hook
-
-        ptc_hook = get_mesh_ptc_rpc_hook()
-        if ptc_hook is not None:
-            hook_res = ptc_hook(target_nid, code, broker, timeout_s, _dispatch_broker_frame)
-            if asyncio.iscoroutine(hook_res) or hasattr(hook_res, "__await__"):
-                hook_res = await hook_res
-            if isinstance(hook_res, PTCResult):
-                return hook_res
-            if isinstance(hook_res, dict):
-                return PTCResult(
-                    ok=bool(hook_res.get("ok")),
-                    stdout=str(hook_res.get("stdout") or ""),
-                    stderr=str(hook_res.get("stderr") or ""),
-                    return_value=hook_res.get("return_value"),
-                    tool_calls_count=int(hook_res.get("tool_calls_count") or getattr(broker, "ops_used", 0) or 0),
-                    elapsed_ms=(time.monotonic() - started) * 1000,
-                    error=hook_res.get("error"),
-                    isolation_mode=f"mesh:{target_nid}",
-                )
-
-        # Deterministic broker-mediated host-tool RPC loop over MeshExecutionBackend
-        import base64
-        import shlex
-
-        backend = MeshExecutionBackend(target_nid, project_id=workspace_id or "default", timeout_s=timeout_s)
-        code_b64 = base64.b64encode(code.encode("utf-8")).decode("ascii")
-        memo_results: dict[int, Any] = {}
-        max_rounds = max(1, min(32, int(getattr(broker, "_max_ops", 16)) + 1))
-        for _round in range(max_rounds):
-            memo_b64 = base64.b64encode(
-                json.dumps(memo_results, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
-            ).decode("ascii")
-            wrapper = (
-                "import ast, asyncio, base64, json, sys\n"
-                + f"_code = base64.b64decode({code_b64!r}).decode('utf-8')\n"
-                + f"_memo = json.loads(base64.b64decode({memo_b64!r}).decode('utf-8'))\n"
-                + "class _NeedHostTool(BaseException): pass\n"
-                + "class _MeshToolsProxy:\n"
-                + "    def __init__(self):\n"
-                + "        self._idx = 0\n"
-                + "        self._ret = None\n"
-                + "    def set_result(self, v): self._ret = v\n"
-                + "    async def _call(self, op, payload):\n"
-                + "        k = str(self._idx)\n"
-                + "        self._idx += 1\n"
-                + "        if k in _memo:\n"
-                + "            item = _memo[k]\n"
-                + "            if 'error' in item and 'result' not in item and 'results' not in item:\n"
-                + "                raise RuntimeError(str(item.get('error') or 'PTC tool failed'))\n"
-                + "            if op == 'call_batch': return item.get('results')\n"
-                + "            return item.get('result')\n"
-                + "        pkt = {'id': k, 'op': op, **payload}\n"
-                + f"        sys.stdout.write('\\n{_CONTAINER_FRAME_PREFIX}' + json.dumps(pkt, ensure_ascii=False, separators=(',',':'), default=str) + '\\n')\n"
-                + "        sys.stdout.flush()\n"
-                + "        raise _NeedHostTool()\n"
-                + "    async def call(self, tool_name, **arguments):\n"
-                + "        return await self._call('call_tool', {'name': str(tool_name), 'arguments': dict(arguments or {})})\n"
-                + "    def __getattr__(self, name):\n"
-                + "        async def _fn(**kw): return await self._call('call_tool', {'name': name, 'arguments': kw})\n"
-                + "        return _fn\n"
-                + "    async def batch(self, calls):\n"
-                + "        items = [{'name': str(n), 'arguments': dict(a or {})} for n, a in calls]\n"
-                + "        return await self._call('call_batch', {'calls': items})\n"
-                + "async def _run_mesh():\n"
-                + "    tools = _MeshToolsProxy()\n"
-                + "    _tree = ast.parse(_code, filename='<ptc-mesh>', mode='exec')\n"
-                + "    _body = list(_tree.body)\n"
-                + "    if _body and isinstance(_body[-1], ast.Expr):\n"
-                + "        _body[-1] = ast.Return(value=_body[-1].value)\n"
-                + "    elif not _body:\n"
-                + "        _body = [ast.Return(value=ast.Constant(value=None))]\n"
-                + "    _fn = ast.AsyncFunctionDef(name='__ptc_entry__', args=ast.arguments(posonlyargs=[], args=[ast.arg(arg='tools')], vararg=None, kwonlyargs=[], kw_defaults=[], kwarg=None, defaults=[]), body=_body, decorator_list=[], returns=None, type_params=[])\n"
-                + "    _mod = ast.Module(body=[_fn], type_ignores=[])\n"
-                + "    ast.fix_missing_locations(_mod)\n"
-                + "    _env = {'tools': tools, '__builtins__': __builtins__}\n"
-                + "    exec(compile(_mod, '<ptc-mesh>', 'exec'), _env, _env)\n"
-                + "    try:\n"
-                + "        _ret = await _env['__ptc_entry__'](tools)\n"
-                + "        if _ret is None: _ret = tools._ret\n"
-                + "        sys.stdout.write('\\n' + "
-                + repr(_MESH_RETURN_MARKER)
-                + " + json.dumps(_ret, ensure_ascii=False, separators=(',',':'), default=str) + '\\n')\n"
-                + "    except _NeedHostTool:\n"
-                + "        pass\n"
-                + "asyncio.run(_run_mesh())\n"
-            )
-            # A Windows peer runs exactly this command in OpenProgram's own
-            # interpreter (``remote_ops._sent_python``); it has no python3.
-            remote_py = shlex.quote(os.environ.get("OPENPROGRAM_MESH_PYTHON", "python3").strip() or "python3")
-            res = await asyncio.to_thread(
-                backend.run, f"{remote_py} -I -B -X utf8 -c {shlex.quote(wrapper)}", timeout=timeout_s
-            )
-            raw_out = str(res.stdout or "")
-            pending_req: dict[str, Any] | None = None
-            ret_val: Any = None
-            has_done = False
-            out_lines: list[str] = []
-            for ln in raw_out.splitlines():
-                if ln.startswith(_CONTAINER_FRAME_PREFIX):
-                    with contextlib.suppress(ValueError):
-                        pending_req = json.loads(ln[len(_CONTAINER_FRAME_PREFIX):])
-                elif ln.startswith(_MESH_RETURN_MARKER):
-                    has_done = True
-                    with contextlib.suppress(ValueError):
-                        ret_val = json.loads(ln[len(_MESH_RETURN_MARKER):])
-                else:
-                    out_lines.append(ln)
-            if pending_req is not None and not has_done:
-                captured_reply: dict[str, Any] = {}
-
-                async def _cap_reply(payload: dict[str, Any], *, _out: dict[str, Any] = captured_reply) -> None:
-                    _out.update(payload)
-
-                await _dispatch_broker_frame(broker, pending_req, _cap_reply)
-                call_key = int(pending_req.get("id") or len(memo_results))
-                memo_results[call_key] = captured_reply
-                continue
-
-            elapsed = (time.monotonic() - started) * 1000
-            clean_out = "\n".join(out_lines)
-            return PTCResult(
-                ok=res.exit_code == 0,
-                stdout=_bounded_text(clean_out.encode("utf-8")),
-                stderr=_bounded_text(str(res.stderr or "").encode("utf-8")),
-                return_value=ret_val,
-                tool_calls_count=int(getattr(broker, "ops_used", 0) or 0),
-                elapsed_ms=elapsed,
-                error=(None if res.exit_code == 0 else (res.stderr or f"mesh exit {res.exit_code}")),
-                isolation_mode=f"mesh:{target_nid}",
-            )
-        return PTCResult(
-            ok=False,
-            stdout="",
-            stderr="",
-            return_value=None,
-            tool_calls_count=int(getattr(broker, "ops_used", 0) or 0),
-            elapsed_ms=(time.monotonic() - started) * 1000,
-            error="remote mesh PTC exceeded maximum host-tool roundtrips",
-            isolation_mode=f"mesh:{target_nid}",
-        )
-
     warm_enabled = (
         (use_warm_pool is True)
         or (

@@ -20,6 +20,10 @@ import type {
   ServerIdentity,
   TurnErrorFrame,
   TurnResultFrame,
+  ChatWaitingFrame,
+  WaitingMessageCommand,
+  WaitingMessages,
+  WaitingMessagesFrame,
 } from './wire.generated.js';
 
 /**
@@ -42,6 +46,7 @@ interface ReadsTurns { history_version?: 3 }
 type Command =
   | ExecutionCommand
   | CancelRequestCommand
+  | Omit<WaitingMessageCommand, 'request_id'>
   // Without a mode it reads. A branch that is not named is the selected one.
   | { action: 'set_permission'; session_id: string; request_id: string; branch_id?: string; mode?: never }
   | ({ action: 'set_permission'; session_id: string; request_id: string; mode: PermissionMode; expected_version: number }
@@ -64,10 +69,12 @@ type Command =
   | { action: 'close_view'; session_id: string; view: string }
   // With `unless_open` a private chat stays while another window or terminal shows it.
   | { action: 'delete_session'; session_id: string; unless_open?: true }
+  | { action: 'set_window_hidden'; hidden: boolean }
+  | { action: 'mark_session_read'; session_id?: string }
   | { action: 'private_chats_open'; session_ids: string[] }
   | { action: 'search_messages'; query: string; limit?: number; agent_id?: string }
   | { action: 'list_channel_accounts' }
-  | { action: 'add_channel_account'; channel: string; account_id: string; token: string }
+  | { action: 'add_channel_account'; channel: string; account_id: string; credentials: Record<string, string> }
   | { action: 'list_channel_bindings' }
   | { action: 'add_binding'; binding: Record<string, unknown> }
   | { action: 'remove_binding'; index: number }
@@ -362,6 +369,8 @@ export interface SessionAliasChangedEnvelope {
 export interface ChannelAccountsEnvelope {
   type: 'channel_accounts';
   data: Array<{ channel?: string; id?: string; [k: string]: unknown }>;
+  /** What each channel signs in with (`ChannelForms`). */
+  forms?: unknown;
 }
 
 export interface ChannelAccountAddedEnvelope {
@@ -380,6 +389,7 @@ export interface SessionLoadedEnvelope {
     harness_agent?: string;
     permission_mode?: PermissionMode;
     permission_version?: number;
+    waiting_messages?: Pick<WaitingMessages, 'revision' | 'messages'> | null;
     external_permission_preset?: string;
     settings?: {
       tools_override?: string[] | null;
@@ -599,6 +609,8 @@ export type WsEnvelope =
   | { type: 'turn_history_state_result'; data: Record<string, unknown> }
   | PermissionChangedEnvelope
   | ChatAckFrame
+  | ChatWaitingFrame
+  | WaitingMessagesFrame
   | ChatResponseFrame
   | EventEnvelope
   | ExecutionCommandUpdatedFrame

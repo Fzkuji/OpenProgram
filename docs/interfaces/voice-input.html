@@ -56,6 +56,10 @@
 <tr><th scope="row">Engine <code translate="no">voice.engine</code></th><td><code translate="no">auto</code> <code translate="no">openai</code> <code translate="no">groq</code> <code translate="no">local</code></td><td>Which service transcribes</td></tr>
 <tr><th scope="row">Spoken language <code translate="no">voice.language</code></th><td><code translate="no">auto</code> <code translate="no">zh</code> <code translate="no">en</code> <code translate="no">ja</code> <code translate="no">ko</code> <code translate="no">fr</code> <code translate="no">de</code> <code translate="no">es</code></td><td><code translate="no">auto</code> detects. <code translate="no">zh</code> writes simplified characters.</td></tr>
 <tr><th scope="row">Model <code translate="no">voice.model</code></th><td>text</td><td>Empty uses the engine's default. Ignored for <code translate="no">auto</code>.</td></tr>
+<tr><th scope="row">Cloud privacy <code translate="no">voice.cloud_policy</code></th><td><code translate="no">local_only</code> <code translate="no">ask_before_cloud</code> <code translate="no">cloud_allowed</code></td><td>Controls whether audio may be uploaded to cloud speech services. Default <code translate="no">ask_before_cloud</code> uses a ready local model silently and asks before using an unapproved cloud provider.</td></tr>
+<tr><th scope="row">Voice notes <code translate="no">voice.auto_transcribe_voice_messages</code></th><td>boolean</td><td>Automatically transcribe incoming voice messages from iOS and chat channels according to <code translate="no">voice.cloud_policy</code>. Default <code translate="no">true</code>.</td></tr>
+<tr><th scope="row">Audio files <code translate="no">voice.audio_attachment_mode</code></th><td><code translate="no">auto</code> <code translate="no">transcribe</code> <code translate="no">native</code> <code translate="no">path_only</code></td><td>How uploaded audio files are supplied to the model. <code translate="no">path_only</code> stores the file without automatic transcription.</td></tr>
+<tr><th scope="row">Max auto length <code translate="no">voice.max_auto_transcribe_minutes</code></th><td>1–240</td><td>Minutes limit for automatic transcription (default 30). Longer recordings stay saved as files for manual transcription.</td></tr>
 </tbody>
 </table>
 <table class="stack">
@@ -67,6 +71,16 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">auto</code> order: local with its model already downloaded, OpenAI, Groq, then local with a first-use download. The page shows the engine in use and which ones work here. The same engine transcribes sound that <a href="../capabilities/computer-use.html#recording-sound"><code translate="no">computer_use</code></a> records.</p>
+<h2 id="voice-messages">Voice messages and audio attachments</h2>
+<p>Voice notes recorded in the iOS app and audio files uploaded in the browser are saved as files in the conversation first, so sending never blocks on transcription. When automatic transcription is enabled and permitted by <code translate="no">voice.cloud_policy</code>, OpenProgram transcribes the audio asynchronously before starting the agent turn and updates every connected view with live progress.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Surface</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">iOS app</th><td>Voice notes upload with explicit audio metadata, display live transcription under the voice bubble, and support on-demand transcription. Under <code translate="no">voice.cloud_policy=local_only</code>, iOS input dictation also disables server fallback and stays on device.</td></tr>
+<tr><th scope="row">Web and Desktop</th><td>Each voice note or audio attachment renders an inline audio player, live transcription status, a collapsible transcript panel, and retry or cloud-consent actions when needed.</td></tr>
+<tr><th scope="row">Cloud privacy</th><td>If <code translate="no">ask_before_cloud</code> blocks an unapproved cloud provider, the audio card lets you allow once, always allow that provider, or switch to the local model in <strong>Settings → Voice</strong>.</td></tr>
+</tbody>
+</table>
 <h2 id="read-aloud">Read aloud</h2>
 <p>The speaker button under a reply reads it; pressing it again stops. One reply is read at a time. Code blocks, images and web addresses are skipped. <strong>Settings → Voice → Read aloud</strong> chooses the service.</p>
 <table class="stack">

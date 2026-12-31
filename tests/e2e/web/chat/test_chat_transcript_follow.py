@@ -21,7 +21,10 @@ import {seedHistoryWindow,loadSessionHistoryWindow,registerHistoryViewport} from
 import { setSocket } from './lib/net/ws/socket';
 import {noteTakeLatest,defaultScrollerKey,peekTakeLatest} from './lib/chat/history/chat-scroll';
 import {appendLocalUserTurn} from './lib/net/ws/chat-stream';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
+import {sendChatMessage as writeRow} from './components/chat/composer/submit/send-chat-message';
+import {selectedSendBranch} from './lib/chat/send/send-queue';
+import {sendWith} from './tests/_support/direct-send.mjs';
+const sendChatMessage = sendWith(writeRow, selectedSendBranch);
 function page(id,start=200){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',content:`Message ${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:`${id}-${start}`,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
 window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
@@ -111,7 +114,10 @@ import {registerSessionHistory} from './lib/chat/history/session-history';
 import {seedHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
 import { setSocket } from './lib/net/ws/socket';
 import {peekTakeLatest,noteTakeLatest} from './lib/chat/history/chat-scroll';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
+import {sendChatMessage as writeRow} from './components/chat/composer/submit/send-chat-message';
+import {selectedSendBranch} from './lib/chat/send/send-queue';
+import {sendWith} from './tests/_support/direct-send.mjs';
+const sendChatMessage = sendWith(writeRow, selectedSendBranch);
 function page(id){return {messages:Array.from({length:40},(_,i)=>({id:`${id}-${450+i}`,role:'user',content:`Message ${450+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-489`,before:`${id}-450`,after:null,start:450,end:490,total:500}};}
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(){}}
 window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
@@ -197,7 +203,10 @@ import React from 'react';import {createRoot} from 'react-dom/client';
 import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
 import {useSessionStore} from './lib/session-store';
 import { setSocket } from './lib/net/ws/socket';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
+import {sendChatMessage as writeRow} from './components/chat/composer/submit/send-chat-message';
+import {selectedSendBranch} from './lib/chat/send/send-queue';
+import {sendWith} from './tests/_support/direct-send.mjs';
+const sendChatMessage = sendWith(writeRow, selectedSendBranch);
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(){}}
 window.WebSocket=Socket;setSocket(new Socket());
 useSessionStore.setState({currentSessionId:null,activeChatKey:'local_welcome',welcomeVisible:true,messageOrder:{},rowsByView:{}});
@@ -253,7 +262,10 @@ import {useSessionStore} from './lib/session-store';
 import {useSessionHistory} from './lib/chat/history/session-history';
 import {loadSessionHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
 import { setSocket } from './lib/net/ws/socket';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
+import {sendChatMessage as writeRow} from './components/chat/composer/submit/send-chat-message';
+import {selectedSendBranch} from './lib/chat/send/send-queue';
+import {sendWith} from './tests/_support/direct-send.mjs';
+const sendChatMessage = sendWith(writeRow, selectedSendBranch);
 import {isFollowLocked} from './lib/chat/history/history-viewport';
 import {lastSettledTakeLatest,peekTakeLatest} from './lib/chat/history/chat-scroll';
 

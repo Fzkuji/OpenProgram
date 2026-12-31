@@ -9,7 +9,6 @@
  * (a React port of legacy `message-actions-edit.js`).
  */
 import { useState, type MouseEvent } from "react";
-import { CircleAlert } from "lucide-react";
 
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
@@ -27,54 +26,8 @@ import { renderUserMarkdown } from "./markdown";
 import { collapsePastedSpans, pasteSentinel } from "@/lib/chat/send/paste-elements";
 import { collapseSecrets, maskSecrets, secretParts, secretSentinel } from "@/lib/chat/transcript/secret-mask";
 import { channelName, isChannelSource, speakerName, splitRoomEvent, splitRoomHistory, stripLegacySpeakerLabel } from "@/lib/chat/transcript/channel-speaker";
-import { buttonVariants } from "@/components/ui/button";
-import { sendRefusalNotice } from "@/lib/chat/send/send-refusal-notice";
 import { SolarIcon } from "@/components/solar-icons";
 import { useRowSessionId } from "../list/transcript-view-scope";
-
-/** Send a message that never reached the backend again, through the send
- *  queue (it goes as soon as the session is idle), in place of its row. */
-async function resend(sessionId: string, msg: ChatMsg): Promise<void> {
-  const { resendReturned } = await import("@/lib/chat/send/send-queue");
-  // An ACK or another Retry can settle this row while the queue loads.
-  const store = useSessionStore.getState();
-  const row = store.rowsByView[sessionId]?.[msg.id];
-  if (row?.role !== "user" || row.status !== "error" || row.errorReason === "request_conflict"
-    || row.clientRequestId !== msg.clientRequestId || row.content !== msg.content) return;
-  store.applyLocalChange(sessionId, { kind: "local_remove", rowId: row.id });
-  resendReturned(sessionId, row.content, row.clientRequestId);
-}
-
-/** Under a send that got no ACK: it says so, and offers to send it again
- *  when the text alone is the message (files need the composer). */
-function NotSent({ msg, sessionId, withFiles }: { msg: ChatMsg; sessionId?: string | null; withFiles: boolean }) {
-  const { text } = useTranslation();
-  const uncertain = msg.errorReason === "unconfirmed" || msg.errorReason === "disconnected";
-  const conflict = msg.errorReason === "request_conflict";
-  const diskFull = msg.errorReason === "disk_full";
-  const label = diskFull
-    ? text("Not sent: the disk is full. Free some space, for example in Settings, Storage, then try again.",
-      "未发送：磁盘已满。请先释放空间（例如在“设置”的“存储”里），然后重试。")
-    : conflict
-    ? text("Not sent. This request ID was used for a different message.", "未发送。此请求 ID 已用于另一条消息。")
-    : uncertain ? text("Delivery unconfirmed", "发送结果待确认")
-      : sendRefusalNotice(msg.errorReason, text) ?? text("Not sent", "未发送");
-  return (
-    <div className="user-not-sent" role="status">
-      <CircleAlert size={14} aria-hidden="true" />
-      <span>{label}{msg.errorDetail && !diskFull ? `: ${msg.errorDetail}` : ""}</span>
-      {sessionId && !withFiles && !conflict ? (
-        <button
-          type="button"
-          className={buttonVariants({ variant: "ghost", size: "xs" })}
-          onClick={() => void resend(sessionId, msg)}
-        >
-          {text("Retry", "重试")}
-        </button>
-      ) : null}
-    </div>
-  );
-}
 
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -298,7 +251,11 @@ export function UserBubble({
   const collapsed = !pastesExpanded && msg.pastedElements?.length
     ? collapsePastedSpans(content, msg.pastedElements)
     : { content, spans: [] as { label: string; text: string }[] };
-  const { attachments, text: proseText, recordings } = parseAttachments(collapsed.content);
+  const audioAttachments = msg.audioAttachments ?? [];
+  const { attachments, text: rawProseText, recordings } = parseAttachments(collapsed.content);
+  const proseText = audioAttachments.length > 0 && rawProseText.trim() === "(see attachment)"
+    ? ""
+    : rawProseText;
   // Access tokens and private keys show masked, each with an eye button.
   const { content: cleanText, secrets } = collapseSecrets(proseText);
   const [revealState, setRevealState] = useState(() => ({
@@ -312,13 +269,13 @@ export function UserBubble({
     setRevealState({ sessionId, messageId: msg.id, proseText, indices: revealed });
   }
 
-  // A send still waiting for its ACK, or one that never got it.
+  // A send still waiting for its answer.
   const pending = msg.status === "pending";
-  const notSent = msg.status === "error";
-  const showFooter = !editing && !notSent && !groupedNext;
+  const showFooter = !editing && !groupedNext;
   const hasBubbleBody = Boolean(cleanText) || room.history.length > 0 || recordings.length > 0;
-  const attachmentOnly = !editing && attachments.length > 0 && !hasBubbleBody;
-  const detachedAbove = !editing && attachments.length > 0 && hasBubbleBody;
+  const hasAttachments = attachments.length > 0 || audioAttachments.length > 0;
+  const attachmentOnly = !editing && hasAttachments && !hasBubbleBody;
+  const detachedAbove = !editing && hasAttachments && hasBubbleBody;
   const bubbleContent = (
     <div className={"message-content" + (attachmentOnly ? " is-attachment-only" : "")}>
       {editing ? (
@@ -352,7 +309,14 @@ export function UserBubble({
           ) : null}
           {recordings.map((recording) => <RecordingCard key={recording.id} info={recording} />)}
           {attachmentOnly ? (
-            <AttachmentChips variant="detached" sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
+            <AttachmentChips
+              variant="detached"
+              sessionId={sessionId}
+              items={attachments}
+              audioAttachments={audioAttachments}
+              msgId={msg.id}
+              pendingPreviews={pendingPreviews}
+            />
           ) : null}
           {cleanText ? (
             <UserMarkdown
@@ -378,21 +342,19 @@ export function UserBubble({
               )}
             />
           ) : null}
-          {!notSent ? (
-            <MessageActions
-              sessionIdOverride={sessionIdOverride}
-              msg={msg}
-              className="user-msg-actions"
-              ariaHidden={pending}
-              onEdit={() => setEditing(true)}
-            />
-          ) : null}
+          <MessageActions
+            sessionIdOverride={sessionIdOverride}
+            msg={msg}
+            className="user-msg-actions"
+            ariaHidden={pending}
+            onEdit={() => setEditing(true)}
+          />
         </>
       )}
     </div>
   );
   return (
-    <RewindContextMenu msg={msg} sessionId={sessionId} enabled={!editing && !pending && !notSent}>
+    <RewindContextMenu msg={msg} sessionId={sessionId} enabled={!editing && !pending}>
     <div
       className={
         "message user"
@@ -420,12 +382,16 @@ export function UserBubble({
       ) : null}
       {msg.live_control && !editing && !groupedPrev ? <LiveControlMark className="user-channel-speaker" /> : null}
       {detachedAbove ? (
-        <AttachmentChips variant="detached" sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
+        <AttachmentChips
+          variant="detached"
+          sessionId={sessionId}
+          items={attachments}
+          audioAttachments={audioAttachments}
+          msgId={msg.id}
+          pendingPreviews={pendingPreviews}
+        />
       ) : null}
       {bubbleContent}
-      {notSent && !editing ? (
-        <NotSent msg={msg} sessionId={sessionId} withFiles={attachments.length > 0 || recordings.length > 0} />
-      ) : null}
       {showFooter ? <div className="message-actions-footer" aria-hidden="true" /> : null}
     </div>
     </RewindContextMenu>

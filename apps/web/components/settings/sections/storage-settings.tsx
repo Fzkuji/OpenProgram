@@ -25,8 +25,8 @@ import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import { STORAGE_URL } from "@/lib/settings/settings-urls";
 import {
-  clearedText, conversationsUrl, diskWarning, measureFailureText, measuringText, sizeText, storageFailureText,
-  type ConversationsReply, type MeasuredConversation, type StorageCategory, type StorageReply,
+  clearedText, conversationsUrl, deleteUpdateCopyUrl, diskWarning, measureFailureText, measuringText, sizeText, storageFailureText,
+  type ConversationsReply, type MeasuredConversation, type StorageCategory, type StorageReply, type UpdateCopy,
 } from "@/lib/settings/storage";
 import { SavedRecordingsSection } from "../../chat/recording/saved-recordings";
 import { ReadFailed } from "../read-failed";
@@ -175,6 +175,7 @@ export function StorageSettings() {
             </SettingsSection>
           ) : null}
 
+          {page.update_copies?.length ? <UpdateCopies copies={page.update_copies} /> : null}
           {measuredAt !== null ? <ConversationsBySize measuredAt={measuredAt} /> : null}
           <SavedRecordingsSection onChanged={() => void refreshSettings(STORAGE_URL)} />
           <SchemaSettings group="Storage" title={text("Limits", "限制")} />
@@ -192,6 +193,75 @@ export function StorageSettings() {
         />
       ) : null}
     </SettingsPage>
+  );
+}
+
+function UpdateCopies({ copies }: { copies: UpdateCopy[] }) {
+  const { text } = useTranslation();
+  const [question, setQuestion] = useState<UpdateCopy | null>(null);
+  const [working, setWorking] = useState<string | null>(null);
+  const when = (copy: UpdateCopy) => dateText(text, copy.created_at, "full");
+
+  async function remove(copy: UpdateCopy) {
+    setWorking(copy.name);
+    try {
+      const done = await jsonFetch<{ freed: number; left: number }>(deleteUpdateCopyUrl(copy.name), { method: "POST", body: "{}" });
+      showToast(clearedText(done, text), { tone: done.left ? "warn" : "info", duration: 6000 });
+    } catch (error) {
+      showToast(`${text("The copy was not deleted: ", "未能删除副本：")}${saidBy(error)}`, { tone: "error", duration: 8000 });
+    }
+    await refreshSettings(STORAGE_URL);
+    setWorking(null);
+  }
+
+  return (
+    <SettingsSection
+      title={text("Copies made before an update", "更新前的数据副本")}
+      description={text(
+        "An update that rewrites your data copies it first. The newest copy stays; older ones are deleted once the new version has run for two days. "
+          + "`openprogram versions restore-data NAME` restores one.",
+        "更新需要改写数据时会先复制一份。最新的一份会保留，新版本运行满两天后自动删除更早的副本。用 `openprogram versions restore-data 名称` 恢复。",
+      )}
+    >
+      {copies.map((copy) => (
+        <SettingsRow
+          key={copy.name}
+          label={(
+            <span className="flex flex-wrap items-center gap-2">
+              {when(copy)}
+              {copy.kind === "restore" ? <Badge variant="secondary">{text("Before a restore", "恢复之前")}</Badge> : null}
+            </span>
+          )}
+          description={(
+            <span className="[overflow-wrap:anywhere]">
+              {[copy.bytes === null ? null : sizeText(copy.bytes), copy.name].filter(Boolean).join(" · ")}
+            </span>
+          )}
+        >
+          <Button
+            variant="ghost" size="icon-sm" disabled={working !== null}
+            aria-label={text(`Delete the copy of ${when(copy)}`, `删除 ${when(copy)} 的副本`)}
+            data-tip={text("Delete", "删除")}
+            onClick={() => setQuestion(copy)}
+          >
+            {working === copy.name ? <Spinner /> : <Trash2 aria-hidden="true" />}
+          </Button>
+        </SettingsRow>
+      ))}
+      {question ? (
+        <ConfirmDialog
+          title={text("Delete this copy?", "删除这份副本？")}
+          description={text(
+            `Your data stays. It can no longer be put back to how it was on ${when(question)}.`,
+            `现在的数据不受影响，但无法再恢复到 ${when(question)} 的状态。`,
+          )}
+          confirmLabel={text("Delete", "删除")}
+          destructive
+          onCancel={() => setQuestion(null)}
+          onConfirm={() => { const copy = question; setQuestion(null); void remove(copy); }}
+        />
+      ) : null}
+    </SettingsSection>
   );
 }
 

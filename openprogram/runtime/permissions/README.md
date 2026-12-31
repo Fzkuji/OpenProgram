@@ -13,10 +13,11 @@ permission policy independently.
 | `claude_rules.py` | Claude Code's permission rules as rules here, for the import of its settings and the `if` of a hook |
 | `state.py` | Persisted modes, authenticated owner validation and atomic version checks |
 | `policy.py` | Shared decisions, explicit rules, Plan restrictions and hard constraints |
-| `inspector.py` | Pure, side-effect-free 12-layer permission decision dry-run inspector (`/permissions explain` and `/api/permissions/explain`) |
+| `inspector.py` | Pure, side-effect-free 10-layer permission decision dry-run inspector (`/permissions explain` and `/api/permissions/explain`) |
 | `auto_mode/classifier.py` | Auto-mode risk classification; only JSON boolean `true` grants approval |
 | `approvals/approval.py` | Approval manifests, exact wait consumption and authorized tool execution |
 | `approvals/card_text.py` | What an approval card says, in English and Chinese, from the facts its wait keeps |
+| `approvals/decide.py` | A decision taken without the asking window (`openprogram approvals`, the decide route): answers the durable wait and records it in the audit chain |
 | `approvals/lifecycle.py` | Per-call snapshots, confirmed live changes and durable wait reconciliation |
 | `modes.py` | Permission modes (`VALID_PERMISSION`, `DEFAULT_PERMISSION`) and `PermissionRules`; session settings re-export them |
 | `session_facts.py` | The session and turn facts permission code reads, registered by the conversation package |

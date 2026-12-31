@@ -2,7 +2,6 @@
 Windows starts it, and what it is asked ends at its time limit (``agents/base.py find_tool``)."""
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sys
@@ -12,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.host._platform import process_ownership, tool_folders
-from openprogram.models.gateway.agents import aside, base, codex, dsh, opencode_format
+from openprogram.models.gateway.agents import base, codex, dsh
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="programs found by their extension")
 
@@ -88,8 +87,8 @@ def test_an_npm_command_finds_the_node_installed_since(user, tmp_path, monkeypat
     assert codex._cli_version(base.find_tool("codex")) == "1.2.3"
 
 
-@pytest.mark.parametrize("ask", [lambda path: codex._cli_version(path), lambda path: opencode_format._version_of(path, 0.0),
-                                 lambda path: dsh._probe(path, 0, 0.0)], ids=["codex", "opencode", "dsh"])
+@pytest.mark.parametrize("ask", [lambda path: codex._cli_version(path), lambda path: dsh._probe(path, 0, 0.0)],
+                         ids=["codex", "dsh"])
 def test_a_command_that_never_answers_is_left_at_its_limit(user, monkeypatch, ask) -> None:
     script = _file(user / "silent.py", "import time\ntime.sleep(40)\n")
     command = _file(user / "agent.cmd", f'@"{sys.executable}" "%~dp0silent.py"\n')
@@ -100,15 +99,3 @@ def test_a_command_that_never_answers_is_left_at_its_limit(user, monkeypatch, as
     began = time.monotonic()
     assert ask(str(command)) == ""
     assert time.monotonic() - began < 20
-
-
-def test_the_running_aside_gets_the_whole_expression(user) -> None:
-    folder = user / ".local" / "bin"
-    _file(folder / "dump.py", "import json, pathlib, sys\n"
-                              "pathlib.Path(__file__).with_name('args.json').write_text(json.dumps(sys.argv[1:]))\n"
-                              "print(sys.argv[-1])\n")
-    _file(folder / "aside.cmd", f'@"{sys.executable}" "%~dp0dump.py" %*\n')
-    expression = "const c=a||{};c[\"x\"]='100% & more > less';"
-    assert aside.repl(2, expression)
-    said = json.loads((folder / "args.json").read_text())
-    assert said[:5] == ["repl", "--account", "u2", "--host", "local"] and said[5].startswith(expression)

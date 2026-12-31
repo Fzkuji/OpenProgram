@@ -190,7 +190,9 @@
 <p>在 <code translate="no">classic</code> 模式下，<code translate="no">compaction/prompts.py</code> 生成带固定七段标题的摘要（User intent、All user messages、Decisions and constraints、Completed work、Current work、Next step、Relevant files）。在 <code translate="no">clm_epoch</code> 兜底模式下，<code translate="no">CLM_WORKING_STATE_PROMPT</code>、<code translate="no">CLM_FORK_WORKING_STATE_PROMPT</code> 与 <code translate="no">CLM_INTRA_TURN_SUMMARY_PROMPT</code> 输出纯 Markdown 的 <code translate="no">&lt;working-context&gt;</code> 数据，结转 <code translate="no">&lt;staged-notes&gt;</code> 与已排除路径，并禁止输出保留的 XML 分区标签。</p>
 <ul>
 <li>缺段时带提醒（<code translate="no">NUDGE</code>）再问一次；仍不完整则失败且不写入。</li>
-<li>兜底输出上限为 20,000 token（小窗口取四分之一），CLM 模式下同时受 <code translate="no">context.clm_max_working_state_tokens</code>（默认 8,000）约束；截断即失败。</li>
+<li>兜底摘要最长 20,000 token；CLM 模式下为 <code translate="no">context.clm_max_working_state_tokens</code>（默认 8,000）减去暂存笔记，单轮之内为 4,096。提示词写明这个上限。</li>
+<li>推理计入服务商的输出上限，所以推理模型另有 16,000 token 用于思考。全部输出不超过窗口的四分之一。</li>
+<li>已写完但超过 CLM 上限的摘要，只用它自己的文本改写得更短，不重新发送对话。被截断的文本从不保留。</li>
 <li>每份摘要以用户角色渲染；六个分区将运行时校验数据与助手撰写数据严格分开。</li>
 </ul>
 

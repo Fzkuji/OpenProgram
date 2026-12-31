@@ -39,18 +39,21 @@ SENT = (
     commands.RetryPayload, commands.WaitAnswerPayload, commands.WaitDeclinePayload,
     *_EXECUTION_COMMANDS, commands.CancelRequestCommand,
     frames.ClientIdentity, frames.Attachment, frames.CompareColumn, frames.CompareRequest, frames.ChatCommand,
+    frames.WaitingMessageCommand,
     frames.MyDevicesCommand, frames.MyDevicesViewCommand, frames.MyDevicesEditCommand,
 )
 #: What the Worker sends, without the frame around it.
 RECEIVED = (
-    frames.ServerHost, frames.ServerIdentity, frames.FirstRead, frames.ChatAck, frames.ChatRefusal, frames.AccessRefusal, frames.TurnUsage,
+    frames.ServerHost, frames.ServerIdentity, frames.FirstRead, frames.ChatAck,
+    frames.WaitingFile, frames.WaitingMessage, frames.ChatWaiting, frames.WaitingMessages,
+    frames.ChatRefusal, frames.AccessRefusal, frames.TurnUsage,
     frames.TurnResult, frames.TurnError, frames.CommandState, frames.EventCursor, frames.CommandUpdate,
     frames.SecureFormField, frames.SecureForm, frames.QuestionAsked, frames.QuestionReplied, frames.QuestionRejected,
     frames.HistoryFragment,
     frames.DeviceList, frames.MyDevicesAnswer, frames.MyDevice, frames.MyDevicesQuestion, frames.MyDevicesNews, frames.MyDevicesView,
 )
 FRAMES = (
-    frames.ChatAckFrame, frames.ChatRefusalFrame, frames.TurnResultFrame, frames.TurnErrorFrame,
+    frames.ChatAckFrame, frames.ChatWaitingFrame, frames.WaitingMessagesFrame, frames.ChatRefusalFrame, frames.TurnResultFrame, frames.TurnErrorFrame,
     frames.ExecutionCommandUpdatedFrame, frames.QuestionAskedFrame, frames.QuestionRepliedFrame,
     frames.QuestionRejectedFrame, frames.HistoryFragmentFrame, frames.MyDevicesFrame, frames.MyDevicesViewFrame,
 )
@@ -187,11 +190,14 @@ def _swift_sent(record: type) -> list[str]:
     ]
 
 
-def _swift_received(record: type) -> list[str]:
-    """A struct that reads an object the Worker sent, one property a field."""
+def _swift_received(record: type, sent: Sequence[type]) -> list[str]:
+    """A struct that reads an object the Worker sent, one property a field. A record the client fills in
+    itself (``sent``) is not read by its struct: it stays the object it is."""
     lines = [f"struct {record.__name__} {{", f"{_NESTING}let json: [String: Any]", ""]
     for key, hint in get_type_hints(record).items():
         kind, _ = _without_none(hint)
+        if kind in sent:
+            kind = dict[str, Any]
         name = f"{_NESTING}var {_swift_name(key)}: {_swift_type(kind)}?"
         if is_typeddict(kind):
             read = f'(json["{key}"] as? [String: Any]).map {{ {kind.__name__}(json: $0) }}'
@@ -213,7 +219,7 @@ def render_swift(header: str, *, sent: Sequence[type], received: Sequence[type])
         "/// Every field of an answer is optional: the computer may run another version.",
         "enum Wire {",
     ]
-    for index, block in enumerate([*map(_swift_sent, sent), *map(_swift_received, received)]):
+    for index, block in enumerate([*map(_swift_sent, sent), *(_swift_received(record, sent) for record in received)]):
         lines += [*([""] if index else []), *(_NESTING + line if line else "" for line in block)]
     return "\n".join([*lines, "}"]) + "\n"
 

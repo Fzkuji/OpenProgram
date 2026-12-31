@@ -638,7 +638,7 @@ def test_agent_antigravity_runs_agy_headless_and_keeps_its_conversation(store, t
 
     monkeypatch.setattr(disp, "process_user_turn", run)
     from openprogram.programs.tools.agents.agent.agent.agent import _describe
-    assert "- Antigravity (antigravity) — Google Antigravity's own agent" in _describe()["description"]
+    assert "- antigravity: Google Antigravity's own agent" in _describe()["description"]
     out = _call_agent(prompt="list the files", description="lister", agent_id="Antigravity",
                       session_id="p1", turn_id="a1", start_from="fresh")
     assert "Found 3 files." in out

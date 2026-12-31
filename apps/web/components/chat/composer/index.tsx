@@ -230,8 +230,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     onPickImages,
     onFileInputChange,
     clearAfterSubmit: clearAttachmentsAfterSubmit,
-    detachForSubmit: detachAttachmentsForSubmit,
-    attachmentIds,
   } = useComposerAttachments(bound, undefined, true);
 
   // Files sent here from elsewhere in the window (a web tab's region
@@ -534,8 +532,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     pendingImages,
     pendingDocs,
     clearAttachmentsAfterSubmit,
-    detachAttachmentsForSubmit,
-    attachmentIds,
     thinking,
     webSearchEnabled,
     fastEnabled,
@@ -863,6 +859,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           visible={slash.visible}
           closing={slash.closing}
           matches={slash.matches}
+          loading={slash.loading}
           activeIndex={slash.activeIndex}
           onPick={onMenuItemClick}
         />

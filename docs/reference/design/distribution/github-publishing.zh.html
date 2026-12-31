@@ -3,14 +3,14 @@
 <h1>发布源码到 GitHub</h1>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 372" role="img" aria-label="三行。dev 接收主 checkout 或 worktree 里 git commit 的每个提交，供给开发版（端口 18200）。大约每天一次，scripts/publishing/publish-github.sh -m 把当前 dev 的文件树压成 main 上的一个提交，并让 latest.json 指向它，不通知任何人。main 有自己的历史，一次同步一个提交，是 GitHub 唯一承载的线；推送它不启动任何工作流。偶尔一次同步带 --tag 成为发布：channel.json 向每个安装宣告它，并有一个 GitHub Release。vX.Y.0 或用 --full 设置的三段 vX.Y.Z 发布还会启动 Release 工作流，构建签名的安装包；默认的 vX.Y.Z 或 vX.Y.Z.W 发布只有代码。稳定版 App（端口 18100）在 App 内更新到每个发布。没有 dev 提交是 main 的祖先，两条线永不合并。">
+<svg class="fig-wide" viewBox="0 0 680 372" role="img" aria-label="三行。dev 接收主 checkout 或 worktree 里 git commit 的每个提交，安装到本机的稳定版 App。大约每天一次，scripts/publishing/publish-github.sh -m 把当前 dev 的文件树压成 main 上的一个提交，并让 latest.json 指向它，不通知任何人。main 有自己的历史，一次同步一个提交，是 GitHub 唯一承载的线；推送它不启动任何工作流。偶尔一次同步带 --tag 成为发布：channel.json 向每个安装宣告它，并有一个 GitHub Release。vX.Y.0 或用 --full 设置的三段 vX.Y.Z 发布还会启动 Release 工作流，构建签名的安装包；默认的 vX.Y.Z 或 vX.Y.Z.W 发布只有代码。稳定版 App（端口 18100）在 App 内更新到每个发布。没有 dev 提交是 main 的祖先，两条线永不合并。">
   <defs>
     <marker id="p-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker>
   </defs>
 
   <text class="t-big" translate="no" x="0" y="44">dev</text>
   <text class="t-soft" x="0" y="68">每个提交</text>
-  <text class="t-soft" x="0" y="88">开发版，18200</text>
+  <text class="t-soft" x="0" y="88">稳定版 App，update-stable.py</text>
   <line class="ln" x1="200" y1="38" x2="680" y2="38"/>
   <circle class="gate" cx="224" cy="38" r="4"/><circle class="gate" cx="248" cy="38" r="4"/><circle class="gate" cx="272" cy="38" r="4"/><circle class="gate" cx="296" cy="38" r="4"/><circle class="gate" cx="320" cy="38" r="4"/><circle class="gate" cx="344" cy="38" r="4"/><circle class="gate" cx="368" cy="38" r="4"/><circle class="gate" cx="392" cy="38" r="4"/><circle class="gate" cx="416" cy="38" r="4"/><circle class="gate" cx="440" cy="38" r="4"/><circle class="gate" cx="464" cy="38" r="4"/><circle class="gate" cx="488" cy="38" r="4"/><circle class="gate" cx="512" cy="38" r="4"/><circle class="gate" cx="536" cy="38" r="4"/><circle class="gate" cx="560" cy="38" r="4"/><circle class="gate" cx="584" cy="38" r="4"/><circle class="gate" cx="608" cy="38" r="4"/><circle class="gate" cx="632" cy="38" r="4"/><circle class="gate" cx="656" cy="38" r="4"/>
 
@@ -38,7 +38,7 @@
 </svg>
 
 <ol class="flow fig-narrow">
-  <li><strong translate="no">dev</strong><small>每个提交，在主 checkout 或 worktree 里 <code translate="no">git commit</code></small><small>开发版，端口 18200</small></li>
+  <li><strong translate="no">dev</strong><small>每个提交，在主 checkout 或 worktree 里 <code translate="no">git commit</code></small><small>由 <code translate="no">update-stable.py</code> 安装到本机的稳定版 App</small></li>
   <li class="via"><code translate="no">scripts/publishing/publish-github.sh -m</code>，大约每天一次</li>
   <li><strong translate="no">main</strong><small>一次同步一个压缩提交，有自己的历史</small><small>GitHub；<code translate="no">latest.json</code> 跟着它，不通知任何人</small></li>
   <li class="via"><code translate="no">scripts/publishing/publish-github.sh --tag vX.Y.Z</code>，偶尔一次</li>
@@ -46,13 +46,13 @@
 </ol>
 </figure>
 
-<p>GitHub 只承载 <code translate="no">main</code>。它的历史永不和 <code translate="no">dev</code> 合并，也没有东西把 GitHub 的 <code translate="no">main</code> 拉回来。用户只通过发布得知新版本。本机的稳定版 App 和每个用户的一样，跟随发布。</p>
+<p>GitHub 只承载 <code translate="no">main</code>。它的历史永不和 <code translate="no">dev</code> 合并，也没有东西把 GitHub 的 <code translate="no">main</code> 拉回来。用户只通过发布得知新版本。本机的稳定版 App 和每个用户的一样接收发布，其间还会安装 <code translate="no">dev</code> 的提交。</p>
 
 <h2 id="branches">分支</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">线</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">dev</code></th><td>接收每个提交，来自主 checkout 或 worktree。<a href="dev-instance.zh.html">开发版</a>（<code translate="no">/Applications/OpenProgram Dev.app</code>，端口 18200，<code translate="no">~/.openprogram-dev</code>）运行它，提交后由 <code translate="no">openprogram dev deploy</code> 或 <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code> 更新</td></tr>
+<tr><th scope="row"><code translate="no">dev</code></th><td>接收每个提交，来自主 checkout 或 worktree。<code translate="no">scripts/local-instances/update-stable.py</code> 把它<a href="../repository/integration.zh.html#delivery">安装到稳定版 App</a></td></tr>
 <tr><th scope="row"><code translate="no">main</code></th><td>GitHub 承载的线，有自己的历史。只有 <code translate="no">scripts/publishing/publish-github.sh</code> 往上加：一次同步一个提交，内容是接在上一个 <code translate="no">main</code> 提交之后的 <code translate="no">dev</code> 文件树</td></tr>
 </tbody>
 </table>
@@ -312,7 +312,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 
 <h2 id="rules-for-sessions">会话规则</h2>
 <dl class="commands">
-<dt>提交</dt><dd>按需要频繁提交到 <code translate="no">dev</code>；部署见<a href="dev-instance.zh.html#deploying-to-the-development-instance">部署到开发版</a></dd>
+<dt>提交</dt><dd>按需要频繁提交到 <code translate="no">dev</code>；安装和核对见<a href="../repository/integration.zh.html#delivery">交付</a></dd>
 <dt>同步</dt><dd>大约每天一次，<code translate="no">dev</code> 有新提交时，不带 <code translate="no">--tag</code>；只更新 <code translate="no">latest.json</code></dd>
 <dt>发布</dt><dd>版本准备好时：用 <code translate="no">release-version.py set [--full]</code> 改版本号，写发布说明，再带 <code translate="no">--tag vX.Y.Z</code>。要重建安装包时用 <code translate="no">vX.Y.0</code> 或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code>，否则用纯代码的 <code translate="no">vX.Y.Z</code> 或 <code translate="no">vX.Y.Z.W</code></dd>
 <dt>禁止</dt><dd class="struck">在 <code translate="no">main</code> 上提交</dd>

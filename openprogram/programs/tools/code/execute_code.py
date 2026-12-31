@@ -48,8 +48,10 @@ DESCRIPTION = (
     "stderr + exit code + elapsed time. Isolated from the agent's "
     "own process. The local backend applies the configured OpenProgram "
     "sandbox; Docker and SSH use their configured execution boundary. "
-    "Use this for data wrangling, quick maths, "
-    "library probes, plotting to disk — prefer bash for shell commands."
+    "By default it runs in OpenProgram's own Python, which has the standard "
+    "library, pypdf and Pillow, and no numpy, pandas or matplotlib: for data "
+    "analysis or plotting pass `python`, the interpreter of an environment "
+    "that has them, or use bash with the project's Python."
 )
 
 
@@ -70,7 +72,7 @@ SPEC: dict[str, Any] = {
             },
             "python": {
                 "type": "string",
-                "description": "Override the Python interpreter path. Default: sys.executable.",
+                "description": "Path of the Python interpreter to run. Default: OpenProgram's own.",
             },
         },
         "required": ["code"],

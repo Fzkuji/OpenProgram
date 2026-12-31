@@ -222,6 +222,8 @@ class TelegramChannel(Channel):
                             stop.wait(_CONFLICT_WAIT_SECONDS)
                             continue
                         consecutive_errors += 1
+                        if consecutive_errors >= self.FAILED_POLLS_SHOWN:
+                            self.disconnected()
                         if r.status_code == 429 or data.get("error_code") == 429:
                             retry_after = _extract_retry_after(data, getattr(r, "headers", None))
                             wait = retry_after if retry_after > 0 else _poll_backoff(consecutive_errors)
@@ -241,6 +243,7 @@ class TelegramChannel(Channel):
                         continue
 
                     consecutive_errors = 0
+                    self.connected()
                     updates = data.get("result", [])
                     if updates and not self.bot_user_id:
                         # A mention is only recognised with the bot's own name,
@@ -267,6 +270,8 @@ class TelegramChannel(Channel):
                     _close_client(client)
                     client = None
                     consecutive_errors += 1
+                    if consecutive_errors >= self.FAILED_POLLS_SHOWN:
+                        self.disconnected()
                     wait = _poll_backoff(consecutive_errors)
                     _log.info("[%s] poll failed (%s); retry in %.2fs", tag, type(e).__name__, wait)
                     stop.wait(wait)

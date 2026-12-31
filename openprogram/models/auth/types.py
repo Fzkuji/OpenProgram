@@ -114,7 +114,8 @@ class Credential:
     cooldown_since_ms: int = 0
     #: model id -> ms until which this credential is not used for that model.
     blocked_models: dict = field(default_factory=dict)
-    #: ``{"code", "message", "at"}`` of the last failure, or ``None``.
+    #: ``{"code", "message", "at"}`` of the last failure (and ``model`` when it
+    #: holds only that model), or ``None``.
     last_error: Optional[dict] = None
     last_used_at_ms: int = 0
     use_count: int = 0

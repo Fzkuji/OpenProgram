@@ -76,7 +76,6 @@ export function BrowserControlBar({
 }) {
   const { text } = useTranslation();
   useBrowserControlStore(s => s.showActions);
-  useBrowserControlStore(s => s.pending);
   useBrowserControlStore(s => s.resumeError);
   useBrowserControlStore(s => s.history);
   useBrowserControlStore(s => s.running);

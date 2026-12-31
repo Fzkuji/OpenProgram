@@ -40,7 +40,6 @@ import { PhonePortal } from "@/components/phone/phone-portal";
 import { formatEffortLabel } from "@/lib/effort/effort-color";
 import { useTranslation } from "@/lib/i18n";
 import { useSimpleView } from "@/lib/interface-view/store";
-import { haptic } from "@/lib/mobile/bridge";
 import { navigate } from "@/lib/nav/navigate";
 import { SolarIcon } from "@/components/solar-icons";
 import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
@@ -262,7 +261,7 @@ function PickRow({ title, value, current, groups, onPick, disabled }: {
         inputIconPosition: "end",
         pageBackLinkText: text("Back", "返回"),
         // Its `change` event, which Framework7's types leave out.
-        on: { change: (_select: unknown, next: unknown) => { haptic("selection"); pick.current(String(next)); } },
+        on: { change: (_select: unknown, next: unknown) => pick.current(String(next)) },
       } as SmartSelect.Parameters}
     >
       <select name={title} value={value} onChange={() => {}}>
@@ -282,7 +281,7 @@ PickRow.displayName = "f7-list-item-pick";
 function ToggleRow({ title, note, on, flip }: { title: string; note?: string; on: boolean; flip: () => void }) {
   return (
     <ListItem title={title} footer={note}>
-      <Toggle slot="after" checked={on} onToggleChange={() => { haptic("selection"); flip(); }} />
+      <Toggle slot="after" checked={on} onToggleChange={flip} />
     </ListItem>
   );
 }
@@ -416,7 +415,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
             <Segmented strong>
               {efforts.map((option) => (
                 <Button key={option.value} active={option.value === props.thinking}
-                  onClick={() => { haptic("selection"); props.setThinking(option.value as typeof props.thinking); }}>
+                  onClick={() => props.setThinking(option.value as typeof props.thinking)}>
                   {option.label}
                 </Button>
               ))}

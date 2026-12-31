@@ -454,10 +454,33 @@ def test_wait_for_text_reads_until_the_window_shows_it(computer, monkeypatch):
         computer.state_text = next(texts, "Saved to disk")
         return original(session, app, **options)
     computer.get_state = reads
+    monkeypatch.setattr(computer, "settle", lambda *args: pytest.fail("the wait has just read the window"))
     result = _app().act({"app": "Notes"}, [("wait", {"text": "saved", "seconds": 5})], _call())
-    assert "waited until 'saved' showed" in result.text
-    final = computer.calls[-1]
-    assert final[0] == "get_state" and final[3]["full"] is True
+    assert "waited until 'saved' showed" in result.text and result.text.endswith("Saved to disk")
+    # The look that found the text is the state returned: the tree is not read once more.
+    assert [call[3]["include"] for call in computer.calls] == ["tree"] * 3
+
+
+def test_a_wait_for_text_in_a_slow_window_keeps_to_its_limit_and_adds_only_the_screenshot(computer, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(desktop.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(desktop.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+    def slow(session, app, **options):
+        computer.calls.append(("get_state", options["include"]))
+        if options["include"] == "screenshot":
+            return base.Observation(f"App: Notes\nScreenshot: 10x10 pixels\n\n{base.TREE_NOT_READ}", b"png", app)
+        now[0] += min(4.0, base.read_time_left())
+        return base.Observation("App: Notes\nThe tree was cut after 1 elements\n\nAccessibility tree:\n0 window",
+                                None, app)
+    computer.get_state = slow
+    result = _app().act({"app": "Notes"}, [("wait", {"text": "never"})], _call())
+    assert "'never' did not show" in result.text and now[0] - 100.0 <= 10.0
+    assert result.text.endswith("App: Notes\nScreenshot: 10x10 pixels\n\nThe tree was cut after 1 elements\n\n"
+                                "Accessibility tree:\n0 window")
+    assert result.images == [b"png"]
+    # A third look would be cut shorter than the second and show less.
+    assert computer.calls == [("get_state", "tree")] * 2 + [("get_state", "screenshot")]
 
 
 def test_wait_for_text_reads_the_text_of_the_screenshot_of_a_window_with_little_tree(computer, monkeypatch):

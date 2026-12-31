@@ -4,52 +4,50 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import stat
 import tempfile
 import time
 
-from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, open_regular_binary
 from ..types import DEFAULT_APP_PATH
-from ..delivery.package_protocol import _file
-from ..delivery.package_protocol import _read_or_hash
 from ..types import UpdatePhase
 
 CLI_ENTRIES = {"cli:version": ("--version",), "cli:help": ("--help",)}
 NATIVE_ENTRIES = CLI_ENTRIES.keys() | {"test:python"}
 
 
-def runtime_identity(app: Path, *, expected_revision=None) -> dict:
-    """Read the actual installed prefix, never search PATH or execute metadata."""
-    try:
-        resources = _file(app, "Contents/Resources")
-        manifest_path = _file(resources, "runtime/runtime-manifest.json")
-        manifest_bytes = _read_or_hash(manifest_path, limit=16384, read=True)
-        manifest = json.loads(manifest_bytes)
-        if (not isinstance(manifest, dict) or type(manifest.get("schema")) is not int
-                or manifest["schema"] != 2 or not isinstance(manifest.get("python"), str)):
-            raise ValueError
-        python = _file(resources, "runtime/" + manifest["python"])
-        match = re.fullmatch(r"python(\d+\.\d+)", python.name)
-        if python.parent.name != "bin" or not match or not os.access(python, os.X_OK):
-            raise ValueError
-        prefix = python.parent.parent
-        package = _file(prefix, f"lib/python{match[1]}/site-packages/openprogram")
-        marker = _read_or_hash(_file(package, "_build_revision.txt"), limit=80, read=True).decode("ascii").strip()
-        app_marker = _read_or_hash(_file(resources, "openprogram-source-revision"), limit=80, read=True).decode("ascii").strip()
-        if (not re.fullmatch(r"[0-9a-f]{40}(?:-dirty)?", marker) or marker != app_marker
-                or expected_revision is not None and marker != expected_revision):
-            raise ValueError
-        return dict(python=str(python), prefix=str(prefix), revision=marker,
-                    python_sha256=_read_or_hash(python, limit=64 * 1024 * 1024),
-                    manifest_sha256=_read_or_hash(manifest_path, limit=16384),
-                    cli_sha256=_read_or_hash(_file(package, "__main__.py"), limit=1_048_576))
-    except (OSError, ValueError, TypeError, KeyError):
-        raise ValueError("installed CLI runtime identity is unavailable or changed") from None
+def _file(root: Path, relative: str) -> Path:
+    if (not isinstance(relative, str) or not relative or len(relative) > 512
+            or "\\" in relative or PurePosixPath(relative).is_absolute()
+            or str(PurePosixPath(relative)) != relative or ".." in PurePosixPath(relative).parts):
+        raise ValueError("invalid candidate path")
+    current = root
+    for part in ("", *PurePosixPath(relative).parts):
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("symlink in candidate path")
+    return current
+
+
+def _hash(path: Path, *, limit: int) -> str:
+    with open_regular_binary(path) as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError("invalid candidate file")
+        digest = hashlib.sha256()
+        size = 0
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            size += len(chunk)
+            if size > limit:
+                raise ValueError("candidate file exceeds size bound")
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 def version_identity(version_dir: Path, *, expected_revision=None) -> dict:
-    """The same receipt for a sealed version: identity comes from ``version.json``."""
+    """What a receipt says about the runtime it ran; read from the sealed version's ``version.json``."""
     from openprogram.host._platform import runtime_layout as paths
 
     try:
@@ -78,17 +76,13 @@ def trial_version_dir(record) -> Path | None:
 
 def identity_for(record, *, expected_revision=None) -> dict:
     version_dir = trial_version_dir(record)
-    if version_dir is not None:
-        return version_identity(version_dir, expected_revision=expected_revision)
-    return runtime_identity(Path(DEFAULT_APP_PATH), expected_revision=expected_revision)
+    if version_dir is None:
+        raise ValueError("command and candidate checks run in the trial")
+    return version_identity(version_dir, expected_revision=expected_revision)
 
 
 def admit_plan(plan, request) -> None:
-    # Under sealed versions the trial's own identity proves the runtime, at the time it runs.
-    if not request.controller_version and any(check["entry"] in NATIVE_ENTRIES for check in plan["checks"]):
-        from ..control.supervisor import _sandbox_executable
-        _sandbox_executable()
-        runtime_identity(Path(DEFAULT_APP_PATH))
+    # The trial's own identity proves the runtime, at the time it runs.
     for check in plan["checks"]:
         if check["entry"] == "test:python":
             candidate_identity(request, check)
@@ -113,7 +107,7 @@ def candidate_identity(request, check, *, frozen=None) -> dict:
     script = _file(candidate, check["argv"][0])
     git(candidate, "ls-files", "--error-unmatch", "--", check["argv"][0])
     return dict(path=str(candidate), branch=worktree.branch_name, revision=request.candidate_sha,
-                script=check["argv"][0], script_sha256=_read_or_hash(script, limit=1_048_576))
+                script=check["argv"][0], script_sha256=_hash(script, limit=1_048_576))
 
 
 def observe_native(store, record, check, deadline, revalidate) -> dict:

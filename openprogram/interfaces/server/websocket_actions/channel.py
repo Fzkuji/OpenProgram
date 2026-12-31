@@ -39,7 +39,7 @@ async def handle_list_channel_accounts(ws, cmd: dict):
         for a in _acc.list_all_accounts()
     ]
     await ws.send_text(json.dumps({
-        "type": "channel_accounts", "data": rows,
+        "type": "channel_accounts", "data": rows, "forms": _acc.credential_forms(),
     }, default=str))
 
 
@@ -101,7 +101,7 @@ async def handle_start_channel_login(ws, cmd: dict):
 
 
 async def handle_add_channel_account(ws, cmd: dict):
-    """Token-based registration for discord / telegram / slack."""
+    """Add an account with the values its channel signs in with."""
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "channel_account_added",
@@ -109,30 +109,14 @@ async def handle_add_channel_account(ws, cmd: dict):
         }))
         return
     from openprogram.interfaces.channels import accounts as _acc
-    from openprogram.interfaces.server.request_validation import (
-        validate_channel_account_credentials,
-    )
 
+    channel, account_id = str(cmd.get("channel") or ""), str(cmd.get("account_id") or "")
     try:
-        ch, acct_id, creds = validate_channel_account_credentials(
-            cmd.get("channel"), cmd.get("account_id"), cmd.get("token"), cmd.get("app_token"),
-        )
+        _acc.sign_in(channel, account_id, cmd.get("credentials"))
+        data = {"ok": True, "channel": channel.strip().lower(), "account_id": account_id.strip()}
     except ValueError as exc:
-        await ws.send_text(json.dumps({
-            "type": "channel_account_added",
-            "data": {"ok": False, "error": said(exc)},
-        }))
-        return
-    try:
-        _acc.create(ch, acct_id)
-    except ValueError:
-        # already exists — fall through to credential update
-        pass
-    _acc.save_credentials(ch, acct_id, creds)
-    await ws.send_text(json.dumps({
-        "type": "channel_account_added",
-        "data": {"ok": True, "channel": ch, "account_id": acct_id},
-    }))
+        data = {"ok": False, "error": said(exc)}
+    await ws.send_text(json.dumps({"type": "channel_account_added", "data": data}))
 
 
 async def handle_remove_channel_account(ws, cmd: dict):

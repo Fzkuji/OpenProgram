@@ -14,9 +14,11 @@ import pytest
 from openprogram.models.gateway import key_scope, media, realtime as gw_rt
 from openprogram.programs.applications.live_control.codex_voice import voice_prompt
 from openprogram.programs.applications.live_control.realtime import (
-    TOOLS,
+    realtime_tools_for_mode,
     GatewayRealtimeBackend,
 )
+
+TOOLS = realtime_tools_for_mode("background")
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 

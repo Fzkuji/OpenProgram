@@ -41,7 +41,7 @@
 </tbody>
 </table>
 <h3 id="codex-shared-login">One ChatGPT login per machine</h3>
-<p>A ChatGPT sign-in is one refresh-token family, and on a machine it lives in the Codex CLI's <code translate="no">~/.codex/auth.json</code> (or <code translate="no">$CODEX_HOME</code>). The Codex CLI refreshes it, an <code translate="no">import</code> credential reads it (the development instance has only this one), and an OpenProgram <code translate="no">oauth</code> login of the same account keeps a copy. All of them take that file's refresh lock.</p>
+<p>A ChatGPT sign-in is one refresh-token family, and on a machine it lives in the Codex CLI's <code translate="no">~/.codex/auth.json</code> (or <code translate="no">$CODEX_HOME</code>). The Codex CLI refreshes it, an <code translate="no">import</code> credential reads it, and an OpenProgram <code translate="no">oauth</code> login of the same account keeps a copy. All of them take that file's refresh lock.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Holder</th><th scope="col">Refresh</th></tr></thead>
 <tbody>

@@ -73,7 +73,7 @@ class _Attempts:
             worktree_id="none", base_sha=tip, candidate_sha=commit, changed_paths=self._changed(commit, tip),
             pre_update_evidence=(f"official-version:{version}",), goal=f"Install the official release as {version}",
             assertions=(f"OpenProgram runs commit {commit}.",), kind="official",
-            timeout_seconds=backend.timeout_seconds(backend.VERSIONS),
+            timeout_seconds=backend.VERSIONS_TIMEOUT_SECONDS,
             # The controller that finishes a rescue is the new version's too: the installed one is what failed.
             controller_version=version if (self.hold_marks or {}).get("rescue") else self.controller_version,
             candidate_version=version,

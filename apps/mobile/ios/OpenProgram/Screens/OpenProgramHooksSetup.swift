@@ -72,20 +72,45 @@ enum OpenProgramHooksSetup {
         }
 
         OpenProgramPeerHooks.openServerSettings = { context, navigationController in
+            Self.askComputer(context, on: navigationController, title: Self.isChinese ? "哪台电脑的设置？" : "Settings of which computer?") {
+                makeServerSettingsController(context: context, world: $0)
+            }
+        }
+
+        OpenProgramMenus.newProject = {
+            guard let context = currentAccountContext(), let navigationController = currentNavigationController() else {
+                return
+            }
+            Self.askComputer(context, on: navigationController, title: Self.isChinese ? "在哪台电脑上新建项目？" : "New project on which computer?") {
+                makeNewProjectController(context: context, world: $0)
+            }
+        }
+
+        OpenProgramPeerHooks.openArchivedChats = { context, navigationController, peerId in
             Self.ask({ catalogue in
-                catalogue.worlds.map { (world: $0, name: catalogue.name(of: $0), state: $0.isHere ? "" : Self.isChinese ? "未连接" : "Not connected") }
-            }) { worlds in
-                if worlds.count < 2 {
-                    if let only = worlds.first {
-                        navigationController.pushViewController(makeServerSettingsController(context: context, world: only.world))
-                    }
-                    return
+                (catalogue.project(channel: peerId.id._internalGetInt64Value())?.parts ?? []).map {
+                    (world: $0.world, project: $0.project.id, name: catalogue.name(of: $0.world))
                 }
-                Self.ask(context, on: navigationController, title: Self.isChinese ? "哪台电脑的设置？" : "Settings of which computer?", choices: worlds.map { item in
-                    (item.name, item.state, {
-                        navigationController.pushViewController(makeServerSettingsController(context: context, world: item.world))
-                    })
-                })
+            }) { homes in
+                navigationController.pushViewController(makeArchivedChatsController(context: context, homes: homes))
+            }
+        }
+
+        OpenProgramMenus.archive = { peerId, threadId in
+            TelegramServer.shared.queue.async {
+                if let chat = Self.chat(peerId: peerId, threadId: threadId) {
+                    chat.world.archive(chat)
+                }
+            }
+        }
+
+        OpenProgramMenus.message = { message in
+            return Signal { subscriber in
+                TelegramServer.shared.queue.async {
+                    subscriber.putNext(Self.items(of: message))
+                    subscriber.putCompletion()
+                }
+                return EmptyDisposable
             }
         }
 
@@ -303,6 +328,60 @@ enum OpenProgramHooksSetup {
                 problem = .unreachable((try? PairingLink(link))?.addresses ?? [])
             }
             return OpenProgramPairingLink.Problem(text: problem.errorDescription ?? "", retry: problem.canRetry ? (Self.isChinese ? "重试" : "Try Again") : nil)
+        }
+    }
+
+    /// What the computer can do with a message, for its menu. Runs on the
+    /// server's queue.
+    private static func items(of message: EngineMessage.Id) -> [OpenProgramMenus.Item] {
+        let catalogue = TelegramServer.shared.catalogue
+        let isForum = message.peerId.namespace == Namespaces.Peer.CloudChannel
+        let side: TelegramWorld.Side = isForum ? .forum : .agent
+        guard message.namespace == Namespaces.Message.Cloud,
+              let chat = isForum ? catalogue.chat(channel: message.peerId.id._internalGetInt64Value(), message: message.id) : catalogue.chat(directMessage: message.id),
+              let row = chat.world.messages(of: chat, side).first(where: { $0.id == message.id })?.row else {
+            return []
+        }
+        func item(_ title: String, _ icon: String, _ run: @escaping (@escaping (String?) -> Void) -> Void) -> OpenProgramMenus.Item {
+            return OpenProgramMenus.Item(title: title, icon: icon) {
+                TelegramServer.shared.queue.async {
+                    run { refusal in
+                        refusal.map(catalogue.tell)
+                    }
+                }
+            }
+        }
+        var items: [OpenProgramMenus.Item] = []
+        if chat.world.canRegenerate(row, in: chat) {
+            items.append(item(Self.isChinese ? "重新生成" : "Regenerate", "Chat/Context Menu/Reload") { chat.world.regenerate(row, in: chat, completion: $0) })
+        }
+        if let versions = chat.world.versions(row, in: chat) {
+            if let previous = versions.previous {
+                items.append(item((Self.isChinese ? "上一个版本" : "Previous Version") + " (\(versions.index - 1)/\(versions.total))", "Chat/Context Menu/Back") { chat.world.show(version: previous, in: chat, completion: $0) })
+            }
+            if let next = versions.next {
+                items.append(item((Self.isChinese ? "下一个版本" : "Next Version") + " (\(versions.index + 1)/\(versions.total))", "Chat/Context Menu/Arrow") { chat.world.show(version: next, in: chat, completion: $0) })
+            }
+        }
+        return items
+    }
+
+    /// Opens a screen of a computer: of the one there is, or of the one the person chooses.
+    private static func askComputer(_ context: AccountContext, on navigationController: NavigationController, title: String, screen: @escaping (TelegramWorld) -> ViewController) {
+        Self.ask({ catalogue in
+            catalogue.worlds.map { (world: $0, name: catalogue.name(of: $0), state: $0.isHere ? "" : Self.isChinese ? "未连接" : "Not connected") }
+        }) { worlds in
+            if worlds.count < 2 {
+                if let only = worlds.first {
+                    navigationController.pushViewController(screen(only.world))
+                }
+                return
+            }
+            Self.ask(context, on: navigationController, title: title, choices: worlds.map { item in
+                (item.name, item.state, {
+                    navigationController.pushViewController(screen(item.world))
+                })
+            })
         }
     }
 

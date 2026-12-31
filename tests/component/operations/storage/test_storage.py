@@ -1,8 +1,10 @@
 """What uses the disk is measured, shown, and cleared without taking anything else away."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -269,6 +271,15 @@ def test_logs_pictures_and_indexes_keep_within_their_limits(state, monkeypatch):
     pictures = [_file(state / "cache" / "file-thumbnails" / f"{age}.png", 10_000, age=age) for age in (300, 200, 100)]
     unused = _file(state / "repo_index" / "old.sqlite", 10, age=limits.INDEX_SECONDS + 60)
     used = _file(state / "repo_index" / "new.sqlite", 10)
+    # As a process that was killed leaves them: nothing has them open, and all rows are still in the journals.
+    left = [state / "repo_index" / name for name in ("left.sqlite", "left-long-ago.sqlite")]
+    with contextlib.closing(sqlite3.connect(state / "made.sqlite")) as made:
+        made.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (v); INSERT INTO t VALUES (1)")
+        for path in left:
+            for suffix in ("", "-wal"):
+                Path(f"{path}{suffix}").write_bytes((state / f"made.sqlite{suffix}").read_bytes())
+                if path == left[1]:
+                    os.utime(f"{path}{suffix}", (time.time() - limits.INDEX_SECONDS - 60,) * 2)
 
     limits.apply()
 
@@ -276,6 +287,35 @@ def test_logs_pictures_and_indexes_keep_within_their_limits(state, monkeypatch):
     assert server.stat().st_size == 0
     assert [path.exists() for path in pictures] == [False, True, True]
     assert not unused.exists() and used.exists()
+    assert sorted(path.name for path in used.parent.iterdir()) == ["left.sqlite", "new.sqlite"]
+    with contextlib.closing(sqlite3.connect(left[0])) as index:
+        assert index.execute("SELECT v FROM t").fetchall() == [(1,)]
+
+
+def test_older_copies_made_before_an_update_go_once_the_new_version_ran_for_two_days(state):
+    day = 86_400
+    restored = time.strftime("before-restore-%Y%m%dT%H%M%SZ", time.gmtime(time.time() - 5 * day))
+    copies = [state / "backups" / name for name in ("pre-switch-su_1", restored, "pre-switch-su_2")]
+    for path, age in zip(reversed(copies), (1, 5, 9)):      # The folder of the oldest one changed last, as after a look into it.
+        _file(path / "usage.db", 9000, age=age * day)
+    report.measure_here()
+    assert [(row["name"], row["bytes"]) for row in report.view()["update_copies"]] == [
+        (path.name, _size(path)) for path in reversed(copies)]
+    assert _by_id(report.view())["backups"]["clearable"] == 2 * _size(copies[0])
+
+    limits.apply()
+    assert all(path.exists() for path in copies), "the new version runs since yesterday"
+
+    os.utime(copies[2] / "usage.db", (time.time() - 3 * day,) * 2)
+    phase = state / "self-updates" / "su_2" / "state.json"
+    phase.parent.mkdir(parents=True)
+    phase.write_text('{"phase": "rolled_back"}', encoding="utf-8")
+    limits.apply()
+    assert all(path.exists() for path in copies), "it did not run well"
+
+    phase.write_text('{"phase": "succeeded"}', encoding="utf-8")
+    limits.apply()
+    assert [path.name for path in (state / "backups").iterdir()] == ["pre-switch-su_2"]
 
 
 def test_the_level_of_the_disk(state, monkeypatch):

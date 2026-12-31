@@ -61,7 +61,7 @@
 <h2 id="residual">Residual: a split page ahead of its frame</h2>
 <p>The native page and the App's DOM reach the display as two compositor clients, so a split pane's page can show away from its frame during a move. The floating preview covers this with a hold; a split pane has none.</p>
 <dl class="pairs">
-<dt>Measured</dt><dd>Dev App, 24 split-sidebar moves at load 4.6 to 6.2: 112 of 979 draws away, by up to 13 px</dd>
+<dt>Measured</dt><dd>macOS App, 24 split-sidebar moves at load 4.6 to 6.2: 112 of 979 draws away, by up to 13 px</dd>
 </dl>
 <details>
 <summary>Why per-frame reports cannot fix it</summary>
@@ -80,7 +80,7 @@
 </details>
 
 <h2 id="guests">Why pages are not guests of the App's frame</h2>
-<p>A <code translate="no">&lt;webview&gt;</code> guest moves, clips and folds with the DOM and takes no bounds. In 48 split-panel moves at load 6 to 12 on the Dev App and Electron 45, no draw showed it away from its frame, and move frames were slightly cheaper (median 3.2 to 3.4 ms against 3.7 to 3.9). Agent input decides against it:</p>
+<p>A <code translate="no">&lt;webview&gt;</code> guest moves, clips and folds with the DOM and takes no bounds. In 48 split-panel moves at load 6 to 12 in the macOS App with Electron 45, no draw showed it away from its frame, and move frames were slightly cheaper (median 3.2 to 3.4 ms against 3.7 to 3.9). Agent input decides against it:</p>
 <table class="stack">
 <thead><tr><th scope="col">Agent input</th><th scope="col">Guest</th><th scope="col">Native view</th></tr></thead>
 <tbody>

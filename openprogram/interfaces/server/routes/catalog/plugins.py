@@ -13,6 +13,8 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
+
 _log = logging.getLogger(__name__)
 
 
@@ -34,7 +36,7 @@ def _plugin_to_dict(p) -> dict[str, Any]:
         "contributions": dict(p.ctx.contributions) if p.ctx is not None else {},
         "enabled": p.enabled,
         "loaded": p.loaded,
-        "error": p.error,
+        "error": said(p.error),
     }
 
 
@@ -53,7 +55,7 @@ def register(app):
             row = _plugin_to_dict(p)
             row["trust"] = trust.get_trust(p.name)
             rows.append(row)
-        return JSONResponse(content={"plugins": rows, "errors": loader.all_errors()})
+        return JSONResponse(content={"plugins": rows, "errors": {k: said(v) for k, v in loader.all_errors().items()}})
 
     @app.get("/api/plugins/inspect")
     def inspect_api():
@@ -177,7 +179,7 @@ def register(app):
 
     @app.post("/api/plugins/{name}/toggle")
     async def toggle_api(name: str, body: dict):
-        from openprogram.extensions.plugins import paths as pp, loader
+        from openprogram.extensions.plugins import paths as pp, loader, trust
         try:
             pp.sanitize_name(name)
         except ValueError:
@@ -192,8 +194,10 @@ def register(app):
             return JSONResponse(content={"error": "not found"}, status_code=404)
         except PermissionError as e:
             from openprogram.extensions.plugins.manifest import PluginContainsCode
-            code = "contains_code" if isinstance(e, PluginContainsCode) else "trust"
-            return JSONResponse(content={"error": str(e), "code": code}, status_code=403)
+            # "trust" is what the owner's answer settles; other refusals stay after it.
+            code = ("contains_code" if isinstance(e, PluginContainsCode)
+                    else "trust" if trust.get_trust(name) == "untrusted" else "refused")
+            return JSONResponse(content={"error": said(e), "code": code}, status_code=403)
         except Exception as e:
             return JSONResponse(content={"error": str(e)}, status_code=500)
         return JSONResponse(content=_plugin_to_dict(p))
@@ -210,7 +214,7 @@ def register(app):
         except KeyError:
             return JSONResponse(content={"error": "not found"}, status_code=404)
         except Exception as e:
-            return JSONResponse(content={"error": str(e)}, status_code=500)
+            return JSONResponse(content={"error": said(e)}, status_code=500)
         return JSONResponse(content=_plugin_to_dict(p))
 
     @app.post("/api/plugins/{name}/validate")

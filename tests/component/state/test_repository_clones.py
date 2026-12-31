@@ -1,5 +1,5 @@
-"""Clones of references, plugins, Programs and Forge repositories: files past
-Windows' 260-character limit, and what a removed or failed clone leaves."""
+"""Clones of references, plugins and Programs: files past Windows' 260-character
+limit, and what a removed or failed clone leaves."""
 from __future__ import annotations
 
 import os
@@ -177,11 +177,3 @@ def test_a_program_with_deep_folders_is_installed(repository, tmp_path, monkeypa
     monkeypatch.setattr(programs, "_normalize_git_ref", lambda ref: ref)
     programs._install_git(str(repository))
     assert _is_complete(root / "deep")
-
-
-def test_a_forge_clone_with_deep_folders_is_complete(repository, tmp_path):
-    from openprogram.operations.forge.git_ops import ephemeral_git_clone
-
-    destination = tmp_path / "checkout"
-    done = ephemeral_git_clone({"workspace_id": "default"}, "team/deep", destination, local_remote_path=repository)
-    assert done["ok"] and _is_complete(destination)

@@ -3,20 +3,17 @@
 <h1>Docs governance</h1>
 <p>Agents run one command. It fails on what a program can judge, and names the pages a change may have outdated.</p>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 280" role="img" aria-label="Four callers run one command. The pre-commit hook passes staged pages. The test selector passes a worktree&#x27;s changed files or the paths it was given. A deploy passes the commits since the last deploy and only reports. Publishing checks everything. The command prints errors, which block, and warnings with affected pages, which only inform.">
+<svg class="fig-wide" viewBox="0 0 680 280" role="img" aria-label="Three callers run one command. The pre-commit hook passes staged pages. The test selector passes a worktree&#x27;s changed files or the paths it was given. Publishing checks everything. The command prints errors, which block, and warnings with affected pages, which only inform.">
   <defs><marker id="g-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
-  <text class="t-cmd" translate="no" x="0" y="40">pre-commit</text>
-  <text class="t-soft" x="0" y="62">Staged pages</text>
-  <line class="ln" x1="240" y1="44" x2="316" y2="136" marker-end="url(#g-a)"/>
-  <text class="t-cmd" translate="no" x="0" y="102">affected_tests</text>
-  <text class="t-soft" x="0" y="124">Changed files</text>
-  <line class="ln" x1="240" y1="106" x2="316" y2="136" marker-end="url(#g-a)"/>
-  <text class="t-cmd" translate="no" x="0" y="164">refresh-dev-instance.sh</text>
-  <text class="t-soft" x="0" y="186">Since last deploy, report only</text>
-  <line class="ln" x1="240" y1="168" x2="316" y2="136" marker-end="url(#g-a)"/>
-  <text class="t-cmd" translate="no" x="0" y="226">publish-github.sh</text>
-  <text class="t-soft" x="0" y="248">Every page</text>
-  <line class="ln" x1="240" y1="230" x2="316" y2="136" marker-end="url(#g-a)"/>
+  <text class="t-cmd" translate="no" x="0" y="60">pre-commit</text>
+  <text class="t-soft" x="0" y="82">Staged pages</text>
+  <line class="ln" x1="240" y1="64" x2="316" y2="138" marker-end="url(#g-a)"/>
+  <text class="t-cmd" translate="no" x="0" y="134">affected_tests</text>
+  <text class="t-soft" x="0" y="156">Changed files</text>
+  <line class="ln" x1="240" y1="138" x2="316" y2="138" marker-end="url(#g-a)"/>
+  <text class="t-cmd" translate="no" x="0" y="208">publish-github.sh</text>
+  <text class="t-soft" x="0" y="230">Every page</text>
+  <line class="ln" x1="240" y1="212" x2="316" y2="138" marker-end="url(#g-a)"/>
   <rect class="tile" x="320" y="100" width="168" height="76" rx="8"/>
   <text class="t-cmd mid" translate="no" x="404" y="134">docs_site.check</text>
   <text class="t-soft mid" x="404" y="156">One command</text>
@@ -33,7 +30,6 @@
 <ol class="flow fig-narrow">
   <li><code translate="no">pre-commit</code><small>Staged pages</small></li>
   <li><code translate="no">affected_tests</code><small>Changed files</small></li>
-  <li><code translate="no">refresh-dev-instance.sh</code><small>Since last deploy, report only</small></li>
   <li><code translate="no">publish-github.sh</code><small>Every page</small></li>
   <li class="via"><code translate="no">docs_site.check</code></li>
   <li class="flow-end"><strong>Errors</strong><small>file, line, fix</small><small>Warnings: content band</small><small>Affected pages: ask, or acknowledge</small></li>
@@ -77,7 +73,7 @@
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Failing page outside the list</th><td><code translate="no">build.py</code> raises <code translate="no">DocsFormatError</code>, with file, line and fix. There is no iframe fallback.</td></tr>
-<tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_FORMAT=quarantine</code></th><td>Markup unsafe to show publishes as a visible error page, in that language only; other faults are logged and the page renders. Set only by deploys and self-update.</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_FORMAT=quarantine</code></th><td>Markup unsafe to show publishes as a visible error page, in that language only; other faults are logged and the page renders. Set only when a version for the App is built.</td></tr>
 <tr><th scope="row"><code translate="no">PROTOTYPE_PAGES</code></th><td>The list is in <code translate="no">governance/policy.py</code>. A new page there needs a reason in <code translate="no">LOOSENED_BECAUSE</code>.</td></tr>
 </tbody>
 </table>
@@ -166,15 +162,14 @@
 <tbody>
 <tr><th scope="row">Commit in the main checkout</th><td><code translate="no">pre-commit</code>, <code translate="no">--staged</code>, when docs, the baseline or the policy are staged</td><td>Errors on staged pages</td><td>The author is known; with <code translate="no">git commit -- &lt;paths&gt;</code> the index excludes other sessions' files</td></tr>
 <tr><th scope="row">Commit in a worktree</th><td><code translate="no">commit_gate.py</code>, a PreToolUse hook in the tracked <code translate="no">.claude/settings.json</code>, blocks <code translate="no">git commit</code> and <code translate="no">git merge</code>.</td><td>Errors in the branch</td><td><code translate="no">~/.git-hooks</code> cuts the <code translate="no">.git</code> path at its first space, so no Git hook runs here</td></tr>
-<tr><th scope="row">Merge or fast-forward in the main checkout</th><td><code translate="no">post-merge</code>: <code translate="no">--base ORIG_HEAD --report-only</code></td><td>Nothing</td><td>Runs no pre-commit; a cherry-pick runs nothing at all, so it is caught by the next deploy report or at publish</td></tr>
+<tr><th scope="row">Merge or fast-forward in the main checkout</th><td><code translate="no">post-merge</code>: <code translate="no">--base ORIG_HEAD --report-only</code></td><td>Nothing</td><td>Runs no pre-commit; a cherry-pick runs nothing at all, so it is caught at publish</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --quick --run</code></th><td>No docs check</td><td>No gate result</td><td>Focused feedback while editing. Run the gate before committing.</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --run</code></th><td>Every change</td><td>Errors on named paths or a worktree's own changes</td><td>Agents already run it</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --run</code>, shared checkout, no paths</th><td>Every change</td><td>Nothing: reports</td><td>The dirty tree holds other sessions' pages</td></tr>
-<tr><th scope="row"><code translate="no">refresh-dev-instance.sh</code></th><td><code translate="no">--base &lt;last deployed&gt; --report-only</code>, then quarantine build</td><td>Nothing</td><td>Commits there come from all sessions</td></tr>
 <tr><th scope="row"><code translate="no">publish-github.sh</code></th><td><code translate="no">--all</code>, before pushing</td><td>Every error</td><td>The whole product leaves the machine; rare and deliberate</td></tr>
 </tbody>
 </table>
-<p class="note">Affected pages and warnings only inform: whether a page needs rewriting takes judgement. Hooks are unversioned, so <code translate="no">scripts/git-hooks/install.sh</code> copies them on every deploy and publish, recording the commit beside them so an older checkout cannot downgrade them; the main checkout warns when one is stale. A hook without a venv, or exit 2, never blocks.</p>
+<p class="note">Affected pages and warnings only inform: whether a page needs rewriting takes judgement. Hooks are unversioned, so <code translate="no">scripts/git-hooks/install.sh</code> copies them when <code translate="no">update-stable.py</code> installs a commit and on every publish, recording the commit beside them so an older checkout cannot downgrade them; the main checkout warns when one is stale. A hook without a venv, or exit 2, never blocks.</p>
 <h2 id="selection">Test selection</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>

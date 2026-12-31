@@ -737,9 +737,8 @@ def _resolve_model(model: Any, model_ref: str | None) -> tuple[Any, str]:
         ref = str(cfg.get("model") or "").strip()
     if not ref:
         raise GroundingUnavailable(
-            "No multimodal vision grounding model is configured. Configure "
-            "computer_use.vision_model (or computer_use.vision_grounding.model) "
-            "as PROVIDER/MODEL_ID."
+            "Locating a target by description is not set up here (no computer_use.vision_model). "
+            "Point by element, or by x,y of the last screenshot."
         )
 
     from openprogram.models.providers.catalog.models import find_model_ref
@@ -873,15 +872,16 @@ class VisionGrounder:
         return max(0.0, min(1.0, min_conf)), max(64, max_edge), max(1.0, timeout_s)
 
     def is_available(self) -> bool:
-        """Whether a model or mock provider callable is configured."""
-        if self._stream_fn is not None or self._complete_fn is not None or self._model is not None:
+        """Whether a call can locate something now: its model is set, listed, and takes images."""
+        if self._stream_fn is not None or self._complete_fn is not None:
             return True
-        if self._model_ref and self._model_ref.strip():
-            return True
-        cfg = read_grounding_config()
-        if cfg.get("enabled") is False:
+        if self._model is None and not self._model_ref and read_grounding_config().get("enabled") is False:
             return False
-        return bool(str(cfg.get("model") or "").strip())
+        try:
+            self._model_resolver(self._model, self._model_ref)
+        except GroundingUnavailable:
+            return False
+        return True
 
     def auto_fallback_enabled(self) -> bool:
         """Whether empty-AX / failed-find automatic fallback should trigger."""

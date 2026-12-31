@@ -5,7 +5,6 @@ reaches the network or ~/.cache."""
 import json
 import random
 
-import numpy as np
 import pytest
 
 from auto_research.tasks.review import anchors as openreview
@@ -13,6 +12,8 @@ from auto_research.tasks.review import predictor as sp
 from auto_research.tasks.review import workflow as wf
 
 from .test_workflow import TITLED, paper, review, run, script_roles  # noqa: F401  fixtures and helpers
+
+np = pytest.importorskip("numpy")
 
 REAL_COLLECT = sp.collect
 

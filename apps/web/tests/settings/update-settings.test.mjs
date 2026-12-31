@@ -269,7 +269,7 @@ test("clicking Check now immediately shows Checking… before IPC settles", asyn
   await view.unmount();
 });
 
-test("when desktop bridge returns null (development build), shows dev deploy notice instead of dead Check now", async () => {
+test("when the App gives no update state, the installed version is shown instead of a dead Check now", async () => {
   const requests = [];
   globalThis.fetch = async (url) => {
     requests.push(String(url));
@@ -280,8 +280,7 @@ test("when desktop bridge returns null (development build), shows dev deploy not
   await view.act(flush);
   assert.deepEqual(requests, ["/api/system/version"]);
   assert.ok(view.container.textContent.includes("1.11.0"));
-  assert.ok(view.container.textContent.includes("Development build"));
-  assert.ok(view.container.textContent.includes("openprogram dev deploy"));
+  assert.ok(view.container.textContent.includes("Source checkout"));
   assert.equal(button(view.container, "Check now"), undefined);
   await view.unmount();
 });

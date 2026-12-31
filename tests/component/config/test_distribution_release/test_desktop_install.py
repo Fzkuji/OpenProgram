@@ -536,13 +536,6 @@ def test_packager_writes_artifact_without_installing(
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     source = _fake_desktop_app(tmp_path / "built", "0.6.4")
-    repo = isolated_packager.parents[3]
-    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "add", "-A"], check=True)
-    subprocess.run([*git, "commit", "-qm", "packager"], check=True)
-    revision = subprocess.run([*git, "rev-parse", "HEAD"], check=True,
-                              capture_output=True, text=True).stdout.strip()
     installed_marker = tmp_path / "installer-called"
     signing_trace = tmp_path / "signing-trace"
     fake_python = fake_bin / "python3"
@@ -587,7 +580,7 @@ def test_packager_writes_artifact_without_installing(
     if explicit_output:
         output = tmp_path / "artifact" / "OpenProgram.app"
     else:
-        output = repo / "apps" / "desktop" / "dist" / "local" / "OpenProgram.app"
+        output = isolated_packager.parents[3] / "apps" / "desktop" / "dist" / "local" / "OpenProgram.app"
         (output / "Contents").mkdir(parents=True)
         (output / "Contents" / "stale").write_text("previous build", encoding="utf-8")
     completed = subprocess.run(
@@ -617,9 +610,6 @@ def test_packager_writes_artifact_without_installing(
     assert not installed_marker.exists()
     assert f"OpenProgram App artifact written to {output}" in completed.stdout
     assert not (output / "Contents" / "stale").exists()
-    marker = output / "Contents" / "Resources" / "openprogram-source-revision"
-    assert marker.read_text(encoding="ascii") == revision + "\n"
-
 
 
 @pytest.mark.macos

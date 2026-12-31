@@ -22,7 +22,11 @@ project's workspace, created on first use.
 from __future__ import annotations
 
 import asyncio
+import inspect as _py_inspect
 import json
+import logging
+import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,6 +34,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform import json_codec
+
+logger = logging.getLogger(__name__)
+from openprogram.host._platform.atomic_file import atomic_write_text
 from openprogram.host._platform.language import said, tr
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state.memory.markdown.parser import read_topic_text
@@ -38,10 +45,31 @@ from openprogram.state.memory.markdown.parser import read_topic_text
 # before giving up. Long enough to cover one write, short enough that a
 # click does not look hung.
 WRITE_LOCK_TIMEOUT_S = 5.0
+_SAFE_AGENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_BLOCK_ID_TAIL = re.compile(r"\s\^([A-Za-z0-9~_-]+)\s*$")
 
 
 async def _project_scope(request: Request):
-    """Serve ``?project=<id>``'s memory workspace for this request."""
+    """Serve ``?project=<id>`` or ``?agent=<id>``'s memory workspace for this request."""
+    agent_id = (request.query_params.get("agent") or "").strip()
+    if agent_id:
+        if not _SAFE_AGENT_ID.fullmatch(agent_id) or agent_id in (".", ".."):
+            raise HTTPException(status_code=400, detail=tr("invalid agent id", "无效的 Agent ID"))
+        from openprogram.state.memory import project_layer
+        from openprogram.state.paths import get_state_dir
+
+        agent_root = (get_state_dir() / "memory-spaces" / "agents" / agent_id).resolve()
+        spaces_root = (get_state_dir() / "memory-spaces" / "agents").resolve()
+        try:
+            agent_root.relative_to(spaces_root)
+        except ValueError:
+            raise HTTPException(status_code=403, detail=tr("forbidden", "无权访问")) from None
+        if not agent_root.is_dir():
+            raise HTTPException(status_code=404, detail=tr("unknown agent memory space", "没有这个 Agent 的记忆空间"))
+        with project_layer.use(agent_root):
+            yield
+        return
+
     project_id = (request.query_params.get("project") or "").strip()
     from openprogram.state.store.project.layout import DEFAULT_PROJECT_ID
 
@@ -56,6 +84,159 @@ async def _project_scope(request: Request):
         raise HTTPException(status_code=404, detail=tr("unknown project", "没有这个项目"))
     with project_layer.use(project_layer.project_memory_root(project.id)):
         yield
+
+
+def _load_pinned_blocks(root: Path) -> list[str]:
+    """Contract #1 helper: delegates to ``core_pins.load_pinned`` when present,
+    with direct fallback to ``<runtime_dir>/core-pins.json``."""
+    try:
+        from openprogram.state.memory.runtime import core_pins
+
+        return list(core_pins.load_pinned(root))
+    except ImportError:
+        pass
+    from openprogram.state.memory.workspace_layout import runtime_dir
+
+    path = runtime_dir(root) / "core-pins.json"
+    if not path.is_file():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    raw = payload.get("pinned") if isinstance(payload, dict) else payload
+    if not isinstance(raw, list):
+        return []
+    seen: list[str] = []
+    for item in raw:
+        bid = str(item or "").strip().lstrip("^")
+        if bid and bid not in seen:
+            seen.append(bid)
+    return seen
+
+
+def _set_pinned_block(root: Path, block_id: str, pinned: bool) -> list[str]:
+    """Contract #1 helper: delegates to ``core_pins.set_pinned`` when present,
+    with 0o600 atomic write fallback to ``<runtime_dir>/core-pins.json``."""
+    clean_id = str(block_id or "").strip().lstrip("^")
+    try:
+        from openprogram.state.memory.runtime import core_pins
+
+        return list(core_pins.set_pinned(root, clean_id, bool(pinned)))
+    except ImportError:
+        pass
+    from openprogram.state.memory.workspace_layout import ensure_runtime_dir
+
+    current = _load_pinned_blocks(root)
+    if pinned:
+        if clean_id and clean_id not in current:
+            current.append(clean_id)
+    else:
+        current = [item for item in current if item != clean_id]
+    path = ensure_runtime_dir(root) / "core-pins.json"
+    atomic_write_text(
+        path,
+        json.dumps({"version": 1, "pinned": current}, ensure_ascii=False, indent=2) + "\n",
+    )
+    if os.name != "nt":
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    return current
+
+
+def _map_budget_stats(root: Path) -> dict:
+    """Contract #2 helper: delegates to ``memory_guide.map_stats`` when present."""
+    from openprogram.state.memory.runtime import memory_guide
+
+    if hasattr(memory_guide, "map_stats"):
+        try:
+            stats = memory_guide.map_stats(root)
+            if isinstance(stats, dict):
+                return {
+                    "map_bytes": int(stats.get("map_bytes", 0)),
+                    "map_budget_bytes": int(stats.get("budget_bytes", memory_guide.GUIDE_MAX_BYTES)),
+                    "map_truncated": bool(stats.get("truncated", False)),
+                    "dropped_sections": list(stats.get("dropped_sections") or []),
+                }
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("memory_guide.map_stats fallback for %s: %s", root, exc)
+    try:
+        guide_text = read_topic_text(root / memory_guide.GUIDE_FILE, lossy=True)
+    except OSError:
+        guide_text = ""
+    map_text, _core = memory_guide.split(guide_text)
+    map_bytes = len(map_text.encode("utf-8"))
+    budget = memory_guide.map_budget(root)
+    shown = memory_guide.map_region(root)
+    dropped: list[str] = []
+    match = re.search(r"left out here, read MEMORY\.md for them:\s*([^)\n]+)\)", shown)
+    if match:
+        dropped = [s.strip() for s in match.group(1).split(";") if s.strip()]
+    truncated = bool(
+        dropped
+        or "the rest of this section is in MEMORY.md" in shown
+        or "MEMORY.md continues; read it for the rest" in shown
+        or map_bytes > budget
+    )
+    return {
+        "map_bytes": map_bytes,
+        "map_budget_bytes": budget,
+        "map_truncated": truncated,
+        "dropped_sections": dropped,
+    }
+
+
+def _rendered_block_ids(rendered_core_raw: str) -> set[str]:
+    """Extract trailing ``^block-id`` anchors from rendered core lines (never ``#^id`` links)."""
+    ids: set[str] = set()
+    for line in rendered_core_raw.splitlines():
+        tail = re.search(r"((?:[ \t]+\^[A-Za-z0-9~_-]+)+)\s*$", line)
+        if tail:
+            ids.update(re.findall(r"\^([A-Za-z0-9~_-]+)", tail.group(1)))
+    return ids
+
+
+def _workspace_space_summary(root: Path) -> dict:
+    """Lightweight non-mutating summary for ``GET /api/memory/spaces``."""
+    topics_dir = root / "topics"
+    topic_files = 0
+    blocks = 0
+    core_exists = False
+    if topics_dir.is_dir():
+        try:
+            from openprogram.state.memory.markdown import read_topic_tree
+
+            tree = read_topic_tree(topics_dir)
+            topic_files = sum(1 for p in topics_dir.rglob("*.md") if p.is_file())
+            blocks = len(tree.units)
+            core_exists = (topics_dir / "core.md").is_file() or (root / "core.md").is_file()
+        except OSError:
+            pass
+    last_outcome = None
+    last_failure_code = None
+    try:
+        from openprogram.state.memory.workspace_layout import runtime_dir
+
+        status_file = runtime_dir(root) / "writer-status.json"
+        if status_file.is_file():
+            data = json.loads(status_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                last_outcome = data.get("last_outcome")
+                lf = data.get("last_failure")
+                if isinstance(lf, dict):
+                    last_failure_code = lf.get("reason_code")
+    except (OSError, ValueError):
+        pass
+    return {
+        "has_memory": topic_files > 0 or blocks > 0 or core_exists,
+        "topic_files": topic_files,
+        "blocks": blocks,
+        "core_exists": core_exists,
+        "last_outcome": last_outcome,
+        "last_failure_code": last_failure_code,
+    }
 
 
 def _require_memory_enabled(request: Request) -> None:
@@ -635,23 +816,66 @@ def register(app):
         from openprogram.state.memory import store
         from openprogram.state.memory.management.config import load_memory_config
         from openprogram.state.memory.management.transaction import workspace_write_lock
+        from openprogram.state.memory.markdown.parser import read_topic_file
         from openprogram.state.tokenizer import o200k
 
         config = load_memory_config()
-        with workspace_write_lock(store.root(), timeout_s=WRITE_LOCK_TIMEOUT_S):
-            from openprogram.state.memory.runtime.memory_guide import prompt_text
+        root = store.root()
+        with workspace_write_lock(root, timeout_s=WRITE_LOCK_TIMEOUT_S):
+            from openprogram.state.memory.runtime import memory_guide
 
             master = _core_master()
             rendered = store.guide()
             master_text = (
                 read_topic_text(master, lossy=True) if master.is_file() else ""
             )
+            guide_text = (
+                read_topic_text(rendered, lossy=True) if rendered.is_file() else ""
+            )
             # What every session reads: MEMORY.md's map, then its core.
-            rendered_text = prompt_text(store.root())
+            rendered_text = memory_guide.prompt_text(root)
             master_stat = master.stat() if master.is_file() else None
             rendered_stat = rendered.stat() if rendered.is_file() else None
+            pinned_blocks = _load_pinned_blocks(root)
+            map_stats = _map_budget_stats(root)
+
+            # Determine per-block kept vs dropped status from topics/core.md vs MEMORY.md core section.
+            _map_part, rendered_core_raw = memory_guide.split(guide_text)
+            rendered_ids = _rendered_block_ids(rendered_core_raw)
+            pinned_set = set(pinned_blocks)
+            core_blocks = []
+            encoding = o200k()
+            if master.is_file():
+                try:
+                    units, _problem = read_topic_file(master, root / "topics")
+                except Exception:  # noqa: BLE001
+                    units = []
+                seen_ids: set[str] = set()
+                for unit in units:
+                    if unit.memory_id in seen_ids:
+                        continue
+                    seen_ids.add(unit.memory_id)
+                    clean = memory_guide.without_evidence(unit.content).strip()
+                    clean = _BLOCK_ID_TAIL.sub("", clean).strip()
+                    core_blocks.append({
+                        "memory_id": unit.memory_id,
+                        "headings": list(unit.headings),
+                        "preview": clean[:240] + ("…" if len(clean) > 240 else ""),
+                        "tokens": len(encoding.encode(clean, disallowed_special=())),
+                        "kept": (unit.memory_id in rendered_ids) if rendered_core_raw.strip() else False,
+                        "pinned": unit.memory_id in pinned_set,
+                    })
+            dropped_blocks = [b["memory_id"] for b in core_blocks if not b["kept"]]
+            master_stripped = memory_guide.without_evidence(master_text)
+            master_tokens = len(encoding.encode(master_stripped, disallowed_special=()))
+            master_raw_tokens = len(encoding.encode(master_text, disallowed_special=()))
+            rendered_core_stripped = memory_guide.without_evidence(rendered_core_raw)
+            core_injected_tokens = (
+                len(encoding.encode(rendered_core_stripped, disallowed_special=()))
+                if config.core_inject else 0
+            )
+
         injected_text = rendered_text if config.core_inject else ""
-        encoding = o200k()
         return JSONResponse(content={
             # Compatibility: the editable master remains in the original fields.
             "content": master_text,
@@ -668,7 +892,14 @@ def register(app):
             "injected_tokens": len(
                 encoding.encode(injected_text, disallowed_special=())
             ),
+            "core_injected_tokens": core_injected_tokens,
+            "master_tokens": master_tokens,
+            "master_raw_tokens": master_raw_tokens,
             "budget_tokens": config.core_max_tokens,
+            "dropped_blocks": dropped_blocks,
+            "pinned_blocks": pinned_blocks,
+            "core_blocks": core_blocks,
+            **map_stats,
         })
 
     @router.put("/api/memory/core")
@@ -678,5 +909,361 @@ def register(app):
         return await asyncio.to_thread(
             save_document, root, Path("core.md"), await request.json(), fallback=store.core(),
         )
+
+    @router.post("/api/memory/core/pin")
+    async def pin_core_block(request: Request):
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            return JSONResponse(content={"error": "request body must be a JSON object"}, status_code=400)
+        block_id = str(payload.get("block_id") or "").strip().lstrip("^")
+        pinned = payload.get("pinned")
+        if not block_id or not isinstance(pinned, bool):
+            return JSONResponse(
+                content={"error": tr("block_id (string) and pinned (boolean) are required", "需要提供 block_id 和 pinned")},
+                status_code=400,
+            )
+
+        def _apply_pin():
+            from openprogram.state.memory import store
+            from openprogram.state.memory.management.config import load_memory_config
+            from openprogram.state.memory.management.transaction import (
+                TransactionError,
+                workspace_write_lock,
+            )
+            from openprogram.state.memory.markdown.parser import read_topic_file
+            from openprogram.state.memory.runtime.derived_views import render_core_block
+
+            root = store.ensure()
+            config = load_memory_config()
+            try:
+                with workspace_write_lock(root, timeout_s=WRITE_LOCK_TIMEOUT_S):
+                    master = _core_master()
+                    if pinned:
+                        if not master.is_file():
+                            return JSONResponse(content={"error": tr("Core memory does not exist", "核心记忆不存在")}, status_code=404)
+                        units, _ = read_topic_file(master, root / "topics")
+                        if not any(u.memory_id == block_id for u in units):
+                            return JSONResponse(
+                                content={"error": tr(f"Core block not found: {block_id}", f"未找到核心记录：{block_id}")},
+                                status_code=404,
+                            )
+                    pinned_list = _set_pinned_block(root, block_id, pinned)
+                    core_block = render_core_block(root, budget_tokens=config.core_max_tokens)
+                    return JSONResponse(content={
+                        "ok": True,
+                        "block_id": block_id,
+                        "pinned": pinned,
+                        "pinned_blocks": pinned_list,
+                        "dropped_blocks": list(core_block.dropped),
+                        "rendered_tokens": core_block.tokens,
+                        "master_tokens": getattr(core_block, "master_tokens", 0),
+                    })
+            except TransactionError as exc:
+                status = 503 if exc.code == "CONCURRENT_UPDATE" else 400
+                return JSONResponse(content={"error": said(exc), "code": exc.code}, status_code=status)
+
+        return await asyncio.to_thread(_apply_pin)
+
+    @router.post("/api/memory/recall")
+    async def test_memory_recall(request: Request):
+        """Interactive Recall Tester endpoint (Contract #3)."""
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            return JSONResponse(content={"error": "request body must be a JSON object"}, status_code=400)
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            return JSONResponse(content={"error": tr("query is required", "请输入检索词")}, status_code=400)
+
+        def _run_recall():
+            from openprogram.state.memory import store
+            from openprogram.state.memory.management.config import load_memory_config
+            from openprogram.state.memory.management.transaction import TransactionError
+            from openprogram.state.memory.retrieval import embedding_model, inspect as mem_inspect
+
+            config = load_memory_config()
+            raw_method = str(payload.get("method") or config.retrieval_method or "auto").strip().lower()
+            effective_method = "bm25" if raw_method == "agent" else raw_method
+            if effective_method not in ("auto", "bm25", "embedding", "hybrid"):
+                return JSONResponse(
+                    content={"error": tr(f"unsupported method: {raw_method}", f"不支持的检索方法：{raw_method}")},
+                    status_code=400,
+                )
+            try:
+                top_k = max(1, min(int(payload.get("top_k") or config.retrieval_top_k or 5), 10))
+            except (TypeError, ValueError):
+                top_k = 5
+            path_prefix = str(payload.get("path_prefix") or "").strip() or None
+            explain = bool(payload.get("explain", True))
+            root = store.ensure()
+
+            params = _py_inspect.signature(mem_inspect.search).parameters
+            kwargs = {
+                "method": effective_method,
+                "top_k": top_k,
+                "path_prefix": path_prefix,
+            }
+            if "explain" in params:
+                kwargs["explain"] = explain
+            try:
+                found = mem_inspect.search(root, query, **kwargs)
+            except TransactionError as exc:
+                status = 503 if exc.code == "EMBEDDING_UNAVAILABLE" else 400
+                return JSONResponse(content={"error": said(exc), "code": exc.code}, status_code=status)
+            spec = embedding_model.resolve_model_spec()
+            resolved_method = found.get("resolved_method") or found.get("method") or effective_method
+            results = list(found.get("results") or [])
+            filtered_out = list(found.get("filtered_out") or [])
+            if explain and "explain" not in params:
+                # Graceful fallback before Contract #3 explain lands in state/memory:
+                # annotate each hit with pass/filter info using recall floor preview.
+                best_score = max(
+                    (float(h.get("final_score", h.get("score", h.get("similarity", 0.0))) or 0.0) for h in results),
+                    default=0.0,
+                )
+                enriched_results = []
+                for hit in results:
+                    score = float(hit.get("final_score", hit.get("score", hit.get("similarity", 0.0))) or 0.0)
+                    cov = hit.get("coverage")
+                    reason = ""
+                    passed = True
+                    if cov is not None and float(cov) < 0.35:
+                        passed = False
+                        reason = f"coverage {float(cov):.2f} < 0.35"
+                    elif best_score > 0 and score < best_score * 0.6:
+                        passed = False
+                        reason = f"score {score:.3f} < 0.6 * top ({best_score:.3f})"
+                    enriched = {
+                        **hit,
+                        "passed_recall": passed,
+                        "filter_reason": reason,
+                    }
+                    enriched_results.append(enriched)
+                    if not passed:
+                        filtered_out.append(enriched)
+                results = enriched_results
+            return JSONResponse(content={
+                "query": query,
+                "method": raw_method,
+                "resolved_method": resolved_method,
+                "embedding_model": found.get("embedding_model") or spec.model_id,
+                "multilingual": found.get("multilingual", spec.multilingual),
+                "cjk_bypassed": found.get("cjk_bypassed", False),
+                "results": results,
+                "filtered_out": filtered_out,
+            })
+
+        return await asyncio.to_thread(_run_recall)
+
+    @router.post("/api/memory/flush")
+    async def flush_memory(request: Request):
+        """Trigger immediate background writing for pending sessions in this workspace."""
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        requested_sid = str(payload.get("session_id") or "").strip()
+
+        def _do_flush():
+            import openprogram.runtime  # noqa: F401 - ensures memory writer agent registered
+            from openprogram.state.memory import project_layer, store
+            from openprogram.state.memory.backend import (
+                WriteFailure,
+                classify_memory_write_failure,
+            )
+            from openprogram.state.memory.management.config import load_memory_config
+            from openprogram.state.memory.writing import write as write_memory
+            from openprogram.state.store.current import current_store
+
+            def _flush_one(session_id: str) -> WriteFailure | None:
+                # Reset any request-scoped project_layer.use() so writing.write()'s
+                # own write_target(session_id) reads the true personal workspace ID
+                # and routes the session to its proper project/personal layer.
+                with project_layer.use_personal():
+                    try:
+                        return write_memory(
+                            session_id,
+                            None,
+                            token_threshold=load_memory_config().write_batch_tokens,
+                            force=True,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        failure = classify_memory_write_failure(exc)
+                        return WriteFailure(
+                            str(exc),
+                            retryable=failure.retryable,
+                            reason_code=failure.reason_code,
+                        )
+
+            active_project_root = project_layer.active_root()
+            target_root = store.ensure()
+            if requested_sid:
+                res = _flush_one(requested_sid)
+                ok = res is None or not getattr(res, "reason_code", None)
+                return {
+                    "ok": ok,
+                    "flushed_sessions": [requested_sid] if ok else [],
+                    "errors": [] if ok else [{
+                        "session_id": requested_sid,
+                        "reason_code": str(getattr(res, "reason_code", res)),
+                        "message": str(getattr(res, "reason", None) or getattr(res, "message", "") or ""),
+                    }],
+                }
+            db = current_store()
+            # Identify sessions targeting this workspace that have pending turns.
+            from openprogram.state.memory.runtime.writer_status import _existing_workspace_id
+            from openprogram.state.memory.waiting_turns import waiting_counts
+
+            ws_id = _existing_workspace_id(target_root)
+            rows = db.list_sessions(limit=200, include_archived=False) or []
+            candidate_ids: list[str] = []
+            for row in rows:
+                sid = str(row.get("id") or "")
+                if not sid or row.get("agent_trial") or row.get("private"):
+                    continue
+                if active_project_root is not None:
+                    proot = project_layer.project_root(sid)
+                    if proot is None or proot.resolve() != active_project_root.resolve():
+                        continue
+                else:
+                    if project_layer.write_root(sid) is not None:
+                        continue
+                candidate_ids.append(sid)
+
+            facts = db.facts_for(candidate_ids, wait=2.0) if candidate_ids else {}
+            groups = {sid: (f["memory"] if f else None) for sid, f in facts.items()}
+            counts = waiting_counts(groups, ws_id) if groups else {}
+            pending_sids = [sid for sid in candidate_ids if (counts.get(sid) or 0) > 0][:5]
+
+            flushed: list[str] = []
+            errors: list[dict[str, str]] = []
+            for sid in pending_sids:
+                res = _flush_one(sid)
+                if res is not None and getattr(res, "reason_code", None):
+                    errors.append({
+                        "session_id": sid,
+                        "reason_code": str(res.reason_code),
+                        "message": str(getattr(res, "reason", None) or getattr(res, "message", "") or ""),
+                    })
+                else:
+                    flushed.append(sid)
+            return {
+                "ok": len(errors) == 0,
+                "checked": len(candidate_ids),
+                "pending_found": len(pending_sids),
+                "flushed_sessions": flushed,
+                "errors": errors,
+            }
+
+        try:
+            result = await asyncio.to_thread(_do_flush)
+            return JSONResponse(content=result, status_code=200 if result.get("ok") else 502)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                content={"ok": False, "error": tr(f"Flush failed: {exc}", f"立即写入失败：{exc}")},
+                status_code=500,
+            )
+
+    @router.post("/api/memory/organize")
+    async def organize_memory():
+        """Trigger a scoped organize pass for the currently scoped workspace."""
+        def _do_organize():
+            import openprogram.runtime  # noqa: F401 - ensures memory writer agent registered
+            from openprogram.state.memory import project_layer, store
+            from openprogram.state.memory.writing import reorganize
+
+            active_root = project_layer.active_root()
+            target_root = store.ensure()
+            if active_root is not None:
+                with project_layer.use(active_root, write=True):
+                    report = reorganize()
+            else:
+                report = reorganize()
+            return str(target_root.name), report
+
+        try:
+            ws_name, report = await asyncio.to_thread(_do_organize)
+            return JSONResponse(content={
+                "ok": True,
+                "workspace": ws_name,
+                "report": report,
+            })
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                content={"ok": False, "error": tr(f"Organize failed: {exc}", f"整理失败：{exc}")},
+                status_code=500,
+            )
+
+    @router.get("/api/memory/spaces")
+    def list_memory_spaces():
+        """List Personal, Project, and Agent memory workspaces on this machine."""
+        from openprogram.state.memory import project_layer, store
+        from openprogram.state.memory.project_layer import project_memory_root
+        from openprogram.state.paths import get_state_dir
+        from openprogram.state.store.project.layout import (
+            DEFAULT_PROJECT_ID,
+            personal_memory_dir,
+        )
+        from openprogram.state.store.project.project_store import list_projects
+
+        personal_root = (
+            personal_memory_dir().resolve()
+            if project_layer.active_root() is not None
+            else store.root()
+        )
+        personal = {
+            "id": DEFAULT_PROJECT_ID,
+            "kind": "personal",
+            "name": tr("Personal", "个人记忆"),
+            **_workspace_space_summary(personal_root),
+        }
+
+        projects = []
+        for proj in list_projects():
+            if proj.is_default:
+                continue
+            proot = project_memory_root(proj.id)
+            summary = _workspace_space_summary(proot) if proot.exists() else {
+                "has_memory": False,
+                "topic_files": 0,
+                "blocks": 0,
+                "core_exists": False,
+                "last_outcome": None,
+                "last_failure_code": None,
+            }
+            projects.append({
+                "id": proj.id,
+                "kind": "project",
+                "name": proj.name or proj.id,
+                "path": proj.path or "",
+                **summary,
+            })
+        projects.sort(key=lambda item: (not item["has_memory"], -item["blocks"], item["name"].casefold()))
+
+        agents = []
+        agents_dir = get_state_dir() / "memory-spaces" / "agents"
+        if agents_dir.is_dir():
+            for entry in sorted(agents_dir.iterdir(), key=lambda p: p.name.casefold()):
+                if not entry.is_dir() or not _SAFE_AGENT_ID.fullmatch(entry.name):
+                    continue
+                agents.append({
+                    "id": entry.name,
+                    "kind": "agent",
+                    "name": entry.name,
+                    **_workspace_space_summary(entry),
+                })
+
+        return JSONResponse(content={
+            "personal": personal,
+            "projects": projects,
+            "agents": agents,
+        })
 
     app.include_router(router)

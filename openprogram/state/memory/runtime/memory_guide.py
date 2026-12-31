@@ -53,9 +53,9 @@ _LAYOUT = """\
 - `timeline/` — the same facts by date: a file per year, with month and day files below it, for "what happened when".
 - `relations.json`, `recent_events.jsonl` — links between paragraphs and the latest changes.
 
-Search with `memory_search` first; read the Topic file a hit points to for the surrounding facts.
+Search curated memory with `memory_search` and read Topic files or cited turns with `memory_get`; use `search_sessions` when you need raw full-text search across past conversations.
 
-To remember something or change what memory holds, use `memory_update` (load it first with `tool_search select:memory_update` when it is not in your tool list). A file written into `topics/` with the file tools is kept exactly as written and found by search, but memory never organises it."""
+To remember something or correct what memory holds right now, use `memory_update` (or load it with `tool_search` if deferred). A file written into `topics/` with the file tools is kept exactly as written and found by search, but memory never organises it."""
 
 #: The share of ``GUIDE_MAX_BYTES`` the list of files written outside may
 #: take, as Grok Build gives the tail of its generated manifest.
@@ -442,27 +442,21 @@ def _names(section: str, path: str) -> bool:
     return False
 
 
-def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
-    """The map within ``limit`` bytes.
+def _fit_map_with_dropped(
+    map_text: str, limit: int, memory_dir: Path,
+) -> tuple[str, list[str]]:
+    """Fit ``map_text`` within ``limit`` bytes and report dropped ``##`` titles.
 
-    A map that fits is shown as it is. One that does not loses whole
-    sections (its ``##`` headings and what follows each): sections are
-    kept most recently active first, each while it still fits, so the
-    least recently active are the ones left out. A section's activity is
-    the latest change in ``recent_events.jsonl`` to a file it names; among
-    sections no recent change touches, the earlier one is kept first. What
-    is left out is named
-    in a closing line, so the reader knows to open ``MEMORY.md`` for it.
-    A section too long to keep whole is shown by its heading and opening
-    lines when those fit. Only a map whose head alone is too long is cut
-    at the byte limit.
+    Prompt-cache-pure: ranks overflowing sections purely from workspace-committed
+    ``recent_events.jsonl`` recency (ties broken by file order), never from
+    volatile per-turn recall counters or wall-clock decay.
     """
     def size(text: str) -> int:
         return len(text.encode("utf-8"))
 
     map_text = map_text.strip()
     if size(map_text) <= limit:
-        return map_text
+        return map_text, []
     starts = [m.start() for m in _SECTION_HEADING.finditer(map_text)]
     head = map_text[: starts[0]].strip() if starts else map_text
     sections = [
@@ -470,12 +464,6 @@ def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
         for start, end in zip(starts, starts[1:] + [len(map_text)])
     ]
     recent = _recency(memory_dir)
-    try:
-        from . import recall_usage
-
-        recall_scores = recall_usage.topic_utilities(memory_dir)
-    except Exception:  # noqa: BLE001
-        recall_scores = {}
 
     def activity(index: int) -> tuple[float, int]:
         section = sections[index]
@@ -484,20 +472,19 @@ def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
             if _names(section, path):
                 write_score = (len(recent) - rank) / len(recent)
                 break
-        recall_score = max(
-            (score for path, score in recall_scores.items() if _names(section, path)),
-            default=0.0,
-        )
-        return (round(write_score + recall_score, 6), -index)
+        return (round(write_score, 6), -index)
 
     kept: set[int] = set()
     shown_as: dict[int, str] = {}
 
-    def render() -> str:
-        dropped = [
+    def dropped_titles() -> list[str]:
+        return [
             sections[i].splitlines()[0].removeprefix("## ").strip()
             for i in range(len(sections)) if i not in kept
         ]
+
+    def render() -> str:
+        dropped = dropped_titles()
         parts = [head] + [shown_as.get(i, sections[i]) for i in sorted(kept)]
         if dropped:
             parts.append(
@@ -531,11 +518,60 @@ def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
             kept.discard(index)
             shown_as.pop(index, None)
     shown = render()
+    dropped = dropped_titles()
     if size(shown) <= limit:
-        return shown
+        return shown, dropped
     note = "\n… (MEMORY.md continues; read it for the rest)"
     cut = shown.encode("utf-8")[: max(0, limit - size(note))]
-    return cut.decode("utf-8", errors="ignore").strip() + note
+    return cut.decode("utf-8", errors="ignore").strip() + note, dropped
+
+
+def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
+    """The map within ``limit`` bytes.
+
+    A map that fits is shown as it is. One that does not loses whole
+    sections (its ``##`` headings and what follows each): sections are
+    kept most recently active first, each while it still fits, so the
+    least recently active are the ones left out. A section's activity is
+    the latest change in ``recent_events.jsonl`` to a file it names; among
+    sections no recent change touches, the earlier one is kept first. What
+    is left out is named in a closing line, so the reader knows to open
+    ``MEMORY.md`` for it. A section too long to keep whole is shown by its
+    heading and opening lines when those fit. Only a map whose head alone
+    is too long is cut at the byte limit.
+    """
+    shown, _dropped = _fit_map_with_dropped(map_text, limit, memory_dir)
+    return shown
+
+
+def map_stats(
+    memory_dir: Path, limit: int = GUIDE_MAX_BYTES,
+) -> dict[str, object]:
+    """Report ``MEMORY.md`` map byte size, remaining budget, and truncation."""
+    root = Path(memory_dir)
+    try:
+        text = read_topic_text(root / GUIDE_FILE, lossy=True)
+    except OSError:
+        text = ""
+    tail = _outside_text(root)
+    map_text, _core = split(text)
+    stripped = map_text.strip()
+    map_bytes = len(stripped.encode("utf-8"))
+    budget_bytes = max(0, limit - len(tail.encode("utf-8")))
+    if map_bytes <= budget_bytes:
+        return {
+            "map_bytes": map_bytes,
+            "budget_bytes": budget_bytes,
+            "truncated": False,
+            "dropped_sections": [],
+        }
+    _shown, dropped = _fit_map_with_dropped(stripped, budget_bytes, root)
+    return {
+        "map_bytes": map_bytes,
+        "budget_bytes": budget_bytes,
+        "truncated": True,
+        "dropped_sections": dropped,
+    }
 
 
 #: An evidence footnote's reference, and its definition line.

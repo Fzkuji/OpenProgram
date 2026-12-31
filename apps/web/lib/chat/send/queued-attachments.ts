@@ -51,6 +51,5 @@ export function queuedMessagePayload(row: QueuedAttachments & { text: string; re
     text: row.recording ? [text, row.recording.placeholder].filter(Boolean).join("\n\n") : text,
     ...(row.recording ? { recording: row.recording.id } : {}),
     attachments: [...imagesPayload, ...docsPayload],
-    hasAttachments: queuedHasAttachments(row),
   };
 }

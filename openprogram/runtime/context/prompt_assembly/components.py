@@ -14,7 +14,6 @@ Layers:
 """
 from __future__ import annotations
 
-import atexit
 from collections import OrderedDict
 import contextvars
 import logging
@@ -438,8 +437,6 @@ def build_system_prompt(
     that appears or goes never changes the prompt."""
     t_catalog = _catalog_beside_var.set(catalog_beside)
     try:
-        from .rollout_port import get_active_rollout_template, render_rollout_template
-
         sections = assemble_sections(
             agent, ["L0", "L1"],
             channel=channel,
@@ -451,25 +448,6 @@ def build_system_prompt(
         if context_window is not None and context_window <= 16_384:
             sections = [(name, _short_repo_map(block) if name == "repo_map" else block)
                         for name, block in sections]
-        tpl = get_active_rollout_template()
-        if isinstance(tpl, dict):
-            raw_body = tpl.get("template_body")
-            if isinstance(raw_body, str) and raw_body.strip():
-                render_vars: dict[str, Any] = {
-                    "agent_id": str(_attr(agent, "id", "") or ""),
-                    "agent_name": str(_attr(agent, "name", "") or _attr(agent, "id", "") or ""),
-                    "workspace_id": str(_attr(agent, "workspace_id", "") or "default"),
-                }
-                if isinstance(tpl.get("variables"), dict):
-                    render_vars.update(tpl["variables"])
-                rendered = render_rollout_template(raw_body, render_vars)
-                tpl_mode = str(tpl.get("mode") or tpl.get("template_mode") or "append").strip().lower()
-                if tpl_mode == "replace":
-                    sections = [("rollout_template", rendered)]
-                elif tpl_mode == "prepend":
-                    sections = [("rollout_template", rendered), *sections]
-                else:
-                    sections = [*sections, ("rollout_template", rendered)]
         if not sections:
             return ""
         text = _FENCE_OPEN + _SEPARATOR.join(t for _n, t in sections) + _FENCE_CLOSE
@@ -579,149 +557,6 @@ def _build_skills(agent: Any) -> str:
     return extension_link.skills().format_skills_for_prompt(skills).strip("\n") if skills else ""
 
 
-_FACT_STORE_CACHE_LOCK = threading.Lock()
-_FACT_STORE_CACHE: OrderedDict[Path, Any] = OrderedDict()
-_FACT_STORE_CACHE_CAP = 16
-_FACT_STORE_ATEXIT_REGISTERED = False
-
-
-def reset_verified_fact_store_cache() -> None:
-    """Close and clear pooled ``MemoryFactStore`` read handles."""
-    with _FACT_STORE_CACHE_LOCK:
-        stores = list(_FACT_STORE_CACHE.values())
-        _FACT_STORE_CACHE.clear()
-    for st in stores:
-        try:
-            st.close()
-        except Exception:
-            _log.debug("fact store close failed", exc_info=True)
-
-
-def _get_cached_fact_store(db_path: Path, store_cls: Any) -> Any:
-    global _FACT_STORE_ATEXIT_REGISTERED
-    resolved = db_path.resolve()
-    evicted: list[Any] = []
-    with _FACT_STORE_CACHE_LOCK:
-        cached = _FACT_STORE_CACHE.get(resolved)
-        if cached is not None:
-            _FACT_STORE_CACHE.move_to_end(resolved)
-            return cached
-        created = store_cls(resolved)
-        _FACT_STORE_CACHE[resolved] = created
-        if not _FACT_STORE_ATEXIT_REGISTERED:
-            atexit.register(reset_verified_fact_store_cache)
-            _FACT_STORE_ATEXIT_REGISTERED = True
-        while len(_FACT_STORE_CACHE) > _FACT_STORE_CACHE_CAP:
-            _, old = _FACT_STORE_CACHE.popitem(last=False)
-            evicted.append(old)
-    for old in evicted:
-        try:
-            old.close()
-        except Exception:
-            _log.debug("evicted fact store close failed", exc_info=True)
-    return created
-
-
-def _escape_fact_text(text: Any) -> str:
-    return (
-        str(text or "")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\r", " ")
-        .replace("\n", " ")
-        .strip()
-    )
-
-
-def _build_verified_facts_block(agent: Any) -> str:
-    """Format active citation-backed claims from accessible ``MemoryFactStore`` DBs."""
-    try:
-        from openprogram.state.memory import policy as mem_policy
-        from openprogram.state.memory.facts import MemoryFactStore
-        from openprogram.state.paths import get_state_dir
-    except Exception:
-        return ""
-
-    raw_mem = _attr(agent, "memory", None)
-    if isinstance(raw_mem, dict) and raw_mem.get("mode") == "off":
-        return ""
-
-    pol = mem_policy.current()
-    if pol is None:
-        agent_id = str(_attr(agent, "id", None) or "main")
-        try:
-            pol = mem_policy.resolve(agent_id, agent)
-        except Exception:
-            if raw_mem is None:
-                pol = mem_policy.MemoryPolicy(agent_id=agent_id)
-            else:
-                return ""
-    if pol.mode == "off" or not pol.read_spaces:
-        return ""
-
-    db_paths: list[Path] = []
-    seen_paths: set[Path] = set()
-    for space in pol.read_spaces:
-        try:
-            candidate = mem_policy.space_path(pol, space) / "facts.db"
-        except Exception:
-            continue
-        if candidate not in seen_paths and candidate.is_file():
-            seen_paths.add(candidate)
-            db_paths.append(candidate)
-    if "global" in pol.read_spaces:
-        fallback_db = get_state_dir() / "memory" / "facts.db"
-        if fallback_db not in seen_paths and fallback_db.is_file():
-            seen_paths.add(fallback_db)
-            db_paths.append(fallback_db)
-
-    if not db_paths:
-        return ""
-
-    caller_ws = _attr(agent, "workspace_id", None) or getattr(pol, "workspace_id", None)
-    caller_ws_str = str(caller_ws).strip() if isinstance(caller_ws, str) and caller_ws.strip() else None
-
-    lines: list[str] = []
-    seen_facts: set[str] = set()
-    total_chars = 0
-    max_chars = 4000
-    for db_path in db_paths:
-        try:
-            store = _get_cached_fact_store(db_path, MemoryFactStore)
-            for fact in store.query_facts(active_only=True, min_confidence=0.5, limit=25):
-                if fact.fact_id in seen_facts:
-                    continue
-                meta = getattr(fact, "metadata", None)
-                fact_ws = meta.get("workspace_id") if isinstance(meta, dict) else None
-                fact_ws_str = str(fact_ws).strip() if isinstance(fact_ws, str) and fact_ws.strip() else None
-                if caller_ws_str is None:
-                    if fact_ws_str is not None:
-                        continue
-                elif fact_ws_str is not None and fact_ws_str != caller_ws_str:
-                    continue
-                seen_facts.add(fact.fact_id)
-                cite_suffix = ""
-                if fact.citations:
-                    c = fact.citations[0]
-                    cite_suffix = f" [cite:{_escape_fact_text(c.session_id)}:{_escape_fact_text(c.msg_id)}]"
-                line = (
-                    f"- [{_escape_fact_text(fact.topic)}/{_escape_fact_text(fact.subject_key)}] "
-                    f"{_escape_fact_text(fact.claim)}{cite_suffix}"
-                )
-                if total_chars + len(line) + 1 > max_chars:
-                    break
-                lines.append(line)
-                total_chars += len(line) + 1
-        except Exception:
-            _log.debug("MemoryFactStore query failed for %s", db_path, exc_info=True)
-        if total_chars >= max_chars:
-            break
-
-    if not lines:
-        return ""
-    return "<verified-facts>\n" + "\n".join(lines) + "\n</verified-facts>"
-
-
 def _build_memory(agent: Any) -> str:
     from openprogram.state.standalone import is_standalone_run
 
@@ -729,11 +564,10 @@ def _build_memory(agent: Any) -> str:
         # A script's Agent that names no memory gets none: the profile
         # owner's personal memory is not the script's to read.
         return ""
-    mem_block = ""
     try:
         from openprogram.state.memory.policy import prompt_for_agent
 
-        mem_block = prompt_for_agent(agent).strip()
+        return prompt_for_agent(agent).strip()
     except Exception as exc:
         from openprogram.state.memory.policy import MemoryPolicyError, require_or_empty
 
@@ -743,10 +577,7 @@ def _build_memory(agent: Any) -> str:
         # Optional memory may degrade; required memory errors propagate
         # through the assembler and terminate the turn before generation.
         _log.debug("memory system prompt unavailable", exc_info=True)
-
-    facts_block = _build_verified_facts_block(agent)
-    parts = [part for part in (mem_block, facts_block) if part]
-    return "\n\n".join(parts)
+        return ""
 
 
 def _build_environment(agent: Any) -> str:
@@ -799,10 +630,12 @@ def _build_deferred_catalog(agent: Any) -> str:
     """Layer 6 catalog: the deferred tools' names, so the model can discover
     (and ``tool_search``) them even though their schemas aren't shipped.
     Left out of a conversation's own prompt (``catalog_beside``)."""
-    tools = _tools_var.get()
-    if not tools or _catalog_beside_var.get():
-        return ""
-    if not any(getattr(t, "name", None) == "tool_search" for t in tools):
+    return "" if _catalog_beside_var.get() else deferred_tools_text(_tools_var.get())
+
+
+def deferred_tools_text(tools: Any) -> str:
+    """The names of the tools of a request that ``tool_search`` loads, or "" where it has none."""
+    if not tools or not any(getattr(t, "name", None) == "tool_search" for t in tools):
         return ""
     from openprogram.runtime import program_host
     program = program_host.host()
@@ -1137,15 +970,13 @@ def _build_repo_map(agent: Any) -> str:
         is_repo_index_warming,
         schedule_repo_index_warmup,
     )
-    from openprogram.state.relational import configured_relational_dialect
 
     if is_repo_index_warming(root_resolved):
         if session_id:
             _store_repo_map_cache(cache_key, "")
         return ""
 
-    is_pg = configured_relational_dialect() == "postgres"
-    if not is_pg and not is_repo_index_warm(root_resolved):
+    if not is_repo_index_warm(root_resolved):
         try:
             schedule_repo_index_warmup(root_resolved)
         except Exception:
@@ -1158,14 +989,6 @@ def _build_repo_map(agent: Any) -> str:
 
     try:
         idx = get_pooled_repo_index(root_resolved, refresh=False)
-        if is_pg and not idx.is_warmup_complete():
-            try:
-                schedule_repo_index_warmup(root_resolved)
-            except Exception:
-                _log.debug("repo_map background warmup schedule failed for %s", root_resolved, exc_info=True)
-            if session_id:
-                _store_repo_map_cache(cache_key, "")
-            return ""
         rendered = idx.render_repo_map(max_tokens=max_toks, focus_paths=focus_tuple)
     except Exception:
         _log.debug("repo_map L1 build failed for %s", root, exc_info=True)

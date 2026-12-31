@@ -14,6 +14,7 @@ CACHE (outside any repository), so they are built once per machine.
 A submission's mean rating is over the reviews the reply searches returned, which can be
 fewer than all its reviews.
 """
+from __future__ import annotations
 
 import hashlib
 import json
@@ -23,9 +24,18 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
-
 from . import anchors
+
+
+class _Numpy:
+    """numpy, loaded at its first use: without it the package still loads, and a review runs without a score."""
+
+    def __getattr__(self, name: str):
+        import numpy
+        return getattr(numpy, name)
+
+
+np = _Numpy()
 
 CACHE = Path.home() / ".cache" / "auto_research" / "openreview"
 BITS = 18

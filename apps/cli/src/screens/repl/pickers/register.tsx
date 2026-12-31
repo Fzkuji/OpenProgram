@@ -1,8 +1,8 @@
 /**
- * Register-flow pickers — the two-step token register form the
- * /channel command opens for channel accounts. Token providers ask
- * for a bot token after the account id; WeChat starts the QR-login
- * flow directly after the account id.
+ * Register-flow pickers — the form the /channel command opens for
+ * channel accounts: the account id, then one line per credential the
+ * channel signs in with. WeChat starts the QR-login flow directly
+ * after the account id.
  */
 import React from 'react';
 import { LineInput } from '../../../components/LineInput.js';
@@ -18,7 +18,7 @@ export function buildRegisterPicker(
 ): React.ReactElement | null {
   const {
     client, pushSystem,
-    conversationId, registerForm,
+    conversationId, registerForm, channelForms,
     setPickerKind, setRegisterForm,
     setChosenChannel, setChosenAccount, setConversationId,
     setQrAscii, setQrStatus,
@@ -61,57 +61,56 @@ export function buildRegisterPicker(
   }
 
   if (kind === 'register_token') {
+    const { channel, accountId, credentials = {} } = registerForm;
+    const form = channelForms[channel ?? ''];
+    const field = form?.fields[Object.keys(credentials).length];
+    if (!channel || !accountId || !form || !field) return null;
     return (
       <LineInput
-        label={tr(`${registerForm.channel ?? '?'} bot token for "${registerForm.accountId}"`, `“${registerForm.accountId}”的 ${registerForm.channel ?? '?'} bot token`)}
-        hint={tr("Paste the bot token from your provider dashboard.", '粘贴服务商控制台中的 bot token。')}
-        mask
-        onSubmit={(token) => {
-          const t = token.trim();
-          if (!t) {
-            pushSystem(tr('token required.', '请输入 token。'));
+        key={field.key}
+        label={`${channel}:${accountId} · ${tr(...field.label)}`}
+        hint={tr(...field.hint)}
+        mask={field.secret}
+        onSubmit={(entered) => {
+          const value = entered.trim();
+          if (!value) {
+            pushSystem(tr(`${field.label[0]} required.`, `请输入${field.label[1]}。`));
             return;
           }
-          if (!registerForm.channel || !registerForm.accountId) {
-            pushSystem(tr('register form incomplete; aborting.', '注册信息不完整，已中止。'));
-            setPickerKind(null);
-            setRegisterForm({});
+          const given = { ...credentials, [field.key]: value };
+          if (Object.keys(given).length < form.fields.length) {
+            setRegisterForm((f) => ({ ...f, credentials: given }));
             return;
           }
-          client.send({
-            action: 'add_channel_account',
-            channel: registerForm.channel,
-            account_id: registerForm.accountId,
-            token: t,
-          });
+          client.send({ action: 'add_channel_account', channel, account_id: accountId, credentials: given });
           // Same one-step semantics as wechat QR done: token saved
           // → bind the current TUI conversation as catch-all. Mint
           // a conv id if none exists so the user doesn't need to
           // send a dummy message first.
-          if (registerForm.channel && registerForm.accountId) {
-            const targetConvId = conversationId ?? `local_${randomLocalId()}`;
-            if (!conversationId) {
-              setConversationId(targetConvId);
-            }
-            client.send({
-              action: 'attach_session',
-              session_id: targetConvId,
-              channel: registerForm.channel,
-              account_id: registerForm.accountId,
-              peer_kind: 'direct',
-              peer_id: '*',
-            } as never);
-            pushSystem(
-              tr(`✅ Registered ${registerForm.channel}:${registerForm.accountId} `, `✅ 已注册 ${registerForm.channel}:${registerForm.accountId}，`) +
-              tr(`and bound this conversation to receive inbound messages.`, '并已将此对话绑定为接收消息的对话。'),
-            );
-          }
+          const targetConvId = conversationId ?? `local_${randomLocalId()}`;
+          if (!conversationId) setConversationId(targetConvId);
+          client.send({
+            action: 'attach_session',
+            session_id: targetConvId,
+            channel,
+            account_id: accountId,
+            peer_kind: 'direct',
+            peer_id: '*',
+          } as never);
+          pushSystem(
+            tr(`✅ Registered ${channel}:${accountId} `, `✅ 已注册 ${channel}:${accountId}，`) +
+            tr(`and bound this conversation to receive inbound messages.`, '并已将此对话绑定为接收消息的对话。') +
+            (form.note ? `\n${tr(...form.note)}` : ''),
+          );
           setPickerKind(null);
           setRegisterForm({});
           setChosenChannel(undefined);
           client.send({ action: 'list_channel_accounts' });
         }}
-        onCancel={() => setPickerKind('register_account_id')}
+        onCancel={() => {
+          setRegisterForm({ channel });
+          setPickerKind('register_account_id');
+        }}
       />
     );
   }

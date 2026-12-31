@@ -3,7 +3,7 @@
 ``openprogram.runtime.channel_link`` is how core code sends to a channel
 conversation, reads an Agent's channel bindings and posts into the running
 channel turn's chat without importing this interface. This module implements
-it with :mod:`.outbound`, :mod:`._transport`, :mod:`.accounts`,
+it with :mod:`.outbound`, :mod:`._outbox`, :mod:`.accounts`,
 :mod:`.bindings`, :mod:`._active_turns` and :mod:`.bound_reply`, and registers it when
 ``openprogram.interfaces.channels`` is imported.
 
@@ -27,11 +27,11 @@ class Channels:
 
     def post_message(self, channel: str, account_id: str, peer_id: str, text: str,
                      *, thread_id: str = "") -> Any:
-        from openprogram.interfaces.channels.delivery import _transport
-        if thread_id:
-            return _transport.post_message(channel, account_id, peer_id, text,
-                                           thread_id=thread_id)
-        return _transport.post_message(channel, account_id, peer_id, text)
+        from openprogram.interfaces.channels.delivery import _outbox
+        result = _outbox.deliver(channel, account_id, peer_id, text, thread_id)
+        if not result.ok:
+            _outbox.report_failure(channel, account_id, peer_id, result)
+        return result
 
     def account_ids(self, channel: str) -> list[str]:
         from openprogram.interfaces.channels import accounts

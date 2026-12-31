@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 from openprogram.host._platform.language import said
+
+_log = logging.getLogger(__name__)
 
 
 async def handle_get_settings(ws, cmd: dict):
@@ -59,6 +62,15 @@ async def handle_set_setting(ws, cmd: dict):
     await ws.send_text(json.dumps({
         "type": "setting_result", "data": {"key": key, **res},
     }, default=str))
+    if key == "voice.cloud_policy" and not res.get("error"):
+        try:
+            from openprogram.interfaces.server import server as _srv
+            _srv._broadcast(json.dumps({  # noqa: SLF001
+                "type": "voice_policy_changed",
+                "data": {"cloud_policy": res.get("value")},
+            }, default=str))
+        except Exception:
+            _log.debug("voice_policy_changed broadcast skipped", exc_info=True)
 
 
 ACTIONS = {

@@ -55,6 +55,18 @@
 </tbody>
 </table>
 
+<h2>The strip above the input box</h2>
+<p>While sub-agents of the conversation work or wait, a strip above the input box names them (<code translate="no">subagent-fleet-strip.tsx</code>). It opens no transcript.</p>
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Head</th><td>How many work and how many are queued. It folds the rows, and that choice is kept.</td></tr>
+<tr><th scope="row">Rows</th><td>About five are visible; more scroll inside the strip.</td></tr>
+<tr><th scope="row">What each does</th><td>From its reply when its row was opened, else from the latest frame of its Job (<code translate="no">apps/web/lib/chat/transcript/job-doing.ts</code>): the tool and what it works on, thinking, or writing. Before the first frame, the first line of its task. One that has not started says Queued.</td></tr>
+<tr><th scope="row">Click</th><td>Opens its step row in the conversation, or its branch when that row is not loaded (<code translate="no">inspect-sub-agent.ts</code>). The Overview panel does the same.</td></tr>
+</tbody>
+</table>
+
 <h2>Transcript load</h2>
 <p><code translate="no">load_sub_agent_transcript {session_id, job_id | head_id}</code> replies <code translate="no">sub_agent_transcript {session_id, view, head_id, turns, window}</code> and leaves the session head alone.</p>
 <ol>

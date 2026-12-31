@@ -79,7 +79,7 @@ export function sendRuntimeCommand(payload: unknown): boolean {
   return true;
 }
 /** Another client may have changed the branch between checkout and this
- * read. Never let that silently resume the other branch's queued messages. */
+ * read. What is written next must not go to a branch that is not shown. */
 function confirmsCheckout(id: string, data: Record<string, unknown>): boolean {
   const target = useSessionStore.getState().composerSettingsBySession?.[id];
   if (!target?.branchSettingsPending) return true;
@@ -89,11 +89,10 @@ function confirmsCheckout(id: string, data: Record<string, unknown>): boolean {
   const branch = data.active_branch_id;
   if (typeof branch !== "string" || !branch) return false;
   if (branch !== target.active_branch_id) {
-    toast.showToast(translateText("The active branch changed. Queued messages are on hold.",
-      "当前分支已改变，排队消息已暂停发送。"), {
+    toast.showToast(translateText("Another branch was selected meanwhile.", "期间已选中另一条分支。"), {
       key, sessionId: id, tone: "warn",
       action: {
-        label: translateText("Open active branch and resume", "打开当前分支并恢复发送"),
+        label: translateText("Open that branch", "打开该分支"),
         run() {
           const current = useSessionStore.getState().composerSettingsBySession[id];
           if (current?.branchSettingsPending && current.pendingCheckout?.id === target.pendingCheckout?.id) {

@@ -55,6 +55,18 @@
 </tbody>
 </table>
 
+<h2>输入框上方的子代理条</h2>
+<p>对话里有子代理在工作或排队时，输入框上方的一条列出它们（<code translate="no">subagent-fleet-strip.tsx</code>）。它不加载任何记录。</p>
+<table>
+<thead><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">标题行</th><td>写明几个在工作、几个在排队。点击收起各行，这个选择会保留。</td></tr>
+<tr><th scope="row">各行</th><td>可见约五行，更多的在条内滚动。</td></tr>
+<tr><th scope="row">各自在做什么</th><td>展开过它的行时取自它的回复，否则取自它的 Job 最近一帧（<code translate="no">apps/web/lib/chat/transcript/job-doing.ts</code>）：正在用的工具和对象、思考或书写。第一帧到来之前显示任务的第一行；还没开始的写“排队中”。</td></tr>
+<tr><th scope="row">点击</th><td>打开它在对话里的步骤行；那一行没有加载时打开它的分支（<code translate="no">inspect-sub-agent.ts</code>）。概览面板的做法相同。</td></tr>
+</tbody>
+</table>
+
 <h2>加载记录</h2>
 <p><code translate="no">load_sub_agent_transcript {session_id, job_id | head_id}</code> 返回 <code translate="no">sub_agent_transcript {session_id, view, head_id, turns, window}</code>，不移动 session 头。</p>
 <ol>

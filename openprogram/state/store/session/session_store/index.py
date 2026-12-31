@@ -151,15 +151,11 @@ class IndexOperations:
 
     def _sweep_leftovers(self) -> None:
         """What conversations that are gone left beside the records, once for each start: the lock
-        files of ids this store does not have, and the file history a stopped deletion kept."""
+        files of ids this store does not have. Also the file copies an earlier version kept for every turn."""
         shared.sweep_lock_files(shared.stale_lock_files(self.root_path, self.catalog.owners()))
-        if self._explicit_root:
-            return      # the shadow repositories lie beside the default store only
-        try:
-            from openprogram.state.store.shadow_git.store import sweep_released
-            sweep_released(lambda owner: shared.is_deleted(self.root_path, owner))
-        except Exception:  # noqa: BLE001 - it is looked at again with the next start
-            shared._log.warning("file history of deleted conversations was not released", exc_info=True)
+        if not self._explicit_root:     # they lie beside the default store only
+            from openprogram.state.paths import get_state_dir
+            shared.remove_unread_copies(shared.Path(get_state_dir()) / "shadow-git")
 
 
 

@@ -1,13 +1,12 @@
-"""Unit tests for Wave 7D: WorkBoard/Team tools & routes, Trajectory/Counterfactual/Signal routes & SDK v2."""
+"""Unit tests for Wave 7D: WorkBoard/Team tools & routes, and the trajectory route."""
 from __future__ import annotations
 
 import asyncio
 import json
 
 from fastapi import FastAPI
+import pytest
 
-from openprogram.interfaces.sdk.client import AsyncOpenProgram
-from openprogram.interfaces.sdk.connection import Endpoint
 from openprogram.interfaces.server.routes import projects as project_routes
 from openprogram.interfaces.server.routes.execution import lifecycle as lifecycle_routes
 from openprogram.programs.tools.planning.work_board import team_coordinate, work_board_manage
@@ -22,9 +21,8 @@ from openprogram.runtime.execution.attempts import AttemptStore
 from openprogram.runtime.execution.model import CapabilitySet
 from openprogram.runtime.execution.recovery.effects import EffectClassification, EffectStatus, EffectStore
 from openprogram.runtime.execution.store import ExecutionStore
-from openprogram.runtime.execution.workflows import DurableWorkflowRuntime
 from openprogram.runtime.permissions.authority import owner_authority
-from openprogram.state.store.project.work_board import close_work_boards
+from openprogram.state.store.project.work_board import ProjectWorkBoard, close_work_boards, validate_project_id
 
 
 async def _call_asgi(
@@ -164,7 +162,7 @@ def test_work_board_and_team_tools_and_rest_routes(tmp_path, monkeypatch):
         reset_team_coordinators()
 
 
-def test_trajectory_counterfactual_and_workflow_signal_routes_and_sdk(tmp_path, monkeypatch):
+def test_trajectory_route(tmp_path, monkeypatch):
     import openprogram.runtime.execution as exec_pkg
 
     store = ExecutionStore(tmp_path / "exec_routes.sqlite")
@@ -197,8 +195,6 @@ def test_trajectory_counterfactual_and_workflow_signal_routes_and_sdk(tmp_path, 
     monkeypatch.setattr(exec_pkg, "default_store", lambda: store)
     app = FastAPI()
     lifecycle_routes.register(app)
-    ws_frames: list[dict] = []
-    monkeypatch.setattr(lifecycle_routes, "emit_ws_frame", ws_frames.append)
     auth = owner_authority("owner/install/0123456789abcdef")
 
     async def _run():
@@ -223,36 +219,6 @@ def test_trajectory_counterfactual_and_workflow_signal_routes_and_sdk(tmp_path, 
         assert b"application/x-ndjson" in hdrs_jsonl[b"content-type"]
         assert json.loads(body_jsonl.splitlines()[0])["record_type"] == "trajectory_header"
 
-        # Counterfactual replay endpoint.
-        st_cf, _, body_cf = await _call_asgi(
-            app,
-            "POST",
-            f"/api/execution/{exec_rec.execution_id}/counterfactual",
-            body={"fork_at_step": 0, "override_tool_results": {"tool:read": "patched"}},
-            authority=auth,
-        )
-        assert st_cf == 200
-        cf = json.loads(body_cf)
-        assert cf["diff"]["diverged_at_step"] is not None
-        assert any(d["baseline"] == "ok" and d["counterfactual"] == "patched" for d in cf["diff"]["step_diffs"])
-
-        # Workflow signal endpoint persists durable signal consumable by DurableWorkflowRuntime!
-        st_sig, _, body_sig = await _call_asgi(
-            app,
-            "POST",
-            f"/api/execution/{exec_rec.execution_id}/signal",
-            body={"signal_key": "human_approval", "payload": {"approved": True}},
-            authority=auth,
-        )
-        assert st_sig == 200
-        assert json.loads(body_sig)["ok"] is True
-
-        rt = DurableWorkflowRuntime(effects, execution_id=exec_rec.execution_id, attempt_id=leased.attempt_id)
-        sig_payload = await rt.wait_for_signal("human_approval")
-        assert sig_payload == {"approved": True}
-        audit_events = store.list_audit_events(exec_rec.execution_id, actor=auth)
-        assert any(e.action == "execution.signal" for e in audit_events)
-
         # Invalid authority in state fails closed even if app.state.owner_auth exists.
         app.state.owner_auth = type("Auth", (), {"authority": auth})()
         st_forged, _, _ = await _call_asgi(
@@ -261,32 +227,10 @@ def test_trajectory_counterfactual_and_workflow_signal_routes_and_sdk(tmp_path, 
         )
         assert st_forged == 404
 
-        # Counterfactual input validation rejects invalid fork_at_step.
-        st_bad_cf, _, _ = await _call_asgi(
-            app, "POST", f"/api/execution/{exec_rec.execution_id}/counterfactual",
-            body={"fork_at_step": -1}, authority=auth,
-        )
-        assert st_bad_cf == 400
-
-        # Terminal executions cannot be signalled (409).
-        from openprogram.runtime.execution.model import ExecutionStatus
-
-        store.transition_execution(
-            exec_rec.execution_id,
-            expected_version=store.get_execution(exec_rec.execution_id).status_version,
-            target=ExecutionStatus.COMPLETED,
-        )
-        st_term, _, _ = await _call_asgi(
-            app, "POST", f"/api/execution/{exec_rec.execution_id}/signal",
-            body={"signal_key": "late"}, authority=auth,
-        )
-        assert st_term == 409
-
     asyncio.run(_run())
 
-    import pytest
-    from openprogram.state.store.project.work_board import ProjectWorkBoard, validate_project_id
 
+def test_a_board_refuses_an_unsafe_project_id_and_a_missing_parent(tmp_path):
     with pytest.raises(ValueError):
         validate_project_id("../escape")
     with pytest.raises(ValueError):
@@ -298,22 +242,3 @@ def test_trajectory_counterfactual_and_workflow_signal_routes_and_sdk(tmp_path, 
         assert wb.list_items() == []
     finally:
         wb.close()
-    assert any(f.get("type") == "execution_signal_delivered" for f in ws_frames)
-
-    # Verify AsyncOpenProgram SDK wrappers hit exact paths/methods.
-    calls: list[tuple[str, str, dict | None]] = []
-
-    class _FakeConn:
-        async def http(self, method: str, path: str, body: dict | None = None):
-            calls.append((method, path, body))
-            return {"ok": True}
-
-    client = AsyncOpenProgram(url="http://127.0.0.1:18100", token="tok")
-    client._connection = _FakeConn()  # type: ignore[assignment]
-    client._endpoint = Endpoint(origin="http://127.0.0.1:18100", token="tok")
-    asyncio.run(client.executions.export_trajectory("exec-w7d", format="jsonl", include_audit=True))
-    asyncio.run(client.executions.replay_counterfactual("exec-w7d", fork_at_step=2, override_model="claude-sonnet-4-6"))
-    asyncio.run(client.executions.signal("exec-w7d", "go", payload={"k": 1}))
-    assert calls[0] == ("GET", "/api/execution/exec-w7d/trajectory?format=jsonl&include_audit=true", None)
-    assert calls[1][0] == "POST" and calls[1][1] == "/api/execution/exec-w7d/counterfactual"
-    assert calls[2] == ("POST", "/api/execution/exec-w7d/signal", {"signal_key": "go", "payload": {"k": 1}})

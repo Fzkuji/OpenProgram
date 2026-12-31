@@ -56,6 +56,7 @@ test("the failure line names the cause with the HTTP status", () => {
   assert.equal(line({ status: "needs_login", last_error: { message: "expired" } }), "The sign-in expired");
   assert.equal(line({ status: "invalid_key", last_error: null }), "", "no error, no line");
   assert.equal(line({ status: "cooling", cooldown_until: NOW - 1, last_error: { code: "429", at: NOW - 30 } }), "", "a wait that is over says nothing");
+  assert.equal(line({ blocked_models: { "m1": later, "m2": NOW - 1 } }), `m1 paused until ${untilText(en, later, NOW)}`, "a model held on a key that works");
 });
 
 test("today's usage gives cost and requests for a key, requests only for a subscription", () => {
@@ -134,6 +135,7 @@ test("the list's next change by itself is the soonest wait that runs out", () =>
   ];
   assert.equal(M.nextExpiry(rows, NOW), NOW + 30);
   assert.equal(M.nextExpiry([credential("e")], NOW), null);
+  assert.equal(M.nextExpiry([credential("f", { blocked_models: { m1: later } })], NOW), later);
 });
 
 test("a card's fix opens the first credential that needs it", () => {

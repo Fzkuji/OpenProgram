@@ -11,6 +11,7 @@ import { forgetSessionResearch } from "@/lib/research/session-research";
 import { forgetComparisons } from "@/lib/chat/compare/compare-state";
 import { forgetSideQuestions } from "@/lib/chat/side-question-state";
 import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
+import { forgetWaitingMessages } from "@/lib/chat/send/waiting-messages";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -120,6 +121,7 @@ function forgetViews(sessionId: string): void {
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
   forgetSessionResearch(sessionId);
+  forgetWaitingMessages([sessionId]);
 }
 
 /** Drop a conversation that no longer exists from every tab and focus what

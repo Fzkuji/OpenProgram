@@ -192,6 +192,23 @@ def _goal_command(session_ctx: dict, raw_args: str):
     return goal_builtin_handler(session_ctx, raw_args)
 
 
+def _goal_starts_turn(raw_args: str) -> bool:
+    from openprogram.programs.tools.planning.goal.command import starts_turn
+
+    return starts_turn(raw_args)
+
+
+def _research_starts_turn(raw_args: str) -> bool:
+    from openprogram.programs.tools.knowledge.research.command import begins_question
+
+    raw = (raw_args or "").strip()
+    return begins_question(raw) or raw.lower() in {"start", "continue"}
+
+
+# ``local_commands.starts_turn``: these wait like a message while the branch is busy.
+_goal_command.starts_turn = _goal_starts_turn
+_persistent_command.starts_turn = lambda raw_args: bool((raw_args or "").strip())
+
 def _import_command(session_ctx: dict, raw_args: str):
     """``/import``: the setup of the other agents on this computer."""
     from openprogram.operations.app_import.command import import_command
@@ -212,6 +229,9 @@ def _routine_command(session_ctx, raw_args):
     return routine_handler(session_ctx, raw_args)
 
 
+_routine_command.starts_turn = lambda raw_args: (raw_args or "").split(" ", 1)[0].lower() in {"run", "save"}
+
+
 def _knowledge_command(session_ctx: dict, raw_args: str):
     """``/knowledge``: the knowledge collections."""
     from openprogram.programs.tools.knowledge.collections.command import knowledge_handler
@@ -224,6 +244,9 @@ def _research_command(session_ctx: dict, raw_args: str):
     from openprogram.programs.tools.knowledge.research.command import research_command
 
     return research_command(session_ctx, raw_args)
+
+
+_research_command.starts_turn = _research_starts_turn
 
 
 def _register_runtime_moments() -> None:

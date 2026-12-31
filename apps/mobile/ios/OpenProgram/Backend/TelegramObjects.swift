@@ -191,22 +191,25 @@ extension TelegramWorld {
         let out: Bool
         /// The row of the chat it shows.
         let row: Row?
+        /// The computer file path carried by this message when it represents a file attachment.
+        let filePath: String?
         /// Builds it: most of a chat's messages Telegram has already.
         let make: (_ edited: Bool) -> Api.Message
 
-        init(id: Int32, text: String, mark: Int? = nil, out: Bool, row: Row? = nil, make: @escaping (_ edited: Bool) -> Api.Message) {
+        init(id: Int32, text: String, mark: Int? = nil, out: Bool, row: Row? = nil, filePath: String? = nil, make: @escaping (_ edited: Bool) -> Api.Message) {
             self.id = id
             self.text = text
             self.mark = mark ?? TelegramRich.mark(text)
             self.out = out
             self.row = row
+            self.filePath = filePath
             self.make = make
         }
 
         /// It holds nothing but the message.
         var made: Entry {
             let message = self.message
-            return Entry(id: self.id, text: self.text, mark: self.mark, out: self.out, make: { _ in message })
+            return Entry(id: self.id, text: self.text, mark: self.mark, out: self.out, filePath: self.filePath, make: { _ in message })
         }
 
         var message: Api.Message {
@@ -296,13 +299,18 @@ extension TelegramWorld {
         // so is what the person writes here before the computer has it.
         let written = shown.lastIndex(where: { !$0.isEmpty || !$0.row.files.isEmpty })
         let final = shown.lastIndex(where: { $0.turn != chat.live && (!$0.isEmpty || !$0.row.files.isEmpty) && $0.row.date <= chat.updated })
+        var reached: Int32 = 0
         for (place, item) in shown.enumerated() {
-            let (turn, index, row, mark, isEmpty) = item
+            let (turn, _, row, mark, isEmpty) = item
+            let index = TelegramWorld.spot(of: item.index, in: chat.turns[turn] ?? [])
             let out = row.role == "user"
             // A row is dated when it was begun, and a reply is written for a
             // while after: the chat's last message is dated by the second
             // the list gives the chat, as the line was.
-            let date = row.date == 0 || (place == final && place == written) ? chat.updated : row.date
+            // Telegram orders by it before the number: one that was begun
+            // before the message it now follows is dated by that message.
+            let date = max(reached, row.date == 0 || (place == final && place == written) ? chat.updated : row.date)
+            reached = date
             // A row has its id from when it is first there, written or not.
             let id = self.number(chat, side, .row(turn: turn, row: index), at: date, after: before, last: place == final, message: row.id)
             before = id
@@ -351,7 +359,7 @@ extension TelegramWorld {
                 let own = carried[slot]
                 let caption = rides && slot == 0 ? row.content : ""
                 let group: Int64? = grouped ? (Int64(carried[slot - slot % TelegramUploads.count]) | (Int64(1) << 32)) : nil
-                result.append(Entry(id: own, text: caption, mark: TelegramRich.mark(row.files[slot].path, steps: caption.isEmpty ? nil : mark.whole), out: out, row: row, make: { [unowned self] edited in
+                result.append(Entry(id: own, text: caption, mark: TelegramRich.mark(row.files[slot].path, steps: caption.isEmpty ? nil : mark.whole), out: out, row: row, filePath: row.files[slot].path, make: { [unowned self] edited in
                     self.message(chat, side, id: own, out: out, text: caption, date: date, edited: edited, media: file.media, group: group)
                 }))
             }

@@ -8,15 +8,15 @@ import { expect, it } from 'vitest';
 // cast, reports nothing for its field. An error in an outer record hides the
 // ones in the records it holds, so only the inner one is named.
 const USED = [
-  'ForkPayload.proof_hash', 'RetryPayload.checkpoint_id', 'SteerPayload.message',
+  'ForkPayload.proof_hash', 'RetryPayload.checkpoint_id',
   'WaitAnswerPayload.answer', 'WaitDeclinePayload.reason',
-  'SteerCommand.payload', 'ForkCommand.payload', 'RetryCommand.payload', 'CancelCommand.expected_version',
+  'ForkCommand.payload', 'RetryCommand.payload', 'CancelCommand.expected_version',
   'CancelRequestCommand.client_request_id',
   'Attachment.media_type', 'ChatCommand.permission_mode', 'ServerIdentity.capabilities',
   'ChatAck.status_version', 'ChatRefusal.code', 'TurnError.machine_id', 'TurnResult.branch_id',
   'CommandState.latest_snapshot', 'EventCursor.next_sequence', 'CommandUpdate.event_cursor',
   'QuestionAsked.wait_generation', 'QuestionReplied.id', 'QuestionRejected.id',
-  'ExecutionCommandUpdatedFrame.command',
+  'ExecutionCommandUpdatedFrame.command', 'WaitingMessage.branch_id', 'WaitingMessages.revision', 'WaitingMessageCommand.do',
 ];
 
 const config = ts.getParsedCommandLineOfConfigFile('tsconfig.json', {}, {

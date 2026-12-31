@@ -59,17 +59,11 @@ test('returning to previous content or message never restores a reveal', async (
   }
 });
 
-test('a send waiting for its ACK is faded; one that never got it says Not sent and offers Retry', async () => {
+test('a send waiting for its ACK is faded', async () => {
   const v = await mount({ id: 'pending_1', role: 'user', content: 'hello', status: 'pending' });
   try {
     assert.ok(v.host.querySelector('.message.user.is-pending'));
-    assert.equal(v.host.querySelector('.user-not-sent'), null);
-    await v.update({ id: 'pending_1', role: 'user', content: 'hello', status: 'error', errorReason: 'not_sent' });
-    assert.equal(v.host.querySelector('.is-pending'), null);
-    assert.match(v.host.querySelector('.user-not-sent').textContent, /Not sent\s*Retry/);
-    await v.update({ id: 'pending_1', role: 'user', content: 'hello', status: 'error', errorReason: 'disk_full', errorDetail: 'The disk is full, so' });
-    assert.match(v.host.querySelector('.user-not-sent').textContent, /^Not sent: the disk is full\. .*Storage, then try again\.\s*Retry$/);
     await v.update({ id: 'pending_1', role: 'user', content: 'hello', status: 'done' });
-    assert.equal(v.host.querySelector('.user-not-sent'), null);
+    assert.equal(v.host.querySelector('.is-pending'), null);
   } finally { await v.close(); }
 });

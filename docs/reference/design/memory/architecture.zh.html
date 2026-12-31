@@ -174,11 +174,12 @@
 <table class="stack">
 <thead><tr><th scope="col">方面</th><th scope="col">角色</th><th scope="col">大小</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">topics/core.md</code></th><td>权威来源；写入器和夜间整理只改它</td><td>不限</td></tr>
-<tr><th scope="row">渲染出的 core 部分</th><td>每次安装后重建</td><td>2000 token 预算（<code translate="no">core_max_tokens</code>）</td></tr>
+<tr><th scope="row"><code translate="no">topics/core.md</code></th><td>权威来源；写入器和夜间整理只改它；豁免陈旧衰减</td><td>不限</td></tr>
+<tr><th scope="row">渲染出的 core 部分</th><td>每次安装及变更置顶后重建；预算在去脚注后的注入文本上计量</td><td>通过 <code translate="no">memory.core.max_tokens</code> 配置（默认 2,000 token）</td></tr>
+<tr><th scope="row">显式置顶</th><td>运行目录中的 <code translate="no">core-pins.json</code>（提交时同步进暂存区）</td><td>置顶块优先渲染，其余块按文件顺序排列</td></tr>
 </tbody>
 </table>
-<p class="note">预算限制渲染，不限制写入。超出预算的块只是这次不注入，仍留在来源里，能通过搜索和 <code translate="no">memory_get</code> 找到。想让某段可见，就把它往前移。11883 token 的来源不阻塞任何写入，渲染出 1983 token。</p>
+<p class="note">预算限制渲染，不限制写入。超出预算的块只是这次不注入，仍留在来源里，能通过搜索和 <code translate="no">memory_get</code> 找到。用户可在记忆页直接置顶关键块或调用 <code translate="no">POST /api/memory/core/pin</code>，也可在 <code translate="no">topics/core.md</code> 中重排段落。11,883 token 的来源不阻塞任何写入，并在配置预算内渲染。</p>
 <details>
 <summary>为什么用派生视图</summary>
 <p>写路径上设门，文件一满就挡住稳定事实并拒绝无关事务。裁剪可写文件可能删掉独有的块 ID，校验失败；渲染出的 ID 永远是来源 ID 的子集。完整来源还在，裁剪也不用区分人写的和自动写的。</p>
@@ -188,15 +189,15 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">要求</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">GET /api/memory/core</code></th><td>在工作区锁下读完整快照。<code translate="no">content</code>、<code translate="no">size</code>、<code translate="no">mtime</code> 指来源；另外返回渲染内容、考虑 <code translate="no">memory.core.inject</code> 后的实际注入、开关、token 数和预算。</td></tr>
-<tr><th scope="row">记忆页 Core</th><td>默认显示只读的实际注入内容和 token 预算，关闭注入时显示为空。Source records 可编辑，通过 compare-and-set 事务保存。保存期间输入的草稿不被刷新覆盖。预览共用一个净化器。</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/memory/core</code> 与 <code translate="no">POST /api/memory/core/pin</code></th><td>在工作区锁下读完整快照。<code translate="no">content</code>、<code translate="no">size</code>、<code translate="no">mtime</code> 指来源；另外返回渲染内容、考虑 <code translate="no">memory.core.inject</code> 后的实际注入、去脚注后的注入 token、源文件 token、预算、<code translate="no">dropped_blocks</code>、<code translate="no">pinned_blocks</code>、<code translate="no">core_blocks</code> 以及 <code translate="no">MEMORY.md</code> 地图截断统计（<code translate="no">map_bytes</code>、<code translate="no">map_budget_bytes</code>、<code translate="no">map_truncated</code>）。<code translate="no">POST /api/memory/core/pin</code> 切换块的置顶状态并重新渲染核心段。</td></tr>
+<tr><th scope="row">记忆页 Core</th><td>默认显示只读的实际注入内容、去脚注后的 token 计数与预算、被裁块警告、地图截断提示及逐块置顶/取消置顶操作；关闭注入时显示为空。Source records 可编辑，通过 compare-and-set 事务保存。保存期间输入的草稿不被刷新覆盖。预览共用一个净化器。</td></tr>
 <tr><th scope="row">Writer 提示词</th><td>读全部内容，只记之后有用的事实：不记重复的状态检查、没变化的测量、一次性工具过程和能从项目文件找回的细节。项目进展进该项目的 Topic，不进 Core。</td></tr>
 <tr><th scope="row">Organizer 提示词</th><td>在 <code translate="no">topics/core.md</code> 里把项目相关、过期或重复的内容移到 Topic 或删除，只留多数未来会话需要的规则、偏好和身份事实。删除的内容留在 Git 历史。</td></tr>
 </tbody>
 </table>
 </details>
 
-<h2 id="hooks">九个接口方法</h2>
+<h2 id="hooks">八个接口方法</h2>
 <p>记忆和 Agent 运行时之间唯一的接口，在 <code translate="no">state/memory/backend.py</code>。除 <code translate="no">name</code> 外都有默认实现。</p>
 <table class="stack">
 <thead><tr><th scope="col">方法</th><th scope="col">时机</th><th scope="col">运行时调用方</th></tr></thead>
@@ -204,15 +205,14 @@
 <tr><th scope="row"><code translate="no">name</code></th><td>标识后端</td><td>作为属性读取</td></tr>
 <tr><th scope="row"><code translate="no">is_available()</code></th><td>这个后端能否启用</td><td>就绪检查和渠道 provider 路由</td></tr>
 <tr><th scope="row"><code translate="no">system_prompt(tier=…)</code></th><td>会话开始：把 <code translate="no">MEMORY.md</code> 包进 <code translate="no">memory-context</code> 注入，与用户输入区分</td><td>已接入</td></tr>
-<tr><th scope="row"><code translate="no">search(query)</code></th><td>每轮之前；默认 <code translate="no">auto</code>（本机 ONNX 嵌入可用时混合检索，否则回退 BM25 + 中日韩分词），取前 5，时间预算紧；记录隐私保护的召回计数用于整理</td><td>已接入</td></tr>
+<tr><th scope="row"><code translate="no">search(query)</code></th><td>每轮之前；默认 <code translate="no">auto</code>（带中日韩编码器保护的校准混合检索：BM25 + 本机 ONNX 嵌入，回退 BM25 + 中日韩分词），取前 5，时间预算紧</td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">write(…)</code></th><td>回复后的后台任务，或空闲扫描时传入 <code translate="no">force=True</code></td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">reorganize()</code></th><td>每天 03:00 和 <code translate="no">openprogram memory sleep</code></td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">initialize(…)</code></th><td>会话开始时一次</td><td>只有策略包装层转发，运行时不调用</td></tr>
-<tr><th scope="row"><code translate="no">extract_before_discard()</code></th><td>压缩时询问摘要该保留什么；不存储</td><td>只有策略包装层转发，运行时不调用</td></tr>
 <tr><th scope="row"><code translate="no">shutdown()</code></th><td>最后一轮之后；现在由空闲监视器通过 <code translate="no">write(force=True)</code> 收尾</td><td>只有策略包装层转发，运行时不调用</td></tr>
 </tbody>
 </table>
-<p class="note">三个未接入的方法是扩展点，留给需要连接、最终刷写或压缩前保存的第三方系统；内置后端不需要。召回文本在产生处就包好 <code translate="no">&lt;memory-context&gt;</code>。没有工具注册方法：带工具的记忆系统就是插件。</p>
+<p class="note">两个未接入的方法是扩展点，留给需要连接或最终刷写的第三方系统；内置后端不需要。未使用的 <code translate="no">extract_before_discard()</code> 钩子已移除。召回文本在产生处就包好 <code translate="no">&lt;memory-context&gt;</code>。没有工具注册方法：带工具的记忆系统就是插件。</p>
 
 <h2 id="fail">失败行为</h2>
 <table class="stack">
@@ -262,16 +262,16 @@
 </table>
 
 <h2 id="web">记忆 Web 页面</h2>
-<p>四个分区（Topics、Timeline、Recent、Core），用现有 API，在 <code translate="no">apps/web/components/memory/</code>：<code translate="no">index.tsx</code>、<code translate="no">parts.tsx</code>、<code translate="no">memory-page.module.css</code>，以及复用现有渲染器和净化器的 Markdown 辅助模块。</p>
+<p>五个分区（Topics、Timeline、Recent、Core、Recall），在 <code translate="no">apps/web/components/memory/</code>：<code translate="no">index.tsx</code>、<code translate="no">parts.tsx</code>、<code translate="no">writer-health.tsx</code>、<code translate="no">recall-tester.tsx</code>、<code translate="no">memory-page.module.css</code>，以及复用现有渲染器和净化器的 Markdown 辅助模块。</p>
 <table class="stack">
 <thead><tr><th scope="col">区域</th><th scope="col">结构</th><th scope="col">避免</th></tr></thead>
 <tbody>
-<tr><th scope="row">顶栏</th><td>页面标题、记忆设置，以及来自 <code translate="no">/api/memory/status</code> 的写入失败行、“写入暂停”行（<code translate="no">ingest-state.json</code> 里这份记忆或登录的停止记录）和“不是文本”行（列出解码失败的 Topic 文件）</td><td>API 算不准的总数</td></tr>
-<tr><th scope="row">二级侧栏</th><td>文件夹、Topic、Timeline 年/月/日、Recent 和 Core 行：高 36px，水平内边距 10px，圆角 8px，字号 13px。共用 14×14 的 <code translate="no">ChevronRight</code> 和数字徽标；层级只靠缩进。</td><td>小实心三角；<code translate="no">topics/core.md</code> 列两遍</td></tr>
-<tr><th scope="row">内容头</th><td>名称、类型、路径、修改时间、视图和操作集中在一个 76px 区域；Recent 显示 <code translate="no">records / memory.recent.limit</code></td><td>单独的元数据条；把记录数和 token 预算混淆</td></tr>
-<tr><th scope="row">正文</th><td>Preview、Timeline、Recent、Core 居中，最宽 780px。Edit 通栏等宽。</td><td>过宽文本</td></tr>
+<tr><th scope="row">顶栏</th><td>页面标题、独立工作区切换器（通过 <code translate="no">GET /api/memory/spaces</code> 切换个人、项目与 Agent 空间）、记忆设置链接、覆盖全部 <code translate="no">MemoryWriteFailureCode</code> 的写入失败/暂停/“不是文本”告警行，以及可展开的“健康与操作”栏（待写回合数、重试状态、立即写入 <code translate="no">POST /api/memory/flush</code> 与立即整理 <code translate="no">POST /api/memory/organize</code>）</td><td>静默写入失败或不透明的后台状态</td></tr>
+<tr><th scope="row">二级侧栏</th><td>文件夹、Topic、Timeline 年/月/日、Recent、Core 和 Recall 行：高 36px，水平内边距 10px，圆角 8px，字号 13px。共用 14×14 的 <code translate="no">ChevronRight</code> 和数字徽标；层级只靠缩进。</td><td>小实心三角；<code translate="no">topics/core.md</code> 列两遍</td></tr>
+<tr><th scope="row">内容头</th><td>名称、类型、路径、修改时间、视图和操作集中在一个 76px 区域；Recent 显示 <code translate="no">records / memory.recent.limit</code>；Core 显示去脚注后的注入 token 与预算、被裁块数及地图截断提示</td><td>单独的元数据条；把记录数和 token 预算混淆</td></tr>
+<tr><th scope="row">正文</th><td>Preview、Timeline、Recent、Core（含可折叠的置顶/取消置顶列表）以及 Recall 测试器（查询输入、方法与条数选择、分数徽标、可跳转 Topic 链接及过滤原因抽屉）：居中，最宽 780px。Edit 通栏等宽。</td><td>过宽文本</td></tr>
 <tr><th scope="row">Markdown 预览</th><td>Obsidian Flavored Markdown，经 <code translate="no">marked</code> 和净化器。命名和行内脚注变成编号上标和文末列表，支持两空格续行。段尾 <code translate="no">^block-id</code> 变成不可见锚点。代码和转义语法保持原样。</td><td>正文露出内部 ID；改动磁盘原文</td></tr>
-<tr><th scope="row">720px 以下</th><td>分区图标，然后单页列表或详情，带返回。Core、Timeline、Recent 直接进内容。先隐藏分区文字；宽度优先级是详情、列表、文字。窗口宽度不改写侧栏状态。</td><td>三栏堆叠、重叠</td></tr>
+<tr><th scope="row">720px 以下</th><td>分区图标，然后单页列表或详情，带返回。Core、Timeline、Recent 与 Recall 直接进内容。先隐藏分区文字；宽度优先级是详情、列表、文字。窗口宽度不改写侧栏状态。</td><td>三栏堆叠、重叠</td></tr>
 </tbody>
 </table>
 <details>
@@ -279,7 +279,7 @@
 <ul>
 <li>Timeline 仍是派生视图，按年、月、日折叠。不加事件时间，也不把重建时间当记录时间。</li>
 <li>保留：Core 的 compare-and-set 保存、Timeline 部分日期、键盘焦点、设置入口。脚注转换在净化之前，生成的链接和锚点走同一个净化器；任意输入都不会撞上内部占位符。</li>
-<li>不做：首页仪表盘、图表、Topic 向导、拖动排序、批量编辑、自动收起侧栏、新 API、新依赖、新持久 UI 状态、来源浏览 API。不显示 Commitments 和 Scheduler 状态。没选内容时只显示简短提示和设置入口。</li>
+<li>不做：首页仪表盘、图表、Topic 向导、拖动排序、批量编辑、自动收起侧栏，或引入第三方通用 UI 库。不显示 Commitments 和 Scheduler 状态。没选内容时只显示简短提示和设置入口。</li>
 <li>语法依据公开的 <a href="https://obsidian.md/help/obsidian-flavored-markdown">Obsidian Flavored Markdown</a>、<a href="https://obsidian.md/help/syntax#Footnotes">脚注</a>和<a href="https://obsidian.md/help/links#Link%20to%20a%20block%20in%20a%20note">块链接</a>规则以及可观察的阅读视图输出；Obsidian 渲染器不开源。</li>
 </ul>
 </details>
@@ -289,8 +289,8 @@
 <table class="stack">
 <thead><tr><th scope="col">方式</th><th scope="col">谁用</th><th scope="col">怎么做</th></tr></thead>
 <tbody>
-<tr><th scope="row">改文件</th><td>后台写入器、整理器、Web 和 CLI 文件编辑（<code translate="no">staged_edit</code>）</td><td>在暂存区改 <code translate="no">topics/**/*.md</code>，引用写成 <code translate="no">[短关键词](/s/&lt;session&gt;#&lt;message&gt;)</code>，然后 <code translate="no">commit_edits</code></td></tr>
-<tr><th scope="row">结构化</th><td>模型工具 <code translate="no">memory_update</code> 和 owner 的 <code translate="no">POST /api/memory/changes</code></td><td><code translate="no">memory_changes[]</code>；每个请求在 <code translate="no">memory_changes</code>、整 Topic 的 <code translate="no">changes[path/action/content]</code>、统一 diff <code translate="no">patch</code> 中选一种，都走 <code translate="no">MemoryWorkspace.update</code></td></tr>
+<tr><th scope="row">改文件</th><td>后台写入器、整理器、Web 和 CLI 文件编辑（<code translate="no">staged_edit</code>）</td><td>在暂存区改 <code translate="no">topics/**/*.md</code>（或调用 <code translate="no">ApplyRecords</code> 做结构化记录变更），引用写成 <code translate="no">[短关键词](/s/&lt;session&gt;#&lt;message&gt;)</code>，然后 <code translate="no">commit_edits</code></td></tr>
+<tr><th scope="row">结构化</th><td>模型工具 <code translate="no">memory_update</code> 和 owner 的 <code translate="no">POST /api/memory/changes</code></td><td><code translate="no">memory_changes[]</code>，以及 <code translate="no">memory_update</code> 的轻量简写（<code translate="no">remember</code>/<code translate="no">content</code>、可选 <code translate="no">topic_path</code>、默认 <code translate="no">undated</code> 的 <code translate="no">time</code>、<code translate="no">forget_id</code>、<code translate="no">layer</code>/<code translate="no">scope</code>），全部走 <code translate="no">MemoryWorkspace.update</code></td></tr>
 </tbody>
 </table>
 <h3 id="structured-operations">结构化操作</h3>
@@ -382,11 +382,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项目</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>两个写入入口、暂存事务、已写标记、会话边界枚举活分支、渲染式 Core、用每个对话自己模型的写入器和 <code translate="no">memory.writer.model</code>、工具/CLI/Web 的写入器状态、<code translate="no">memory.backend=none</code> 在创建工作区前拒绝 CLI 动词和 <code translate="no">/api/memory/*</code>、结构化修改和来源标签</td></tr>
-<tr><th scope="row">本轮重新设计已实现</th><td>两个索引共用一个宽松读取器，按文件隔离；删除规则按实际执行的写清；写入期间的外部改动取进来；监视器的失败按范围记在 <code translate="no">ingest-state.json</code>，首次加载时取代 <code translate="no">session-end.json</code> 和 <code translate="no">session-end-retries.json</code>；<code translate="no">installed.json</code> 来源记录；<a href="#outside">OpenProgram 之外写的文件</a>一节的全部内容</td></tr>
-<tr><th scope="row">部署后实测</th><td>在开发版上：24 小时内没有 <code translate="no">repair-format</code>（这个阶段已经不存在），写入模型 key 无效时一小时内 <code translate="no">memory.ingest_ended</code> 的次数；用真实模型跑一次写入和一次 03:00 整理，外部文件字节不变。这些要真实的模型请求和运行中的实例</td></tr>
-<tr><th scope="row">上线之前</th><td>编辑器来源标记和两行状态提示的前后对比截图，等批准</td></tr>
-<tr><th scope="row">未实现</th><td>越权 hold 队列、按请求方过滤、互斥分支语义、跨会话派生链接、head 变化触发写入、运行时调用 <code translate="no">initialize</code>、<code translate="no">shutdown</code>、<code translate="no">extract_before_discard</code>、外部 token 能力、非 owner 的修改范围</td></tr>
+<tr><th scope="row">核心与流水线</th><td>两个写入入口、暂存事务、已写标记、活分支枚举、带去脚注预算与 <code translate="no">core-pins.json</code> 的渲染式 Core、带 <code translate="no">memory.writer.extract_model</code> 与项目/个人双层路由的两阶段提取、<code translate="no">ApplyRecords</code>、带中日韩保护的校准混合检索、宽松读取器（<code translate="no">installed.json</code>）、按范围失败记录（<code translate="no">ingest-state.json</code>）及 <code translate="no">memory.backend=none</code> 守卫</td></tr>
+<tr><th scope="row">工具、Web 界面与 CLI</th><td>常驻 <code translate="no">memory_*</code> 与原生 <code translate="no">search_sessions</code>/<code translate="no">list_sessions</code> 工具、五分栏记忆 Web 页（Topics、Timeline、Recent、Core 置顶、Recall 测试器、健康与操作、空间切换器），以及 CLI 诊断命令（<code translate="no">doctor</code>、<code translate="no">core</code>、<code translate="no">recall</code>、<code translate="no">flush</code>、<code translate="no">reindex</code>）</td></tr>
+<tr><th scope="row">未实现</th><td>越权 hold 队列、按请求方过滤、互斥分支语义、跨会话派生链接、head 变化触发写入、运行时调用 <code translate="no">initialize</code> 与 <code translate="no">shutdown</code>、外部 token 能力、非 owner 的修改范围</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="written-marker.zh.html">已写标记的完整设计</a> · <a href="comparison.zh.html">记忆写入对比</a></p>

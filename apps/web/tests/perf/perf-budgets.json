@@ -3060,15 +3060,15 @@
      }
     },
     "modules": {
-     "most": 1417,
+     "most": 1302,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram.interfaces.server": 213,
-      "libraries of openprogram/interfaces/server/server.py": 157,
+      "openprogram.interfaces.server": 189,
+      "libraries of openprogram/interfaces/server/server.py": 132,
       "openprogram.state.store": 92,
-      "openprogram.models.providers": 69,
-      "openprogram.runtime.execution": 62,
-      "libraries of openprogram/models/providers/types.py": 57
+      "openprogram.models.providers": 64,
+      "libraries of openprogram/models/usage/event.py": 55,
+      "openprogram.runtime.execution": 55
      }
     },
     "modules_on_loop": {
@@ -3084,27 +3084,27 @@
      }
     },
     "python_calls": {
-     "most": 1820611,
+     "most": 1398232,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "re/_parser.py SubPattern.__getitem__": 69325,
-      "re/_parser.py Tokenizer.__next": 69057,
-      "re/_parser.py Tokenizer.get": 54491,
-      "python3.13/typing.py get_origin": 46812,
-      "re/_parser.py SubPattern.append": 40411,
-      "python3.13/functools.py _unwrap_partial": 36176
+      "re/_parser.py SubPattern.__getitem__": 56493,
+      "re/_parser.py Tokenizer.__next": 54503,
+      "re/_parser.py Tokenizer.get": 43403,
+      "python3.13/typing.py get_origin": 35596,
+      "re/_parser.py SubPattern.append": 30895,
+      "python3.13/functools.py _unwrap_partial": 25616
      }
     },
     "sql_statements": {
-     "most": 4387,
+     "most": 3612,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/catalog/catalog.py row_of": 1000,
       "openprogram/state/store/catalog/catalog.py _facts_of": 500,
       "openprogram/state/store/catalog/texts.py said": 500,
-      "openprogram/state/store/record/reading.py item": 500,
       "openprogram/state/store/record/reading.py node_by_n": 500,
-      "openprogram/state/store/record/database.py Database._ready": 252
+      "openprogram/state/store/record/database.py Database._ready": 252,
+      "openprogram/state/store/catalog/catalog.py _lines": 250
      }
     }
    },
@@ -3199,19 +3199,19 @@
      }
     },
     "modules": {
-     "most": 129,
+     "most": 125,
      "reason": "The code that is loaded ahead of its first use goes on while the page asks for its first reads, so how much of it falls into this path depends on the threads: the same code counted 302 and 647. What the Worker loads in all is held by modules_total of warmed_up",
      "from": {
       "openprogram.models.providers": 31,
       "openprogram.runtime.context": 16,
+      "openprogram.runtime.commands": 11,
       "libraries of openprogram/interfaces/server/route_table.py": 10,
-      "openprogram.interfaces.server": 10,
-      "openprogram.runtime.commands": 10,
-      "openprogram.runtime.harnesses": 8
+      "openprogram.interfaces.server": 9,
+      "openprogram.state.store": 8
      }
     },
     "modules_on_loop": {
-     "most": 18,
+     "most": 16,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
       "anyio._backends (by openprogram/interfaces/server/route_table.py RouteTable.__call__)": 1,
@@ -3230,39 +3230,39 @@
      }
     },
     "python_calls": {
-     "most": 487196,
+     "most": 315407,
      "reason": "The page asks for 27 things, two of them new, and its first list of functions reads the tools pull request 57 added.",
      "from": {
-      "re/_parser.py Tokenizer.__next": 15144,
-      "re/_parser.py SubPattern.__getitem__": 13843,
-      "_compat/shared.py lenient_issubclass": 12327,
-      "python3.13/copy.py deepcopy": 11867,
-      "re/_parser.py Tokenizer.get": 11671,
-      "re/_parser.py SubPattern.append": 10412
+      "python3.13/copy.py deepcopy": 9207,
+      "python3.13/copy.py _deepcopy_atomic": 7649,
+      "re/_parser.py SubPattern.__getitem__": 5778,
+      "pathlib/_local.py PurePath.__str__": 5640,
+      "re/_parser.py Tokenizer.__next": 5580,
+      "collections/__init__.py namedtuple.<locals>._make": 4808
      }
     },
     "sql_statements": {
-     "most": 1183,
+     "most": 1046,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 478,
-      "openprogram/state/store/record/record.py Record._check_features": 206,
-      "openprogram/state/store/record/reading.py items": 79,
-      "openprogram/state/store/record/reading.py item": 68,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 56,
-      "openprogram/state/store/session/conversation.py Conversation.read_meta.<locals>.read": 38
+      "openprogram/state/store/record/database.py Database.read": 438,
+      "openprogram/state/store/record/record.py Record._check_features": 185,
+      "openprogram/state/store/record/reading.py items": 57,
+      "openprogram/state/store/record/reading.py item": 53,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 38,
+      "openprogram/state/store/session/conversation.py Conversation.head_id.<locals>.<lambda>": 32
      }
     }
    },
    "open_short_cold": {
     "bytes_read": {
-     "most": 8694,
+     "most": 7803,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4294,
-      "openprogram/state/store/record/database.py Database._folds": 2352,
-      "openprogram/state/paths.py configured_workdir": 1467,
-      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 581
+      "openprogram/state/store/record/database.py Database._folds": 1952,
+      "openprogram/state/paths.py configured_workdir": 978,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 579
      }
     },
     "bytes_written": {
@@ -3273,15 +3273,15 @@
      }
     },
     "files_opened": {
-     "most": 19,
+     "most": 18,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/paths.py configured_workdir": 3,
       "openprogram/state/store/record/database.py Database._flush_journal": 3,
       "openprogram/state/store/record/database.py Database._folds": 3,
-      "openprogram/host/_platform/filesystem.py sync_directory": 2,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 2
+      "openprogram/host/_platform/filesystem.py sync_directory": 2,
+      "openprogram/state/paths.py configured_workdir": 2,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 2
      }
     },
     "frame_bytes": {
@@ -3316,15 +3316,15 @@
      }
     },
     "python_calls": {
-     "most": 39572,
+     "most": 28785,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "python3.13/copy.py deepcopy": 5451,
-      "python3.13/copy.py _deepcopy_atomic": 4548,
-      "collections/__init__.py Counter.__init__": 1061,
-      "collections/__init__.py Counter.update": 1061,
-      "python3.13/copy.py _keep_alive": 902,
-      "openprogram/state/store/record/database.py _identity": 892
+      "python3.13/copy.py deepcopy": 2459,
+      "python3.13/copy.py _deepcopy_atomic": 2101,
+      "collections/__init__.py Counter.__init__": 857,
+      "collections/__init__.py Counter.update": 857,
+      "openprogram/state/store/record/database.py _identity": 743,
+      "openprogram/state/store/record/database.py _identity_at": 493
      }
     },
     "sql_statements": {
@@ -3342,11 +3342,11 @@
    },
    "open_short_warm": {
     "bytes_read": {
-     "most": 1717,
+     "most": 1315,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 1136,
-      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 581
+      "openprogram/state/store/record/database.py Database._folds": 736,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 579
      }
     },
     "files_opened": {
@@ -3373,16 +3373,15 @@
      }
     },
     "python_calls": {
-     "most": 11981,
-     "least": 11900,
+     "most": 10134,
      "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
      "from": {
-      "python3.13/copy.py deepcopy": 824,
-      "python3.13/copy.py _deepcopy_atomic": 690,
-      "collections/__init__.py Counter.__init__": 503,
-      "collections/__init__.py Counter.update": 503,
-      "openprogram/state/store/record/database.py _identity": 428,
-      "openprogram/state/store/record/database.py _identity_at": 284
+      "python3.13/copy.py deepcopy": 826,
+      "python3.13/copy.py _deepcopy_atomic": 692,
+      "collections/__init__.py Counter.__init__": 323,
+      "collections/__init__.py Counter.update": 323,
+      "openprogram/state/store/record/database.py _identity": 284,
+      "<frozen _collections_abc> Mapping.get": 207
      }
     },
     "sql_statements": {
@@ -3400,13 +3399,13 @@
    },
    "open_long_cold": {
     "bytes_read": {
-     "most": 9644,
+     "most": 8752,
      "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4294,
-      "openprogram/state/store/record/database.py Database._folds": 3264,
-      "openprogram/state/paths.py configured_workdir": 1467,
-      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 619
+      "openprogram/state/store/record/database.py Database._folds": 2864,
+      "openprogram/state/paths.py configured_workdir": 978,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 616
      }
     },
     "bytes_written": {
@@ -3417,15 +3416,15 @@
      }
     },
     "files_opened": {
-     "most": 19,
+     "most": 18,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/paths.py configured_workdir": 3,
       "openprogram/state/store/record/database.py Database._flush_journal": 3,
       "openprogram/state/store/record/database.py Database._folds": 3,
-      "openprogram/host/_platform/filesystem.py sync_directory": 2,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 2
+      "openprogram/host/_platform/filesystem.py sync_directory": 2,
+      "openprogram/state/paths.py configured_workdir": 2,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 2
      }
     },
     "frame_bytes": {
@@ -3460,38 +3459,37 @@
      }
     },
     "python_calls": {
-     "most": 810649,
+     "most": 783472,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/session/conversation.py _Nodes.get": 32353,
-      "openprogram/state/store/session/unread.py UnreadDict.get": 29003,
-      "openprogram/state/store/session/stored_graph.py _Nodes.get": 24337,
+      "openprogram/state/store/session/conversation.py _Nodes.get": 37020,
+      "openprogram/state/store/session/unread.py UnreadDict.get": 33003,
+      "openprogram/state/store/session/stored_graph.py _Nodes.get": 29004,
       "openprogram/state/store/session/nodes.py Call.is_code": 23006,
-      "openprogram/state/store/session/nodes.py Call.is_llm": 18338,
+      "openprogram/state/store/session/nodes.py Call.is_llm": 23005,
       "openprogram/state/store/session/unread.py UnreadDict.__getitem__": 18054
      }
     },
     "sql_statements": {
-     "most": 5893,
+     "most": 847,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/reading.py bodies": 2334,
-      "openprogram/state/store/record/reading.py parts": 2001,
-      "openprogram/state/store/record/database.py Database.read": 408,
-      "openprogram/state/store/record/reading.py _fill": 333,
-      "openprogram/state/store/record/reading.py _sizes": 333,
-      "openprogram/state/store/record/record.py Record._check_features": 203
+      "openprogram/state/store/record/database.py Database.read": 358,
+      "openprogram/state/store/record/record.py Record._check_features": 178,
+      "openprogram/state/store/record/reading.py contents": 90,
+      "openprogram/state/store/record/reading.py items": 33,
+      "openprogram/state/store/session/conversation.py Conversation._select.<locals>.<lambda>": 28,
+      "openprogram/state/store/record/reading.py item": 27
      }
     }
    },
    "open_long_warm": {
     "bytes_read": {
-     "most": 1897,
-     "least": 1785,
+     "most": 1416,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 1280,
-      "openprogram/host/_platform/filesystem.py read_json_or_none": 617
+      "openprogram/state/store/record/database.py Database._folds": 800,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 616
      }
     },
     "files_opened": {
@@ -3518,10 +3516,10 @@
      }
     },
     "python_calls": {
-     "most": 34545,
+     "most": 32673,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/session/conversation.py _writes": 4153,
+      "openprogram/state/store/session/conversation.py _writes": 4114,
       "openprogram/state/store/session/conversation.py Conversation._node": 4016,
       "openprogram/state/store/session/conversation.py Conversation._node.<locals>.<genexpr>": 4016,
       "openprogram/state/store/session/kept_nodes.py KeptNodes.get": 4016,
@@ -3584,7 +3582,7 @@
      }
     },
     "python_calls": {
-     "most": 248076,
+     "most": 248073,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/session/graph/layout/_common.py is_root": 19669,
@@ -3631,7 +3629,7 @@
      }
     },
     "python_calls": {
-     "most": 4178,
+     "most": 4039,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/interfaces/server/server_runtime/app_activity.py current": 400,
@@ -3665,62 +3663,58 @@
      }
     },
     "modules_total": {
-     "most": 3895,
+     "most": 3631,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openai": 1021,
       "openprogram.programs.tools": 250,
-      "openprogram.interfaces.server": 246,
-      "openprogram.models.gateway": 185,
+      "openprogram.interfaces.server": 222,
       "openprogram.state.store": 157,
-      "openprogram.models.providers": 138,
+      "openprogram.models.providers": 135,
       "mcp": 88,
-      "openprogram.runtime.conversation": 86,
-      "openprogram.runtime.execution": 78,
+      "openprogram.runtime.conversation": 85,
       "pydantic": 73,
-      "openprogram.runtime.agent": 62,
-      "openprogram.state.memory": 54,
+      "openprogram.runtime.execution": 71,
+      "openprogram.runtime.agent": 60,
+      "openprogram.models.gateway": 57,
+      "openprogram.state.memory": 57,
       "trio": 51,
-      "openprogram.operations.self_update": 49,
-      "openprogram.programs.applications": 41,
-      "openprogram.runtime.context": 41,
+      "openprogram.operations.self_update": 44,
+      "openprogram.runtime.context": 40,
       "fastapi": 39,
-      "openprogram.host._platform": 33,
+      "openprogram.runtime.jobs": 33,
       "objc": 32,
-      "openprogram.runtime.jobs": 32,
+      "openprogram.host._platform": 32,
       "Quartz": 31,
       "anyio": 31,
       "httpcore": 31,
-      "openprogram.runtime.harnesses": 29,
-      "openprogram.models.auth": 28,
+      "openprogram.runtime.harnesses": 31,
       "uvicorn": 28,
-      "openprogram.runtime.permissions": 27,
+      "openprogram.models.auth": 27,
       "websockets": 26,
       "openprogram.programs._host": 25,
+      "openprogram.programs.applications": 25,
+      "openprogram.runtime.permissions": 25,
       "starlette": 25,
       "httpx": 22,
       "pydantic_settings": 22,
       "openprogram.models.usage": 21,
       "email": 19,
-      "yaml": 18,
       "importlib": 16,
       "openprogram.extensions.mcp": 16,
+      "openprogram.runtime.commands": 15,
       "openprogram.operations.worker": 14,
-      "openprogram.runtime.commands": 14,
       "attr": 13,
-      "openprogram.operations.mesh": 13,
-      "openprogram.runtime.events": 13,
+      "openprogram.interfaces.channels": 13,
       "click": 12,
-      "openprogram.interfaces.channels": 12,
-      "openprogram.runtime.evals": 12,
-      "openprogram.state.files": 12,
       "cryptography": 11,
       "h11": 11,
       "jsonschema": 11,
-      "openprogram.host.backend": 11,
-      "openprogram.host.security": 11,
+      "openprogram.host.resources": 11,
       "openprogram.models.listing": 11,
-      "openprogram.host.resources": 10,
+      "openprogram.state.files": 11,
+      "openprogram.host.security": 10,
+      "openprogram.runtime.events": 10,
       "openprogram.runtime.scheduler": 10,
       "openprogram.runtime.tool_calls": 10,
       "Foundation": 9,
@@ -3728,21 +3722,20 @@
       "openprogram.runtime.agent_registry": 9,
       "openprogram.state.worktree": 9,
       "openprogram.extensions.skills": 8,
+      "openprogram.host.backend": 8,
       "openprogram.state.facts": 8,
+      "openprogram.state.messages": 8,
       "ctypes": 7,
       "httptools": 7,
-      "openprogram.operations.telemetry": 7,
       "openprogram.programs._authoring": 7,
-      "openprogram.state.messages": 7,
-      "openprogram.state.secrets": 7,
       "socksio": 7,
       "AppKit": 6,
       "attrs": 6,
       "multiprocessing": 6,
       "openprogram.host.machines": 6,
       "openprogram.host.my_devices": 6,
-      "openprogram.operations.forge": 6,
       "openprogram.state.safeguards": 6,
+      "openprogram.state.secrets": 6,
       "referencing": 6,
       "watchfiles": 6,
       "xml": 6,
@@ -3753,6 +3746,7 @@
       "openprogram.host.processes": 5,
       "openprogram.host.worker": 5,
       "openprogram.interfaces.a2a": 5,
+      "openprogram.operations.telemetry": 5,
       "openprogram.operations.utility_host": 5,
       "tiktoken": 5,
       "urllib": 5,
@@ -3775,7 +3769,6 @@
       "html": 3,
       "openprogram.interfaces.mcp_server": 3,
       "openprogram.state.protocols": 3,
-      "openprogram.state.sandbox": 3,
       "pydantic_core": 3,
       "sniffio": 3,
       "typing_inspection": 3,
@@ -3794,9 +3787,9 @@
       "openprogram": 2,
       "openprogram.host.lsp": 2,
       "openprogram.interfaces.speech": 2,
-      "openprogram.operations.collab": 2,
       "openprogram.runtime.verification": 2,
       "openprogram.state.knowledge": 2,
+      "openprogram.state.sandbox": 2,
       "orjson": 2,
       "rpds": 2,
       "zstandard": 2,
@@ -3846,7 +3839,6 @@
       "fractions": 1,
       "gc": 1,
       "gettext": 1,
-      "gzip": 1,
       "hashlib": 1,
       "hmac": 1,
       "httpx_aiohttp": 1,
@@ -3855,7 +3847,6 @@
       "jsonpointer": 1,
       "lzma": 1,
       "mimetypes": 1,
-      "mmap": 1,
       "numbers": 1,
       "openprogram.__main__": 1,
       "openprogram.extensions": 1,
@@ -3877,21 +3868,16 @@
       "openprogram.models.lower_layers": 1,
       "openprogram.models.part_ports": 1,
       "openprogram.operations": 1,
-      "openprogram.operations.audit_outbox": 1,
       "openprogram.operations.backup": 1,
       "openprogram.operations.backup_requests": 1,
-      "openprogram.operations.forge_plane": 1,
       "openprogram.operations.import_loading": 1,
-      "openprogram.operations.pr_watchdog": 1,
       "openprogram.operations.project_logo": 1,
       "openprogram.operations.project_site": 1,
       "openprogram.operations.request_redaction": 1,
-      "openprogram.operations.sandbox_manager": 1,
       "openprogram.programs": 1,
       "openprogram.runtime": 1,
       "openprogram.runtime.channel_link": 1,
       "openprogram.runtime.conversation_link": 1,
-      "openprogram.runtime.evals_link": 1,
       "openprogram.runtime.extension_link": 1,
       "openprogram.runtime.harness_link": 1,
       "openprogram.runtime.interface_link": 1,
@@ -3902,14 +3888,12 @@
       "openprogram.runtime.scheduler_link": 1,
       "openprogram.runtime.speech_link": 1,
       "openprogram.state": 1,
-      "openprogram.state.abac_policy": 1,
       "openprogram.state.api_batches": 1,
       "openprogram.state.api_files": 1,
       "openprogram.state.attachments": 1,
       "openprogram.state.audit_chain": 1,
       "openprogram.state.authority": 1,
       "openprogram.state.backend_adapter": 1,
-      "openprogram.state.bandit_routing": 1,
       "openprogram.state.code_index": 1,
       "openprogram.state.directory_references": 1,
       "openprogram.state.disk_reserve": 1,
@@ -3919,23 +3903,15 @@
       "openprogram.state.forge_connections": 1,
       "openprogram.state.identity_header": 1,
       "openprogram.state.live_events": 1,
-      "openprogram.state.mesh_state": 1,
-      "openprogram.state.mesh_use": 1,
       "openprogram.state.object_store": 1,
-      "openprogram.state.org_hierarchy": 1,
       "openprogram.state.output_style": 1,
       "openprogram.state.paths": 1,
-      "openprogram.state.playbook_store": 1,
       "openprogram.state.program_directory": 1,
       "openprogram.state.project_commit": 1,
-      "openprogram.state.provider_pools": 1,
       "openprogram.state.relational": 1,
-      "openprogram.state.session_collab": 1,
       "openprogram.state.settings": 1,
-      "openprogram.state.speculative_runs": 1,
       "openprogram.state.standalone": 1,
       "openprogram.state.subagent_envelope": 1,
-      "openprogram.state.tenant_quotas": 1,
       "openprogram.state.tokenizer": 1,
       "openprogram.state.trace_context": 1,
       "openprogram.state.work": 1,
@@ -3944,7 +3920,6 @@
       "platform": 1,
       "plistlib": 1,
       "pprint": 1,
-      "pty": 1,
       "pydantic_extra_types": 1,
       "pyexpat": 1,
       "quopri": 1,
@@ -3963,10 +3938,8 @@
       "sysconfig": 1,
       "tarfile": 1,
       "tempfile": 1,
-      "termios": 1,
       "tiktoken_ext": 1,
       "tree_sitter_language_pack": 1,
-      "tty": 1,
       "typing_extensions": 1,
       "ujson": 1,
       "unicodedata": 1,
@@ -4057,15 +4030,15 @@
      }
     },
     "files_opened": {
-     "most": 135,
+     "most": 117,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 30,
       "openprogram/state/store/record/database.py Database._flush_journal": 29,
-      "openprogram/state/code_index.py RepoCodeIndex._parse_file": 20,
+      "openprogram/state/paths.py configured_workdir": 7,
       "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 6,
       "(outside openprogram)": 5,
-      "openprogram/state/paths.py configured_workdir": 5
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4
      }
     },
     "frame_bytes": {
@@ -4150,15 +4123,15 @@
      }
     },
     "sql_statements": {
-     "most": 4226,
+     "most": 4144,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 1320,
-      "openprogram/state/store/record/record.py Record._check_features": 610,
+      "openprogram/state/store/record/database.py Database.read": 1368,
+      "openprogram/state/store/record/record.py Record._check_features": 631,
       "openprogram/state/store/record/database.py Transaction.sql": 336,
-      "openprogram/state/store/record/reading.py items": 259,
-      "openprogram/state/store/record/reading.py item": 251,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 176
+      "openprogram/state/store/record/reading.py items": 258,
+      "openprogram/state/store/record/reading.py item": 218,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 189
      }
     }
    },
@@ -4230,13 +4203,6 @@
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
-    "modules": {
-     "most": 1,
-     "reason": "a library that is not installed is looked for again",
-     "from": {
-      "libraries of openprogram/programs/tools/web/pdf.py": 1
-     }
-    },
     "nodes_read": {
      "most": 28,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
@@ -4292,15 +4258,15 @@
      }
     },
     "files_opened": {
-     "most": 91,
+     "most": 90,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 27,
-      "openprogram/state/store/record/database.py Database._flush_journal": 26,
+      "openprogram/state/store/record/database.py Database._flush_journal": 25,
       "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 5,
       "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 5,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
-      "openprogram/state/paths.py configured_workdir": 3
+      "openprogram/state/paths.py configured_workdir": 4
      }
     },
     "frame_bytes": {
@@ -4338,13 +4304,11 @@
      }
     },
     "modules": {
-     "most": 12,
+     "most": 11,
      "reason": "the first tool brings the permission's code",
      "from": {
       "openprogram.runtime.permissions": 6,
-      "openprogram.programs.tools": 2,
-      "libraries of openprogram/programs/tools/web/pdf.py": 1,
-      "openprogram.host.machines": 1,
+      "openprogram.programs.tools": 3,
       "openprogram.runtime.agent": 1,
       "openprogram.state.store": 1
      }
@@ -4369,15 +4333,15 @@
      }
     },
     "python_calls": {
-     "most": 263152,
+     "most": 256628,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "python3.13/copy.py deepcopy": 22208,
-      "python3.13/copy.py _deepcopy_atomic": 18701,
-      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 9973,
-      "collections/__init__.py Counter.__init__": 5055,
-      "collections/__init__.py Counter.update": 5055,
-      "openprogram/state/store/record/database.py _identity": 3734
+      "python3.13/copy.py deepcopy": 21372,
+      "python3.13/copy.py _deepcopy_atomic": 18360,
+      "collections/__init__.py Counter.__init__": 5359,
+      "collections/__init__.py Counter.update": 5359,
+      "openprogram/state/store/record/database.py _identity": 4084,
+      "openprogram/host/_platform/json_codec.py _past_64_bits": 3335
      }
     },
     "sql_statements": {
@@ -4460,13 +4424,6 @@
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
-    "modules": {
-     "most": 1,
-     "reason": "a library that is not installed is looked for again",
-     "from": {
-      "libraries of openprogram/programs/tools/web/pdf.py": 1
-     }
-    },
     "nodes_read": {
      "most": 27,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
@@ -4501,13 +4458,13 @@
    },
    "send_long": {
     "bytes_read": {
-     "most": 32696,
+     "most": 28663,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 17176,
-      "openprogram/state/store/record/database.py Database._folds": 9456,
-      "openprogram/state/paths.py configured_workdir": 2445,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 12882,
+      "openprogram/state/store/record/database.py Database._folds": 10416,
       "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200,
+      "openprogram/state/paths.py configured_workdir": 1956,
       "openprogram/state/project_commit.py is_enabled": 978,
       "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 231
      }
@@ -4522,15 +4479,15 @@
      }
     },
     "files_opened": {
-     "most": 115,
+     "most": 88,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 29,
       "openprogram/state/store/record/database.py Database._flush_journal": 27,
-      "openprogram/state/code_index.py RepoCodeIndex._parse_file": 20,
-      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 6,
-      "openprogram/state/paths.py configured_workdir": 5,
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 4,
+      "openprogram/state/paths.py configured_workdir": 4,
+      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 3
      }
     },
     "frame_bytes": {
@@ -4564,13 +4521,6 @@
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
-     }
-    },
-    "modules": {
-     "most": 1,
-     "reason": "a library that is not installed is looked for again",
-     "from": {
-      "libraries of openprogram/programs/tools/web/pdf.py": 1
      }
     },
     "nodes_read": {
@@ -4654,27 +4604,27 @@
      }
     },
     "files_opened": {
-     "most": 2262,
+     "most": 2182,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/record/database.py Database._open_gate for start": 251,
-      "openprogram/models/providers/types.py <module> for start": 153,
+      "openprogram/models/usage/event.py <module> for start": 154,
       "openprogram/interfaces/channels/__init__.py _load_plugin_entry_points for background": 152,
-      "openprogram/operations/self_update/store.py SelfUpdateStore._locked for background": 84,
-      "openprogram/host/_platform/filesystem.py write_json_atomic for start": 82,
-      "openprogram/runtime/events/event_log.py _append_group for (beside the start)": 73
+      "openprogram/host/_platform/filesystem.py write_json_atomic for start": 86,
+      "openprogram/operations/self_update/store.py SelfUpdateStore._locked for background": 80,
+      "openprogram/models/providers/catalog/metadata.py _read_provider_json for first_page": 67
      }
     },
     "frame_bytes": {
-     "most": 1868127,
+     "most": 1865490,
      "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "history_fragment for first_page": 1310650,
-      "history_fragment for graph_long": 163634,
+      "history_fragment for first_page": 1310646,
+      "history_fragment for graph_long": 163636,
       "sessions_list for first_page": 88745,
       "sessions_list for list": 88745,
-      "execution.updated for (beside the start)": 57267,
-      "transcript_update for (beside the start)": 16525
+      "execution.updated for (beside the start)": 57259,
+      "projects_list for first_page": 16293
      }
     },
     "fsyncs": {
@@ -4715,12 +4665,12 @@
    },
    "page_code_root": {
     "script_bytes": {
-     "most": 188511,
-     "reason": "root layout no longer imports lucide-react; counts providers, query client, keybindings, i18n, and auth boundary",
+     "most": 188523,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "@tanstack/query-core": 30867,
       "tailwind-merge": 28306,
-      "../../openprogram/state/user/keybinding_actions.json": 18883,
+      "../../openprogram/state/user/keybinding_actions.json": 18895,
       "lib/i18n/index.ts": 15373,
       "react": 8266,
       "lib/keybindings/core.ts": 6469
@@ -4729,19 +4679,19 @@
    },
    "page_code_shell": {
     "script_bytes": {
-     "most": 3957710,
-     "reason": "lucide-react (67 KB) moved from page_code_root into shell after removing the barrel import from root layout; shell code itself shrank by 6 KB",
+     "most": 3988017,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "katex": 267807,
       "@pierre/trees": 229745,
       "components/solar-icons/bodies.ts": 161831,
-      "@codemirror/view": 152881,
+      "@codemirror/view": 152869,
       "next": 129702,
       "motion-dom": 95180
      }
     },
     "style_bytes": {
-     "most": 128494,
+     "most": 125598,
      "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
      "from": {
       "components/center-tabs/strip/tab-strip.module.css": 15702,
@@ -4755,8 +4705,8 @@
    },
    "page_code_on_demand": {
     "script_bytes": {
-     "most": 12815115,
-     "reason": "new on-demand feature modules added since c08b2a1a3b (project table, workbench export, session overview, live terminal, run inspector)",
+     "most": 12900250,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "@sparkjsdev/spark": 2797789,
       "mermaid": 1670389,
@@ -4767,8 +4717,8 @@
      }
     },
     "style_bytes": {
-     "most": 181909,
-     "reason": "the sheets of the pages and panes opened later",
+     "most": 183390,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "components/agents/agents-page.module.css": 43302,
       "components/memory/memory-page.module.css": 9504,
@@ -4781,11 +4731,11 @@
    },
    "page_open": {
     "commits": {
-     "most": 57,
+     "most": 56,
      "reason": "each answer of the start is drawn as it arrives, the composer's controls most often, the shell itself nine times",
      "from": {
-      "Composer": 16,
-      "Page": 10,
+      "Composer": 14,
+      "Page": 11,
       "MessageList": 9,
       "Sidebar": 9,
       "RightSidebar": 8,
@@ -4793,22 +4743,22 @@
      }
     },
     "components": {
-     "most": 5202,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 5313,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "Sidebar: MenuProvider": 134,
       "Sidebar: (unnamed)": 132,
       "MessageList: ActionButton": 100,
       "MessageList: HoverTip": 100,
       "MessageList: Slot.Slot": 100,
-      "MessageList: (unnamed)": 74
+      "MessageList: (unnamed)": 83
      }
     },
     "dom_nodes": {
-     "most": 2740,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 2808,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2740
+      "the document": 2808
      }
     },
     "requests": {
@@ -4845,11 +4795,11 @@
    },
    "page_open_10n": {
     "commits": {
-     "most": 57,
+     "most": 56,
      "reason": "as with a tenth of the data: nothing is drawn once for each conversation",
      "from": {
-      "Composer": 16,
-      "Page": 10,
+      "Composer": 14,
+      "Page": 11,
       "MessageList": 9,
       "Sidebar": 9,
       "RightSidebar": 8,
@@ -4857,8 +4807,8 @@
      }
     },
     "components": {
-     "most": 7269,
-     "reason": "300 tabs are drawn instead of 30, and each reply has Share, Read aloud and Note; rows and turns stay as many",
+     "most": 7380,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "CenterTabStrip: (unnamed)": 313,
       "CenterTabStrip: TabIcon": 300,
@@ -4869,10 +4819,10 @@
      }
     },
     "dom_nodes": {
-     "most": 6161,
-     "reason": "300 tabs, the first 100 rows of 600, and Share, Read aloud and Note beside each reply",
+     "most": 6229,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 6161
+      "the document": 6229
      }
     },
     "requests": {
@@ -4918,21 +4868,21 @@
     },
     "components": {
      "most": 378,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "MessageList: BlockText": 41,
       "MessageList: MarkdownText": 41,
       "MessageList: WrittenMarkdown": 40,
       "MessageList: MenuProvider": 14,
-      "MessageList: (unnamed)": 12,
+      "MessageList: (unnamed)": 13,
       "MessageList: ActionButton": 10
      }
     },
     "dom_nodes": {
-     "most": 2814,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 2888,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2814
+      "the document": 2888
      }
     },
     "requests": {
@@ -4967,8 +4917,8 @@
      }
     },
     "components": {
-     "most": 474,
-     "reason": "the row of the reply is drawn each time, not its earlier steps",
+     "most": 484,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "MessageList: MenuProvider": 40,
       "MessageList: (unnamed)": 21,
@@ -4979,10 +4929,10 @@
      }
     },
     "dom_nodes": {
-     "most": 3080,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 3154,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 3080
+      "the document": 3154
      }
     }
    },
@@ -4995,7 +4945,7 @@
      }
     },
     "components": {
-     "most": 280,
+     "most": 260,
      "reason": "17 components of the composer for each letter, and nothing else on the page",
      "from": {
       "Composer: TuckRow": 40,
@@ -5003,14 +4953,14 @@
       "Composer: ChatInputRow": 20,
       "Composer: Composer": 20,
       "Composer: ComposerBody": 20,
-      "Composer: FileMenu": 20
+      "Composer: MarkdownEditor": 20
      }
     },
     "dom_nodes": {
-     "most": 3076,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 3156,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 3076
+      "the document": 3156
      }
     }
    },
@@ -5023,7 +4973,7 @@
      }
     },
     "components": {
-     "most": 210,
+     "most": 200,
      "reason": "the list's frame and the one row that moved",
      "from": {
       "Sidebar: MenuProvider": 20,
@@ -5035,10 +4985,10 @@
      }
     },
     "dom_nodes": {
-     "most": 3076,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 3156,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 3076
+      "the document": 3156
      }
     },
     "storage_bytes": {
@@ -5051,34 +5001,34 @@
    },
    "page_switch": {
     "commits": {
-     "most": 23,
-     "reason": "the list, the tabs, the composer and the panel follow, then the conversation and its details arrive",
+     "most": 24,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "RightSidebar": 6,
-      "Composer": 5,
+      "Composer": 6,
+      "RightSidebar": 5,
       "MessageList": 4,
+      "Sidebar": 4,
       "Page": 3,
-      "Sidebar": 3,
       "CenterTabStrip": 2
      }
     },
     "components": {
-     "most": 1642,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 1742,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "MessageList: ActionButton": 60,
       "MessageList: HoverTip": 60,
       "MessageList: Slot.Slot": 60,
       "Sidebar: SessionRow": 60,
-      "MessageList: (unnamed)": 51,
+      "MessageList: (unnamed)": 56,
       "MessageList: MenuProvider": 36
      }
     },
     "dom_nodes": {
-     "most": 2371,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 2415,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2371
+      "the document": 2415
      }
     },
     "requests": {
@@ -5127,22 +5077,22 @@
      }
     },
     "components": {
-     "most": 2342,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 2415,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "MessageList: ActionButton": 138,
       "MessageList: HoverTip": 138,
       "MessageList: Slot.Slot": 138,
-      "MessageList: (unnamed)": 112,
+      "MessageList: (unnamed)": 126,
       "MessageList: MenuProvider": 82,
       "MessageList: motion.path": 72
      }
     },
     "dom_nodes": {
-     "most": 2885,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 2965,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2885
+      "the document": 2965
      }
     },
     "requests": {
@@ -5171,25 +5121,11 @@
     }
    },
    "page_idle": {
-    "commits": {
-     "most": 1,
-     "reason": "one row's time in the list",
-     "from": {
-      "Sidebar": 1
-     }
-    },
-    "components": {
-     "most": 1,
-     "reason": "one row's time in the list",
-     "from": {
-      "Sidebar: Details": 1
-     }
-    },
     "dom_nodes": {
-     "most": 2885,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 2965,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2885
+      "the document": 2965
      }
     }
    },
@@ -5214,10 +5150,10 @@
      }
     },
     "dom_nodes": {
-     "most": 5024,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 5104,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 5024
+      "the document": 5104
      }
     },
     "requests": {
@@ -5249,36 +5185,36 @@
      }
     },
     "dom_nodes": {
-     "most": 5024,
-     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
+     "most": 5104,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 5024
+      "the document": 5104
      }
     }
    },
    "page_code_phone": {
     "script_bytes": {
-     "most": 4226202,
-     "reason": "lucide-react (45 KB) moved from page_code_root into phone after removing the barrel import from root layout; root+phone total shrank by 22 KB",
+     "most": 4245000,
+     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "framework7": 553483,
+      "framework7": 553529,
       "katex": 267807,
       "@pierre/trees": 227484,
-      "swiper": 186147,
+      "swiper": 186157,
       "components/solar-icons/bodies.ts": 161831,
       "@codemirror/view": 152881
      }
     },
     "style_bytes": {
-     "most": 89795,
+     "most": 71213,
      "reason": "each device's window is loaded without the other's, what waits for the first screen draws alone, and the composer reads no skill list the commands already hold",
      "from": {
-      "components/center-tabs/strip/tab-strip.module.css": 15686,
       "components/center-tabs/browser/browser.module.css": 12281,
       "components/chat/composer/composer.module.css": 10377,
       "components/settings/providers/provider-pane.module.css": 5325,
       "components/right-sidebar/running/running-panel.module.css": 4318,
-      "components/chat/messages/attachments/assistant-file-cards.module.css": 4249
+      "components/chat/messages/attachments/assistant-file-cards.module.css": 4249,
+      "components/files/file-type-icon.module.css": 3702
      }
     }
    }

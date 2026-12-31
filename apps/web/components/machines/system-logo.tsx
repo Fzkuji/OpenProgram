@@ -7,6 +7,12 @@ import { moveWhileSeen } from "@/lib/motion/while-seen";
 /** Standard monochrome Apple silhouette split into body and leaf so the leaf can sway while running. */
 const MAC_BODY = "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09z";
 const MAC_LEAF = "M15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701";
+/** Optically balance the Apple silhouette in the 24x24 box: MAC_BODY holds ~95%
+ *  of the ink area (y = 5.79..24.00, body centroid y = 14.75) while the small
+ *  leaf sits at y = 0..5.54. A gentle -1 SVG unit lift (body bottom 23.00,
+ *  leaf top -1.00) removes the bottom droop beside text and neighboring icons
+ *  without pushing the leaf noticeably above the 16px icon line. */
+const MAC_OPTICAL_TRANSFORM = "translate(0 -1)";
 
 /** Ionicons official Tux silhouette (viewBox 0 0 512 512) and its two foot interior cutouts
  *  used to mask the body behind the foreground animated feet. */
@@ -29,7 +35,7 @@ const FILLS: Record<MachineSystem, number> = { windows: 0.8, macos: 1, linux: 1 
 /** Per-logo offline slash endpoints centered on each silhouette's optical visual centroid. */
 const OFFLINE_SLASH: Record<MachineSystem, readonly [number, number, number, number]> = {
   windows: [3.0, 3.0, 21.0, 21.0],
-  macos:   [3.5, 5.5, 20.5, 22.5],
+  macos:   [3.5, 4.5, 20.5, 21.5],
   linux:   [3.7, 5.7, 20.7, 22.7],
 };
 
@@ -88,8 +94,15 @@ const DRAWINGS: Record<MachineSystem, Drawing> = {
   windows: { box: 24, rest: <WindowsPanes />, steps: 45, at: (swing) => <WindowsPanes first={0.61 + 0.39 * swing} /> },
   // The leaf sways.
   macos: {
-    box: 24, rest: <><path d={MAC_BODY} /><path d={MAC_LEAF} /></>, steps: 45,
-    at: (swing) => <><path d={MAC_BODY} /><path d={MAC_LEAF} transform={`rotate(${-12 * swing} 12.05 5.45)`} /></>,
+    box: 24,
+    rest: <g transform={MAC_OPTICAL_TRANSFORM}><path d={MAC_BODY} /><path d={MAC_LEAF} /></g>,
+    steps: 45,
+    at: (swing) => (
+      <g transform={MAC_OPTICAL_TRANSFORM}>
+        <path d={MAC_BODY} />
+        <path d={MAC_LEAF} transform={`rotate(${-12 * swing} 12.05 5.45)`} />
+      </g>
+    ),
   },
   // Tux walks on the spot.
   linux: {
@@ -180,7 +193,9 @@ export function SystemLogo({
             {system === "windows" ? (
               <WindowsPanes />
             ) : system === "macos" ? (
-              <path d={MAC_BODY + MAC_LEAF} fillRule="evenodd" />
+              <g transform={MAC_OPTICAL_TRANSFORM}>
+                <path d={MAC_BODY + MAC_LEAF} fillRule="evenodd" />
+              </g>
             ) : (
               <g transform="scale(0.046875)">
                 <path d={LINUX_TUX} />

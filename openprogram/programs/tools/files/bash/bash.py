@@ -12,13 +12,23 @@ from openprogram.host.machines import get_active_backend
 from openprogram.programs._host.runtime import function
 from openprogram.state.worktree.context import current_worktree_path
 
-from .prompt import DEFAULT_MAX_TIMEOUT_MS, DESCRIPTION
+from .prompt import DEFAULT_MAX_TIMEOUT_MS, DESCRIPTION, DEVICE_LINE
 from openprogram.host.backend.workdir import prepare_command
 from openprogram.host.sandbox import SandboxPathDenied
 from openprogram.runtime.permissions import refusal, tool_profiles
 from openprogram.runtime.permissions.rule import bash_reads_only
 
 tool_profiles.register("bash", tool_profiles.ToolProfile(reads_only=bash_reads_only))
+
+
+def _describe() -> dict:
+    """``device`` only while another computer is paired, with its name."""
+    from openprogram.programs.tools import paired_computer
+
+    named = paired_computer.names()
+    if not named:
+        return {"parameters": paired_computer.parameters_without("bash", "device")}
+    return {"description": f"{DESCRIPTION}{DEVICE_LINE.format(named=named)}"}
 
 
 # Bash output can be huge (find /, full log dump). 7,500 weight is about
@@ -31,6 +41,7 @@ tool_profiles.register("bash", tool_profiles.ToolProfile(reads_only=bash_reads_o
     max_result_weight=7_500,
     toolset=["core"],
     unsafe_in=["plan"],  # hidden in plan mode
+    describe=_describe,
     # workdir is resolved and checked in prepare_command against the ORIGINAL
     # workspace; generic parameter checks cannot resolve remote filesystem paths.
     # Commands still pass through the backend / OS sandbox.
@@ -44,6 +55,7 @@ def bash(command: str,
         tty: bool = False,
         sandbox_permissions: str | None = None,
         justification: str | None = None,
+        device: str | None = None,
         on_update=None) -> str:
     """Run a shell command via the active backend (local / docker / ssh).
 
@@ -55,6 +67,7 @@ def bash(command: str,
         tty: Local PTY for write_stdin input.
         sandbox_permissions: "require_escalated" to run unsandboxed.
         justification: 1-sentence reason for escalation.
+        device: Paired computer to run it on (omit = here).
     """
     from openprogram.host.backend import keeps_own_files
     from openprogram.host.processes import current_owner
@@ -66,6 +79,8 @@ def bash(command: str,
 
     if not (command or "").strip():
         return "Error: command is empty. Pass the shell command to run in command."
+    if (device or "").strip():
+        return _run_there(device, command, workdir, yield_time_ms, tty, description, on_update)
     backend = get_active_backend()
     # Validate sandbox path permissions BEFORE any checkpoint directory scan.
     prepared: tuple[object, object, object] | None = None
@@ -122,6 +137,23 @@ def bash(command: str,
                 note_unrecorded_changes("other_machine")
             else:
                 record_bash_mutations(chk_dir, pre_state, still_running=left is not None, command=left)
+
+
+def _run_there(device, command, workdir, yield_time_ms, tty, title, on_update):
+    """The command on another computer of the person (``paired_computer``)."""
+    from openprogram.models.providers.types import AgentToolResult, TextContent
+    from openprogram.operations.own_computers.computer import Away
+    from openprogram.programs.tools import paired_computer
+    from openprogram.state.store.snapshot.checkpoint.helpers import note_unrecorded_changes
+
+    if not bash_reads_only({"command": command, "workdir": workdir, "tty": tty}):
+        note_unrecorded_changes("other_machine")
+    try:
+        return session_result(paired_computer.run_command(
+            device, command, workdir=workdir, tty=bool(tty), title=title, yield_time_ms=yield_time_ms, on_update=on_update))
+    except Away as exc:
+        return AgentToolResult(content=[TextContent(text=f"Error: {exc.message}")], details={"error": exc.code},
+                               is_error=True)
 
 
 def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):

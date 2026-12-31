@@ -22,7 +22,6 @@ import os
 import re
 import asyncio
 import secrets
-import sys
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -596,48 +595,6 @@ def _one_header(headers: dict[str, list[str]], name: str) -> str | None:
     return values[0] if values else None
 
 
-#: The phone app's page origin (apps/mobile). Its WebSocket cannot set headers, so it names its
-#: credential in the handshake's subprotocols; nothing else is accepted from this origin.
-APP_ORIGIN = "openprogram://app"
-APP_SUBPROTOCOL = "openprogram.v1"
-APP_BEARER_PREFIX = "openprogram.bearer."
-
-
-def _app_socket_bearer(scope, headers: dict[str, list[str]]) -> str | None:
-    """The credential an app WebSocket offers as a subprotocol, or None.
-
-    Only a WebSocket whose Origin is exactly the app's and that carries no
-    Authorization header qualifies. The bearer entry is removed from the
-    scope, so the application never sees it.
-    """
-    if scope.get("type") != "websocket" or "authorization" in headers:
-        return None
-    origins = headers.get("origin", [])
-    if len(origins) != 1 or origins[0].strip() != APP_ORIGIN:
-        return None
-    offered = [item.strip() for value in headers.get("sec-websocket-protocol", []) for item in value.split(",")]
-    tokens = [item[len(APP_BEARER_PREFIX):] for item in offered if item.startswith(APP_BEARER_PREFIX)]
-    if len(tokens) != 1 or APP_SUBPROTOCOL not in offered:
-        return None
-    scope["subprotocols"] = [item for item in scope.get("subprotocols") or [] if not item.startswith(APP_BEARER_PREFIX)]
-    scope["headers"] = [
-        (key, APP_SUBPROTOCOL.encode("latin-1") if key.lower() == b"sec-websocket-protocol" else value)
-        for key, value in scope.get("headers") or []
-    ]
-    return tokens[0]
-
-
-def _app_socket_sender(send):
-    """Accept an app WebSocket with ``openprogram.v1``, the subprotocol it asked for."""
-
-    async def wrapped(message):
-        if message.get("type") == "websocket.accept" and not message.get("subprotocol"):
-            message = {**message, "subprotocol": APP_SUBPROTOCOL}
-        await send(message)
-
-    return wrapped
-
-
 def _peer_is_loopback(scope) -> bool:
     client = scope.get("client")
     return bool(client and is_loopback_host(str(client[0])))
@@ -835,8 +792,6 @@ async def _gateway_refusal(send, path: str) -> None:
         payload = {"type": "error", "error": {"type": "authentication_error", "message": message}}
     elif path.startswith("/gateway/gemini/"):
         payload = {"error": {"code": 401, "message": message, "status": "UNAUTHENTICATED"}}
-    elif path.startswith("/gateway/ollama/api/"):
-        payload = {"error": message}
     else:
         payload = {"error": {"message": message, "type": "authentication_error",
                              "param": None, "code": "invalid_api_key"}}
@@ -883,14 +838,6 @@ def _replace_header(
 def _shell_content_security_policy(
     body: bytes = b"", *, frame_ancestors: str = "'none'"
 ) -> bytes:
-    from openprogram.interfaces.server.frontend import recent_live_upstream
-
-    if recent_live_upstream() is not None:
-        return (
-            f"object-src 'none'; base-uri 'none'; frame-ancestors {frame_ancestors}; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
-            "worker-src 'self' blob:; connect-src 'self' ws: blob:"
-        ).encode("ascii")
     hashes = []
     for match in _INLINE_SCRIPT_RE.finditer(body):
         if re.search(rb"\bsrc\s*=", match.group("attributes"), re.IGNORECASE):
@@ -1003,17 +950,6 @@ def _strict_json(body: bytes):
         return None
 
 
-#: Desktop apps whose plugins call the gateway from the app's own window
-#: (magpie ``internal/gateway/cors.go`` ``appOrigins``, MIT License): an
-#: Origin only that app's window sends.
-GATEWAY_APP_ORIGINS = frozenset({"app://obsidian.md"})
-
-#: The one app window let into the gateway with no key, and the path it is
-#: given (Copilot for Obsidian, gateway ``agents/obsidian.py``): its settings
-#: live in the vault, which is synced and published, so its address holds no
-#: key (magpie ``cors.go``: Obsidian gets in keyless).
-_KEYLESS_APP = ("app://obsidian.md", "/gateway/agent/obsidian/")
-
 #: Where the gateway lends an MCP server OpenProgram is signed in to
 #: (gateway ``mcp_forward.PATH``): no request with an Origin gets there.
 GATEWAY_MCP_PATH = "/gateway/mcp/"
@@ -1033,66 +969,6 @@ def _gateway_image_file(scope) -> bool:
     path = str(scope.get("path") or "")
     name = path[len(GATEWAY_IMAGE_FILES):] if path.startswith(GATEWAY_IMAGE_FILES) else ""
     return bool(name) and "/" not in name and b"t=" in (scope.get("query_string") or b"")
-
-
-#: Where the gateway serves an artifact's page (gateway ``mcp_artifacts.py``):
-#: a browser on this computer opens it with no key, as magpie's ``/a/``,
-#: since its id (128 random bits) is what opens it; its runtime's calls
-#: under ``_api/`` carry the page's own token, which the route checks.
-GATEWAY_ARTIFACTS = "/gateway/artifacts/"
-
-
-def _gateway_artifact(scope, headers: dict[str, list[str]]) -> bool:
-    """A request for an artifact's page, a file of it or its runtime's call,
-    from this computer straight to its own name (a loopback peer and Host,
-    nothing forwarded): let in for the route to serve it in its sandbox. Its
-    room's socket (``<page>/_api/live``, artifact_room.py) is let in so too:
-    the page's token opens it, as every runtime call."""
-    path = str(scope.get("path") or "")
-    if scope.get("type") == "websocket":
-        if not path.endswith("/_api/live"):
-            return False
-    elif scope.get("type") != "http" or scope.get("method") not in ("GET", "HEAD", "POST"):
-        return False
-    return path.startswith(GATEWAY_ARTIFACTS) and direct_from_here(scope, headers)
-
-
-#: Where a page the user shared is served to anyone with its link, through
-#: this computer's public address (gateway ``artifact_share.py``): the link's
-#: page, the page in its sandbox, a visitor's sign-in, a session and the
-#: page's data, names and room, each checked by the route (a share's id, a
-#: visitor's key, a session's signed token). Nothing under it is an owner API.
-GATEWAY_SHARED = "/gateway/shared/"
-_GATEWAY_SHARED_SOCKET = re.compile(r"^/gateway/shared/[a-z2-7]{16}/_api/rt/live$")
-_GATEWAY_ARTIFACT_BLOB = re.compile(r"^/gateway/artifacts/_blob/[a-z2-7]{32}$")
-
-
-def _gateway_shared(scope) -> bool:
-    """A request for a shared page, from anywhere and with no key: under
-    ``/gateway/shared/`` a read, a POST or PATCH of its own calls, or its room's
-    socket; and a read of an asset at its own address, which the route serves
-    only while its page is shared."""
-    path = str(scope.get("path") or "")
-    if scope.get("type") == "websocket":
-        return bool(_GATEWAY_SHARED_SOCKET.match(path))
-    if scope.get("type") != "http":
-        return False
-    method = scope.get("method")
-    if _GATEWAY_ARTIFACT_BLOB.match(path):
-        return method in ("GET", "HEAD")
-    return path.startswith(GATEWAY_SHARED) and method in ("GET", "HEAD", "POST", "PATCH")
-
-
-def _gateway_keyless_app(scope, headers: dict[str, list[str]], origin: str | None) -> bool:
-    """Obsidian's own window on this computer calling its gateway path: an
-    HTTP request from a loopback peer to a loopback Host, nothing forwarded,
-    with Obsidian's Origin."""
-    want_origin, prefix = _KEYLESS_APP
-    if origin != want_origin or scope.get("type") != "http":
-        return False
-    if not str(scope.get("path") or "").startswith(prefix):
-        return False
-    return direct_from_here(scope, headers)
 
 
 #: Headers a proxy adds: a request carrying any came through one, so it is
@@ -1116,146 +992,6 @@ def direct_from_here(scope, headers: dict[str, list[str]] | None = None) -> bool
     host = hosts[0].strip()
     name = host[1:host.find("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
     return is_loopback_host(name)
-
-
-def _keyless_agent(headers: dict[str, list[str]], scope) -> bool:
-    """A request at a connected keyless agent's own path,
-    ``/gateway/agent/<id>/…`` (``Agent.keyless``: OpenBot, which hands the
-    OpenCode it runs no key, magpie ``AgentPath``): let in with no key from
-    this computer only (a loopback peer and Host, nothing forwarded) and from
-    no web page (no ``Origin``)."""
-    from openprogram.models.gateway.attribution import path_agent
-    agent_id = path_agent(scope)
-    if not agent_id or headers.get("origin") or not direct_from_here(scope, headers):
-        return False
-    from openprogram.models.gateway import stash
-    from openprogram.models.gateway.agents import find
-    agent = find(agent_id)
-    if agent is None or not agent.keyless:
-        return False
-    try:
-        return stash.entry(agent.id) is not None
-    except stash.StashUnreadable:
-        return False
-
-
-def _rooted_agent(agent_id: str | None, headers: dict[str, list[str]], scope) -> bool:
-    """A request for one of a connected agent's ``root_paths`` (Muse Code's
-    model list, at its endpoint host's root, where the key in its address
-    can't reach): let in with no key from this computer only (a loopback peer
-    and Host, nothing forwarded, as for Obsidian), and from no web page (no
-    ``Origin``, which a browser sends on such a request)."""
-    if not agent_id or headers.get("origin") or not direct_from_here(scope, headers):
-        return False
-    from openprogram.models.gateway import stash
-    try:
-        return stash.entry(agent_id) is not None
-    except stash.StashUnreadable:
-        return False
-
-
-def _gateway_app_origin(scope, headers: dict[str, list[str]]) -> str | None:
-    if scope.get("type") != "http" or not str(scope.get("path") or "").startswith("/gateway/"):
-        return None
-    origins = headers.get("origin", [])
-    if len(origins) != 1:
-        return None
-    origin = origins[0].strip().rstrip("/").lower()
-    return origin if origin in GATEWAY_APP_ORIGINS else None
-
-
-async def _gateway_preflight(send, origin: str, headers: dict[str, list[str]]) -> None:
-    out = [(b"access-control-allow-origin", origin.encode("latin-1")), (b"vary", b"Origin"),
-           (b"access-control-allow-methods", b"GET, POST, OPTIONS"), (b"access-control-max-age", b"600"),
-           (b"content-length", b"0")]
-    asked = ",".join(headers.get("access-control-request-headers", []))
-    if asked and all(part.strip().replace("-", "").isalnum() for part in asked.split(",") if part.strip()):
-        out.append((b"access-control-allow-headers", asked.encode("latin-1")))
-    await send({"type": "http.response.start", "status": 204, "headers": out})
-    await send({"type": "http.response.body", "body": b""})
-
-
-def _gateway_cors_sender(send, origin: str):
-    async def wrapped(message):
-        if message.get("type") == "http.response.start":
-            message = dict(message)
-            message["headers"] = [*list(message.get("headers") or []),
-                                  (b"access-control-allow-origin", origin.encode("latin-1")), (b"vary", b"Origin")]
-        await send(message)
-    return wrapped
-
-
-def _is_public_saml_request(path: str, method: str) -> bool:
-    if not path.startswith("/api/auth/saml/"):
-        return False
-    if method in {"GET", "HEAD"} and (path.endswith("/metadata") or path.endswith("/login")):
-        return True
-    return method == "POST" and path.endswith("/acs")
-
-
-_SANDBOX_PREVIEW_PATH_RE = re.compile(
-    r"^/api/sandboxes/[A-Za-z0-9._-]+/preview/[0-9]+(?:/.*)?$"
-)
-_SANDBOX_PREVIEW_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-
-
-def _is_sandbox_preview_token_request(
-    scope: dict[str, Any],
-    path: str,
-    headers: dict[str, list[str]],
-) -> bool:
-    if scope.get("type") != "http":
-        return False
-    method = str(scope.get("method") or "GET").upper()
-    if method not in _SANDBOX_PREVIEW_METHODS:
-        return False
-    if not _SANDBOX_PREVIEW_PATH_RE.fullmatch(path):
-        return False
-    hdr_vals = headers.get("x-openprogram-preview-token") or []
-    if any(str(v).strip() for v in hdr_vals):
-        return True
-    raw_qs = (scope.get("query_string") or b"").decode("latin-1")
-    if "preview_token=" in raw_qs:
-        from urllib.parse import parse_qs
-
-        qs = parse_qs(raw_qs)
-        if any(str(v).strip() for v in qs.get("preview_token", ())):
-            return True
-    return False
-
-
-_VISUAL_TAKEOVER_WS_RE = re.compile(
-    r"^/api/visual-sessions/[A-Za-z0-9._-]+/stream$"
-)
-_VISUAL_TAKEOVER_POST_RE = re.compile(
-    r"^/api/visual-sessions/[A-Za-z0-9._-]+/takeover$"
-)
-
-
-def _is_visual_takeover_token_request(
-    scope: dict[str, Any],
-    path: str,
-    headers: dict[str, list[str]],
-) -> bool:
-    scope_type = scope.get("type")
-    if scope_type == "websocket" and _VISUAL_TAKEOVER_WS_RE.fullmatch(path):
-        hdr_vals = headers.get("x-openprogram-takeover-token") or []
-        if any(str(v).strip() for v in hdr_vals):
-            return True
-        raw_qs = (scope.get("query_string") or b"").decode("latin-1")
-        if "takeover_token=" in raw_qs:
-            from urllib.parse import parse_qs
-
-            qs = parse_qs(raw_qs)
-            if any(str(v).strip() for v in qs.get("takeover_token", ())):
-                return True
-        return False
-    if scope_type == "http" and str(scope.get("method") or "GET").upper() == "POST":
-        if _VISUAL_TAKEOVER_POST_RE.fullmatch(path):
-            hdr_vals = headers.get("x-openprogram-takeover-token") or []
-            if any(str(v).strip() for v in hdr_vals):
-                return True
-    return False
 
 
 def _names_office_host(scope: dict[str, Any]) -> bool:
@@ -1287,13 +1023,12 @@ def _device_doors():
 class OwnerAuthMiddleware:
     """Authenticate HTTP, SSE, and WebSocket before route dispatch."""
 
-    def __init__(self, app, auth_state: OwnerAuthState, office=None, mesh_store=None) -> None:
+    def __init__(self, app, auth_state: OwnerAuthState, office=None) -> None:
         self.app = app
         self.auth_state = auth_state
         # ``office()`` is the ``office_editor`` service, or ``None`` while that
         # application is disabled; then no Office host origin exists.
         self.office = office
-        self.mesh_store = mesh_store
         self._doors = asyncio.Semaphore(_MAX_DOORS)
 
     async def __call__(self, scope, receive, send) -> None:
@@ -1318,20 +1053,12 @@ class OwnerAuthMiddleware:
             if (shared := await asyncio.to_thread(_shared_link, scope, headers)) is not None:
                 await shared(scope, receive, send)
                 return
-        app_bearer = _app_socket_bearer(scope, headers)
-        if app_bearer is not None:
-            # From here on the app socket is a native bearer client: no
-            # Origin to match, the credential as Authorization.
-            headers.pop("origin", None)
-            headers.pop("sec-fetch-site", None)
-            headers["authorization"] = [f"Bearer {app_bearer}"]
-            send = _app_socket_sender(send)
         # Sandboxed application module imports have Origin: null and no owner
         # credential. Their URL grants only reads of one immutable UI tree.
         asset_path = str(scope.get("path") or "")
         if scope["type"] == "http" and scope.get("method") == "GET" and asset_path.startswith("/application-assets/"):
             parts = asset_path.split("/", 5)
-            if len(parts) == 6 and "x-openprogram-ui-check" not in headers:
+            if len(parts) == 6:
                 from openprogram.programs._host.ui.state import asset_definition
                 try:
                     asset_definition(parts[2], parts[3], parts[4])
@@ -1343,50 +1070,9 @@ class OwnerAuthMiddleware:
                     return
                 await self.app(scope, receive, send)
                 return
-        if _gateway_artifact(scope, headers):
-            # An artifact's page runs in a sandbox of its own (an opaque
-            # origin), so its scripts' reads and its runtime's calls come with
-            # Origin: null, cross-site; the Host is still checked below, and
-            # the route checks the page's token on each call (mcp_artifacts.py).
-            headers.pop("origin", None)
-            headers.pop("sec-fetch-site", None)
-        shared_page = _gateway_shared(scope)
-        if shared_page and (scope.get("method") in ("GET", "HEAD")
-                            or [value.strip() for value in headers.get("origin", [])] == ["null"]):
-            # A shared page in its sandbox, and its runtime's calls, come with
-            # Origin: null, cross-site, as an artifact's do; the link's page's
-            # own calls and socket keep their Origin, checked below.
-            headers.pop("origin", None)
-            headers.pop("sec-fetch-site", None)
-        gateway_app = _gateway_app_origin(scope, headers)
-        keyless_app = _gateway_keyless_app(scope, headers, gateway_app)
-        if gateway_app is not None:
-            # A desktop app's own window calling the gateway (Copilot for
-            # Obsidian, gateway agents/obsidian.py): its Origin is one only
-            # that app sends, so it is answered CORS; the Host is checked as
-            # for any request. Obsidian's window on this computer, at its own
-            # path, needs no key (_gateway_keyless_app); anything else does.
-            try:
-                _request_origin(scope, {k: v for k, v in headers.items() if k not in {"origin", "sec-fetch-site"}},
-                                self.auth_state)
-            except OwnerAuthError:
-                await _http_response(send, 403, "request_origin_rejected", openai=_openai_path(scope))
-                return
-            if scope.get("method") == "OPTIONS":
-                await _gateway_preflight(send, gateway_app, headers)
-                return
-            headers.pop("origin", None)
-            headers.pop("sec-fetch-site", None)
-            send = _gateway_cors_sender(send, gateway_app)
         path = str(scope.get("path") or "")
-        method = str(scope.get("method") or "GET").upper()
-        origin_headers = headers
-        if scope["type"] == "http" and _is_public_saml_request(path, method):
-            # Browser HTTP-POST SAML ACS callbacks arrive cross-site from the IdP form.
-            # Keep Host validation active while stripping cross-site Origin / Sec-Fetch-Site.
-            origin_headers = {k: v for k, v in headers.items() if k not in {"origin", "sec-fetch-site"}}
         try:
-            request_origin, origin = _request_origin(scope, origin_headers, self.auth_state)
+            request_origin, origin = _request_origin(scope, headers, self.auth_state)
         except OwnerAuthError:
             if scope["type"] == "websocket":
                 await _websocket_response(send, 403, "request_origin_rejected", scope)
@@ -1395,11 +1081,6 @@ class OwnerAuthMiddleware:
                                      openai=_openai_path(scope))
             return
 
-        if scope["type"] == "http" and "x-openprogram-ui-check" in headers:
-            # No API/bootstrap traffic is needed by current UI checks. This
-            # rejection precedes every handler, including cookie bootstrap.
-            await _http_response(send, 409, "ui_verification_active")
-            return
         if scope["type"] == "http" and path == "/api/auth/challenge":
             await self._challenge(scope, send)
             return
@@ -1413,32 +1094,12 @@ class OwnerAuthMiddleware:
             await self._door(scope, receive, send, headers, origin, path)
             return
 
-        if scope["type"] == "http" and scope.get("method") == "POST" and (
-            (path.startswith("/hooks/") and path.count("/") == 2)
-            or (path.startswith("/hooks/triggers/") and path.count("/") == 3)
-            or (path.startswith("/hooks/channels/") and path.count("/") == 4)
-            or (path.startswith("/api/forge/webhooks/") and path.count("/") == 4)
-        ):
+        if (scope["type"] == "http" and scope.get("method") == "POST"
+                and path.startswith("/hooks/") and path.count("/") == 2):
             # A Scheduler webhook: outside services call it without the owner
             # login, so the task's own key guards it (scheduler/hooks.py).
             await self.app(scope, receive, _response_sender(send, no_store=True, shell=False))
             return
-
-        rooted = None
-        if (scope["type"] == "http" and not path.startswith(("/gateway/", "/api/", "/via/"))
-                and path not in _PROBES and not _public_shell(scope)):
-            # A path an agent asks for at its endpoint host's root, where its
-            # address's key can't reach (Muse Code's model list), is served
-            # as that agent's own path (gateway/attribution.py root_path).
-            # Reading these paths loads every agent's module, so what a page
-            # asks for first, none of which is an agent's, does not wait for it.
-            from openprogram.models.gateway.attribution import root_path, root_paths
-            cache_info = getattr(root_paths, "cache_info", None)
-            if cache_info is not None and not cache_info().currsize:
-                await asyncio.to_thread(root_paths)
-            rooted = root_path(scope)
-            if rooted:
-                path = str(scope.get("path") or "")
 
         if path.startswith("/gateway/"):
             # The model gateway (models/gateway): agent configs carry the
@@ -1449,16 +1110,13 @@ class OwnerAuthMiddleware:
             from openprogram.models.gateway.attribution import take_agent_path
             take_agent_path(scope)
             path = str(scope.get("path") or "")
-            if path.startswith(GATEWAY_MCP_PATH) and (gateway_app is not None or headers.get("origin")):
+            if path.startswith(GATEWAY_MCP_PATH) and headers.get("origin"):
                 # an MCP server OpenProgram is signed in to, lent with its
                 # token (gateway/mcp_forward.py): to agents, which send no
-                # Origin, never to a web page or an app's window (magpie
-                # mcpProxy); an agent is let in as on any gateway path
+                # Origin, never to a web page (magpie mcpProxy); an agent is let in as on any gateway path
                 await _http_response(send, 403, "request_origin_rejected")
                 return
-            if keyless_app or _rooted_agent(rooted, headers, scope) or _keyless_agent(headers, scope) \
-                    or _gateway_image_file(scope) or _gateway_artifact(scope, headers) or shared_page \
-                    or self._gateway_authenticated(headers, scope):
+            if _gateway_image_file(scope) or self._gateway_authenticated(headers, scope):
                 if scope["type"] == "websocket":
                     await self.app(scope, receive, send)
                 else:
@@ -1494,42 +1152,26 @@ class OwnerAuthMiddleware:
                     or path.startswith("/.well-known/oauth-protected-resource/")
                 )
             )
-            or (method == "POST" and path in {"/oauth/register", "/oauth/token", "/oauth/revoke", "/api/mesh/pair/mutual"})
+            or (method == "POST" and path in {"/oauth/register", "/oauth/token", "/oauth/revoke"})
         )
         public = scope["type"] == "http" and (
             path in _PROBES
-            or path.startswith("/api/approvals/callback/")
-            or _is_public_saml_request(path, method)
             or is_public_interop
             or _public_shell(scope)
         )
         if public:
-            is_probe = (
-                path in _PROBES
-                or path.startswith("/api/approvals/callback/")
-                or _is_public_saml_request(path, method)
-                or is_public_interop
-            )
+            is_probe = path in _PROBES or is_public_interop
             if (path in {"/healthz/live", "/healthz/ready", "/readyz"} or path == "/oauth/register") and "authorization" in headers:
                 try:
                     b_ok, b_tok = _bearer_token(headers)
                 except OwnerAuthError:
                     b_ok, b_tok = False, ""
-                if b_ok and b_tok:
-                    if self.auth_state.verify_token(b_tok):
-                        from openprogram.runtime.permissions.authority import local_owner_authority
+                if b_ok and b_tok and self.auth_state.verify_token(b_tok):
+                    from openprogram.runtime.permissions.authority import local_owner_authority
 
-                        state_dict = scope.setdefault("state", {})
-                        if isinstance(state_dict, dict):
-                            state_dict["authority"] = local_owner_authority()
-                    elif b_tok.startswith("opk_"):
-                        from openprogram.interfaces.server.rbac import get_api_key_store
-
-                        k_auth = await asyncio.to_thread(get_api_key_store().authenticate, b_tok)
-                        if k_auth is not None:
-                            state_dict = scope.setdefault("state", {})
-                            if isinstance(state_dict, dict):
-                                state_dict["authority"] = k_auth
+                    state_dict = scope.setdefault("state", {})
+                    if isinstance(state_dict, dict):
+                        state_dict["authority"] = local_owner_authority()
             await self.app(
                 scope,
                 receive,
@@ -1564,38 +1206,6 @@ class OwnerAuthMiddleware:
         key_authority: dict[str, Any] | None = None
         if bearer_provided:
             bearer_authenticated = self.auth_state.verify_token(bearer_token)
-            if not bearer_authenticated and bearer_token.startswith("opk_"):
-                from openprogram.interfaces.server.rbac import get_api_key_store
-
-                key_authority = await asyncio.to_thread(get_api_key_store().authenticate, bearer_token)
-                bearer_authenticated = key_authority is not None
-            if (
-                not bearer_authenticated
-                and bearer_token.count(".") == 2
-                and not bearer_token.startswith("opm1.")
-            ):
-                _oidc_mod = sys.modules.get("openprogram.interfaces.server.oidc")
-                _oidc_env = bool(
-                    os.environ.get("OPENPROGRAM_OIDC_ISSUER", "").strip()
-                    and os.environ.get("OPENPROGRAM_OIDC_AUDIENCE", "").strip()
-                    and os.environ.get("OPENPROGRAM_OIDC_JWKS_URL", "").strip()
-                )
-                if _oidc_mod is not None or _oidc_env:
-                    def _verify_oidc(tok: str):
-                        from openprogram.interfaces.server.oidc import get_oidc_verifier
-
-                        verifier = get_oidc_verifier()
-                        return verifier.try_verify_jwt(tok) if verifier is not None else None
-
-                    key_authority = await asyncio.to_thread(_verify_oidc, bearer_token)
-                    bearer_authenticated = key_authority is not None
-            if not bearer_authenticated and bearer_token.startswith("opsaml_"):
-                from openprogram.interfaces.server.saml import get_saml_config_store
-
-                key_authority = await asyncio.to_thread(
-                    get_saml_config_store().verify_session_token, bearer_token
-                )
-                bearer_authenticated = key_authority is not None
             if not bearer_authenticated and bearer_token.startswith("op_mcp_at_"):
                 from openprogram.state.protocols.oauth21 import get_oauth21_store
 
@@ -1613,70 +1223,11 @@ class OwnerAuthMiddleware:
                 except OwnerAuthError:
                     req_host = f"{self.auth_state.bind_host}:{self.auth_state.port}"
                 expected_res = f"{req_scheme}://{req_host.lower()}{path}"
+                # The first use of the store opens its database.
                 key_authority = await asyncio.to_thread(
-                    get_oauth21_store().verify_access_token,
-                    bearer_token,
-                    expected_resource=expected_res,
+                    lambda: get_oauth21_store().verify_access_token(bearer_token, expected_resource=expected_res)
                 )
                 bearer_authenticated = key_authority is not None
-            if not bearer_authenticated and bearer_token.startswith("opm1."):
-                from openprogram.state.mesh_state import get_mesh_state_store
-
-                mstore = self.mesh_store if self.mesh_store is not None else get_mesh_state_store()
-                mpeer = await asyncio.to_thread(mstore.verify_peer_token, bearer_token)
-                if mpeer is not None:
-                    key_authority = {
-                        "speaker_kind": "mesh_peer",
-                        "speaker_id": mpeer.node_id,
-                        "speaker_display": f"peer:{mpeer.display_name}",
-                        "principal_id": f"peer/{mpeer.node_id}",
-                        "authority_tier": "paired",
-                        "interaction": "api",
-                        "role": "paired",
-                        "scopes": ["mesh:peer"],
-                        "workspace_id": "default",
-                        "peer_node_id": mpeer.node_id,
-                        "peer_mesh_id": mpeer.mesh_id,
-                        "peer_permissions": list(mpeer.permissions),
-                    }
-                    bearer_authenticated = True
-                if (
-                    not bearer_authenticated
-                    and scope.get("type") == "http"
-                    and str(scope.get("method") or "").upper() == "POST"
-                    and _peer_is_loopback(scope)
-                ):
-                    req_path = str(scope.get("path") or "")
-                    if req_path.startswith("/api/mesh/nodes/"):
-                        seg = req_path.split("/", 5)
-                        target_nid = seg[4] if len(seg) == 6 else ""
-                        if (
-                            target_nid
-                            and target_nid not in {".", ".."}
-                            and seg[5].startswith("inference/proxy/")
-                        ):
-                            tpeer = await asyncio.to_thread(mstore.get_peer, target_nid)
-                            if (
-                                tpeer is not None
-                                and not await asyncio.to_thread(mstore.is_revoked, target_nid)
-                                and tpeer.status != "revoked"
-                                and "inference_host" in tpeer.permissions
-                                and tpeer.outbound_token
-                                and hmac.compare_digest(bearer_token, tpeer.outbound_token)
-                            ):
-                                key_authority = {
-                                    "speaker_kind": "local_p2p_inference",
-                                    "speaker_id": target_nid,
-                                    "speaker_display": f"local_p2p_inference:{target_nid}",
-                                    "principal_id": f"local_p2p_inference/{target_nid}",
-                                    "authority_tier": "scoped",
-                                    "interaction": "api",
-                                    "role": "scoped",
-                                    "scopes": ["mesh:p2p_inference"],
-                                    "workspace_id": "default",
-                                    "target_node_id": target_nid,
-                                }
-                                bearer_authenticated = True
             if not bearer_authenticated:
                 device_id = self.auth_state.devices.verify(bearer_token)
                 bearer_authenticated = device_id is not None
@@ -1692,19 +1243,6 @@ class OwnerAuthMiddleware:
         if (bearer_provided and not bearer_authenticated) or (
             not bearer_provided and not cookie_authenticated
         ):
-            if not bearer_provided and (
-                _is_sandbox_preview_token_request(scope, path, headers)
-                or _is_visual_takeover_token_request(scope, path, headers)
-            ):
-                if scope["type"] == "websocket":
-                    await self.app(scope, receive, send)
-                else:
-                    await self.app(
-                        scope,
-                        receive,
-                        _response_sender(send, no_store=True, shell=False),
-                    )
-                return
             if scope["type"] == "websocket":
                 await _websocket_response(send, 401, "authentication_required", scope)
             else:
@@ -1775,17 +1313,8 @@ class OwnerAuthMiddleware:
             if path == "/api/auth/pairings" or path.startswith("/api/auth/pairings/"):
                 await _http_response(send, 403, "api_key_scope_denied")
                 return
-            if key_authority.get("speaker_kind") == "mesh_peer":
-                if not (path == "/api/mesh" or path.startswith("/api/mesh/") or path == "/api/auth/session"):
-                    if scope["type"] == "websocket":
-                        await _websocket_response(send, 403, "peer_scope_denied", scope)
-                    else:
-                        await _http_response(send, 403, "peer_scope_denied")
-                    return
             if scope["type"] == "websocket":
-                if key_authority.get("speaker_kind") != "mesh_peer" and not authority_has_scope(
-                    key_authority, "ws:connect"
-                ):
+                if not authority_has_scope(key_authority, "ws:connect"):
                     await _websocket_response(send, 403, "api_key_ws_forbidden", scope)
                     return
             elif scope["type"] == "http":
@@ -1796,42 +1325,16 @@ class OwnerAuthMiddleware:
                     "/api/mcp/http",
                     "/api/mcp/elicitations",
                     "/api/a2a/",
-                    "/api/mesh/",
-                    "/api/mesh",
-                    "/api/auth/keys",
                     "/api/auth/session",
-                    "/api/auth/saml/",
                     "/api/approvals",
-                    "/api/analytics",
-                    "/api/compliance",
                     "/api/audit/",
                     "/api/events/stream",
                     "/api/execution",
-                    "/api/executions",
-                    "/api/orgs",
                     "/api/projects",
-                    "/api/scim/v2/",
-                    "/api/secrets",
                     "/api/identity/dlp",
                     "/api/security/",
                     "/api/mcp/pins",
-                    "/api/identity/provider-pools",
-                    "/api/identity/quotas",
-                    "/api/policies",
-                    "/api/sandboxes",
-                    "/api/sandbox-images",
-                    "/api/visual-sessions",
                     "/api/sessions",
-                    "/api/code/",
-                    "/api/pr-watchdog",
-                    "/api/forge",
-                    "/api/workspaces",
-                    "/api/workflows",
-                    "/api/swarms",
-                    "/api/evals",
-                    "/api/playbooks",
-                    "/api/webhooks",
-                    "/api/triggers",
                     "/api/usage",
                     "/api/routing/",
                     "/api/metrics",
@@ -1868,7 +1371,7 @@ class OwnerAuthMiddleware:
 
         if scope is not None and (scope.get("state") or {}).get(PATH_KEY_STATE):
             # the agent's own key in its address (gateway/attribution.py):
-            # whatever bearer it sends (Claude Science's Claude sign-in) is
+            # whatever bearer it sends is
             # neither checked nor passed on
             return True
         presented: list[str] = []

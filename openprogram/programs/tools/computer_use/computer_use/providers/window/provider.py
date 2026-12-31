@@ -374,6 +374,7 @@ class AppProvider(Provider):
         done: list[str] = []
         changed, failure, untouched, silent = False, None, False, False
         for number, (action, step) in enumerate(steps, 1):
+            run.seen = None
             try:
                 call.check()
                 if number > 1 and not call.goes_on(action):
@@ -437,9 +438,17 @@ class AppProvider(Provider):
             # The app stopped answering between two steps: the error says so, and there is no state to read.
             return ToolReturn(text=head, is_error=True)
         try:
-            computer.settle(call.agent, app)
-            observation = computer.get_state(call.agent, app, as_diff=not run.full, full=run.full, include=include,
-                                             claim=self._claim(call))
+            if run.seen is not None and not failure and include != "screenshot":
+                observation = run.seen
+                if include == "all" and observation.image is None:
+                    observation = computer.get_state(call.agent, app, include="screenshot",
+                                                     claim=self._claim(call)).with_tree(observation)
+            else:
+                if failure or steps[len(done) - 1][0] != "wait":
+                    # After a wait the time the caller named has passed already.
+                    computer.settle(call.agent, app)
+                observation = computer.get_state(call.agent, app, as_diff=not run.full, full=run.full,
+                                                 include=include, claim=self._claim(call))
         except base.NotAnswering as exc:
             # The steps went out and the app is still carrying them out, so there is no state to return yet.
             unknown = errors.OutcomeUnknown(
@@ -796,7 +805,11 @@ class AppProvider(Provider):
         return "; ".join(parts)
 
     def _wait_for(self, computer, app: str, step: dict, call: Call, run: _Run) -> str:
-        """wait(text): until the window shows ``text``, up to ``seconds`` (10 when not given)."""
+        """wait(text): until the window shows ``text``, up to ``seconds`` (10 when not given), reading included.
+
+        The first look gets a second at least, however short the wait; a further one starts only while half the
+        time of the last one is left, as a look cut shorter would show less of the window than that one.
+        """
         base = _base()
         seconds = base.seconds_arg(step.get("seconds") if step.get("seconds") not in (None, "") else
                                    base.MAX_HOLD_SECONDS)
@@ -806,28 +819,39 @@ class AppProvider(Provider):
         run.full = True
         while True:
             call.check()
-            observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
-                                             claim=self._claim(call))
-            self._note_window(call, observation)
-            seen = observation.text
-            if observation.sparse and wanted not in " ".join(seen.split()).lower():
-                # A window with little tree lists the text of its screenshot, read only with a screenshot; on
-                # any other window a screenshot adds no text, so it is not taken.
-                try:
-                    shot_obs = computer.get_state(call.agent, app, include="screenshot",
-                                                  claim=self._claim(call))
-                    self._note_window(call, shot_obs)
-                    seen += "\n" + shot_obs.text
-                except base.NotAnswering:
+            began = time.monotonic()
+            try:
+                with base.read_limit(max(1.0, deadline - began)):
+                    run.seen = self._look_for(wanted, computer, app, call)
+            except base.NotAnswering:
+                if deadline - time.monotonic() < 1.0:
                     raise
-                except base.ComputerUseError:
-                    pass  # no screenshot now (a minimized window, a missing grant); the next look tries again
-            if wanted in " ".join(seen.split()).lower():
+                time.sleep(0.5)
+                continue
+            if wanted in " ".join(run.seen.text.split()).lower():
                 return f"waited until {step['text']!r} showed"
-            left = deadline - time.monotonic()
-            if left <= 0:
+            now = time.monotonic()
+            spare = deadline - now - (now - began) / 2
+            if spare <= 0:
                 return f"waited {seconds:g}s; {step['text']!r} did not show"
-            time.sleep(min(0.5, left))
+            time.sleep(min(0.5, spare))
+
+    def _look_for(self, wanted: str, computer, app: str, call: Call):
+        """One look of wait(text): the window's tree, with the text of its screenshot where the tree holds little."""
+        base = _base()
+        observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
+                                         claim=self._claim(call))
+        self._note_window(call, observation)
+        if observation.sparse and wanted not in " ".join(observation.text.split()).lower():
+            # A window with little tree lists the text of its screenshot, read only with a screenshot; on
+            # any other window a screenshot adds no text, so it is not taken.
+            try:
+                shot = computer.get_state(call.agent, app, include="screenshot", claim=self._claim(call))
+                self._note_window(call, shot)
+                return shot.with_tree(observation)
+            except base.ComputerUseError:
+                pass  # no screenshot now (a minimized window, a missing grant, no time); the next look tries again
+        return observation
 
     # -- permission -----------------------------------------------------------
 

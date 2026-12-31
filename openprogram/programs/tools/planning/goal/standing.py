@@ -137,6 +137,8 @@ def _stuck_goal_reason(session_id: str, goal: dict) -> str:
     status, pause = goal.get("status"), goal.get("pause_reason")
     if status in ("budget_exhausted", "capped"):
         return "It used up its limit."
+    if pause == "verification_repeated":
+        return "Its result failed verification for the same reason several times in a row."
     if status == "stalled":
         return "Its automatic turns stopped doing any work."
     if status == "blocked":

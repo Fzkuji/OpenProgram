@@ -3,6 +3,7 @@
 Which computers are the person's own is what they said of each pairing
 (``Machine.mine``, ``host/my_devices``): one that is connected with this
 computer only, or of which nobody has said yet whose it is, is none.
+``PairedComputer`` asks any of them, for what the pairing alone allows.
 
 Every address of it is tried, the one that answered last first. An address
 gets the credential only once the computer there has proved that it gave it
@@ -61,18 +62,23 @@ def not_asked() -> list[dict[str, str]]:
             if peer.is_paired(machine) and machine.mine is None and machine.enabled]
 
 
-def _own(machine_id: str) -> Machine:
+def _paired(machine_id: str) -> Machine:
     machine = get_machine(machine_id)
     if machine is None or not peer.is_paired(machine):
         raise Away("unpaired", "This computer is no longer paired. Pair it again in Settings > Devices.")
+    if not machine.enabled:
+        raise Away("switched_off", f"{machine.name} is switched off in Settings > Devices.", name=machine.name)
+    return machine
+
+
+def _own(machine_id: str) -> Machine:
+    machine = _paired(machine_id)
     if machine.mine is None:
         raise Away("not_asked", f"Is {machine.name} yours? Answer that in Settings > Devices first. "
                    "If nothing is asked there, pair the two again.", name=machine.name)
     if not machine.mine:
         raise Away("not_mine", f"{machine.name} is connected with this computer only and is not one of your devices. "
                    "If it is yours, add it to them in Settings > Devices, or pair the two again.", name=machine.name)
-    if not machine.enabled:
-        raise Away("switched_off", f"{machine.name} is switched off in Settings > Devices.", name=machine.name)
     return machine
 
 
@@ -86,6 +92,9 @@ def is_encrypted(route: str) -> bool:
 
 
 class Computer:
+    _entry = staticmethod(_own)
+    _path = PATH
+
     def __init__(self, machine_id: str) -> None:
         self.id = machine_id
         self._look_up()
@@ -94,7 +103,7 @@ class Computer:
 
     def _look_up(self) -> None:
         """What is known of it now: a move takes a while, and the computer can be removed or switched off meanwhile."""
-        machine = _own(self.id)
+        machine = self._entry(self.id)
         self.machine, self.id, self.name = machine, machine.id, machine.name
         self.routes, self._token = peer.credential(machine)
         if not self._token:
@@ -137,7 +146,7 @@ class Computer:
             try:
                 connect_timeout = peer.TIMEOUT_SECONDS if peer.is_local_route(route) else peer.REMOTE_TIMEOUT_SECONDS
                 options = peer.httpx_options(route, timeout=httpx.Timeout(seconds, connect=connect_timeout))
-                answer = httpx.request(method, f"{route}{PATH}{path}", content=data, headers=headers, **options)
+                answer = httpx.request(method, f"{route}{self._path}{path}", content=data, headers=headers, **options)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
                 why.append(f"{route}: {exc.__class__.__name__}")
                 continue
@@ -169,4 +178,11 @@ class Computer:
         raise Away("refused", message or f"{self.name} answered {answer.status_code}.", name=self.name, reason=code)
 
 
-__all__ = ["ANSWER_SECONDS", "Away", "Computer", "PATH", "is_encrypted", "not_asked", "own"]
+class PairedComputer(Computer):
+    """Any paired computer, the person's own or connected with this one only. ``ask`` takes the whole path."""
+
+    _entry = staticmethod(_paired)
+    _path = ""
+
+
+__all__ = ["ANSWER_SECONDS", "Away", "Computer", "PATH", "PairedComputer", "is_encrypted", "not_asked", "own"]

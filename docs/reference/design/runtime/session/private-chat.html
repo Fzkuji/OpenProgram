@@ -15,7 +15,6 @@
 <tr><th scope="row">Title</th><td>Fixed when the conversation is made; no model names it; renaming is refused</td><td><code translate="no">server_runtime/private_chats.py</code></td></tr>
 <tr><th scope="row">Export over HTTP and CLI</th><td>Refused</td><td><code translate="no">routes/files/export.py</code></td></tr>
 <tr><th scope="row">Backup archive</th><td>Folder left out, and in <code translate="no">harnesses.db</code> the title and first message of the outside agents' sessions it ran in</td><td><code translate="no">operations/backup.py</code></td></tr>
-<tr><th scope="row">Copy to other computers</th><td>Left out</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
 <tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/deletion.py</code></td></tr>
 <tr><th scope="row">Commands and their output</th><td>Stopped and removed at the end</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">Continuation that waits for a usage limit</th><td>Removed at the end. Ids and times, no text</td><td><code translate="no">limit_continuations.json</code></td></tr>
@@ -32,7 +31,7 @@
 <tr><th scope="row">Browser storage: drafts, queue, attachments, long pastes, view state</th><td>Not written; the ids alone are stored</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
 <tr><th scope="row">Terminal input history and drafts</th><td>Kept in the process; not written</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
 <tr><th scope="row">Who wrote a file last</th><td>Kept: the path and the id of the conversation, no text</td><td><code translate="no">mutation-locks/</code></td></tr>
-<tr><th scope="row">Usage ledger, trace analytics</th><td>Kept: ids, model, token counts, cost, no text</td><td>–</td></tr>
+<tr><th scope="row">Usage ledger</th><td>Kept: ids, model, token counts, cost, no text</td><td>–</td></tr>
 </tbody>
 </table>
 
@@ -45,7 +44,7 @@
 <tr><th scope="row">The window has no connection</th><td>Sent when the connection is back</td></tr>
 <tr><th scope="row">The terminal leaves it, or ends</th><td>Sent at once for a chat started there, also when the program gets a signal. Without an answer it says that the Worker deletes the chat later</td></tr>
 <tr><th scope="row">A <code translate="no">--print --private</code> call has written its output</th><td>Deleted by the Worker that ran the turn, or by the calling process when it ran the turn itself (<code translate="no">print_mode/print_private.py</code>). While the call waits it says that it has the chat open, also after a Worker restart</td></tr>
-<tr><th scope="row"><code translate="no">openprogram sessions delete</code></th><td>Deleted by the Worker, or by the calling process when none runs. Either way its traces and the chats started from it go too</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions delete</code></th><td>Deleted by the Worker, or by the calling process when none runs. Either way the chats started from it go too</td></tr>
 <tr><th scope="row">The Worker starts</th><td>Windows and terminals connect again and name what they show; those chats go on. The others are deleted 5 minutes after the start</td></tr>
 <tr><th scope="row">24 hours without a turn</th><td>Deleted, unless a turn is running or a window has it open</td></tr>
 <tr><th scope="row">On a touch phone</th><td>Its tab stays after Back. Projects lists it under Open private chats, where it is opened again or ended (<code translate="no">components/phone/phone-private-chats.tsx</code>)</td></tr>
@@ -53,7 +52,7 @@
 </table>
 
 <h2 id="hint">Agents that keep their copy</h2>
-<p><code translate="no">GET /api/harnesses</code> marks an installed agent whose session cannot be removed with <code translate="no">keepsPrivateCopy</code>. The hint of the button, of the mark and of the phone's switch names the agent the chat runs in, or, while none is chosen, every installed one that a Harness menu read before; the button starts no agent to ask.</p>
+<p><code translate="no">GET /api/harnesses</code> marks an installed agent whose session cannot be removed with <code translate="no">keepsPrivateCopy</code>. The hint of the option, of the mark and of the phone's switch names the agent the chat runs in, or, while none is chosen, every installed one that a Harness menu read before; the option starts no agent to ask.</p>
 <p>Whether an agent offers <code translate="no">session/delete</code> is known after its server has started once. Until then it counts as keeping its copy.</p>
 
 <h2 id="status">Implementation status</h2>

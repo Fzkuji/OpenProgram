@@ -36,7 +36,7 @@ globalThis.fetch = async () => new Response(null, { status: 204 });
 
 const tabsModule = await import("../../../lib/tabs/center-tabs-store.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-const { sendChatMessage } = await import("../../../components/chat/composer/submit/send-chat-message.ts");
+const sendChatMessage = await (await import("../../_support/direct-send.mjs")).directSender();
 const { setSocket } = await import("../../../lib/net/ws/socket.ts");
 const pendingUserText = await import("../../../lib/chat/send/pending-user-text.ts");
 const { applyChatWsMessage } = await import("../../../lib/net/ws/chat-stream.ts");
@@ -175,10 +175,6 @@ describe("acknowledgements", () => {
 
   test("a second turn sends while another draft waits, and an old ACK cannot claim it", () => {
     const before = sent.length;
-    assert.equal(sendChatMessage({
-      text: "/compact", sessionId: first, bubble: false, thinking: "medium", webSearchEnabled: false,
-    }), false, "a command cannot replace a request still waiting for its ACK");
-    assert.equal(sent.length, before);
     assert.equal(pendingUserText.getPendingUserRequestId(first), sent[0].client_request_id);
     assert.equal(sendChatMessage({ text: "follow-up", sessionId: second, thinking: "medium", webSearchEnabled: false }), true);
     assert.equal(sent.length, before + 1);

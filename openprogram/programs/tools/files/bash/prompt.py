@@ -24,3 +24,9 @@ DESCRIPTION = (
     "- Sandbox: no network, workspace writes only (macOS also blocks GUI, Metal/GPU, `ps`/`pgrep`). "
     "Use `sandbox_permissions=\"require_escalated\"` + `justification` when needed or blocked; never retry blocked unchanged.\n"
 )
+
+#: Added while another computer is paired.
+DEVICE_LINE = (
+    "- `device` runs it on another computer of the user instead: {named}. `workdir` is then a folder there (default: the "
+    "home folder), the shell is that computer's, and its sandbox settings apply.\n"
+)

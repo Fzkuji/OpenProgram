@@ -41,7 +41,7 @@ def request_fingerprint(kind: str, payload: dict) -> str:
     part of the command. Both entry points use the same schema defaults.
     Called off-loop, as the command can include large attachments.
     """
-    envelope = {"action", "request_id", "client_request_id", "session_id", "origin_window_id", "fencing_token"}
+    envelope = {"action", "request_id", "client_request_id", "session_id", "origin_window_id", "wait", "now"}
     body = {key: value for key, value in payload.items() if key not in envelope}
     output = body.get("response_format")
     if output is not None:
@@ -130,6 +130,8 @@ class _ChatRequest:
     initial_branch_id: str | None = None
     # The attachments the user sent, before recording frames are appended.
     user_attachments: list | None = None
+    # Structured audio attachment entries created at persistence time (before async STT).
+    audio_attachments: list[dict[str, Any]] = field(default_factory=list)
     # A ``/skill`` message's SKILL.md activation block, read by the model
     # only; the typed message stays the visible one.
     skill_name: str | None = None
@@ -168,6 +170,10 @@ class _ChatRequest:
     starts_goal: bool = False
     # Several models answer the message (``conversation/comparison.py``).
     comparison: Any = None
+    # The local command the text named has run; ``text`` is what it sends to the model.
+    command_ran: bool = False
+    # Of a message that waited for its turn: its files are kept already, and these are its audio entries.
+    kept_audio: list[dict[str, Any]] | None = None
     # Whether the sender has the owner's access: the files of this computer
     # that the message only names are then read for it.
     from_owner: bool = True

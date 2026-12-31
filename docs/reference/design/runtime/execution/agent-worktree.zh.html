@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">worktree_create</code></th><td><code translate="no">source_repo</code>、<code translate="no">branch_name</code>、<code translate="no">base_ref</code> = <code translate="no">HEAD</code>、<code translate="no">label</code>、<code translate="no">pr</code></td><td>创建并绑定为本轮所在分支的活动工作树</td></tr>
 <tr><th scope="row"><code translate="no">worktree_merge</code></th><td><code translate="no">worktree_id</code>、<code translate="no">strategy</code> = <code translate="no">ff-only</code>（或 <code translate="no">squash</code>、<code translate="no">no-ff</code>、<code translate="no">auto</code>）、<code translate="no">delete_branch</code> = false</td><td>合并到 <code translate="no">source_repo</code>，删除目录，保留分支</td></tr>
-<tr><th scope="row"><code translate="no">worktree_discard</code></th><td><code translate="no">worktree_id</code>、<code translate="no">force</code> = false、<code translate="no">delete_branch</code> = true</td><td>不合并直接移除，记录保留</td></tr>
+<tr><th scope="row"><code translate="no">worktree_discard</code></th><td><code translate="no">worktree_id</code>、<code translate="no">force</code> = false、<code translate="no">delete_branch</code> = true</td><td>不合并直接移除，记录保留。不带 <code translate="no">force</code> 时，有未提交的改动，或有没合并到任何地方的提交，都会拒绝，并说明有几个提交</td></tr>
 <tr><th scope="row"><code translate="no">worktree_keep</code></th><td><code translate="no">worktree_id</code></td><td>解除绑定，目录和分支留给用户</td></tr>
 <tr><th scope="row"><code translate="no">worktree_list</code></th><td><code translate="no">status_filter</code>、<code translate="no">scope</code> = <code translate="no">session</code></td><td>列出记录</td></tr>
 <tr><th scope="row"><code translate="no">agent</code></th><td><code translate="no">isolation</code> = <code translate="no">"worktree"</code></td><td>派生的子代理在自己的工作树中运行（见<a href="#branches">分支与子代理</a>）</td></tr>
@@ -31,21 +31,28 @@
 </tbody>
 </table>
 
-<p class="note">merged、discarded、kept 是终态。非法转换会抛错。工作区不干净时合并和丢弃都拒绝并报 <code translate="no">worktree_dirty</code>，除非丢弃带 <code translate="no">force</code>，或合并带 <code translate="no">commit_pending</code>（先提交工作树里的全部内容）。Agent 的工具从不设 <code translate="no">commit_pending</code>；合并按钮会设，因为用户要合并的就是工作树里现有的内容。丢弃时不备份改动。</p>
+<p class="note">merged、discarded、kept 是终态。非法转换会抛错。</p>
+<ul>
+<li>工作区不干净时合并和丢弃都拒绝并报 <code translate="no">worktree_dirty</code>；已提交的内容不在任何其他分支、标签或远程上时，丢弃拒绝并报 <code translate="no">unmerged_commits</code>。</li>
+<li>丢弃带 <code translate="no">force</code> 时两者都放行；合并带 <code translate="no">commit_pending</code> 时先提交工作树里的全部内容。</li>
+<li>Agent 的工具从不设 <code translate="no">commit_pending</code>；合并按钮会设，因为用户要合并的就是工作树里现有的内容。</li>
+<li>丢弃时不备份未提交的改动。</li>
+<li>未合并的提交在 <code translate="no">refs/openprogram/discarded/&lt;id&gt;/</code> 下保留 30 天，之后由 Worker 删除这些引用；返回结果写明最后一个提交（<code translate="no">discarded_commits</code>）。</li>
+</ul>
 <p>Git 忽略的文件不会合并，也不算未提交的改动。删除目录之前，<code translate="no">state/worktree/results.py</code> 把它们移到回收站：</p>
 <ul>
 <li>记录的 <code translate="no">results</code> 列出它们。恢复时放到 <code translate="no">source_repo</code> 中的同一位置。</li>
 <li>安装的包、缓存、构建输出和没有改动的 <code translate="no">.worktreeinclude</code> 副本不保留。</li>
 <li>有文件无法移动，或者它们合计超过回收站大小上限的一半时，目录保留。<code translate="no">results_at</code> 说明它们在哪里，<code translate="no">results_in_trash</code> 列出失败之前已移到回收站的内容。</li>
 <li>含有这类文件的工作树算作有内容：任何自动清理都不会丢弃它。</li>
-<li>程序自身以 <code translate="no">force</code> 丢弃时（例如 Job 取消之后）什么都不保留。</li>
+<li>程序自身以 <code translate="no">force</code> 丢弃时（例如 Job 取消之后）不保留这些文件。</li>
 </ul>
 
 <table class="stack">
 <thead><tr><th scope="col">合并</th><th scope="col">Git</th><th scope="col">适用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">ff-only</code></th><td><code translate="no">merge --ff-only</code></td><td>默认，否则 <code translate="no">not_fast_forward</code></td></tr>
-<tr><th scope="row"><code translate="no">squash</code></th><td><code translate="no">merge --squash</code>，再做一次通用提交</td><td>探索性小提交很多时</td></tr>
+<tr><th scope="row"><code translate="no">squash</code></th><td>用分支的文件做成一个带通用说明的提交（<code translate="no">commit-tree</code>，再 <code translate="no">merge --ff-only</code>），用户已暂存的内容仍是暂存状态。工作目录已有新提交时用 <code translate="no">merge --squash</code> 再提交；暂存区有内容时 Git 会拒绝</td><td>探索性小提交很多时</td></tr>
 <tr><th scope="row"><code translate="no">no-ff</code></th><td>总是创建合并提交</td><td>保留历史</td></tr>
 <tr><th scope="row"><code translate="no">auto</code></th><td><code translate="no">source_repo</code> 的 HEAD 是分支祖先时用 <code translate="no">ff-only</code>，否则 <code translate="no">no-ff</code></td><td>合并按钮：分支工作期间工作目录可能已有新提交</td></tr>
 </tbody>
@@ -68,7 +75,7 @@
 </tbody>
 </table>
 
-<p class="note">存于 <code translate="no">&lt;state&gt;/worktrees.json</code>。会话关闭时不清理。活动工作树满一天后，只有既无提交也无改动时才会由 Worker 删除。</p>
+<p class="note">存于 <code translate="no">&lt;state&gt;/worktrees.json</code>。会话的轮次在其中运行的工作树，在会话存在期间一直保留。其他活动工作树，以及会话已被删除的工作树，满一天后既无提交也无改动时由 Worker 删除。</p>
 
 <h2 id="binding">工具在哪里运行</h2>
 <p>上下文变量 <code translate="no">_current_worktree_path</code>（<code translate="no">state/worktree/context.py</code>）携带路径，工具没有 cwd 参数。<code translate="no">worktree_create</code> 为本轮余下部分绑定。每轮按顺序绑定第一个存在的（<code translate="no">turn_context.py</code>、<code translate="no">runtime_location_for</code>）：</p>
@@ -78,6 +85,7 @@
 <li>整个会话共用的工作树。</li>
 <li>项目目录。</li>
 </ol>
+<p>工作树的目录不存在时，本轮开始前会重新创建它（<code translate="no">restore_worktree</code>）：从它的分支检出，提交都在；分支也不在时从 <code translate="no">base_sha</code> 开始。随后执行 <code translate="no">.worktreeinclude</code>、<code translate="no">.worktreeinit</code> 和项目的准备命令。创建失败时，本轮以该原因结束，不会改到项目目录里工作。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">行为</th></tr></thead>
 <tbody>
@@ -128,7 +136,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">输入框的环境行（<code translate="no">worktree-chip.tsx</code>）</th><td>环境标签旁的一个标签：工作目录，或工作树的分支及改动文件数。菜单可选工作目录或独立 worktree；工作树打开时提供合并到工作目录、压成一个提交合并、保留为 git 分支和丢弃。丢弃会弹出确认框。会话目录在 git 仓库里，或分支有打开的工作树时才显示。分支运行时合并、保留和丢弃要等它停下</td></tr>
+<tr><th scope="row">输入框的环境行（<code translate="no">worktree-chip.tsx</code>）</th><td>环境标签旁的一个标签：工作目录，或工作树的分支及改动文件数。菜单可选工作目录或独立 worktree；工作树打开时提供合并到工作目录、压成一个提交合并、保留为 git 分支和丢弃。丢弃会弹出确认框，写明改动文件数和提交数。会话目录在 git 仓库里，或分支有打开的工作树时才显示。分支运行时合并、保留和丢弃要等它停下</td></tr>
 <tr><th scope="row">对话记录（<code translate="no">worktree-branch-marker.tsx</code>）</th><td>分支顶部一行：在哪里运行、改了几个文件，或工作树已合并、保留、丢弃</td></tr>
 <tr><th scope="row">Activity（<code translate="no">running-panel.tsx</code>）</th><td>分支 worktree 的改动文件数，在工作图上该分支主代理图标的提示里</td></tr>
 </tbody>
@@ -220,6 +228,7 @@
 <tr><th scope="row"><code translate="no">source_repo_not_resolved</code></th><td>传绝对路径或设置工作目录</td></tr>
 <tr><th scope="row"><code translate="no">already_active</code></th><td>先合并、丢弃或保留当前活动的</td></tr>
 <tr><th scope="row"><code translate="no">worktree_dirty</code></th><td>提交或暂存，或用 <code translate="no">force</code> 丢弃</td></tr>
+<tr><th scope="row"><code translate="no">unmerged_commits</code></th><td>合并或保留工作树，或用 <code translate="no">force</code> 丢弃</td></tr>
 <tr><th scope="row"><code translate="no">not_fast_forward</code></th><td>rebase 或换策略</td></tr>
 <tr><th scope="row"><code translate="no">merge_conflict</code>、<code translate="no">merge_failed</code></th><td>在工作树中用 edit 和 bash 解决后重试</td></tr>
 <tr><th scope="row"><code translate="no">worktree_in_sessions_dir</code></th><td>选择会话存储之外的仓库</td></tr>
@@ -241,10 +250,9 @@
 <tbody>
 <tr><th scope="row">保留之后</th><td>为保留的工作树提供“在编辑器中打开”</td></tr>
 <tr><th scope="row">DAG 标记和工具项的 <code translate="no">worktree_id</code></th><td>创建、合并、丢弃、保留作为对话中的标记节点；工具调用带徽标。目前由对话记录里的一行和 Activity 标记来标出分支</td></tr>
-<tr><th scope="row">按分支的运行状态</th><td>标签只在会话当前显示的分支运行时暂停合并和丢弃；其他分支运行不影响，合并也不检查子代理是否还在写它的工作树</td></tr>
+<tr><th scope="row">按分支的运行状态</th><td>标签只在会话当前显示的分支运行时暂停合并和丢弃；其他分支运行不影响，命令行或其他会话发起的合并和丢弃也不等待运行结束。子代理仍在自己的工作树里工作时，两者都会被拒绝（<code translate="no">owner_running</code>）</td></tr>
 <tr><th scope="row">把未提交的修改带进新工作树</th><td>不复制（Grok Build 会复制）；由本轮重新读取</td></tr>
 <tr><th scope="row"><code translate="no">outside_worktree</code> 元数据</th><td>目前只有工具警告</td></tr>
-<tr><th scope="row">目录丢失检测</th><td><code translate="no">worktree_list</code> 把消失的路径标为 <code translate="no">discarded</code>；重启后仍活动的变为 <code translate="no">kept</code></td></tr>
 </tbody>
 </table>
 

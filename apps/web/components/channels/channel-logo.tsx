@@ -22,7 +22,7 @@ export function ChannelLogo({
   className?: string;
 }) {
   const brand = channelBrandInfo(channel);
-  if (!brand) {
+  if (!brand?.logo) {
     return <SolarIcon name="chat-round-dots" size={size} fit={fit === "fill" ? "fill" : "viewBox"} aria-hidden="true" className={className} />;
   }
   return (

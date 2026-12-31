@@ -6,7 +6,7 @@
  * its file previews, its tabs, its project search and its uploads.
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileViewer } from "@/components/files/file-viewer";
 import { Markdown } from "@/lib/format-utils/markdown";
 import { useTranslation } from "@/lib/i18n";
@@ -26,7 +26,8 @@ import { LiveWebCard } from "./live-web-card";
 import { LiveSessionCard } from "./live-session-card";
 import { LiveTerminalCard } from "./live-terminal-card";
 import { SessionCardPicker, TerminalCardButton } from "./live-card-pickers";
-import { isLiveCapableNode, isSafeHttpUrl, isSessionNode, isTerminalNode, liveCardKindLabel } from "@/lib/workbench/live-cards";
+import { isLiveCapableNode, isSafeHttpUrl, isSessionNode, isTerminalNode, liveCardKindLabel, workbenchTerminalId, workbenchTerminalPrefix } from "@/lib/workbench/live-cards";
+import { desktopBridge, workbenchTerminals } from "@/lib/desktop/desktop-bridge";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { canRevealFiles, revealAbsolutePath } from "@/lib/files/reveal-file";
 import { projectAbsPath } from "@/components/files/tree/file-tree-query";
@@ -89,6 +90,19 @@ export function WorkbenchPreview({ source, projectId, path, readOnly, onChange }
     viewTimer.current = setTimeout(() => writeLocal(viewKey, JSON.stringify(view)), 400);
   }, [viewKey]);
 
+  // A card that is removed takes its shell and its kept text with it.
+  const terminalPrefix = workbenchTerminalPrefix(desktopBridge()?.windowId ?? "web", projectId, path);
+  useEffect(() => {
+    const api = desktopBridge()?.terminal;
+    if (!api || !editable || !parsed.doc || !source.trim()) return;
+    const cards = new Set(parsed.doc.nodes.map((node) => workbenchTerminalId(terminalPrefix, node.id)));
+    for (const id of workbenchTerminals(terminalPrefix)) {
+      if (cards.has(id)) continue;
+      api.stop(id);
+      api.forget?.(id);
+    }
+  }, [editable, parsed.doc, source, terminalPrefix]);
+
   const patchNode = useCallback((id: string, patch: Record<string, unknown>) => {
     if (!editable || !parsed.doc) return;
     const nextDoc: CanvasDoc = {
@@ -117,7 +131,8 @@ export function WorkbenchPreview({ source, projectId, path, readOnly, onChange }
     else if (isLinkNode(node) && isSafeHttpUrl(node.url)) tabs.openWebTab(node.url);
     else if (isSessionNode(node) && node.sessionId) tabs.openSessionTab(node.sessionId, node.title || "", { newTab: true });
     else if (isTerminalNode(node)) {
-      const resource = node.terminalId ? useTerminalResources.getState().rows[node.terminalId] : undefined;
+      const rows = useTerminalResources.getState().rows;
+      const resource = (node.terminalId ? rows[node.terminalId] : undefined) ?? rows[workbenchTerminalId(terminalPrefix, node.id)];
       if (resource) tabs.openTerminalResourceTab(resource.terminal_id, node.label || resource.shell?.label || resource.terminal_id, resource.session_ids[0]);
       else tabs.openBuiltinTab("terminal");
     }
@@ -137,6 +152,7 @@ export function WorkbenchPreview({ source, projectId, path, readOnly, onChange }
           node={node}
           projectId={projectId}
           self={path}
+          terminalPrefix={terminalPrefix}
           readOnly={readOnly}
           editable={editable}
           live={live}
@@ -164,6 +180,7 @@ function CardContent({
   node,
   projectId,
   self,
+  terminalPrefix,
   readOnly,
   editable,
   live,
@@ -173,6 +190,7 @@ function CardContent({
   node: CanvasNode;
   projectId: string;
   self: string;
+  terminalPrefix: string;
   readOnly?: boolean;
   editable?: boolean;
   live: boolean;
@@ -208,6 +226,7 @@ function CardContent({
       <LiveTerminalCard
         node={node}
         projectId={projectId}
+        ptyId={workbenchTerminalId(terminalPrefix, node.id)}
         live={live}
         onOpenTab={onOpenNode ? () => onOpenNode(node) : undefined}
       />

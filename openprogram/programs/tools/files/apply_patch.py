@@ -551,9 +551,8 @@ def execute(patch: str, **_: Any) -> str:
     # An SSH conversation patches the remote disk.
     from . import _remote
     from .changing import THIS_COMPUTER, Refused, carry_out
-    moves = [move_to for _op, _path, move_to, _body in parsed_ops if move_to]
-    place = _remote.place(*(path for _op, path, _move, _body in parsed_ops), *moves)
-    if moves and place is not THIS_COMPUTER:
+    place = _remote.place()
+    if any(move_to for _op, _path, move_to, _body in parsed_ops) and place is not THIS_COMPUTER:
         return "Error: '*** Move to:' is only supported on local workspace files"
 
     try:

@@ -1,45 +1,30 @@
 """web_fetch tool — pull a URL and return its readable contents.
 
-Fetches HTTP/HTTPS pages, then:
-
-* HTML → readable text. Uses ``trafilatura`` when installed (much
-  cleaner than naive stripping, keeps heading / list structure). Falls
-  back to a small built-in tag stripper so the tool still works on a
-  machine without the optional dep.
+* HTML → Markdown without the page's navigation (``_page_text``).
+* PDF → its text page by page, as ``read`` gives that of a file.
 * JSON / plain text / markdown → passed through verbatim.
-* Everything else (images, PDFs, binary) → short descriptor; caller
-  should use ``pdf`` or ``image_analyze`` for those formats.
+* Everything else (images, binary) → an error that names the content type.
 
-Size cap (5 MB) and timeout (30 s default) mirror opencode / claude-code
-defaults. Spoofed Chrome UA because plenty of sites 403 non-browser UAs
-for no good reason; if the target Cloudflare-challenges us we retry
-once with an honest UA through the same managed client.
+A page may have 5 MB, as in opencode and Claude Code, and a PDF 32 MB; the
+timeout is 30 s by default. Spoofed Chrome UA because plenty of sites 403
+non-browser UAs for no good reason; if the target Cloudflare-challenges us we
+retry once with an honest UA through the same managed client.
 
-The extraction library is optional. ``trafilatura`` is the best text
-  extractor I've found for agent use (keeps structure without cruft),
-  but users who don't install it still get usable output. The tool returns
-  STR even on error. Agents can read ``"Error: …"`` and react;
-  raising makes the tool loop abort the turn.
+The tool returns STR even on error. Agents can read ``"Error: …"`` and react;
+raising makes the tool loop abort the turn.
 """
 
 from __future__ import annotations
 
-import html
-import re
-from html.parser import HTMLParser
 from typing import Any
-
 
 from openprogram.host.security.url_policy import URLPolicyError, normalize_origin
 from openprogram.programs.tools.web._owner_fetch import owner_open
+from openprogram.programs.tools.web._page_text import page_markdown, page_source
 from openprogram.programs._authoring.helpers import read_bool_param, read_int_param, read_string_param
 from openprogram.programs._host.runtime import ToolReturn, function
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.security.injection import format_untrusted_warning
-import logging
-
-_log = logging.getLogger(__name__)
-
 
 NAME = "web_fetch"
 
@@ -47,6 +32,9 @@ NAME = "web_fetch"
 # past this is usually an attack surface (giant payloads, redirect bombs)
 # we'd rather truncate than crash on.
 MAX_BYTES = 5 * 1024 * 1024
+# Papers with pictures are larger. The client's own limit is just above it
+# (``safe_http``: ``tool.web_fetch``).
+MAX_PDF_BYTES = 32 * 1024 * 1024 - 1
 
 # 30 s is a reasonable "one slow server" ceiling. Raised to 120 s max via
 # the tool arg. Below 5 s and you'll miss plenty of legitimate sites.
@@ -54,6 +42,8 @@ DEFAULT_TIMEOUT = 30.0
 MAX_TIMEOUT = 120.0
 
 DEFAULT_MAX_CHARS = 50_000
+# How much a result may weigh; what is over it is kept in a file. The pages of a PDF end before it.
+RESULT_WEIGHT = 7_500
 
 # Spoofed UA — same reasoning as opencode / claude-code: too many sites
 # reject "python-requests" or empty UAs despite their robots.txt being
@@ -77,12 +67,12 @@ _ADDRESS_BLOCKS = {
 
 
 DESCRIPTION = (
-    "Fetch a web page and return its readable text. Follows redirects, "
-    "handles gzip, strips scripts/styles. Pass `format=markdown` (default) "
-    "to get structured text with headings, `format=text` for plain text, "
-    "or `format=html` for the raw HTML. Non-HTML content types (json, txt, "
-    "markdown) are returned as-is. Images / PDFs / binary are not supported "
-    "— use `image_analyze` or `pdf` for those.\n"
+    "Fetch a web page or a PDF and return its readable text. Follows "
+    "redirects, handles gzip. `format=markdown` (default) keeps headings, "
+    "lists, links and code and leaves out navigation, `format=text` is plain "
+    "text, `format=html` the raw HTML. A PDF is returned page by page: "
+    "`offset` is the page to start from. JSON, text and Markdown are returned "
+    "as-is. For an image use `image_analyze`.\n"
     "\n"
     "Use this when you already know which URL to read. Use `web_search` "
     "first if you only have a question and need to discover URLs."
@@ -102,11 +92,15 @@ SPEC: dict[str, Any] = {
             "format": {
                 "type": "string",
                 "enum": ["markdown", "text", "html"],
-                "description": "Output format. markdown (default) keeps headings & lists; text strips all structure; html returns the raw body.",
+                "description": "Output format. markdown (default) keeps headings, lists, links and code; text strips all structure; html returns the raw body.",
             },
             "max_chars": {
                 "type": "integer",
-                "description": f"Truncate returned text to this many characters (default {DEFAULT_MAX_CHARS}). A truncation note is appended when truncation occurs.",
+                "description": f"Truncate returned text to this many characters (default {DEFAULT_MAX_CHARS}). A truncation note is appended when truncation occurs. A PDF ends at a whole page.",
+            },
+            "offset": {
+                "type": "integer",
+                "description": "For a PDF: the first page to return, from 1 (default).",
             },
             "timeout": {
                 "type": "number",
@@ -120,93 +114,6 @@ SPEC: dict[str, Any] = {
         "required": ["url"],
     },
 }
-
-
-class _StripTagsParser(HTMLParser):
-    """Tiny fallback HTML → text extractor.
-
-    Not as clean as trafilatura. Used only when trafilatura isn't
-    installed. Keeps rough paragraph breaks, drops script/style/nav
-    noise, and writes [link](url) for anchors when asked.
-    """
-
-    # Void elements (meta/link/img/etc.) aren't in _DROP because
-    # HTMLParser doesn't fire handle_endtag for them — they'd leave
-    # drop_depth stuck at 1 and swallow the rest of the document.
-    # They have no text content anyway, so skipping them doesn't matter.
-    _DROP = {"script", "style", "noscript", "iframe", "head"}
-    _BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre"}
-
-    def __init__(self, keep_links: bool) -> None:
-        super().__init__(convert_charrefs=True)
-        self._out: list[str] = []
-        self._drop_depth = 0
-        self._pending_href: str | None = None
-        self._anchor_buf: list[str] | None = None
-        self._keep_links = keep_links
-
-    def handle_starttag(self, tag: str, attrs: list) -> None:
-        if tag in self._DROP:
-            self._drop_depth += 1
-            return
-        if tag in self._BLOCK:
-            self._out.append("\n")
-        if self._keep_links and tag == "a":
-            href = dict(attrs).get("href")
-            if href:
-                self._pending_href = href
-                self._anchor_buf = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in self._DROP and self._drop_depth > 0:
-            self._drop_depth -= 1
-            return
-        if self._keep_links and tag == "a" and self._anchor_buf is not None:
-            text = "".join(self._anchor_buf).strip()
-            if text and self._pending_href:
-                self._out.append(f"[{text}]({self._pending_href})")
-            elif text:
-                self._out.append(text)
-            self._pending_href = None
-            self._anchor_buf = None
-        if tag in self._BLOCK:
-            self._out.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if self._drop_depth > 0:
-            return
-        if self._anchor_buf is not None:
-            self._anchor_buf.append(data)
-            return
-        self._out.append(data)
-
-    def result(self) -> str:
-        text = "".join(self._out)
-        text = re.sub(r"[ \t]+", " ", text)
-        text = re.sub(r"\n[ \t]+", "\n", text)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        return text.strip()
-
-
-def _strip_with_trafilatura(html_body: str, fmt: str) -> str | None:
-    """Return trafilatura's extraction or None if the lib isn't importable.
-
-    ``output_format="markdown"`` keeps headings and lists; "txt" is plain.
-    We only call this for HTML bodies — JSON/text bodies skip it.
-    """
-    try:
-        import trafilatura  # type: ignore
-    except Exception:
-        return None
-    try:
-        return trafilatura.extract(
-            html_body,
-            output_format="markdown" if fmt == "markdown" else "txt",
-            include_links=True,
-            include_tables=True,
-        )
-    except Exception:
-        return None
 
 
 def _headers(ua: str) -> dict[str, str]:
@@ -256,8 +163,11 @@ def _fetch_with_cf_fallback(
                         continue
                     response.raise_for_status()
                     truncated = False
+                    most = MAX_PDF_BYTES if "pdf" in content_type else MAX_BYTES
                     for chunk in response.iter_bytes(chunk_size=64 * 1024):
-                        remaining = MAX_BYTES - len(body)
+                        if not body and is_pdf(content_type, chunk):
+                            most = MAX_PDF_BYTES
+                        remaining = most - len(body)
                         if len(chunk) > remaining:
                             body.extend(chunk[:remaining])
                             truncated = True
@@ -266,21 +176,14 @@ def _fetch_with_cf_fallback(
                     return final_url, content_type, bytes(body), truncated
             except URLPolicyError as exc:
                 if exc.reason == "BODY_TOO_LARGE":
-                    return final_url, content_type, bytes(body[:MAX_BYTES]), True
+                    return final_url, content_type, bytes(body), True
                 raise
     raise RuntimeError("Cloudflare retry did not return a response")
 
 
-def _decode_body(body: bytes, content_type: str) -> str:
-    """Decode bytes using the charset from Content-Type (or utf-8 fallback)."""
-    charset = "utf-8"
-    m = re.search(r"charset=([\w\-]+)", content_type or "", re.I)
-    if m:
-        charset = m.group(1)
-    try:
-        return body.decode(charset, errors="replace")
-    except LookupError:
-        return body.decode("utf-8", errors="replace")
+def is_pdf(content_type: str, body: bytes) -> bool:
+    """Whether a response is a PDF: many servers call one a stream of bytes."""
+    return "pdf" in content_type or body.startswith(b"%PDF-")
 
 
 def _truncate(text: str, max_chars: int) -> str:
@@ -289,7 +192,7 @@ def _truncate(text: str, max_chars: int) -> str:
         return text
     head = text[:max_chars]
     remaining = len(text) - max_chars
-    return f"{head}\n\n…[truncated {remaining:,} chars; narrow your request or fetch a specific section]"
+    return f"{head}\n\n…[truncated {remaining:,} chars; `max_chars={len(text)}` returns all of it]"
 
 
 def execute(
@@ -309,6 +212,7 @@ def execute(
     timeout_val = float(
         read_int_param(kw, "timeout", "Timeout") or (timeout if timeout is not None else DEFAULT_TIMEOUT)
     )
+    offset = max(1, read_int_param(kw, "offset", "page", default=1) or 1)
     include_links_val = read_bool_param(kw, "include_links", "includeLinks", default=include_links)
 
     if not url:
@@ -345,12 +249,26 @@ def execute(
         return f"Error: failed to fetch {safe_url}: {type(e).__name__}: {e}"
 
     try:
-        text = _decode_body(body, content_type)
+        safe_source = normalize_origin(final_url)
+    except URLPolicyError:
+        safe_source = "url"
+
+    if is_pdf(content_type, body):
+        if size_truncated:
+            return f"Error: the PDF at {safe_source} is larger than {MAX_PDF_BYTES // 1024 // 1024 + 1} MB. Download it with bash and `read` the file."
+        from openprogram.programs.tools.files.read import MAX_LINES_DEFAULT, _read_pdf
+
+        out = _read_pdf(safe_source, offset, MAX_LINES_DEFAULT, body, weight=RESULT_WEIGHT - 500,
+                        max_chars=None if max_chars == DEFAULT_MAX_CHARS else max_chars)
+        if out.startswith("Error"):    # What it says to do needs the file.
+            return f"Error: {out.removeprefix('Error: ')} Download the PDF first."
+        notice = format_untrusted_warning(out, source=f"web_fetch ({safe_source})")
+        return f"{notice}# {final_url}\n(content-type: application/pdf)\n\n{out.removeprefix('# ')}"
+
+    try:
+        text, known = page_source(body, content_type)
     except Exception as e:
-        return (
-            f"Error: cannot decode {normalize_origin(final_url)}: "
-            f"{type(e).__name__}: {e}"
-        )
+        return f"Error: cannot decode {safe_source}: {type(e).__name__}: {e}"
 
     size_note = (
         f"\n\n…[response exceeded {MAX_BYTES // 1024 // 1024} MB cap, truncated]" if size_truncated else ""
@@ -358,46 +276,26 @@ def execute(
 
     # Route by content type
     is_html = "html" in content_type or "<html" in text[:512].lower()
+    title = ""
     if is_html:
-        if fmt_norm == "html":
-            out = text
-        else:
-            extracted = _strip_with_trafilatura(text, fmt_norm) if fmt_norm == "markdown" else None
-            if extracted:
-                out = extracted
-            else:
-                # Fallback stripper — always works, less pretty.
-                parser = _StripTagsParser(keep_links=include_links_val and fmt_norm == "markdown")
-                try:
-                    parser.feed(text)
-                    parser.close()
-                except Exception:
-                    # The fallback stripper keeps what it parsed before the error.
-                    _log.debug("HTML strip stopped early", exc_info=True)
-                out = parser.result()
-                out = html.unescape(out)
-    elif "json" in content_type:
-        out = text  # leave structured as-is
-    elif content_type.startswith("text/") or "xml" in content_type:
         out = text
-    elif not content_type:
-        # Unknown — give the agent the raw body but label it clearly.
+        if fmt_norm != "html":
+            title, out = page_markdown(text, base=final_url, links=include_links_val, markdown=fmt_norm == "markdown")
+    elif "json" in content_type or content_type.startswith("text/") or "xml" in content_type or not content_type:
         out = text
     else:
         return (
-            f"Error: unsupported Content-Type {content_type!r} for "
-            f"{normalize_origin(final_url)}. "
-            f"Use `pdf` for PDFs or `image_analyze` for images."
+            f"Error: unsupported Content-Type {content_type!r} for {safe_source}. "
+            "Use `image_analyze` for images."
         )
 
-    try:
-        safe_source = normalize_origin(final_url)
-    except URLPolicyError:
-        safe_source = "url"
-    notice = format_untrusted_warning(out, source=f"web_fetch ({safe_source})")
-    header = f"# {final_url}\n(content-type: {content_type or 'unknown'})\n\n"
-    return notice + header + _truncate(out, max_chars) + size_note
-
+    notice = format_untrusted_warning(f"{title}\n{out}", source=f"web_fetch ({safe_source})")
+    header = f"# {final_url}\n(content-type: {content_type or 'unknown'})\n"
+    if title:
+        header += f"Title: {title}\n"
+    if not known:
+        header += "(The page names no encoding and it could not be recognized: characters shown as \ufffd are not known.)\n"
+    return f"{notice}{header}\n{_truncate(out, max_chars)}{size_note}"
 
 
 def _execute_agent_tool(**kwargs) -> ToolReturn:
@@ -417,7 +315,7 @@ function(
     description=DESCRIPTION,
     parameters=SPEC["parameters"],
     toolset=['core', 'research'],
-    max_result_weight=7_500,
+    max_result_weight=RESULT_WEIGHT,
     url_params=["url"],
 )(_execute_agent_tool)
 

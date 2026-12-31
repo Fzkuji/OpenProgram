@@ -730,23 +730,3 @@ def test_subprocess_permission_snapshot_denies_nested_browser_page_before_bypass
     assert calls == []
     assert result.is_error is True
     assert result.details["reason_code"] == "RULE_DENY"
-
-
-
-def test_self_update_capture_payload_preserves_its_exact_protocol_fields():
-    import json
-    from openprogram.runtime.execution.run_control import (
-        set_current_session_id,
-        reset_current_session_id,
-    )
-    from openprogram.interfaces.server.websocket_actions import webtab
-
-    token = set_current_session_id("conversation-a")
-    try:
-        command = {"op": "self_update_capture", "window_id": "main", "nonce": "a" * 64}
-        assert json.loads(webtab._payload(command, "request"))["data"] == {
-            **command, "req_id": "request",
-        }
-    finally:
-        reset_current_session_id(token)
-

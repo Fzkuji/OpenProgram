@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copy the versioned hooks into the .git/hooks every worktree shares. Hooks
-# live outside the repository, so scripts/local-instances/refresh-dev-instance.sh and
+# live outside the repository, so scripts/local-instances/update-stable.py and
 # scripts/publishing/publish-github.sh run this each time; the docs check warns if they lag.
 set -eu
 force=0
@@ -12,7 +12,7 @@ esac
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 hooks_dir="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)/hooks"
 mkdir -p "$hooks_dir"
-# A deploy from an older commit must not downgrade the guards, unless forced or
+# An update from an older commit must not downgrade the guards, unless forced or
 # the recorded stamp points to an orphaned commit no ref contains anymore.
 stamp="$hooks_dir/.installed-from"
 head="$(git -C "$here" rev-parse HEAD)"

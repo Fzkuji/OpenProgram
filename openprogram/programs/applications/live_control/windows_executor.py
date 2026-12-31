@@ -258,16 +258,17 @@ class WindowsExecutor(LiveExecutor):
             if aim.forward:
                 desktop.screen().bring_forward(aim.hwnd)
                 time.sleep(0.08)
-            if verb == "move":
-                driver.move(cursor)
-            elif verb in ("click", "double"):
-                driver.click(cursor, "left" if verb == "double" else str(cmd.args["button"]),
-                             2 if verb == "double" else min(3, int(cmd.args["count"])))
-            elif verb == "drag":
+            if verb == "drag":
                 end = self._map_point(cmd.args["x2"], cmd.args["y2"], frame)
                 there = self._aim(cmd, end)
                 self._refuse_covered(there)
                 self._check(cmd, there)
+            if cursor is not None and verb in ("click", "double", "move", "drag"):
+                self._travel(driver, cursor, held=bool(driver.held_button))
+            if verb in ("click", "double"):
+                driver.click(cursor, "left" if verb == "double" else str(cmd.args["button"]),
+                             2 if verb == "double" else min(3, int(cmd.args["count"])))
+            elif verb == "drag":
                 driver.drag(cursor, end, 0.25)
                 cursor = end
             elif verb == "scroll":

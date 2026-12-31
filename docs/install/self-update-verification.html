@@ -1,5 +1,5 @@
 <title>Self-update verification plans</title>
-<meta name="description" content="The checks an update runs after it restarts: fields, entries and the limits of each.">
+<meta name="description" content="The checks an update runs in its trial: fields, entries and the limits of each.">
 <h1>Self-update verification plans</h1>
 
 <p><code translate="no">self_update(action="prepare")</code> takes an optional <code translate="no">verification_plan</code>, included in the owner approval and stored with the immutable request. Omitting it keeps the HTTP-only verifier and grants nothing new.</p>
@@ -31,9 +31,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Runs</th><td>The installed App's Python with <code translate="no">-I -B -m openprogram</code> and <code translate="no">--version</code> or <code translate="no">--help</code>; never a model-supplied command or PATH lookup.</td></tr>
-<tr><th scope="row">Needs</th><td>The native sandbox, a compatible runtime manifest and matching package and App build-revision markers.</td></tr>
-<tr><th scope="row">Access</th><td>Private temporary directories; no network, no App or source writes, no owner-home reads outside required runtime and scratch paths.</td></tr>
+<tr><th scope="row">Runs</th><td>The Python of the version being tried, with <code translate="no">-I -B -m openprogram</code> and <code translate="no">--version</code> or <code translate="no">--help</code>; never a model-supplied command or PATH lookup.</td></tr>
+<tr><th scope="row">Needs</th><td>The native sandbox, and a <code translate="no">version.json</code> that names the candidate commit.</td></tr>
+<tr><th scope="row">Access</th><td>Private temporary directories; no network, no writes to the version or the source, no owner-home reads outside required runtime and scratch paths.</td></tr>
 <tr><th scope="row">Processes</th><td>Single process: the sandbox denies process creation, including detached subprocesses, <code translate="no">fork</code> and <code translate="no">posix_spawn</code>. Also for <code translate="no">test:python</code>; not for source-repair tests or builds.</td></tr>
 <tr><th scope="row">Evidence</th><td>Binds runtime identity, invocation and exit status. Nonzero exit, timeout, cancellation, changed identity, excess output or failed cleanup cannot pass. Proves startup and help only.</td></tr>
 </tbody>
@@ -47,40 +47,22 @@
 <tr><th scope="row"><code translate="no">argv</code></th><td>1–32 strings, at most 4096 characters, no NUL. Required only for this entry</td></tr>
 <tr><th scope="row">First item</th><td>Committed regular <code translate="no">.py</code> file relative to the candidate root; no symlink, absolute path, parent traversal or interpreter option. Starts with an ASCII letter, digit or underscore, then letters, digits, underscore, slash, dot or hyphen, at most 511 characters</td></tr>
 <tr><th scope="row">Other items</th><td>Literal arguments approved up front</td></tr>
-<tr><th scope="row">Runs as</th><td>Installed candidate Python, <code translate="no">-I -B SCRIPT ARGS</code>, from the registered worktree root. Isolated mode does not add that root to the import path; a test importing candidate code must do so itself</td></tr>
+<tr><th scope="row">Runs as</th><td>The Python of the version being tried, <code translate="no">-I -B SCRIPT ARGS</code>, from the registered worktree root. Isolated mode does not add that root to the import path; a test importing candidate code must do so itself</td></tr>
 <tr><th scope="row">Access</th><td>Registered candidate path readable even under HOME, read-only; other owner-home data not. Temporary data in the private <code translate="no">TMPDIR</code> or <code translate="no">HOME</code>. No dependencies installed. The CLI limits above apply</td></tr>
-<tr><th scope="row">Evidence</th><td>Missing, dirty or unregistered source or a changed script blocks verification. Records source revision, script digest and invocation. A <code translate="no">candidate_test</code> result proves source-test execution, not installed-App behavior</td></tr>
+<tr><th scope="row">Evidence</th><td>Missing, dirty or unregistered source or a changed script blocks verification. Records source revision, script digest and invocation. A <code translate="no">candidate_test</code> result proves source-test execution, not how the version behaves</td></tr>
 </tbody>
 </table>
 
 <h2><code translate="no">ui:main</code></h2>
-<pre translate="no"><code>{"id":"main-capture","assertion_id":"acceptance-1","entry":"ui:main","timeout_seconds":30,"max_output_bytes":1048576}
-{"id":"scroll-history","assertion_id":"acceptance-1","entry":"ui:main","timeout_seconds":30,"max_output_bytes":1048576,"interaction":{"kind":"scroll","delta_y":-400}}
-{"id":"context-view","assertion_id":"acceptance-1","entry":"ui:main","timeout_seconds":30,"max_output_bytes":1048576,"interaction":{"kind":"view","target":"dag"}}</code></pre>
-<table class="stack">
-<thead><tr><th scope="col">UI protocol</th><th scope="col">Capability</th><th scope="col">Rule</th></tr></thead>
-<tbody>
-<tr><th scope="row">1</th><td>Capture</td><td>Read-only PNG and accessibility tree of the original session's main window</td></tr>
-<tr><th scope="row">2</th><td>Capture after scroll</td><td><code translate="no">delta_y</code>: nonzero integer, −1200 to 1200 CSS pixels; always the original conversation; no selector or script</td></tr>
-<tr><th scope="row">3</th><td>Perspective</td><td><code translate="no">target</code>: exactly <code translate="no">session</code> or <code translate="no">dag</code></td></tr>
-<tr><th scope="row">4</th><td>Readable for rollback only</td><td><code translate="no">test_object</code> plans and requests are rejected; new packages advertise only the three above</td></tr>
-</tbody>
-</table>
-<p class="note">Both candidate and rollback packages need the protocol, with matching capture, backend and frontend bindings, before installation.</p>
+<pre translate="no"><code>{"id":"main-capture","assertion_id":"acceptance-1","entry":"ui:main","timeout_seconds":30,"max_output_bytes":1048576}</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Needs</th><td>A packaged UI-verification descriptor, runtime identity and exactly one connected main Desktop window. Older packages cannot use this plan.</td></tr>
-<tr><th scope="row">Output</th><td>The verifier gets the image and tree, not a path. The limit covers the whole capture JSON with base64 data. PNGs are non-interlaced 8-bit RGB or RGBA, at most 16384 per side and 32 million pixels.</td></tr>
+<tr><th scope="row">Captures</th><td>The page of the version being tried, on the trial's port, in a background browser: a PNG and the page's controls. Capture only; no click, navigation or data change.</td></tr>
+<tr><th scope="row">Output</th><td>The verifier gets the image and the controls, not a path. The limit covers the whole capture JSON with base64 data. PNGs are non-interlaced 8-bit RGB or RGBA, at most 16384 per side and 32 million pixels.</td></tr>
 <tr><th scope="row">Model</th><td>Must declare image input. Preparation rejects text-only models; restart recovery and queued Jobs check again; lost support records an error rather than running text-only.</td></tr>
-<tr><th scope="row">Bound to</th><td>The active Job, candidate revision, worker, session route and main-window connection.</td></tr>
-<tr><th scope="row">Fails on</th><td>Expired, cancelled, replayed or mismatched requests, user input, navigation, window changes, conflicting capture resources, excess output or incomplete cleanup.</td></tr>
-<tr><th scope="row">Not allowed</th><td>Arbitrary URL, JavaScript, target window, click, navigation, data change or other side effects.</td></tr>
-<tr><th scope="row">During capture</th><td>That window's new network requests, native IPC and external navigation are rejected. Marked HTTP requests are refused by the backend, including authentication bootstrap and stale markers. Its WebSocket accepts only observation replies and cancelling the exact verifier Job.</td></tr>
-<tr><th scope="row">Released</th><td>Before evidence upload, even on failure. Other windows and running requests are unaffected.</td></tr>
-<tr><th scope="row">Scroll</th><td>The capture shows the after-scroll state; evidence records before, after and restored metrics. Position is restored before success and never persisted. Failed attempts restore their own scroll while target and deadline hold; user interruption cancels without restoring. Target change or failed restoration cannot pass. Unmoved at a boundary proves nothing alone.</td></tr>
-<tr><th scope="row">Perspective</th><td>Starts on the visible original conversation, uses the real control, captures, restores conversation and scroll before success. Already selected DAG, missing or replaced control, interruption or failed restoration cannot pass. <code translate="no">session</code> does not switch and cannot prove a switch.</td></tr>
-<tr><th scope="row">Perspective state</th><td>Nothing is persisted, including through background tab updates. On interruption the user's selection is kept. Failed restoration may leave the requested view showing and reports failure.</td></tr>
+<tr><th scope="row">Bound to</th><td>The active Job, candidate revision, trial port and trial worker.</td></tr>
+<tr><th scope="row">Fails on</th><td>A plan with an <code translate="no">interaction</code>, an expired deadline, no usable browser, a trial worker that changed, or excess output.</td></tr>
 <tr><th scope="row">Proves</th><td>Only claims about the captured state; unobserved interactions stay inconclusive. HTTP responses, including <code translate="no">/chat</code> HTML, do not prove rendered behavior.</td></tr>
 </tbody>
 </table>

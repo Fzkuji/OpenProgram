@@ -39,19 +39,6 @@ def test_regular_binary_read_rejects_directory(tmp_path: Path) -> None:
         filesystem.open_regular_binary(tmp_path)
 
 
-def test_package_hash_uses_binary_bytes_and_size_bound(tmp_path: Path) -> None:
-    import hashlib
-    from openprogram.operations.self_update.delivery.package_protocol import _read_or_hash
-
-    target = tmp_path / "app.asar"
-    payload = b"\r\n\x1a\xff"
-    target.write_bytes(payload)
-    assert _read_or_hash(target, limit=4) == hashlib.sha256(payload).hexdigest()
-    assert _read_or_hash(target, limit=4, read=True) == payload
-    with pytest.raises(ValueError):
-        _read_or_hash(target, limit=3)
-
-
 def test_registered_worktree_accepts_git_path_spelling(tmp_path: Path, monkeypatch) -> None:
     from openprogram.operations.self_update import candidate_source
 

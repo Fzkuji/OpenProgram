@@ -29,7 +29,8 @@ export const tryEvent = (event: TaskEvent, zh: boolean, signal?: AbortSignal) =>
   ask<EventTrial>("event-sources/try", zh, { method: "POST", body: event, signal });
 export const readState = (id: string, zh: boolean, signal?: AbortSignal) => ask<EventState>(`${task(id)}/events`, zh, { signal });
 export const checkNow = (id: string, zh: boolean) => ask<EventState>(`${task(id)}/check`, zh, { method: "POST" });
-export const runNewest = (id: string, zh: boolean) => ask<EventState>(`${task(id)}/run`, zh, { method: "POST" });
+/** Start a task of any type now; an event task answers with its state. */
+export const runNow = (id: string, zh: boolean) => ask<EventState>(`${task(id)}/run`, zh, { method: "POST" });
 export const readFolders = (id: string, zh: boolean, signal?: AbortSignal) => ask<string[]>(`${account(id)}/folders`, zh, { signal });
 export const saveAccount = (id: string | null, fields: Record<string, unknown>, zh: boolean) =>
   ask<EventAccount>(id ? account(id) : "event-accounts", zh, { method: id ? "PATCH" : "POST", body: fields });

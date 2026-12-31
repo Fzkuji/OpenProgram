@@ -65,6 +65,8 @@ export interface SkillDetail extends Skill {
   sha256?: string;
   /** The whole SKILL.md, for a skill that is not trusted. */
   text?: string;
+  /** Why it is not trusted: what the check of its files found at its install. */
+  held?: { what: string; file: string; line: number; snippet: string }[];
 }
 
 export interface InvokeTraceEntry {

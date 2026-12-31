@@ -860,12 +860,11 @@ def _cost(execution_id: str | None) -> dict[str, Any] | None:
         return None
     try:
         from openprogram.models.usage.ledger import default_ledger
-        rows = default_ledger.query(filters={"execution_id": execution_id})
+        row = default_ledger.charged(filters={"execution_id": execution_id})
     except Exception:  # noqa: BLE001 - the check-in is recorded without a cost
         _log.debug("usage of %s not read", execution_id, exc_info=True)
         return None
-    row = rows[0] if rows else None
-    if row is None or not row.events:
+    if not row.events:
         return None
     usd = round(row.cost_total, 6) if (row.cost_known or row.cost_total) else None
     return {"input_tokens": row.input_tokens, "output_tokens": row.output_tokens, "usd": usd}
@@ -1141,7 +1140,12 @@ def restore_conversation(session_id: str, now: float | None = None, *, turned_on
 
 
 def archive_changed(session_id: str, archived: bool) -> None:
-    """Archiving stops the conversation's automatic Goal; unarchiving restores it."""
+    """Archiving stops the conversation's automatic Goal; unarchiving restores it.
+    Messages that wait there stay, and go on once it is unarchived."""
+    from openprogram.state.store.session import waiting_messages
+
+    if waiting_messages.read(session_id)["entries"]:
+        waiting_messages.changed(session_id)
     try:
         if archived:
             if _stops_with_always_on(session_id):
@@ -1299,23 +1303,15 @@ def _bound_targets(session_id: str, session: dict | None = None) -> list[dict[st
     return [{"channel": target.channel, "account_id": target.account_id, "peer_id": target.peer_id}]
 
 
-def _system_notification_fallback(session_id: str, name: str, row: dict[str, Any]) -> None:
-    """A desktop App posts the notification and says so; without that answer
-    the worker posts it, unless the conversation is on screen by then."""
-    from openprogram.runtime import interface_link
-    from openprogram.runtime import scheduler_link
-
-    text = str(row.get("title") or row.get("body") or "New report")[:200]
-    scheduler_link.notify_unless_shown(str(row["id"]), name, text,
-                                  unless=lambda: interface_link.session_on_screen(session_id))
-
-
 def _announce_report(session_id: str, agent_id: str, name: str, row: dict[str, Any], kind: str,
                      notify_desktop: bool) -> None:
-    """Tell the clients about a report; the fallback is armed before the frame
-    goes out, so an answer cannot come first."""
+    """Tell the clients about a report, and the owner where they are when the Agent's notify rule says so."""
+    from openprogram.runtime import interface_link
+
     if notify_desktop:
-        _system_notification_fallback(session_id, name, row)
+        text = str(row.get("title") or row.get("body") or "") or Both("New report", "新的报告")
+        interface_link.tell_owner("attention" if kind == "approval" else "report", f"report:{row['id']}", text,
+                                  title=name, session_id=session_id)
     _broadcast({"type": "always_on_report", "data": {
         "agent_id": agent_id, "agent_name": name, "session_id": session_id, "report": row,
         "kind": kind, "notify_desktop": notify_desktop,

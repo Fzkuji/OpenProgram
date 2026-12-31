@@ -569,5 +569,9 @@
   "reference/design/ui/chat/transcript-model-limits.html": "reference/design/ui/transcript-model/limits.html",
   "reference/design/ui/chat/transcript-model-limits.zh.html": "reference/design/ui/transcript-model/limits.zh.html",
   "reference/design/integrations/computer-use/screen-providers.html": "reference/design/integrations/computer-use/machines-and-targets.html",
-  "reference/design/integrations/computer-use/screen-providers.zh.html": "reference/design/integrations/computer-use/machines-and-targets.zh.html"
+  "reference/design/integrations/computer-use/screen-providers.zh.html": "reference/design/integrations/computer-use/machines-and-targets.zh.html",
+  "install/development-checkout.html": "server/upgrading.html",
+  "reference/design/distribution/dev-instance.html": "reference/design/repository/integration.html",
+  "install/development-checkout.zh.html": "server/upgrading.zh.html",
+  "reference/design/distribution/dev-instance.zh.html": "reference/design/repository/integration.zh.html"
 }

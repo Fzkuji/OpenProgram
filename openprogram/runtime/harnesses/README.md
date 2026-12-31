@@ -11,7 +11,7 @@ it does, asks the person its approvals and keeps the record.
 
 ## Files in this directory
 
-- **`archive_sync.py`** — Propagate OpenProgram archive/unarchive changes back to supported external harnesses
+- **`archive_sync.py`** — Carry what the person changes on a conversation here to the apps it belongs to
 - **`capabilities.py`** — The capabilities an external engine actually supplies to a conversation
 - **`execution.py`** — Admission and dispatch for the selected external conversation engine
 - **`failure.py`** — Why an outside agent could not run a turn, in both languages

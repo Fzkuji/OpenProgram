@@ -130,15 +130,6 @@ SECRET_INVENTORY = (
         "include_on_opt_in",
         "unlink",
     ),
-    SecretInventoryEntry(
-        "saml_configs",
-        "identity/saml_configs.json",
-        ("*.signing_secret",),
-        "openprogram.interfaces.server.saml.SAMLConfigStore.put_config",
-        "persistent",
-        "redact_default",
-        "clear_field",
-    ),
 )
 
 

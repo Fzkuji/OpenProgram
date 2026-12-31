@@ -49,7 +49,8 @@ def _dispatch_accounts_verb(args, parser) -> None:
         print(tr(f"Removed {args.channel}:{args.account_id} (and its bindings)", f"已移除 {args.channel}:{args.account_id} 及其绑定"))
         return
     if verb == "login":
-        _login_account(args.channel, args.id)
+        if not _login_account(args.channel, args.id):
+            sys.exit(1)
         return
     if verb == "set":
         try:
@@ -173,49 +174,49 @@ def _dispatch_access_verb(args, parser) -> None:
     sys.exit(2)
 
 
-def _login_account(channel: str, account_id: str) -> None:
-    """Interactive credential entry for one account.
-
-    Telegram/Discord/Slack take tokens (env paste); WeChat does the QR flow.
-    """
+def _login_account(channel: str, account_id: str) -> bool:
+    """Ask for what ``channel`` signs in with and save it; every command that
+    signs an account in uses this. False, with the reason printed, when
+    nothing was saved. WeChat shows its QR code."""
     from openprogram.interfaces.channels import accounts as _acc
-    from openprogram.interfaces.cli.terminal import read_secret
-    if _acc.get(channel, account_id) is None:
-        _acc.create(channel, account_id)
     if channel == "wechat":
         from openprogram.interfaces.channels.implementations.wechat import login_account
-        login_account(account_id)
-        return
-    prompts = {
-        "telegram": {"bot_token": tr("Telegram bot token: ", "Telegram bot 令牌：")},
-        "discord": {"bot_token": tr("Discord bot token: ", "Discord bot 令牌：")},
-        "slack": {"bot_token": tr("Slack bot token (xoxb-...): ", "Slack bot 令牌（xoxb-...）："),
-                  "app_token": tr("Slack app-level token (xapp-...): ", "Slack 应用级令牌（xapp-...）：")},
-        "feishu": {"app_id": tr("Feishu / Lark App ID (cli_...): ", "飞书 / Lark App ID（cli_...）："),
-                   "app_secret": tr("Feishu / Lark App Secret: ", "飞书 / Lark App Secret："),
-                   "verification_token": tr("Verification token (optional): ", "Verification Token（可选）："),
-                   "encrypt_key": tr("Encrypt key (optional): ", "Encrypt Key（可选）：")},
-        "dingtalk": {"app_key": tr("DingTalk AppKey (Client ID): ", "钉钉 AppKey（Client ID）："),
-                     "app_secret": tr("DingTalk AppSecret (Client Secret): ", "钉钉 AppSecret（Client Secret）：")},
-    }.get(channel)
-    if prompts is None:
-        print(tr(f"Unknown channel {channel!r}", f"没有渠道 {channel!r}"))
-        sys.exit(1)
-    given: dict = {}
-    for field, prompt in prompts.items():
         try:
-            given[field] = read_secret(prompt).strip()
-        except EOFError:
-            break
-    given = {field: value for field, value in given.items() if value}
-    if not given:
+            if _acc.get(channel, account_id) is None:
+                _acc.create(channel, account_id)
+        except ValueError as exc:
+            print(tr("[error] ", "[错误] ") + said(exc), file=sys.stderr)
+            return False
+        return login_account(account_id) is not None
+    fields = _acc.CREDENTIAL_FIELDS[channel]
+    if _acc.is_configured(channel, account_id):
+        print(tr(f"{channel}:{account_id} has saved credentials. An empty entry keeps the saved value.",
+                 f"{channel}:{account_id} 已有保存的凭据。留空则保留原值。"))
+    given: dict[str, str] = {}
+    try:
+        for field in fields:
+            print(said(field.hint), file=sys.stderr)
+            given[field.key] = terminal.read_secret(f"{said(field.label)}{tr(': ', '：')}")
+    except EOFError:
+        pass
+    except KeyboardInterrupt:
+        print(tr("\nCancelled.", "\n已取消。"), file=sys.stderr)
+        return False
+    if not any(value.strip() for value in given.values()):
         print(tr(f"[error] No token given; {channel}:{account_id} has no new credentials. "
-                 "Run this in a terminal, or pipe the token in, one per line.",
+                 "Run this in a terminal, or pipe the values in, one per line.",
                  f"[错误] 没有给出令牌；{channel}:{account_id} 没有新的凭据。"
-                 "请在终端中运行，或通过管道传入令牌，每行一个。"), file=sys.stderr)
-        sys.exit(1)
-    _acc.update_credentials(channel, account_id, given)
+                 "请在终端中运行，或通过管道传入，每行一个。"), file=sys.stderr)
+        return False
+    try:
+        _acc.sign_in(channel, account_id, given)
+    except ValueError as exc:
+        print(tr("[error] ", "[错误] ") + said(exc), file=sys.stderr)
+        return False
     print(tr(f"{channel}:{account_id} credentials saved", f"已保存 {channel}:{account_id} 的凭据"))
+    if channel in _acc.CREDENTIAL_NOTES:
+        print(said(_acc.CREDENTIAL_NOTES[channel]))
+    return True
 
 
 def _dispatch_bindings_verb(args, parser) -> None:

@@ -1,5 +1,6 @@
 """Nested tool runtimes honour the foreground turn's model selection."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from contextlib import nullcontext
 import asyncio
@@ -23,7 +24,8 @@ def test_tool_runtime_uses_chat_model(tmp_path, monkeypatch, selection):
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: db)
     profile = {"model": "chat-provider/profile-model"}
-    monkeypatch.setattr(dispatcher, "_load_agent_profile", lambda _id: profile)
+    loads = []
+    monkeypatch.setattr(dispatcher, "_load_agent_profile", lambda agent: loads.append(agent) or profile)
     # The first config read in a fresh test home adopts the newest
     # conversation's model once (last_used._adopt_existing_install), which
     # reads a session pin through the same function; keep that one-time
@@ -101,6 +103,14 @@ def test_tool_runtime_uses_chat_model(tmp_path, monkeypatch, selection):
                 if selection == "snapshot"
                 else [("chat", "main")]
             )
+            # The reply loop and the end of the turn use what was resolved here.
+            again = dispatcher.turn_profile(req)
+            assert again == profile and again is not profile
+            assert dispatcher.turn_model(req, again, req.model_override).id == expected
+            assert len(resolutions) == 1 and len(loads) == (0 if selection == "snapshot" else 1)
+            # A turn that goes on from this one reads the profile anew.
+            dispatcher.turn_profile(replace(req))
+            assert len(loads) == (0 if selection == "snapshot" else 2)
         finally:
             binding.release()
         assert _current_runtime.get() is outer

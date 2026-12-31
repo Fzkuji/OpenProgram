@@ -331,41 +331,6 @@ class EffectStore:
             row = connection.get("effects", effect_id)
             return self._record(row) if row is not None else None
 
-    def find_by_idempotency_key(self, execution_id: str, idempotency_key: str) -> EffectRecord | None:
-        """Return the active/committed effect matching *(execution_id, idempotency_key)*."""
-        if not idempotency_key:
-            return None
-        with closing(self.executions._connect()) as connection:
-            for row in connection.rows(
-                "effects",
-                order=("created_at", "effect_id"),
-                execution_id=execution_id,
-            ):
-                if (
-                    row.get("idempotency_key") == idempotency_key
-                    and row.get("status") != EffectStatus.NOT_COMMITTED.value
-                ):
-                    return self._record(row)
-        return None
-
-    def list_committed_for_execution(
-        self, execution_id: str, *, include_compensated: bool = False,
-    ) -> list[EffectRecord]:
-        """Return commits in creation order, optionally including commits subsequently compensated."""
-        statuses = {EffectStatus.COMMITTED.value}
-        if include_compensated:
-            statuses.add(EffectStatus.COMPENSATED.value)
-        with closing(self.executions._connect()) as connection:
-            return [
-                self._record(row)
-                for row in connection.rows(
-                    "effects",
-                    order=("created_at", "effect_id"),
-                    execution_id=execution_id,
-                )
-                if row.get("status") in statuses
-            ]
-
     def compensate(
         self,
         effect_id: str,

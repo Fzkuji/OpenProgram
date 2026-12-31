@@ -164,11 +164,6 @@ def register(app):
             ("openprogram.programs.tools.interaction", "interaction"),
             ("openprogram.programs.tools.computer_use", "interaction"),
         )
-        _TOOL_GROUPS = {
-            "tool_search": "mcp",
-            "mixture_of_agents": "agents",
-        }
-
         def _tool_group(tool) -> str:
             if getattr(tool, "_mcp_server", None):
                 return "connected"
@@ -178,7 +173,7 @@ def register(app):
             for prefix, grp in _TOOL_MODULE_GROUPS:
                 if mod == prefix or mod.startswith(prefix + "."):
                     return grp
-            return _TOOL_GROUPS.get(tool.name, "other")
+            return "mcp" if tool.name == "tool_search" else "other"
 
         out = []
         for t in agent_tools(toolset="full", include_disabled=True):

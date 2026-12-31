@@ -9,7 +9,7 @@
 <tr><th scope="row">macOS App</th><td data-label="Update">Small updates install by themselves. For a larger one, <strong>New</strong> appears beside the OpenProgram name at the top left once it is downloaded and checked: click it, then <strong>Update now</strong> or <strong>Restart to update</strong>. To look sooner: <strong>Settings → Versions and Updates → Application → Check now</strong>.</td><td data-label="Go back">Download that version's DMG from <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> and replace the App the same way.</td></tr>
 <tr><th scope="row">Windows or Linux App</th><td data-label="Update">The same. On a deb, the system asks for your password when the App itself is replaced.</td><td data-label="Go back"><strong>Settings → Versions and Updates → Go back</strong>. <a href="#app-recovery">If the App can't start</a>.</td></tr>
 <tr><th scope="row">Terminal or server, every system</th><td data-label="Update"><code translate="no">openprogram upgrade</code>, then <code translate="no">openprogram worker restart</code></td><td data-label="Go back"><a href="install.html#exact-version">Install the older version</a> with its exact number, then <code translate="no">openprogram worker restart</code></td></tr>
-<tr><th scope="row">Source checkout</th><td data-label="Update"><a href="development-checkout.html"><code translate="no">openprogram dev deploy</code></a> for the development instance on macOS or Linux, or <a href="../server/upgrading.html"><code translate="no">openprogram upgrade</code></a>. Restarts by itself.</td><td data-label="Go back"><a href="conversational-self-update.html#undoing-a-change">Undo a change</a></td></tr>
+<tr><th scope="row">Source checkout</th><td data-label="Update"><a href="../server/upgrading.html"><code translate="no">openprogram upgrade</code></a>. Restarts by itself.</td><td data-label="Go back"><a href="../server/upgrading.html#when-a-step-fails">Check out the commit before</a></td></tr>
 </tbody>
 </table>
 <p class="note">Installations never follow <code translate="no">origin/main</code> directly: they take only <a href="#which-updates">releases published on GitHub Releases</a>. State under <code translate="no">~/.openprogram</code> is left unchanged. If the terminal command itself is broken, reinstall the latest version:</p>
@@ -48,7 +48,7 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <ul>
 <li>Lists the versions kept on the computer, as Settings does. Pick one and the App restarts with it. Conversations and files are not touched.</li>
 <li>Shows the log path, <code translate="no">recovery.log</code> in the same folder. With an empty code folder it offers to restore the bundled code; it never overwrites existing code.</li>
-<li>Apps with a built-in runtime have neither page nor menu item: every macOS App published so far and the development App.</li>
+<li>Apps with a built-in runtime have neither page nor menu item: every macOS App published so far.</li>
 </ul>
 </details>
 <details id="update-does-not-answer">
@@ -157,9 +157,9 @@ openprogram upgrade --from &lt;directory&gt;     # a local copy of the update fi
 <thead class="sr"><tr><th scope="col">Route</th><th scope="col">Covers</th></tr></thead>
 <tbody>
 <tr id="conversational-self-update"><th scope="row"><a href="conversational-self-update.html">Update from chat</a></th><td><code translate="no">self_update</code>, from a conversation</td></tr>
-<tr id="recovering-a-conversational-self-update"><th scope="row"><a href="conversational-self-update.html#recovering-a-conversational-self-update">Recover a chat update</a></th><td>App stuck in maintenance, or cannot start</td></tr>
+<tr id="recovering-a-conversational-self-update"><th scope="row"><a href="conversational-self-update.html#recovering-a-conversational-self-update">Recover a chat update</a></th><td>The new version and the one before it both failed</td></tr>
 <tr id="undoing-a-change"><th scope="row"><a href="conversational-self-update.html#undoing-a-change">Undo a change</a></th><td>Back to a version, or revert one commit</td></tr>
 <tr id="what-an-update-restarts"><th scope="row"><a href="conversational-self-update.html#what-an-update-restarts">What an update restarts</a></th><td>Changed paths, rebuild and restart</td></tr>
-<tr id="development-checkout"><th scope="row"><span id="macos-signing"></span><a href="development-checkout.html">Development checkout</a></th><td><code translate="no">openprogram dev deploy</code> to the development instance; macOS signing</td></tr>
+<tr id="development-checkout"><th scope="row"><span id="macos-signing"></span><a href="../server/upgrading.html">Source checkout</a></th><td>Update a checkout, or <a href="../server/upgrading.html#into-the-app">install a commit of it into the App</a></td></tr>
 </tbody>
 </table>

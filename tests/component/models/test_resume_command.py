@@ -10,8 +10,7 @@ import sys
 
 import pytest
 
-from openprogram.models.gateway.agents import agy as agy_agent
-from openprogram.models.gateway.agents import codex_cli, shellfn
+from openprogram.models.gateway.agents import codex_cli
 from openprogram.models.usage.harnesses import agy, claude_code, codex, common
 
 
@@ -25,7 +24,6 @@ def test_windows_form(monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(codex, "homes", lambda: [])
     monkeypatch.setattr(codex_cli, "started_by", lambda: [])
-    monkeypatch.setattr(agy_agent, "started_by", lambda: [])
     for reader, run in ((claude_code, "claude --resume s1"), (agy, "agy --conversation s1"), (codex, "codex resume s1")):
         assert reader.resume_command("s1", r"D:\a b\r&d") == rf'cmd /s/c "cd /d D:\a b\r^&d&& {run}"'
         assert reader.resume_command("s1", None) == run
@@ -37,33 +35,27 @@ def test_windows_form_of_a_connected_agent(monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(codex, "homes", lambda: [])
     monkeypatch.setattr(codex_cli, "started_by", lambda: [r"C:\it's\python.exe", "start.py"])
-    monkeypatch.setattr(agy_agent, "started_by", lambda: [r"C:\a b\python.exe", "agy", "run"])
     assert codex.resume_command("s1", None) == \
         "powershell -NoProfile -Command \"& 'C:\\it''s\\python.exe' 'start.py' resume s1\""
-    assert agy.resume_command("s1", "D:/100%") == \
+    assert codex.resume_command("s1", "D:/100%") == \
         "powershell -NoProfile -Command \"Set-Location -LiteralPath ('D:\\100'+[char]37) -ErrorAction Stop; " \
-        "& 'C:\\a b\\python.exe' 'agy' 'run' --conversation s1\""
+        "& 'C:\\it''s\\python.exe' 'start.py' resume s1\""
 
 
 def test_a_connected_agent_is_started_by_its_functions_program(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    values: dict = {}
-    monkeypatch.setattr(agy_agent, "_values", lambda: values)
-    monkeypatch.setattr(shellfn, "cli_program", lambda: [sys.executable, "-I", "-m", "openprogram"])
     monkeypatch.setattr(sys, "platform", "win32")
-    assert codex_cli.started_by() == agy_agent.started_by() == []
+    assert codex_cli.started_by() == []
     (tmp_path / "openprogram-cli").mkdir()
     (tmp_path / "openprogram-cli" / ".active").touch()
-    values["model"] = "m"
     # the packaged worker's Python has no console
     for name in ("python.exe", "pythonw.exe"):
         (tmp_path / name).touch()
     monkeypatch.setattr(sys, "executable", str(tmp_path / "pythonw.exe"))
     console = str(tmp_path / "python.exe")
     assert codex_cli.started_by() == codex_cli._program() and codex_cli._program()[0] == console
-    assert agy_agent.started_by() == [console, "-I", "-m", "openprogram", "agy", "run"]
     monkeypatch.setattr(sys, "platform", "linux")
-    assert codex_cli.started_by() == agy_agent.started_by() == []
+    assert codex_cli.started_by() == []
 
 
 SHELLS = pytest.mark.parametrize("shell", ["cmd", "powershell", "bash"])

@@ -1,4 +1,4 @@
-"""``/permissions`` built-in slash command: interactive 12-layer permission decision inspector."""
+"""``/permissions`` built-in slash command: interactive 10-layer permission decision inspector."""
 from __future__ import annotations
 
 import json

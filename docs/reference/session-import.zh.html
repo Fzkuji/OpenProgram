@@ -119,8 +119,9 @@
 <h2>其他 App 里的对话</h2>
 <p>Codex App 和 Codex CLI、Claude App 的 Code 标签页、DeepSeek Harness、Antigravity（App 和 <code translate="no">agy</code>）、Cursor（编辑器里的 Agent 对话和 <code translate="no">cursor-agent</code>）、Hermes Agent 里的对话不用导入。</p>
 <p>它们自己出现在侧边栏和历史页里（“来源”筛选可只看一个 App）。Codex 的对话行尾带 Codex 标。</p>
-<p>启用“同步其他应用里的对话”后，OpenProgram 跟踪本机应用的记录文件，每秒检查近期活跃的文件，每分钟核对一次列表。文件写入、应用忙碌或重新扫描都可能导致延迟。</p>
-<p>外部应用归档或删除的对话在这里会归档。Codex 压缩记录文件不会归档对话。“归档时同步外部 Harness 对话”单独控制反向同步，支持 Codex、Claude Desktop 的 Code 标签页、Antigravity App 和 DeepSeek Harness 桌面版。关闭前一个开关不会关闭后一个。</p>
+<p>启用“同步其他应用里的对话”后，OpenProgram 跟踪本机应用的记录文件，每秒检查近期活跃的文件，每五分钟核对一次列表。文件写入、应用忙碌或重新扫描都可能导致延迟。</p>
+<p>外部应用归档或删除的对话在这里会归档。Codex 压缩记录文件不会归档对话。关闭这个方向的同步不会关闭另一个方向。</p>
+<p>在这里归档或改名会反向同步到 Codex、Claude Desktop 的 Code 标签页和 Antigravity App（还包括置顶）；DeepSeek Harness 桌面版只同步归档。App 暂时不能接受时改动会等待：Claude Desktop 和 DeepSeek Harness 在关闭后更新，Antigravity 在打开后更新。设置“把归档、名称和置顶同步到其他应用”可以关掉这个方向。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">想要</th><th scope="col">做法</th></tr></thead>
 <tbody>

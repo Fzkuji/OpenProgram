@@ -18,7 +18,7 @@ import { LineInput } from '../../../components/LineInput.js';
 import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { findExistingAlias, randomLocalId } from '../helpers.js';
 import type { PickerCtx } from '../pickerRouter.js';
-import type { PickerKind } from '../types.js';
+import { CHANNELS, type PickerKind } from '../types.js';
 import { tr } from '../../../i18n.js';
 
 type ChannelKind =
@@ -69,8 +69,7 @@ export function buildChannelPicker(
   } = ctx;
 
   if (kind === 'channel') {
-    const channels = ['wechat', 'telegram', 'discord', 'slack'];
-    const items: PickerItem<string>[] = channels.map((ch) => ({
+    const items: PickerItem<string>[] = CHANNELS.map((ch) => ({
       label: ch,
       description:
         channelAccounts.filter((a) => a.channel === ch).length > 0
@@ -109,13 +108,15 @@ export function buildChannelPicker(
         value: a.account_id ?? '',
       };
     });
-    const isTokenChannel =
-      chosenChannel === 'discord' || chosenChannel === 'telegram' || chosenChannel === 'slack';
     const items: PickerItem<string>[] = [
       ...accountItems,
-      isTokenChannel
-        ? { label: tr('+ Register new', '+ 注册新账号'), description: tr('paste a bot token to add an account', '粘贴 bot token 以添加账号'), value: '__register__' }
-        : { label: tr('+ Register new', '+ 注册新账号'), description: tr('scan a WeChat QR code in this TUI', '在此终端中扫描微信二维码'), value: '__register_wechat__' },
+      {
+        label: tr('+ Register new', '+ 注册新账号'),
+        description: chosenChannel === 'wechat'
+          ? tr('scan a WeChat QR code in this TUI', '在此终端中扫描微信二维码')
+          : tr('enter its credentials to add an account', '输入凭据以添加账号'),
+        value: '__register__',
+      },
     ];
     return (
       <Picker
@@ -123,11 +124,6 @@ export function buildChannelPicker(
         items={items}
         onSelect={(it) => {
           if (it.value === '__register__') {
-            setRegisterForm({ channel: chosenChannel });
-            setPickerKind('register_account_id');
-            return;
-          }
-          if (it.value === '__register_wechat__') {
             setRegisterForm({ channel: chosenChannel });
             setPickerKind('register_account_id');
             return;

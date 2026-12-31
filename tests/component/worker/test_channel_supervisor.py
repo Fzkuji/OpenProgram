@@ -110,6 +110,20 @@ def test_a_stopped_adapter_restarts_only_after_a_new_login(world) -> None:
     assert sup.sync() == ["wechat:baba"]
 
 
+def test_a_new_login_replaces_the_running_adapter(world) -> None:
+    import os
+    sup, rows, row, runs, creds = world
+    rows.append(row("baba"))
+    sup.sync()
+    assert _wait(lambda: len(runs) == 1)
+    st = creds["baba"].stat()
+    os.utime(creds["baba"], (st.st_atime, st.st_mtime + 10))
+    assert sup.sync() == ["wechat:baba"]
+    assert runs[0].stopped.wait(2)
+    assert _wait(lambda: len(runs) == 2)
+    assert not runs[1].stopped.is_set()
+
+
 class _SignedOutChannel:
     def run_forever(self, stop: threading.Event) -> None:
         return

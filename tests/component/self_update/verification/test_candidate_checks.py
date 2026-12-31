@@ -8,16 +8,13 @@ import pytest
 from tests.component.programs.tools.test_self_update_tools import _git, _Manager
 from tests.component.programs.tools import test_self_update_tools as _test_self_update_tools
 from tests.component.self_update.verification.test_native_checks import (
-    _app,
     _cli_plan,
-    native_sandbox,
 )
 from tests.component.self_update.verification import test_native_checks as _test_native_checks
 from tests.component.self_update.verification.test_verification_plan import _public_prepare, _candidate
 from tests.component.self_update.verification import test_system_probe as _test_system_probe
 from tests.component.self_update.verification.test_verification_channel import consume
 from tests.component.self_update.verification import test_verification_channel as _test_verification_channel
-from openprogram.operations.self_update.verification import native_checks
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 _isolated_owner = _test_self_update_tools._isolated_owner
@@ -62,7 +59,6 @@ def live(http_live, tmp_path, monkeypatch, installed_cli, request):
                   worktree_id=worktree.id, base_sha=base, candidate_sha=sha)), flags, state
 
 
-@native_sandbox
 def test_public_prepare_freezes_candidate_test_arguments(tmp_path, monkeypatch):
     from tests.component.self_update.verification import test_verification_plan as helpers
     worktree, base, _ = _candidate(tmp_path)
@@ -72,9 +68,6 @@ def test_public_prepare_freezes_candidate_test_arguments(tmp_path, monkeypatch):
     _git(candidate, "commit", "-m", "add acceptance script")
     sha = _git(candidate, "rev-parse", "HEAD")
     monkeypatch.setattr(helpers, "_candidate", lambda _: (worktree, base, sha))
-    app = _app(tmp_path)
-    actual = native_checks.runtime_identity
-    monkeypatch.setattr(native_checks, "runtime_identity", lambda _app, **kw: actual(app, **kw))
     result, store = _public_prepare(tmp_path, monkeypatch, _test_plan())
     assert not result.is_error, result.content
     from openprogram.operations.self_update.verification.verifier_config import load_verifier_config
@@ -153,9 +146,6 @@ def test_public_prepare_rejects_uncommitted_or_indirect_script(tmp_path, monkeyp
         _git(candidate, "commit", "-m", "add indirect test")
         sha = _git(candidate, "rev-parse", "HEAD")
     monkeypatch.setattr(helpers, "_candidate", lambda _: (worktree, base, sha))
-    app = _app(tmp_path)
-    actual = native_checks.runtime_identity
-    monkeypatch.setattr(native_checks, "runtime_identity", lambda _app, **kw: actual(app, **kw))
     result, store = _public_prepare(tmp_path, monkeypatch, _test_plan())
     assert result.is_error
     assert not store.root.exists()

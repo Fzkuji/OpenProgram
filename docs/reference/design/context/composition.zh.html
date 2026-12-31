@@ -82,7 +82,7 @@ class ContextComponent:
 <tr><th scope="row">20</th><td><code translate="no">agents_md</code>：全局，然后从项目根到 cwd；共享 32 KiB 预算</td><td>有文件</td></tr>
 <tr><th scope="row">30</th><td><code translate="no">memory</code>：<code translate="no">MEMORY.md</code> 导航，然后核心。和 <code translate="no">environment</code>、<code translate="no">agents_md</code>、<code translate="no">open_work</code>、<code translate="no">capabilities</code>、<code translate="no">mcp_instructions</code> 一样是可移动的节：提示词其余部分不变时，对话保留记录提示词时的这一段，之后的版本跟着本轮消息发送（见 L2）</td><td>可读且非空</td></tr>
 <tr><th scope="row">35</th><td><code translate="no">open_work</code>：智能体还欠什么</td><td>有未结事项</td></tr>
-<tr><th scope="row">40</th><td><code translate="no">capabilities</code>：技能索引、Program 用法、延迟工具名（最多 80 个）</td><td>有其一</td></tr>
+<tr><th scope="row">40</th><td><code translate="no">capabilities</code>：技能索引、Program 用法、延迟工具名（最多 4 KiB，超出时先省略应用和 MCP server 的）</td><td>有其一</td></tr>
 <tr><th scope="row">45</th><td><code translate="no">mcp_instructions</code>：用户设为始终加载的 MCP server 对自己工具的说明，注明是它们的话，合计 8,192 个字符（<a href="../integrations/extensions/mcp-integration.zh.html#instructions">规则</a>）</td><td>本轮工具中有这样的 server</td></tr>
 <tr><th scope="row">90</th><td><code translate="no">plan_mode</code>：只给带自己提示词的轮次；对话自己的一轮放在消息旁（见 L2）</td><td>计划模式开启</td></tr>
 <tr><th scope="row">—</th><td>历史：活动分支</td><td>有历史</td></tr>

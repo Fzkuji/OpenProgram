@@ -764,6 +764,11 @@ def test_stage_directories_are_cleaned_up_on_both_paths(client):
         ("GET", "/api/memory/recent", None),
         ("GET", "/api/memory/core", None),
         ("PUT", "/api/memory/core", {"content": "# Core\n"}),
+        ("POST", "/api/memory/core/pin", {"block_id": "abc", "pinned": True}),
+        ("POST", "/api/memory/recall", {"query": "test"}),
+        ("POST", "/api/memory/flush", {}),
+        ("POST", "/api/memory/organize", None),
+        ("GET", "/api/memory/spaces", None),
     ],
 )
 def test_backend_none_rejects_every_web_memory_route(
@@ -959,3 +964,126 @@ def test_project_query_serves_that_projects_workspace(memory, client, tmp_path, 
     assert [page["path"] for page in scoped.json()] == ["other.md"]
     assert client.get("/api/memory/topics?project=default").json() == personal.json()
     assert client.get("/api/memory/topics?project=nope").status_code == 404
+
+
+def test_core_route_exposes_enriched_budget_blocks_pins_and_map_stats(client, memory):
+    two_blocks = (
+        "# Core\n\n"
+        "Always answer in English.[^e-1f4c7a2b90] ^core0001\n\n"
+        "Keep responses brief.[^e-1f4c7a2b90] ^core0002\n\n"
+        "[^e-1f4c7a2b90]: Time: `2026-01-01`; Sources: [D1:1](/s/s1#d1-1)\n"
+    )
+    assert client.put("/api/memory/core", json={"content": two_blocks}).status_code == 200
+
+    payload = client.get("/api/memory/core").json()
+    assert payload["master_tokens"] > 0
+    assert payload["master_raw_tokens"] >= payload["master_tokens"]
+    assert payload["core_injected_tokens"] > 0
+    assert isinstance(payload["dropped_blocks"], list)
+    assert isinstance(payload["pinned_blocks"], list)
+    assert len(payload["core_blocks"]) == 2
+    block_ids = [b["memory_id"] for b in payload["core_blocks"]]
+    assert len(set(block_ids)) == 2
+    target_id = block_ids[1]
+    assert "map_bytes" in payload and "map_budget_bytes" in payload and "map_truncated" in payload
+
+    # Pin and unpin a Core block.
+    pin_res = client.post("/api/memory/core/pin", json={"block_id": target_id, "pinned": True})
+    assert pin_res.status_code == 200, pin_res.text
+    assert target_id in pin_res.json()["pinned_blocks"]
+
+    after_pin = client.get("/api/memory/core").json()
+    assert target_id in after_pin["pinned_blocks"]
+    block2 = next(b for b in after_pin["core_blocks"] if b["memory_id"] == target_id)
+    assert block2["pinned"] is True
+
+    unpin_res = client.post("/api/memory/core/pin", json={"block_id": target_id, "pinned": False})
+    assert unpin_res.status_code == 200
+    assert target_id not in unpin_res.json()["pinned_blocks"]
+
+    # Unknown block -> 404, malformed body -> 400.
+    assert client.post("/api/memory/core/pin", json={"block_id": "missing", "pinned": True}).status_code == 404
+    assert client.post("/api/memory/core/pin", json={"block_id": target_id}).status_code == 400
+
+
+def test_recall_endpoint_returns_explainable_hits(client, memory):
+    res = client.post("/api/memory/recall", json={
+        "query": "fact worth keeping",
+        "method": "bm25",
+        "top_k": 5,
+        "explain": True,
+    })
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["resolved_method"] == "bm25"
+    assert len(data["results"]) >= 1
+    assert data["results"][0]["path"] == "topics/note.md"
+    assert "passed_recall" in data["results"][0]
+    assert isinstance(data["filtered_out"], list)
+
+    assert client.post("/api/memory/recall", json={"query": ""}).status_code == 400
+    assert client.post("/api/memory/recall", json={"query": "x", "method": "bogus"}).status_code == 400
+
+
+def test_flush_and_organize_endpoints(client, memory, monkeypatch):
+    seen_flush = []
+    monkeypatch.setattr(
+        "openprogram.state.memory.writing.write",
+        lambda sid, messages=None, *, token_threshold, force=False, **_kw: (
+            seen_flush.append((sid, messages, token_threshold, force)) or None
+        ),
+    )
+    res = client.post("/api/memory/flush", json={"session_id": "s1"})
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is True
+    assert res.json()["flushed_sessions"] == ["s1"]
+    assert len(seen_flush) == 1
+    assert seen_flush[0][0] == "s1"
+    assert seen_flush[0][1] is None
+    assert seen_flush[0][2] > 0
+    assert seen_flush[0][3] is True
+
+    monkeypatch.setattr(
+        "openprogram.state.memory.writing.reorganize",
+        lambda: {"status": "ok", "changed_files": ["topics/note.md"]},
+    )
+    org = client.post("/api/memory/organize")
+    assert org.status_code == 200, org.text
+    assert org.json()["ok"] is True
+    assert org.json()["report"]["changed_files"] == ["topics/note.md"]
+
+
+def test_spaces_endpoint_and_agent_scoping(memory, client, tmp_path, monkeypatch):
+    from openprogram.state.store.project import project_store
+
+    proj = SimpleNamespace(id="p1", name="Alpha", path="/tmp/alpha", is_default=False)
+    monkeypatch.setattr(project_store, "list_projects", lambda: [proj])
+    monkeypatch.setattr(project_store, "get_project", lambda pid: proj if pid == "p1" else None)
+    proj_mem = tmp_path / "projects" / "p1" / "memory"
+    (proj_mem / "topics").mkdir(parents=True)
+    (proj_mem / "topics" / "p.md").write_text(NOTE, encoding="utf-8")
+    (proj_mem / "topics" / "p2.md").write_text(NOTE.replace("abc12345", "abc12346"), encoding="utf-8")
+
+    agent_mem = tmp_path / "memory-spaces" / "agents" / "research-bot"
+    (agent_mem / "topics").mkdir(parents=True)
+    (agent_mem / "topics" / "agent_note.md").write_text(NOTE, encoding="utf-8")
+
+    spaces = client.get("/api/memory/spaces")
+    assert spaces.status_code == 200, spaces.text
+    body = spaces.json()
+    assert body["personal"]["has_memory"] is True
+    assert body["personal"]["topic_files"] == 1
+    assert any(p["id"] == "p1" and p["has_memory"] and p["topic_files"] == 2 for p in body["projects"])
+    assert any(a["id"] == "research-bot" and a["has_memory"] for a in body["agents"])
+
+    # Even with `?project=p1`, `personal` must still describe the personal workspace (1 topic, not p1's 2).
+    scoped_spaces = client.get("/api/memory/spaces?project=p1")
+    assert scoped_spaces.status_code == 200
+    assert scoped_spaces.json()["personal"]["topic_files"] == 1
+
+    # `?agent=<id>` scopes reads to that agent workspace; traversal is rejected.
+    scoped = client.get("/api/memory/topics?agent=research-bot")
+    assert scoped.status_code == 200
+    assert [page["path"] for page in scoped.json()] == ["agent_note.md"]
+    assert client.get("/api/memory/topics?agent=../etc").status_code == 400
+    assert client.get("/api/memory/topics?agent=nonexistent-agent").status_code == 404

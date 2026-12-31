@@ -42,6 +42,7 @@ def test_independent_verification_uses_real_read_and_persisted_result(runtime, m
     artifact = tmp_path / "result.txt"
     artifact.write_text("Task result: verified output")
     calls = []
+    unusable = {"invented", "missing", "coverage"}
     finished = threading.Event()
     recovery_ready = threading.Event()
     errors = []
@@ -94,6 +95,10 @@ def test_independent_verification_uses_real_read_and_persisted_result(runtime, m
                 else:
                     chat.update(request.session_id, "complete", expected=chat.current_identity())
                 assert goals.load_goal(request.session_id)["status"] == "active"
+            elif len(calls) == 3 and outcome in unusable:
+                # An answer that is no assessment is asked for again; the work is not redone.
+                assert request.goal_verification
+                goals.apply_goal_action(request.session_id, "pause")
             elif request.goal_verification:
                 assert get_current_execution_id() != first.execution_id
                 if outcome == "restart":
@@ -141,6 +146,7 @@ def test_independent_verification_uses_real_read_and_persisted_result(runtime, m
                 if outcome != "missing":
                     persist(request, json.dumps(report))
             else:
+                assert outcome not in unusable
                 assert len(calls) == 3  # Unmet/unknown evidence returns to ordinary work once.
                 goals.apply_goal_action(request.session_id, "pause")
         except Exception as exc:
@@ -184,6 +190,9 @@ def test_independent_verification_uses_real_read_and_persisted_result(runtime, m
         from openprogram.runtime.execution import default_control_service
         from openprogram.runtime.execution.recovery import restart
         assert recovery_ready.wait(30)
+        # A new Worker starts after the lost turn's thread, which still holds the branch here.
+        for thread in list(threads):
+            thread.join(timeout=30)
         restart.reconcile(SimpleNamespace(_execution_store=store, _execution_control=default_control_service()))
     assert finished.wait(30), goals.load_goal("goal-chat")
     for thread in threads:
@@ -239,6 +248,7 @@ def test_completion_prerequisites_prevent_verifier_admission(runtime, monkeypatc
     goals, chat, store = runtime
     continuations = []
     monkeypatch.setattr(chat, "start_next", lambda *a, **kw: continuations.append(a))
+    monkeypatch.setattr(chat, "wake_after_rest", lambda *_: True)
     if limit == "budget":
         monkeypatch.setattr(goals, "budget_exhausted",
                             lambda goal, **_: "tokens" if int(goal.get("run_turns") or 0) >= 1 else "")
@@ -251,7 +261,7 @@ def test_completion_prerequisites_prevent_verifier_admission(runtime, monkeypatc
                 get_current_execution_id,
             )
             revision = store.create_revision(manifest={})
-            store.create_execution(session_id="goal-child", revision_id=revision.revision_id,
+            store.create_execution(session_id="goal-chat", revision_id=revision.revision_id,
                                    parent_execution_id=get_current_execution_id())
         chat.update(request.session_id, "complete", expected=chat.current_identity())
         return SimpleNamespace(failed=False)
@@ -260,9 +270,51 @@ def test_completion_prerequisites_prevent_verifier_admission(runtime, monkeypatc
         trusted_actor={}, user_message_id="work", assistant_message_id="result", config_snapshot_ref="session:goal-chat")
     asyncio.run(adapter.activate(admission))
     goal = goals.load_goal("goal-chat")
-    assert goal["status"] == ("budget_exhausted" if limit == "budget" else "paused_recoverable")
+    assert (goal["status"], goal["phase"]) == {
+        "budget": ("budget_exhausted", "terminal"), "unknown_effect": ("paused_recoverable", "paused"),
+        "child": ("active", "resting")}[limit]
     assert not continuations
     assert not goal.get("verification")
+    if limit != "child":
+        return
+    # When the child has ended, the wait is over and verification follows.
+    from openprogram.programs.tools.planning.goal import verification
+    assert not chat._rest_over("goal-chat", admission.execution_id, goal["rest"])
+    monkeypatch.setattr(verification, "others_running", lambda *_: False)
+    monkeypatch.setattr(verification, "blockers", lambda *_: None)
+    assert chat._rest_over("goal-chat", admission.execution_id, goal["rest"])
+    assert chat._end_rest("goal-chat", admission.execution_id) == chat.identity(goal)
+    goal = goals.load_goal("goal-chat")
+    assert goal["phase"] == "verifying" and goal["verification"]["status"] == "pending"
+
+
+def _round(goals, chat, goal, *, requirement="objective", reason="", same=None):
+    from openprogram.programs.tools.planning.goal import verification
+    verification._stop_when_repeated(goal, [{"id": requirement, "reason": reason}], same)
+    return goal["status"], goal["failed_verifications"]["count"]
+
+
+def test_a_goal_stops_when_verification_keeps_finding_the_same_thing_missing(runtime):
+    goals, chat, _ = runtime
+    goal = goals.load_goal("goal-chat")
+    assert _round(goals, chat, goal, reason="no phone screenshot") == ("active", 1)
+    assert _round(goals, chat, goal, reason="tests fail", same=False) == ("active", 1)
+    assert _round(goals, chat, goal, reason="no phone screenshot", same=False) == ("active", 1)
+    assert _round(goals, chat, goal, reason="still no phone screenshot", same=True) == ("active", 2)
+    # An answer that is no assessment, in between, does not start the count over.
+    from openprogram.programs.tools.planning.goal import verification
+    verification._stop_when_repeated(goal, [], None, unusable="not the requested JSON")
+    assert goal["status"] == "active" and verification._failed_rounds(goal)["unmet"]
+    assert _round(goals, chat, goal, reason="still no phone screenshot") == ("stalled", 3)
+    assert goal["pause_reason"] == "verification_repeated"
+    assert goal["last_reason"] == "3 verifications in a row failed for the same reason: still no phone screenshot"
+    assert "连续 3 次验收" in chat.repeated_reason_zh(goal["last_reason"])
+    # Resuming is a new run of the Goal: the count starts over.
+    goal.update(status="active", run_id="next-run")
+    assert _round(goals, chat, goal, reason="still no phone screenshot", same=True) == ("active", 1)
+    for _ in range(3):
+        verification._stop_when_repeated(goal, [], None, unusable="not the requested JSON")
+    assert goal["status"] == "stalled" and goal["last_reason"].endswith("same reason: not the requested JSON")
 
 
 def test_the_goal_lock_is_waited_for_and_given_up_when_it_stays_held(tmp_path, monkeypatch):

@@ -452,10 +452,6 @@ def _busy(entry: dict[str, Any], spec: dict[str, Any]) -> bool:
     if spec["kind"] == "command":
         with worker._commands_file():
             return worker._command_active(task_id)
-    if spec["kind"] == "workflow":
-        with worker._RUNNING_LOCK:
-            run = worker._RUNNING.get(task_id)
-        return run is not None and run.is_alive()
     return False
 
 

@@ -1,25 +1,20 @@
 /**
- * Telegram-style local snapshot cache for the session list and project
- * registry across Desktop, Web, and Mobile.
+ * Telegram-style local snapshot cache for the session list.
  *
- * Shows the last known active sessions + project groups the moment the
+ * Shows the last known active sessions the moment the
  * app opens (before the WebSocket responds), then replaces or patches them
  * when live server data arrives. Strictly caps cached sessions to
  * unarchived rows (max MAX_CACHED_SESSIONS) and keeps only slim sidebar
  * summary fields so neither localStorage nor IndexedDB bloat with heavy
  * transcript/graph payloads or stale "Running" markers.
  *
- * Desktop and Web write the session list asynchronously to IndexedDB so
- * startup stays off the main-thread localStorage path; the Mobile container
- * keeps synchronous localStorage per computer name (and keeps project groups).
+ * The list is written asynchronously to IndexedDB so startup stays off the
+ * main-thread localStorage path, which stands in where there is no IndexedDB.
  */
 
-import { mobileBridge } from "@/lib/mobile/bridge";
 import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 
-const MOBILE_PREFIX = "openprogram.mobile.sessions:";
 const WEB_PREFIX = "openprogram.web.sessions:";
-const MOBILE_PROJECTS = "openprogram.mobile.projects:";
 const DELAY_MS = 1500;
 export const MAX_CACHED_SESSIONS = 200;
 
@@ -78,26 +73,11 @@ async function readIdbSnapshot<T>(key: string): Promise<T[] | null> {
 }
 
 function shouldUseLocalStorageSnapshot(): boolean {
-  return !!mobileBridge() || typeof indexedDB === "undefined";
-}
-
-function scopeSuffix(): string | null {
-  const mobile = mobileBridge();
-  if (mobile) return mobile.computer.name;
-  if (typeof window === "undefined") return null;
-  return window.location?.origin || "local";
+  return typeof indexedDB === "undefined";
 }
 
 function sessionKey(): string | null {
-  const mobile = mobileBridge();
-  if (mobile) return MOBILE_PREFIX + mobile.computer.name;
-  const suffix = scopeSuffix();
-  return suffix ? WEB_PREFIX + suffix : null;
-}
-
-function projectsKey(): string | null {
-  const mobile = mobileBridge();
-  return mobile ? MOBILE_PROJECTS + mobile.computer.name : null;
+  return typeof window === "undefined" ? null : WEB_PREFIX + (window.location?.origin || "local");
 }
 
 type CacheableRow = {
@@ -175,7 +155,7 @@ export function cacheSessionList(recent: () => readonly object[]): void {
   }, DELAY_MS);
 }
 
-/** The synchronous list kept from the last run (Mobile / non-IDB environments), or null. */
+/** The synchronous list kept from the last run (where there is no IndexedDB), or null. */
 export function cachedSessionList<T>(): T[] | null {
   if (!shouldUseLocalStorageSnapshot()) return null;
   const at = sessionKey();
@@ -197,24 +177,4 @@ export async function restoreCachedSessionList<T>(): Promise<T[] | null> {
   const at = sessionKey();
   if (!at) return null;
   return readIdbSnapshot<T>(at);
-}
-
-/** Keep the project registry the computer just sent (Mobile app only). */
-export function cacheProjects(projects: readonly object[]): void {
-  const at = projectsKey();
-  if (!at) return;
-  writeLocal(at, JSON.stringify(projects));
-}
-
-/** The project registry kept from the last run (Mobile app only), or null. */
-export function cachedProjects<T>(): T[] | null {
-  const at = projectsKey();
-  if (!at) return null;
-  try {
-    const raw = readLocal(at);
-    const rows = raw ? (JSON.parse(raw) as unknown) : null;
-    return Array.isArray(rows) && rows.length ? (rows as T[]) : null;
-  } catch {
-    return null;
-  }
 }

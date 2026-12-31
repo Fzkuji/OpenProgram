@@ -78,11 +78,29 @@ export function linkHostname(url: string): string {
   }
 }
 
-/** Deterministic PTY id scoped to a workbench card node so multiple cards never collide. */
-export function workbenchTerminalId(nodeId: string, terminalId?: string): string {
-  const explicit = typeof terminalId === "string" ? terminalId.trim() : "";
-  if (explicit) return explicit;
-  return `workbench:terminal:${nodeId}`;
+/** 53 bits of a string, in the letters a terminal's name may have (cyrb53). */
+function shortHash(value: string): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
+/** What the ids of one board's terminals begin with. The desktop app accepts
+ *  only ids of this form (ownTerminal in terminal-resource-ipc.js). */
+export function workbenchTerminalPrefix(windowId: string, projectId: string, path: string): string {
+  return `terminal:${windowId}:shell:wb-${shortHash(`${projectId}:${path}`)}-`;
+}
+
+/** The id of the shell one card runs: the same each time the card is drawn,
+ *  so a card that comes back into view attaches to the shell it started. */
+export function workbenchTerminalId(prefix: string, nodeId: string): string {
+  return `${prefix}${shortHash(nodeId)}`;
 }
 
 /** Normalized display label for a terminal card's working directory. */

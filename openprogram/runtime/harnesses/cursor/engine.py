@@ -18,7 +18,7 @@ are not passed on: the message says so.
 
 The chat is kept per branch in the conversation's ``harness_threads``, with
 the ids of the turns it ran (``own_turns``: the person's messages in the
-chat's ``store.db``, read back once the turn ends, ``cursor.turn_ids``), so
+chat's ``store.db``, read back once the turn ends, ``cursor.user_turns``), so
 the app sync does not write them twice; turns said here and not in the chat
 reach it as a handoff transcript before the message. ``cursor-agent`` has no
 fork, so a new branch starts a chat with one.
@@ -33,7 +33,7 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses import folder_files, handoff, launch, turn_files
 from openprogram.runtime.harnesses.cursor import client
 from openprogram.runtime.harnesses.failure import agent_failed, not_installed
-from openprogram.runtime.harnesses.turn import HarnessTurn
+from openprogram.runtime.harnesses.turn import HarnessTurn, own_turns
 
 _log = logging.getLogger(__name__)
 
@@ -77,7 +77,8 @@ class CursorTurn(HarnessTurn):
         self.force = self.permission_mode == "bypass" and not has_deny_rules(req)
         self.chat_id: Optional[str] = None
         self.cwd: Optional[str] = None
-        self.before: list[str] = []
+        self.before: list[tuple[str, str]] = []
+        self.sent = ""
         self.taken = False  # cursor-agent took the message: its chat holds it
         self.run_: Optional[client.Run] = None
         self.thread_key = handoff.thread_key(req, history)
@@ -165,7 +166,7 @@ class CursorTurn(HarnessTurn):
             record.update(seen=None if created else handoff.resumed_position(self.history, plan),
                           own_turns=[], shared=False)
         handoff.write_record(db, self.req.session_id, PROVIDER, key, record)
-        self.before = self._turn_ids()
+        self.sent, self.before = text, self._turns(chat_id)
         return text
 
     def _argv(self, binary: str, text: str, chat_id: Optional[str]) -> list[str]:
@@ -181,10 +182,25 @@ class CursorTurn(HarnessTurn):
     def _failed(self, said: object = "", reason=None):
         return agent_failed(LABEL, HARNESS_ID, PROVIDER, said, model=self.model_id, reason=reason)
 
-    def _turn_ids(self) -> list[str]:
+    @staticmethod
+    def _turns(chat_id: Optional[str]) -> list[tuple[str, str]]:
         from openprogram.state.store.session.external_import import cursor
-        store = cursor.cli_store(self.chat_id or "")
-        return cursor.turn_ids(store) if store is not None else []
+        store = cursor.cli_store(chat_id or "")
+        return cursor.user_turns(store) if store is not None else []
+
+    def _app_answers(self, threads: dict[str, set[str]]) -> bool:
+        from openprogram.models.gateway.agents.running import list_running
+        from openprogram.state.store.session.external_import import cursor
+        for chat_id, own in threads.items():
+            store = cursor.cli_store(chat_id)
+            if store is None or cursor.activity(store) is None:
+                continue
+            turns = self._turns(chat_id)
+            # A turn is left open too by one that was stopped or killed: then nothing writes it.
+            if turns and turns[-1][0] not in own and any(
+                    " -p " not in command for _, command in list_running(r"(^|/)cursor-agent([ /]|$)")):
+                return True
+        return False
 
     def run(self) -> tuple[str, dict, list[dict]]:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
@@ -199,6 +215,9 @@ class CursorTurn(HarnessTurn):
         if not client.signed_in():
             raise self._failed(reason=ErrorReason.AUTHENTICATION)  # never run into its "press any key to sign in" screen
         db = default_db()
+        self.wait_for_app(PROVIDER)
+        if self.cancel_event.is_set():
+            return "", self.usage, self.tool_calls
         marked: Optional[tuple[str, str]] = None
         finished = False
         try:
@@ -344,8 +363,7 @@ class CursorTurn(HarnessTurn):
     def _remember(self, db, *, seen: bool) -> None:
         try:
             key = self.thread_key
-            before = set(self.before)
-            ran = [t for t in self._turn_ids() if t not in before]
+            ran = own_turns(self.sent, self.before, self._turns(self.chat_id))
             accepted = bool(self.taken or ran or self.blocks or self.tool_calls)
             update: dict = {"thread_id": self.chat_id, "cwd": self.cwd, "own_turns": ran}
             if seen and (not self.cancel_event.is_set() or accepted):

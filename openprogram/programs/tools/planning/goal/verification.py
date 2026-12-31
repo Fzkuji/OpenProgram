@@ -8,8 +8,17 @@ import time
 import uuid
 
 import openprogram.programs.tools.planning.goal as goals
+from openprogram.host._platform.language import tr
 from openprogram.state.store.session.reading.parts import written_form
 from . import chat
+
+#: Verifications in a row that find the same thing missing before the Goal stops.
+SAME_REASON_LIMIT = 3
+
+
+class UnusableReport(ValueError):
+    """The verifier's answer cannot be read as an assessment: the check is
+    run again, the work is not."""
 
 
 def _goal_branch(sid, goal) -> list:
@@ -69,12 +78,25 @@ def managed_work(store, sid, goal) -> list[dict]:
             owned.add(member.execution_id)
     while additions := {key for key, parent in parents.items() if parent in owned} - owned:
         owned.update(additions)
-    return [{key: record[key] for key in ("id", "execution_id", "status", "started_at")}
+    return [{key: record[key] for key in ("id", "execution_id", "command", "status", "started_at")}
             for record in scoped_records(ProcessStore(), sid)
             if record["execution_id"] in owned and record["status"] in ACTIVE]
 
 
-def blockers(store, sid, execution_id, goal=None) -> str | None:
+def others_running(store, sid, execution_id) -> bool:
+    """Whether another execution of the conversation (a sub-agent, a scheduled
+    run) is on its way to its end; one that is paused or needs a decision is not."""
+    from openprogram.runtime.execution.conversation_scope import conversation_executions
+    from openprogram.runtime.execution.model import ExecutionStatus, TERMINAL_EXECUTION_STATUSES
+    settled = TERMINAL_EXECUTION_STATUSES | {ExecutionStatus.PAUSED, ExecutionStatus.RECONCILIATION_REQUIRED}
+    return any(member.execution_id != execution_id and member.status not in settled
+               for member in conversation_executions(store, sid))
+
+
+def blockers(store, sid, execution_id) -> str | None:
+    """Why completion cannot be judged now. Background programs the Goal
+    started do not count: one may be what was asked for (a dev server), so
+    the verifier is told of them instead."""
     from openprogram.runtime.execution.recovery.chat_recovery import recovery_state
     from openprogram.runtime.execution.conversation_scope import conversation_executions
     from openprogram.runtime.execution.recovery.effects import EffectStore
@@ -82,14 +104,14 @@ def blockers(store, sid, execution_id, goal=None) -> str | None:
     observed = recovery_state(store, store.get_execution(execution_id))
     if not observed["can_start_new_turn"]:
         return observed["recovery_reason"] or "execution_not_finished"
+    members = conversation_executions(store, sid)
+    if any(member.execution_id != execution_id and member.status not in TERMINAL_EXECUTION_STATUSES
+           for member in members):
+        return "unfinished_conversation_execution"
     effects = EffectStore(store)
-    for member in conversation_executions(store, sid):
-        if member.execution_id != execution_id and member.status not in TERMINAL_EXECUTION_STATUSES:
-            return "unfinished_conversation_execution"
+    for member in members:
         if any(effect.metadata.get("kind") != "provider.before" for effect in effects.list_unresolved(member.execution_id)):
             return "unknown_external_effects"
-    if goal and managed_work(store, sid, goal):
-        return "managed_work_unfinished"
     return None
 
 
@@ -110,7 +132,19 @@ def prepare(store, execution, goal) -> None:
     if any(item["status"] != "completed" for item in counted):
         goal["last_reason"] = "Completion deferred: the task's steps changed or are unfinished."
         return
-    reason = blockers(store, sid, execution.execution_id, goal)
+    reason = blockers(store, sid, execution.execution_id)
+    if (reason in {"unfinished_conversation_execution", "active_children"}
+            and others_running(store, sid, execution.execution_id)):
+        # The Goal rests until they end, then verifies (``chat.wake_after_rest``).
+        now = time.time()
+        until = now + chat.REST_MAX_S
+        if goal.get("deadline_at"):
+            until = min(until, float(goal["deadline_at"]))
+        goal["rest"] = {"since": now, "until": until, "execution_id": execution.execution_id, "verify": requested,
+                        "reason": tr("other work in this conversation to end, then verification",
+                                     "本对话中的其他工作结束，然后验收")}
+        goal["phase"] = "resting"
+        return
     if reason:
         goal.update(status="paused_recoverable", phase="paused", pause_reason="verification_blocked",
                     last_reason=f"Completion cannot be verified: {reason}")
@@ -128,9 +162,39 @@ def prepare(store, execution, goal) -> None:
         "id": uuid.uuid4().hex, "status": "pending", "control": control_snapshot(goal),
         "plan": plan, "previous_execution_id": execution.execution_id,
         "requirements": requirements, "evidence": evidence, "created_at": time.time(),
+        "running": managed_work(store, sid, goal),
+        "previous_unmet": _failed_rounds(goal).get("unmet") or [],
         "user_inputs": {row["id"]: digest(message_snapshot(row)) for row in branch if row.get("role") == "user"},
     }
     goal["phase"] = "verifying"
+
+
+def _failed_rounds(goal) -> dict:
+    """The verifications in a row that found the same thing missing, of this run of the Goal."""
+    rounds = goal.get("failed_verifications") or {}
+    return rounds if rounds.get("goal") == chat.identity(goal) else {}
+
+
+def _stop_when_repeated(goal, unmet: list[dict], same: bool | None, *, unusable: str = "") -> None:
+    """Count a failed verification and stop the Goal at the third in a row
+    that found the same thing missing. ``same`` is the verifier's own word;
+    without it, the same requirements unmet again count as the same.
+    ``unusable`` says why an answer was no assessment: those are counted
+    apart, so one in between does not start the other count over."""
+    before = _failed_rounds(goal)
+    if unusable:
+        count = int(before.get("unusable") or 0) + 1
+        goal["failed_verifications"] = {**before, "goal": chat.identity(goal), "unusable": count}
+    else:
+        if not isinstance(same, bool):
+            same = {row["id"] for row in unmet} == {row["id"] for row in before.get("unmet") or []}
+        count = int(before.get("count") or 0) + 1 if before.get("unmet") and same else 1
+        goal["failed_verifications"] = {"goal": chat.identity(goal), "count": count, "unmet": unmet}
+    detail = (unusable or "; ".join(row["reason"] for row in unmet))[:1000]
+    goal["last_reason"] = detail
+    if count >= SAME_REASON_LIMIT:
+        goal.update(status="stalled", phase="paused", pause_reason="verification_repeated",
+                    last_reason=f"{count} verifications in a row failed for the same reason: {detail}")
 
 
 def continuation(goal, key) -> tuple[dict, str]:
@@ -193,9 +257,14 @@ def instructions(sid, request) -> str:
         "Return ONLY JSON: {\"requirements\":[{\"id\":\"objective\",\"verdict\":\"met|unmet|unknown\","
         "\"reason\":\"assessment of every clause\",\"evidence\":[\"evidence-id\"]}],"
         "\"reason\":\"overall assessment\"}. Include each supplied requirement ID exactly once. "
-        "Every met requirement requires nonempty evidence. Missing evidence is unknown.\n"
+        "Every met requirement requires nonempty evidence. Missing evidence is unknown. "
+        "running lists background programs the Goal started that have not ended. One that is meant to stay "
+        "up, such as a server, is no reason for unmet; one whose result the objective needs is. "
+        "previous_unmet is what the last verification found missing. When it is not empty, add "
+        "\"same_as_before\": true if the same thing is still missing, false if only something else is.\n"
         + json.dumps({"candidate_id": candidate["id"], "requirements": candidate["requirements"],
-                      "evidence": manifest}, ensure_ascii=False)
+                      "evidence": manifest, "running": candidate.get("running") or [],
+                      "previous_unmet": candidate.get("previous_unmet") or []}, ensure_ascii=False)
     )
 
 
@@ -284,47 +353,61 @@ def finish(store, execution, goal, request, digests=None) -> None:
               if source and source.assistant_message_id else None)
     problem = None
     report = None
+    unusable = changed = False
+    unmet = []
     try:
         if source is None:
             raise ValueError("Verifier execution input is missing")
         require_candidate(sid, request, execution_id=execution.execution_id)
-        problem = blockers(store, sid, execution.execution_id, goal)
+        problem = blockers(store, sid, execution.execution_id)
+        if problem == "unfinished_conversation_execution":
+            # The Goal's own work had ended before this check began, and what it
+            # cites is read again below: a run that started since changes nothing.
+            problem = None
         user_inputs = {row["id"]: digest(message_snapshot(row)) for row in _goal_branch(sid, goal)
                        if row.get("role") == "user" and row["id"] != source.user_message_id}
         if user_inputs != candidate["user_inputs"]:
             raise ValueError("User instructions changed during verification")
         if not result or result.get("role") != "assistant":
-            raise ValueError("Verifier result is missing")
-        report = parse_json(result.get("content") or "")
+            raise UnusableReport("Verifier result is missing")
+        try:
+            report = parse_json(result.get("content") or "")
+        except ValueError as exc:
+            raise UnusableReport("Verifier result is not the requested JSON") from exc
         if not isinstance(report, dict) or not isinstance(report.get("requirements"), list):
-            raise ValueError("Verifier result has no requirement assessments")
+            raise UnusableReport("Verifier result has no requirement assessments")
         expected = {item["id"] for item in candidate["requirements"]}
         assessments = report["requirements"]
         if (len(assessments) != len(expected) or any(not isinstance(item, dict) for item in assessments)
                 or {item.get("id") for item in assessments} != expected):
-            raise ValueError("Verifier did not assess every original requirement")
+            raise UnusableReport("Verifier did not assess every original requirement")
         for item in assessments:
             if item.get("verdict") not in {"met", "unmet", "unknown"} or not item.get("reason"):
-                raise ValueError("Verifier assessment is malformed")
+                raise UnusableReport("Verifier assessment is malformed")
             refs = item.get("evidence")
             if item["verdict"] != "met":
                 problem = problem or "Some requirements remain unmet or unknown"
+                unmet.append({"id": item["id"], "reason": str(item["reason"])})
                 continue
             if not isinstance(refs, list) or not refs:
-                raise ValueError("A met requirement has no evidence")
+                raise UnusableReport("A met requirement has no evidence")
             for ref in refs:
                 evidence = candidate["evidence"].get(ref) if isinstance(ref, str) else None
                 if not evidence:
-                    raise ValueError("Verifier cited unrecorded evidence")
+                    raise UnusableReport("Verifier cited unrecorded evidence")
                 if evidence["kind"] == "file":
                     current = (digests[evidence["path"]] if evidence["path"] in digests
                                else _file_digest(evidence["path"]))
                     if current != evidence["sha256"]:
+                        # A file a running program keeps writing would fail every round.
+                        changed = True
+                        unmet = [{"id": item["id"], "reason": f"{evidence['path']} changed after it was verified"}]
                         raise ValueError("Verified artifact changed before completion")
                 elif digest(message_snapshot(next(iter(goals._db().get_messages_by_id(sid, [evidence["message_id"]])), {}))) != evidence["sha256"]:
                     raise ValueError("Verified conversation evidence changed before completion")
     except (ValueError, TypeError, KeyError, OSError, goals.GoalConflictError) as exc:
         problem = str(exc)
+        unusable = isinstance(exc, UnusableReport)
     candidate.update(status="unmet" if problem else "met", report=report,
                      result_message_id=source.assistant_message_id if source else None,
                      result_sha256=digest(message_snapshot(result)) if result else None,
@@ -333,5 +416,13 @@ def finish(store, execution, goal, request, digests=None) -> None:
     goal["last_reason"] = candidate["reason"]
     if not problem:
         goal.update(status="achieved", phase="terminal")
-    else:
-        goal["phase"] = "idle"
+        return
+    goal["phase"] = "idle"
+    if unusable:
+        _stop_when_repeated(goal, [], None, unusable=problem)
+        if goal["status"] == "active":
+            goal["last_verification"] = candidate
+            goal["completion_requested"] = chat.identity(goal)
+            prepare(store, execution, goal)
+    elif unmet:
+        _stop_when_repeated(goal, unmet, None if changed else report.get("same_as_before"))

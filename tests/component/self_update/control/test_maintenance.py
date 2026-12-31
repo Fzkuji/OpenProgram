@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import threading
+import time
 
 import pytest
 
@@ -39,14 +40,21 @@ def _ready(profile: Path, monkeypatch) -> None:
     )
     store.transition("su_maintenance", UpdatePhase.BUILDING)
     store.transition("su_maintenance", UpdatePhase.READY)
+    store.transition("su_maintenance", UpdatePhase.ACTIVATING)
+
+
+def _marker_of_an_older_version(update_id="su_maintenance") -> None:
+    """A marker as versions before the version store wrote it: without a deadline."""
+    store = SelfUpdateStore()
+    store._write_json(store.root / "maintenance.json", {"schema": 1, "update_id": update_id, "entered_at": time.time()})
 
 
 def test_maintenance_is_idempotent_and_owner_scoped(tmp_path, monkeypatch) -> None:
     profile = tmp_path / "profile"
     _ready(profile, monkeypatch)
 
-    enter_maintenance("su_maintenance")
-    enter_maintenance("su_maintenance")
+    enter_maintenance("su_maintenance", deadline=time.time() + 60)
+    enter_maintenance("su_maintenance", deadline=time.time() + 60)
 
     marker = profile / "self-updates" / "maintenance.json"
     assert os.name == "nt" or marker.stat().st_mode & 0o777 == 0o600
@@ -61,7 +69,7 @@ def test_maintenance_is_idempotent_and_owner_scoped(tmp_path, monkeypatch) -> No
 def test_dispatcher_rejects_new_turn_without_persisting_it(tmp_path, monkeypatch) -> None:
     profile = tmp_path / "profile"
     _ready(profile, monkeypatch)
-    enter_maintenance("su_maintenance")
+    _marker_of_an_older_version()
     monkeypatch.setattr(
         D,
         "_run_loop_blocking",
@@ -91,7 +99,7 @@ def test_maintenance_symlink_fails_closed(tmp_path, monkeypatch) -> None:
 
     assert maintenance_blocks("web") is True
     with pytest.raises(RuntimeError, match="symbolic link"):
-        enter_maintenance("su_maintenance")
+        enter_maintenance("su_maintenance", deadline=time.time() + 60)
 
 
 def test_new_update_cannot_replace_terminal_maintenance_owner(tmp_path, monkeypatch):
@@ -100,7 +108,7 @@ def test_new_update_cannot_replace_terminal_maintenance_owner(tmp_path, monkeypa
     _ready(tmp_path / "profile", monkeypatch)
     store = SelfUpdateStore()
     request = store.load("su_maintenance").request
-    enter_maintenance(request.update_id)
+    _marker_of_an_older_version(request.update_id)
     store.transition(request.update_id, UpdatePhase.ABORTED)
     assert store.load_active() is None
     with pytest.raises(ActiveUpdateError, match="maintenance"):
@@ -116,7 +124,7 @@ def test_maintenance_cannot_enter_during_turn_admission(tmp_path, monkeypatch) -
 
     def enter() -> None:
         started.set()
-        enter_maintenance("su_maintenance")
+        enter_maintenance("su_maintenance", deadline=time.time() + 60)
         entered.set()
 
     with turn_admission("web") as admitted:
@@ -166,7 +174,7 @@ def test_dispatcher_marks_running_before_maintenance_can_enter(tmp_path, monkeyp
             errors.append(exc)
 
     def enter():
-        enter_maintenance("su_maintenance")
+        enter_maintenance("su_maintenance", deadline=time.time() + 60)
         entered.set()
 
     monkeypatch.setattr(D, "prepare_turn", prepare)

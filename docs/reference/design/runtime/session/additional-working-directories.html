@@ -32,7 +32,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Stage</th><th scope="col">Code</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pick</th><td><code translate="no">WorkingDirChips</code>, <code translate="no">POST /api/pick-folder</code></td><td>Recent projects, or “Choose folder…” in the native picker</td></tr>
+<tr><th scope="row">Pick</th><td><code translate="no">WorkingDirChips</code>, <code translate="no">files:pick-folder</code> / <code translate="no">POST /api/pick-folder</code></td><td>Recent projects, or “Choose folder…” in the native picker (Electron <code translate="no">dialog.showOpenDialog</code> in the desktop app, worker fallback in browsers)</td></tr>
 <tr><th scope="row">Send</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>Whole list. A draft has no id yet, so the list rides on its first <code translate="no">chat</code> frame. A <code translate="no">chat</code> frame sets the list only for a caller who may use <code translate="no">set_working_dirs</code>; from anyone else it is ignored and the message still runs</td></tr>
 <tr><th scope="row">Validate and save</th><td><code translate="no">handle_set_working_dirs</code> in <code translate="no">websocket_actions/session/run_config.py</code></td><td>Each <code translate="no">expanduser()</code> must be a directory; one bad entry rejects the frame with a reason. Stores the expanded path, not the realpath. Broadcasts <code translate="no">working_dirs</code></td></tr>
 <tr><th scope="row">Persist</th><td><code translate="no">save_session_run_config</code></td><td><code translate="no">None</code> leaves the list unchanged, so a chat frame never clears it</td></tr>

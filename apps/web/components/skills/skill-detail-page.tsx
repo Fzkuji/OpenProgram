@@ -343,17 +343,30 @@ export function SkillDetailPage({ name, projectId = "", source = "" }: { name: s
           )}
 
           {untrusted && (
-            <p role="note" className="mb-4 rounded-xl border border-border bg-bg-secondary px-3 py-2 text-fs-sm text-text-primary">
+            <div role="note" className="mb-4 rounded-xl border border-border bg-bg-secondary px-3 py-2 text-fs-sm text-text-primary">
               {detail.source === "project"
                 ? text(
                     "This skill comes with the project's folder. No conversation is offered it until you trust the text below. If the text changes later, you are asked again.",
                     "这个技能来自项目文件夹。在你信任下面的内容之前，不会提供给任何对话。以后内容有改动时，需要你重新信任。",
                   )
-                : text(
+                : detail.held?.length ? text(
+                    "The check of this skill's files found the lines below. No conversation is offered it until you trust it.",
+                    "检查这个技能的文件时发现了下面这些内容。在你信任它之前，不会提供给任何对话。",
+                  ) : text(
                     "The text below differs from the version that was installed. No conversation is offered this skill until you trust it.",
                     "下面的内容与安装时的版本不同。在你信任它之前，不会把这个技能提供给任何对话。",
                   )}
-            </p>
+              {detail.held?.length ? (
+                <ul className="mt-2 space-y-1">
+                  {detail.held.map((found, i) => (
+                    <li key={i}>
+                      {found.what} <span className="text-text-secondary">{found.line ? `${found.file}:${found.line}` : found.file}</span>
+                      {found.snippet ? <code className="block break-all text-fs-xs text-text-secondary">{found.snippet}</code> : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           )}
 
           {/* install command card; a project's skill came with its folder */}

@@ -89,9 +89,6 @@ def test_actions_wait_for_the_services_and_the_first_page_does_not(monkeypatch):
 
     monkeypatch.setitem(server.WS_ACTIONS, "probe_needs_services", handler)
     monkeypatch.setitem(server.WS_ACTIONS, "list_sessions", handler)
-    monkeypatch.setattr(
-        "openprogram.operations.self_update.verification.ui_checks.permits_ws_command",
-        lambda ws, cmd: True)
     assert "probe_needs_services" not in first_page.BEFORE_SERVICES
 
     async def scenario():
@@ -163,9 +160,6 @@ def page_socket(monkeypatch):
 
     for name in ("probe_first", "probe_second", "changes_since", "list_sessions", "load_session"):
         monkeypatch.setitem(server.WS_ACTIONS, name, record(name))
-    monkeypatch.setattr(
-        "openprogram.operations.self_update.verification.ui_checks.permits_ws_command",
-        lambda ws, cmd: True)
     monkeypatch.setattr(server, "_get_provider_info", lambda: {})
     monkeypatch.setattr(server, "_discover_functions", lambda: [])
     first_page.reset()

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -25,6 +26,8 @@ class CoreBlock:
 
     tokens: int
     dropped: tuple[str, ...]
+    master_tokens: int = 0
+    pinned: tuple[str, ...] = ()
 
 
 def _relative(target: PurePosixPath, source_dir: PurePosixPath) -> str:
@@ -102,12 +105,12 @@ def _is_heading_chunk(chunk: str) -> bool:
     return all(line.startswith("#") for line in chunk.splitlines() if line.strip())
 
 
-def _select_chunks_by_usage(
+def _select_chunks_pinned_first(
     measured: list[tuple[str, str | None, int]],
     budget_tokens: int,
-    usage_scores: dict[str, float],
+    pinned_ids: set[str],
 ) -> tuple[list[tuple[str, int]], list[str], int]:
-    """Select overflow ``core.md`` chunks prioritizing higher recall/citation utility.
+    """Select ``core.md`` chunks deterministically: pinned first, then file order.
 
     Preserves each kept paragraph's parent heading chain and renders selected
     chunks back in original file order for prompt-cache stability.
@@ -116,7 +119,7 @@ def _select_chunks_by_usage(
     active_headings: list[tuple[int, int]] = []  # (level, chunk_index)
     parent_headings: dict[int, tuple[int, ...]] = {}
     block_indices: list[int] = []
-    for index, (chunk, block_id, _size) in enumerate(measured):
+    for index, (chunk, _block_id, _size) in enumerate(measured):
         if _is_heading_chunk(chunk):
             first_line = next((line for line in chunk.splitlines() if line.strip()), "")
             match = heading_level_re.match(first_line)
@@ -129,16 +132,16 @@ def _select_chunks_by_usage(
             parent_headings[index] = tuple(idx for _lvl, idx in active_headings)
             block_indices.append(index)
 
-    ranked_blocks = sorted(
-        block_indices,
-        key=lambda idx: (
-            -float(usage_scores.get(measured[idx][1] or "", 0.0)),
-            idx,
-        ),
-    )
+    ordered_blocks = [
+        idx for idx in block_indices
+        if measured[idx][1] and measured[idx][1] in pinned_ids
+    ] + [
+        idx for idx in block_indices
+        if not (measured[idx][1] and measured[idx][1] in pinned_ids)
+    ]
     selected: set[int] = set()
     tokens = 0
-    for idx in ranked_blocks:
+    for idx in ordered_blocks:
         needed = [h for h in parent_headings.get(idx, ()) if h not in selected] + [idx]
         added_tokens = sum(measured[item][2] for item in needed)
         if tokens + added_tokens > budget_tokens:
@@ -163,27 +166,31 @@ def render_core_block(
     *,
     budget_tokens: int,
     usage_scores: dict[str, float] | None = None,
+    pinned: Iterable[str] | None = None,
 ) -> CoreBlock:
     """Rebuild the core section of ``MEMORY.md`` from ``topics/core.md``
     under a token budget.
 
-    The budget is a rendering limit, not a gate. When everything fits,
-    paragraphs render in file order. When ``topics/core.md`` exceeds the
-    budget and recall/citation usage scores exist for its blocks, higher-utility
-    blocks are prioritized into the budget (rendered in original file order) so
-    actively useful facts stay promoted while stale overflow blocks drop first
-    (remaining indexed and searchable in ``topics/core.md``). Without usage
-    scores, paragraphs go in in file order until the next one does not fit.
-    What is left out is reported through ``dropped``.
+    The budget is a rendering limit measured against prompt-injected text
+    (with evidence footnotes stripped via ``memory_guide.without_evidence``),
+    never raw footnote definitions. When everything fits, paragraphs render
+    in file order. When ``topics/core.md`` exceeds the budget, pinned blocks
+    (from ``core-pins.json``) are selected first in file order, followed by
+    remaining blocks in file order; kept chunks render back in original file
+    order for prompt-cache stability. ``usage_scores`` is accepted for
+    backwards compatibility and ignored so volatile recall counters cannot
+    shuffle or drop standing rules.
     """
     from openprogram.state.tokenizer import o200k
+    from . import core_pins, memory_guide
 
+    del usage_scores  # Ignored: core selection is deterministic (pinned-first, file order).
     memory_dir = Path(memory_dir)
     master = memory_dir / "topics" / CORE_TOPIC
     if not master.is_file():
         # Nothing to render from, and no licence to replace whatever the
         # workspace already has at the root.
-        return CoreBlock(0, ())
+        return CoreBlock(0, (), master_tokens=0, pinned=())
     chunks = _core_chunks(
         _move_links(
             read_topic_text(master),
@@ -192,50 +199,37 @@ def render_core_block(
     )
     encoding = o200k()
     measured = [
-        (chunk, block_id, len(encoding.encode(chunk, disallowed_special=())))
+        (
+            chunk,
+            block_id,
+            len(encoding.encode(
+                memory_guide.without_evidence(chunk), disallowed_special=(),
+            )),
+        )
         for chunk, block_id in chunks
     ]
-    total_tokens = sum(size for _chunk, _bid, size in measured)
-    resolved_scores: dict[str, float] = {}
-    if total_tokens > budget_tokens:
-        if usage_scores is not None:
-            resolved_scores = usage_scores
-        else:
-            try:
-                from . import recall_usage
-
-                resolved_scores = recall_usage.block_utilities(memory_dir)
-            except Exception:  # noqa: BLE001
-                resolved_scores = {}
-
-    has_core_usage = bool(
-        resolved_scores
-        and any(
-            resolved_scores.get(block_id, 0.0) > 0.0
-            for _chunk, block_id, _size in measured
-            if block_id
-        )
+    master_tokens = sum(size for _chunk, _bid, size in measured)
+    pinned_ids = {
+        str(bid).strip().lstrip("^")
+        for bid in (core_pins.load_pinned(memory_dir) if pinned is None else pinned)
+        if str(bid).strip().lstrip("^")
+    }
+    pinned_present = tuple(
+        block_id
+        for _chunk, block_id, _size in measured
+        if block_id and block_id in pinned_ids
     )
-    if total_tokens > budget_tokens and has_core_usage:
-        kept, dropped, tokens = _select_chunks_by_usage(
-            measured, budget_tokens, resolved_scores,
+    if master_tokens > budget_tokens:
+        kept, dropped, tokens = _select_chunks_pinned_first(
+            measured, budget_tokens, pinned_ids,
         )
     else:
-        kept = []
+        kept = [(chunk, size) for chunk, _block_id, size in measured]
         dropped = []
-        tokens = 0
-        for index, (chunk, _block_id, size) in enumerate(measured):
-            if tokens + size > budget_tokens:
-                dropped.extend(
-                    value for _chunk, value, _sz in measured[index:] if value
-                )
-                break
-            kept.append((chunk, size))
-            tokens += size
-        # A heading the budget cut off from everything under it heads nothing.
+        tokens = master_tokens
+        # A heading with nothing under it heads nothing.
         while kept and _is_heading_chunk(kept[-1][0]):
             tokens -= kept.pop()[1]
-    from . import memory_guide
 
     text = "\n\n".join(chunk for chunk, _size in kept).strip()
     body = "\n".join(
@@ -243,7 +237,12 @@ def render_core_block(
     # The core lives in MEMORY.md; a root core.md is the old place for it.
     memory_guide.write_core(memory_dir, text if body else "")
     (memory_dir / CORE_TOPIC).unlink(missing_ok=True)
-    return CoreBlock(tokens, tuple(dropped))
+    return CoreBlock(
+        tokens,
+        tuple(dropped),
+        master_tokens=master_tokens,
+        pinned=pinned_present,
+    )
 
 
 def rebuild_derived_views(

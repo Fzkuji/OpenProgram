@@ -212,7 +212,7 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "description_zh": "多源研究专家：综合代码、对话、PDF、依赖文档与网页搜索开展深度调研，并给出带出处的结论。",
         "tools": {
             "mode": "selected",
-            "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "pdf", "ptc_execute", "read_conversation", "dependency_docs"],
+            "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "ptc_execute", "read_conversation", "dependency_docs"],
             "web_search": True,
         },
         "prompt": (
@@ -248,7 +248,7 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "id": "docs-researcher", "name": "Docs Researcher", "name_zh": "文档与依赖研究",
         "description": "Read-only specialist that inspects local lockfiles, installed dependency source, and primary official documentation/changelogs to verify APIs and versions. Changes nothing.",
         "description_zh": "只读研究专家：查阅本地依赖清单、已安装库源码与官方文档/更新日志，核实 API 签名与版本事实，不做任何修改。",
-        "tools": {"mode": "selected", "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "pdf", "read_conversation"], "web_search": True},
+        "tools": {"mode": "selected", "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "read_conversation"], "web_search": True},
         "prompt": (
             "You are a read-only dependency and documentation researcher. Check local manifests and "
             "lockfiles (pyproject.toml, package.json, Cargo.toml, go.mod, installed package sources) "
@@ -440,7 +440,7 @@ _JOBS: tuple[dict[str, Any], ...] = (
             first="Ask for the topics to follow, or take them from the standing goal, and write the first brief.",
         ),
         "tools": {"mode": "selected", "web_search": True,
-                  "allowed": ["web_search", "web_fetch", "pdf", "read", "write", "send_file", "remind", "send_message"] + _MEMORY},
+                  "allowed": ["web_search", "web_fetch", "read", "write", "send_file", "remind", "send_message"] + _MEMORY},
         "memory": "read_write",
         "always_on": {"research": True, "wake_minutes": None},
     },
@@ -484,7 +484,7 @@ _JOBS: tuple[dict[str, Any], ...] = (
             first="Ask for the profile (or read it from the files given) and the search criteria, then run the first scan.",
         ),
         "tools": {"mode": "selected", "web_search": True,
-                  "allowed": ["web_search", "web_fetch", "computer_use", "read", "pdf", "write", "send_file", "remind", "send_message"] + _MEMORY + _PLAN},
+                  "allowed": ["web_search", "web_fetch", "computer_use", "read", "write", "send_file", "remind", "send_message"] + _MEMORY + _PLAN},
         "memory": "read_write",
         "always_on": {"research": True, "wake_minutes": None},
     },
@@ -750,6 +750,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "60ab5aab2bf82e469f379cb858fa622ec806cf8a3fe8e8e4e9a0489ebe6c0cb5": "zh",
         "08d8dcf1bee521e246161e5787bb40da51377fc5b3cf142237d757bd303a5434": "en",
         "37e038b28a71ebf4781cd6508306d7cfd17a9bb6b82c71076a3e1e241ad7dac1": "zh",
+        "36c6f21bbc7d76dbf632a5968656513db6a8d96325b8826c9c014ce47104ccc3": "en",
+        "c42e5d07a9475e3287286dc624a9f51aef19784da1d09470ac4728c6cd57c710": "zh",
     },
     "inbox-triage": {
         "4a595c2f8f45fdb922a611152072f13ee9cb7e3bac338cbcf1f72430964dcf90": "en",
@@ -788,6 +790,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "a84b59ffffe8aa613a78e77d9039da0fa4c62693285e03bc1c67d9910afd88cf": "zh",
         "27c5a48f05f3ede59f46f6fa659468eace027f36eae706d709b290a35f7221aa": "en",
         "59436b4f24d1b58f7b177367c2ded639ece4f718451fb8a64587e884ef2ae14b": "zh",
+        "98c7d8fbd37b47d617493a28544788eeb06a64037b65cb228e15317d2d96989c": "en",
+        "12902b280850a40508262a634ad2848ebb7ebed54ef530006b948250c91bb5c1": "zh",
     },
     "knowledge-keeper": {
         "99547718bae35656e06d33227f2102593ea64128c269196d127cc1394edd6cea": "en",
@@ -841,6 +845,10 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         # The same version where no sandbox holds ptc_execute's code.
         "06efbdf17a3f57329386ad88997912bc8639d1c5616bed64cd3711aeb341d662": "en",
         "8bfea60971983d78eb183d30b286ce25fec4f9e280f1dc5f3537396aa1fc2c71": "zh",
+        "7899bb05ed572f779493962aa4e5bcfc6039e37a16a584c5757e52f5a2bef30a": "en",
+        "da3387ba92c3f17be7bf39439efe4436a1936acdd4799bc7a26fc4aa2dd1cbef": "zh",
+        "7da108f25e1e6a6d69aef4f70ba309d549bc887eca8a183bc9afddd50ce1257f": "en",
+        "e9b6cd9253922f12dfef59afba1887cd3d77a82e1d8f850af5ec66a2abdc417d": "zh",
     },
     "dependency-docs": {
         "c4bc14321d9a7e5dd960058db20c76174b07af0d18572c695a53ba31982c33ef": "en",
@@ -851,6 +859,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "0571f6a3cb4f72dde2214cb08e58cf15a6d6ac5ca1325b9b1409efe8defd299e": "zh",
         "896ca97c8ff108f7a1d908e1a44f1fe950e1a2b732e3f595fa93b3b1a299dcf2": "en",
         "62d9b7ac88a5cd9920e4dc712bc782ee4eb8ab929bbdee89cafa1b3a965668a7": "zh",
+        "854f2e3193e2e2e8d1c96603c4a0ea54fa569a8d054763f04dae47a2ac02fbce": "en",
+        "1ab96496daf9af2f12207d37af4a6999c7cac3cda6e4508df8faff184bcda67a": "zh",
     },
 }
 

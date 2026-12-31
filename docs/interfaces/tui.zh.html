@@ -18,8 +18,8 @@
 <thead class="sr"><tr><th scope="col">按键</th><th scope="col">操作</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">Enter</code></th><td>发送</td></tr>
-<tr><th scope="row">生成中按 <code translate="no">Enter</code></th><td>普通消息排入当前分支的队列。分支空闲后，可发送的消息每回合发一条。被拒收或未获确认的消息会保留供编辑。</td></tr>
-<tr><th scope="row">有排队消息时在空提示符下按 <code translate="no">↑</code></th><td>选中一条：<code translate="no">Enter</code> 或 <code translate="no">e</code> 编辑，<code translate="no">x</code> 删除，<code translate="no">Esc</code> 返回</td></tr>
+<tr><th scope="row">生成中按 <code translate="no">Enter</code></th><td>把消息发给 Worker，由它保存到分支空闲后启动，关闭终端也一样。输入框上方的列表在每台设备上相同。没有连接时，终端保存消息，重新连接后发送。被拒收或未获确认的消息会保留供编辑。</td></tr>
+<tr><th scope="row">有排队消息时在空提示符下按 <code translate="no">↑</code></th><td>选中一条：<code translate="no">Enter</code> 或 <code translate="no">e</code> 取回到输入框，<code translate="no">x</code> 删除，<code translate="no">Esc</code> 返回。此时已经启动的消息不会取回</td></tr>
 <tr><th scope="row"><code translate="no">Shift+Enter</code> <code translate="no">Alt+Enter</code></th><td>换行。Shift+Enter 却发送了消息时，运行 <code translate="no">/terminal-setup</code></td></tr>
 <tr><th scope="row">空提示符下按 <code translate="no">?</code></th><td>快捷键参考</td></tr>
 <tr><th scope="row"><code translate="no">Esc</code></th><td>清空输入。生成中按此键会请求停止。</td></tr>
@@ -68,7 +68,7 @@
 <tr><th scope="row"><code translate="no">/trust</code></th><td>查看<a href="../capabilities/folder-trust.zh.html">此文件夹带有的</a>会向 Agent 下达指令或运行程序的文件</td></tr>
 <tr><th scope="row"><code translate="no">/pr</code> <code translate="no">/pr 12</code></th><td>项目的 PR，或其中一个：改动、检查、审阅评论、自动修复未通过的检查、冲突、草稿状态、批准、合并、关闭和重新打开。需要 GitHub CLI；GitLab 的合并请求用 <code translate="no">openprogram gitlab sign-in</code> 登录</td></tr>
 <tr><th scope="row"><code translate="no">/jobs</code></th><td>后台 Job 状态</td></tr>
-<tr><th scope="row"><code translate="no">/steer</code></th><td>当前执行支持转向时，提交一条在下一个安全点应用的指令。</td></tr>
+<tr><th scope="row"><code translate="no">/steer</code></th><td>发送一条由正在运行的轮次在下一个安全点读取的消息。无法读取时，消息等到下一轮。</td></tr>
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>从检查点分支或重试执行</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/mcp connect</code></th><td><a href="../capabilities/mcp.zh.html">MCP 服务器</a>及其状态；连接服务。服务器等待登录时显示登录页面的地址。<code translate="no">/mcp finish NAME</code> 完成在其他电脑的浏览器中进行的登录，<code translate="no">/mcp cancel NAME</code> 停止等待。<code translate="no">/mcp edit NAME project NAME</code> 把服务器限定给一个项目（<code translate="no">all</code> 表示所有项目），<code translate="no">cwd FOLDER</code> 设置它的启动文件夹</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>与 Web UI 对应页面相同的数据</td></tr>
@@ -90,7 +90,7 @@
 <tr><th scope="row"><code translate="no">/export [FILE|html|pdf]</code> <code translate="no">/copy</code></th><td>把对话导出为 Markdown，或按名称导出为 HTML、PDF；复制回复</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>设置、主题、提示音</td></tr>
 <tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>终端界面和命令行使用英文或中文。默认的 <code translate="no">auto</code> 跟随电脑的语言。见<a href="#language">语言</a></td></tr>
-<tr><th scope="row"><code translate="no">/scheduler</code> <code translate="no">/scheduler enable|disable ID</code> <code translate="no">/scheduler events|check|run ID</code></th><td><a href="../capabilities/reminders.zh.html">定时任务</a>：列出、启用或停用；对<a href="../capabilities/event-triggers.zh.html#event-tasks">由事件启动</a>的任务，查看由什么启动、立即检查、立即运行</td></tr>
+<tr><th scope="row"><code translate="no">/scheduler</code> <code translate="no">/scheduler enable|disable ID</code> <code translate="no">/scheduler run ID</code> <code translate="no">/scheduler events|check ID</code></th><td><a href="../capabilities/reminders.zh.html">定时任务</a>：列出、启用或停用、立即运行；对<a href="../capabilities/event-triggers.zh.html#event-tasks">由事件启动</a>的任务，查看由什么启动、立即检查</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>健康检查</td></tr>
 <tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>列出这个终端要让 Shift+Enter 换行需要改什么；加 <code translate="no">apply</code> 才真正修改</td></tr>
 <tr><th scope="row"><code translate="no">/channel</code> <code translate="no">/attach</code> <code translate="no">/detach</code> <code translate="no">/connections</code></th><td>聊天频道接入和对话路由</td></tr>

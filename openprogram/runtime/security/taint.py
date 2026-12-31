@@ -413,14 +413,7 @@ def session_taint(session_id: str | None, *, refresh_from_ledger: bool = False) 
     if not session_id:
         return TaintSummary()
     sid = str(session_id)
-    try:
-        from openprogram.state.relational import configured_relational_dialect
-
-        authoritative_db = configured_relational_dialect() == "postgres"
-    except Exception:
-        authoritative_db = False
-
-    if not authoritative_db and not refresh_from_ledger:
+    if not refresh_from_ledger:
         with _LOCK:
             state = _SESSIONS.get(sid)
             if state is not None:

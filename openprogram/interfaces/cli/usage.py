@@ -14,10 +14,9 @@ from openprogram.interfaces.cli import terminal
 #: The verbs of a large command by what they are for; any other one changes something.
 _GROUPS = (
     ("See", {"list", "overview", "show", "read", "search", "branches", "status", "available", "doctor", "check", "test",
-             "peers", "models", "aliases", "quotas", "accounts", "agents", "invoices", "cache-health", "trajectory",
-             "counterfactual", "inspect", "discover"}),
+             "models", "aliases", "quotas", "accounts", "agents", "cache-health", "trajectory", "inspect", "discover"}),
     ("Talk", {"new", "send", "watch", "stop", "merge", "resume", "answer"}),
-    ("Remove", {"delete", "remove", "rm", "uninstall", "disconnect", "disconnect-all", "revoke", "workspace-purge", "logout"}),
+    ("Remove", {"delete", "remove", "rm", "uninstall", "disconnect", "disconnect-all", "revoke", "logout"}),
 )
 _ORDER = ("See", "Talk", "Change", "Remove")
 _GROUP_ZH = {"See": "查看", "Talk": "对话", "Change": "更改", "Remove": "移除"}

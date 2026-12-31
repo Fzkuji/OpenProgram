@@ -358,22 +358,6 @@ def test_a_file_that_goes_while_it_is_archived_is_left_out(state, monkeypatch):
     assert {"memory/a.md", "memory/c.md"} <= set(names) and "memory/b.md" not in names
 
 
-def test_a_checkpoint_brings_back_the_record_and_the_files_it_names(state):
-    root = state / "conversations"
-    record = open_record("s", create=True, root=root)
-    node = user(record, "a", "first")
-    with record.write() as w:
-        stored = w.file(node, b"attached", name="n.txt")
-    made = backup.create_pitr_checkpoint()
-    assert list(made["databases"]) == ["conversations/s/record.sqlite"]
-    assert purge(record, ["a"]) and not record.files.path(stored).exists()
-    close_all()
-    _killed_with_a_journal(root / "s", "b")
-    assert backup.restore_pitr_checkpoint(str(made["checkpoint_id"])) == ["conversations/s/record.sqlite"]
-    again = open_record("s", root=root)
-    assert texts(again) == ["first"] and again.files.read(stored) == b"attached"
-
-
 def test_an_archive_is_refused_before_anything_changes(state, tmp_path):
     """Members are checked as they are read; nothing is published before the last one."""
     record = open_record("s", create=True, root=state / "conversations")

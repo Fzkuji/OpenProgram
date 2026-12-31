@@ -36,17 +36,13 @@ def _require_project_owner(
     *,
     scope: str = "projects:write",
     project_id: str | None = None,
-    workspace_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     from openprogram.interfaces.server.rbac import (
         authorize_route_actor,
         resolve_project_workspace_id,
     )
 
-    if workspace_id is not None:
-        eff_ws = str(workspace_id or "").strip() or "default"
-    else:
-        eff_ws = resolve_project_workspace_id(project_id) if project_id is not None else None
+    eff_ws = resolve_project_workspace_id(project_id) if project_id is not None else None
     actor, _, err_code = authorize_route_actor(request, scope, workspace_id=eff_ws)
     if err_code == 401:
         return None, JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
@@ -121,12 +117,6 @@ class TeamMessageCreateRequest(BaseModel):
     body: str
     recipient_id: str | None = None
     kind: str = "note"
-
-
-class WorkspacePurgeRequest(BaseModel):
-    delete_sessions: bool = True
-    anonymize_audit: bool = True
-    dry_run: bool = False
 
 
 def _openapi_body(model_cls: type[BaseModel]) -> dict[str, Any]:
@@ -1024,33 +1014,6 @@ def register(app) -> None:
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         return JSONResponse({"project_id": project_id, "messages": messages})
-
-    @router.post("/api/workspaces/{workspace_id}/purge", openapi_extra=_openapi_body(WorkspacePurgeRequest))
-    async def post_workspace_purge(workspace_id: str, request: Request):
-        actor, auth_err = _require_project_owner(request, scope="projects:write", workspace_id=workspace_id)
-        if auth_err is not None:
-            return auth_err
-        role = str((actor or {}).get("role") or "owner").lower()
-        if role not in {"owner", "admin"}:
-            return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
-        try:
-            body = await _json_body(request)
-            req_model = WorkspacePurgeRequest.model_validate(body)
-        except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        from openprogram.operations.workspace_purge import purge_workspace_data
-
-        try:
-            report = await asyncio.to_thread(
-                purge_workspace_data,
-                workspace_id,
-                delete_sessions=req_model.delete_sessions,
-                anonymize_audit=req_model.anonymize_audit,
-                dry_run=req_model.dry_run,
-            )
-        except ValueError as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        return JSONResponse({"ok": True, **report})
 
     app.include_router(router)
 

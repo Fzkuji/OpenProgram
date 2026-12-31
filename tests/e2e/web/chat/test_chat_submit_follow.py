@@ -19,13 +19,13 @@ import {createRoot} from 'react-dom/client';
 import {useChatSubmit} from './components/chat/composer/submit/use-chat-submit';
 import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
 import {useSessionStore} from './lib/session-store';
-import {useSendQueue, queueFor} from './lib/chat/send/send-queue';
+import {useSendQueue, queueFor, settleDelivered} from './lib/chat/send/send-queue';
 import {peekTakeLatest} from './lib/chat/history/chat-scroll';
 import { setSocket } from './lib/net/ws/socket';
+import {noteWorkerCapabilities} from './lib/net/ws/worker-capabilities';
 
 const EMPTY = [];
 window.framesSent = [];
-window.steerCommands = [];
 window.finishedSubmits = 0;
 window.submitErrors = [];
 class Socket extends EventTarget {
@@ -35,19 +35,10 @@ class Socket extends EventTarget {
 }
 window.WebSocket = Socket;
 setSocket(new Socket());
-// Hold the steer receipt until Python releases it: following must happen on
-// accepted local submission, not only after a server acknowledgement arrives.
-window.fetch = async (url, init = {}) => {
+noteWorkerCapabilities({capabilities: ['repeat_send', 'waiting_messages']});
+window.sentChats = () => window.framesSent.filter(frame => frame.action === 'chat');
+window.fetch = async (url) => {
   const path = String(url);
-  if (path === '/api/execution/steer' && init.method === 'POST') {
-    const command = JSON.parse(init.body);
-    window.steerCommands.push(command);
-    return new Promise(resolve => {
-      window.ackSteer = () => resolve(Response.json({command: {
-        command_id: command.command_id, status: 'applied',
-      }}));
-    });
-  }
   const match = /^\/api\/execution\/exec-(main|peer)(?:\?|$)/.exec(path);
   if (match) return Response.json({snapshot: {
     session_id: match[1], execution_id: `exec-${match[1]}`,
@@ -73,6 +64,8 @@ useSessionStore.setState({
 });
 useSessionStore.setState({ currentSessionId: 'main' });
 window.readQueue = sid => queueFor(sid);
+// Following happens on the local submission, not after the Worker's answer.
+window.answer = sid => settleDelivered(sid, window.sentChats()[0].client_request_id);
 window.readNote = sid => peekTakeLatest(sid, sid === 'peer' ? 'peer:peer' : 'main');
 window.grow = sid => useSessionStore.getState().applyLocalChange(sid, {kind: 'local_append', row: {
   id: `${sid}-delayed-growth`, role: 'assistant', rowKind: 'assistant', content: 'delayed growth', status: 'done',
@@ -211,14 +204,13 @@ def test_running_submit_follows_without_moving_other_pane(submit_follow_bundle, 
             )
             expect(page.get_by_role("button", name=f"Jump {sid}", exact=True)).to_have_count(0)
             assert other_area.evaluate("a => a.scrollTop") == other_top
-            assert page.evaluate("window.framesSent.length") == 0
-            if mode == "steer":
-                page.wait_for_function("window.steerCommands.length === 1 && typeof window.ackSteer === 'function'")
-                assert page.evaluate("sid => window.readQueue(sid).length", sid) == 1
-                page.evaluate("window.ackSteer()")
-                page.wait_for_function("sid => window.readQueue(sid).length === 0", arg=sid)
-            else:
-                assert page.evaluate("sid => window.readQueue(sid)[0].text", sid) == "follow this accepted submission"
+            page.wait_for_function("window.sentChats().length === 1")
+            sent = page.evaluate("window.sentChats()[0]")
+            assert (sent["session_id"], sent["text"]) == (sid, "follow this accepted submission")
+            assert sent["wait"] is True and sent.get("now", False) is (mode == "steer")
+            assert page.evaluate("sid => window.readQueue(sid).length", sid) == 1
+            page.evaluate("sid => window.answer(sid)", sid)
+            page.wait_for_function("sid => window.readQueue(sid).length === 0", arg=sid)
 
             # Real wheel input detaches again; delayed growth must not resnap.
             area.hover()

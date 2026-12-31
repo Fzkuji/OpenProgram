@@ -71,8 +71,84 @@ final class TelegramWorld {
         }
     }
 
+    struct AudioAttachment: Equatable {
+        let attachmentId: String
+        let path: String
+        let filename: String
+        let kind: String
+        let durationMs: Int?
+        let status: String
+        let text: String
+        let language: String
+        let engine: String
+        let model: String
+        let errorCode: String?
+        let errorMessage: String?
+        let service: String
+        let updatedAt: Double
+
+        init?(_ item: [String: Any]) {
+            guard let id = item["attachmentId"] as? String, !id.isEmpty else {
+                return nil
+            }
+            let tx = item["transcription"] as? [String: Any] ?? [:]
+            self.attachmentId = id
+            self.path = item["path"] as? String ?? ""
+            self.filename = item["filename"] as? String ?? "audio"
+            self.kind = item["kind"] as? String ?? "audio"
+            self.durationMs = item["durationMs"] as? Int
+            self.status = tx["status"] as? String ?? "pending"
+            self.text = tx["text"] as? String ?? ""
+            self.language = tx["language"] as? String ?? "auto"
+            self.engine = tx["engine"] as? String ?? ""
+            self.model = tx["model"] as? String ?? ""
+            self.errorCode = tx["errorCode"] as? String
+            self.errorMessage = tx["errorMessage"] as? String
+            self.service = tx["service"] as? String ?? ""
+            self.updatedAt = (tx["updatedAt"] as? Double) ?? 0
+        }
+
+        var isTerminal: Bool {
+            return !["pending", "transcribing"].contains(self.status)
+        }
+
+        /// Deterministic positive Int64 identifier for Telegram transcription updates.
+        var transcriptionId: Int64 {
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in self.attachmentId.utf8 {
+                hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+            }
+            return Int64(hash & UInt64(Int64.max)) | 1
+        }
+
+        /// Flags and text for `Api.Update.updateTranscribedAudio` / `Api.messages.TranscribedAudio`,
+        /// or nil when transcription was intentionally skipped (e.g. `path_only`).
+        var telegramDisplay: (flags: Int32, text: String)? {
+            switch self.status {
+            case "pending", "transcribing":
+                return (bits(0), self.text)
+            case "completed":
+                return (0, self.text)
+            case "silent":
+                return (0, AppLanguage.isChinese ? "（未检测到语音）" : "(No speech detected)")
+            case "blocked_by_privacy":
+                let fallback = AppLanguage.isChinese
+                    ? "云端转写已被隐私策略阻止，请在电脑端“设置 → 语音”授权或改用本机模型。"
+                    : "Cloud transcription is blocked by privacy policy. Authorize in Settings → Voice or use the local model."
+                return (0, self.errorMessage?.isEmpty == false ? self.errorMessage! : fallback)
+            case "failed":
+                let fallback = AppLanguage.isChinese ? "语音转写失败。" : "Audio transcription failed."
+                return (0, self.errorMessage?.isEmpty == false ? self.errorMessage! : fallback)
+            case "cancelled":
+                return (0, AppLanguage.isChinese ? "语音转写已取消。" : "Audio transcription cancelled.")
+            default:
+                return nil
+            }
+        }
+    }
+
     struct Row {
-        let id: String
+        var id: String
         var role: String
         var kind: String
         var content: String { didSet { self.made = Made() } }
@@ -81,6 +157,10 @@ final class TelegramWorld {
         var running: Bool { didSet { self.made = Made() } }
         /// The files it carries; `content` is its words without them.
         var files: [TelegramFile] = []
+        /// The person wrote it to the turn while that ran.
+        var isSteer = false
+        /// Structured audio metadata and transcription state projected by the server.
+        var audioAttachments: [AudioAttachment] = []
         /// What it was made of; nil for one that is not the computer's.
         var source: Source?
         private(set) var made = Made()
@@ -237,6 +317,27 @@ final class TelegramWorld {
         var toldAgent: Int64 = 0
         /// The turn a message of this phone's began, until the computer has it.
         var live: Int?
+        /// Live transcription updates received via WebSocket, keyed by `attachmentId`.
+        var liveAudioAttachments: [String: AudioAttachment] = [:]
+        /// Attachment IDs with an active on-demand `POST .../transcribe` request in flight.
+        var transcribingAttachments: Set<String> = []
+        /// Last pushed `updateTranscribedAudio` payload per `"\(side):\(peer):\(telegramMsgId)"`.
+        var pushedTranscriptions: [String: (flags: Int32, text: String)] = [:]
+
+        func clearPushedTranscriptions(for side: Side, ids: [Int32]? = nil) {
+            let prefix = "\(side):"
+            guard let ids else {
+                self.pushedTranscriptions = self.pushedTranscriptions.filter { !$0.key.hasPrefix(prefix) }
+                return
+            }
+            let suffixes = Set(ids.map { ":\($0)" })
+            self.pushedTranscriptions = self.pushedTranscriptions.filter { key, _ in
+                guard key.hasPrefix(prefix) else {
+                    return true
+                }
+                return !suffixes.contains(where: { key.hasSuffix($0) })
+            }
+        }
         /// That message, as the computer names it in the turn.
         var liveRequest: String?
         /// Messages with files whose place at the computer is being read:
@@ -246,14 +347,16 @@ final class TelegramWorld {
         var runActive = false
         /// The number of the last thing the computer said of its runs.
         var runSeq = 0
-        /// The run state was asked for because messages wait for it.
-        var asksRunState = false
-        /// Outgoing sends waiting for the active turn (or disconnect) to clear.
+        /// Messages the computer does not have yet: it is not connected, or
+        /// one before them has no answer. A Worker that keeps no waiting
+        /// messages is sent them once the chat's turn is over.
         var queuedSends: [QueuedSend] = []
-        /// Its queue waits to hear whether a restarted Worker goes on with
-        /// the turn the restart interrupted, which a message would replace.
-        /// The number tells this wait from those before it; nil: no wait.
-        var restartHold: Int?
+        /// The messages that wait at the computer, whoever sent them, in their
+        /// order there, and the number of that list.
+        var waiting: [Wire.WaitingMessage] = []
+        var waitingRevision = 0
+        /// What Telegram holds of them on each side, by their marks (`TelegramWaiting.swift`).
+        var toldWaiting: [Side: [Int32: Int]] = [:]
         /// The branch of the chat its turns were read on: a message is sent
         /// to that one, and the computer refuses it if another is selected.
         var branch: String? {
@@ -419,7 +522,7 @@ final class TelegramWorld {
         let text: String
         let files: [TelegramUpload]
         let random: Int64
-        let target: TelegramKept.SendTarget
+        var target: TelegramKept.SendTarget
         /// When it began to wait; 0 for one that had been on its way.
         var since: Int32 = 0
         let completion: ((ids: [Int32], date: Int32)?) -> Void
@@ -429,25 +532,29 @@ final class TelegramWorld {
     /// instruction is not carried out days later.
     static var waitLimit: TimeInterval = 24 * 3600
 
-    /// A message on its way to the computer: its chat, the turn it began
-    /// and what its sender is told once the computer takes or refuses it.
+    /// A message on its way to the computer, and what its sender is told: the
+    /// ids of its messages once it is in the chat, none when it was withdrawn,
+    /// nil when it is not sent.
     private struct Send {
         let chat: Chat
-        var turn: Int
-        let hadTotal: Bool
         let side: Side
         let text: String
-        var messages: [Int32]
-        let date: Int32
         let files: [TelegramUpload]
         let random: Int64
         /// The chat frame, without the files' bytes: `transmit` adds them.
         let frame: Wire.ChatCommand
         let target: TelegramKept.SendTarget
         let completion: ((ids: [Int32], date: Int32)?) -> Void
+        /// It was marked as not sent, and the person sends it again: what the
+        /// computer holds of it is started.
+        var isAgain = false
         /// An earlier time it went out may have been taken: refusing this one
         /// does not say that nothing runs.
         var repeated: Bool
+        /// The computer has it on its list of waiting messages, or had.
+        var isKept = false
+        /// The computer was told to start it, and has not answered.
+        var isStarting = false
         /// How often it went out without an answer that tells what became of it.
         var attempts = 0
         /// The `request_id` it went out with last, on this connection. Each time
@@ -467,15 +574,14 @@ final class TelegramWorld {
         let request: String
     }
 
-    /// Until the computer answers.
+    /// Until the message is in the chat, or is not sent.
     private var sends: [SendID: Send] = [:]
     /// How often one message goes out before it is marked as not sent. A file
     /// the connection never lasts for would otherwise be sent without end.
     private static let attemptLimit = 3
-    /// When a decision about an interrupted turn is asked for, and when the
-    /// queue goes on without one.
-    static var restartHold = (ask: 15.0, limit: 60.0)
-    private var restartHolds = 0
+    /// How long a message that left the list of waiting messages may take to
+    /// become a row of the chat before the computer is asked about it.
+    static var startTime: TimeInterval = 2
 
     /// What a message says, to know it when it is sent again.
     private struct SentContent: Hashable {
@@ -532,6 +638,31 @@ final class TelegramWorld {
     /// Its lists are put together: those kept, or the computer's own.
     private(set) var built = false
     private var ended = false
+    static let localOnlyDictationKey = "openprogram.voice.localOnly"
+    static let localOnlyByComputerKey = "openprogram.voice.localOnlyByComputer"
+    private(set) var voiceLocalOnly = false
+
+    private static func persistedLocalOnlyMap() -> [String: Bool] {
+        return UserDefaults.standard.dictionary(forKey: Self.localOnlyByComputerKey) as? [String: Bool] ?? [:]
+    }
+
+    private static func writeLocalOnlyMap(_ map: [String: Bool]) {
+        UserDefaults.standard.set(map, forKey: Self.localOnlyByComputerKey)
+        UserDefaults.standard.set(map.values.contains(true), forKey: Self.localOnlyDictationKey)
+    }
+
+    func noteVoiceCloudPolicy(_ policy: String?) {
+        guard let policy, !policy.isEmpty else {
+            return
+        }
+        self.voiceLocalOnly = (policy == "local_only")
+        var map = Self.persistedLocalOnlyMap()
+        map[self.computer.id] = self.voiceLocalOnly
+        for world in self.catalogue.worlds where world.voiceLocalOnly {
+            map[world.computer.id] = true
+        }
+        Self.writeLocalOnlyMap(map)
+    }
 
     init(computer: Computer, catalogue: TelegramCatalogue) {
         self.computer = computer
@@ -541,6 +672,7 @@ final class TelegramWorld {
         self.files = TelegramFiles(computer: computer.id)
         self.kept = TelegramKept(computer: computer.isDemo ? nil : computer.id)
         self.lastSeen = self.kept.connected
+        self.voiceLocalOnly = Self.persistedLocalOnlyMap()[computer.id] ?? false
     }
 
     /// Takes what the phone kept of the computer. It is reached when
@@ -624,6 +756,9 @@ final class TelegramWorld {
         for request in Array(self.sends.keys) {
             if self.sends[request]?.commandAnswer != nil {
                 self.ranCommand(request)
+            } else if self.sends[request]?.isKept == true {
+                // The computer starts it all the same.
+                self.discard(request)
             } else {
                 self.refuse(request, code: "computer_changed")
             }
@@ -636,6 +771,13 @@ final class TelegramWorld {
             self.catalogue.gone?(chat)
         }
         self.ended = true
+        self.voiceLocalOnly = false
+        var map = Self.persistedLocalOnlyMap()
+        map.removeValue(forKey: self.computer.id)
+        for world in self.catalogue.worlds where world !== self && world.voiceLocalOnly {
+            map[world.computer.id] = true
+        }
+        Self.writeLocalOnlyMap(map)
         self.catalogue.devices.left(self.computer.id)
         self.projects = []
         self.catalogue.projectsChanged()
@@ -784,15 +926,12 @@ final class TelegramWorld {
             for chat in self.chats.values {
                 self.endPermissionChoice(in: chat, switched: false)
                 // What came meanwhile is read on the next connection.
-                chat.stale = chat.stale || chat.transcript.revision != nil || chat.runActive || chat.live != nil
+                chat.stale = chat.stale || chat.transcript.revision != nil || chat.runActive || chat.live != nil || !chat.waiting.isEmpty || self.hasSend(in: chat)
                 chat.transcript.leave()
                 chat.runSeq = 0
                 chat.execution = nil
-                chat.asksRunState = false
                 self.catalogue.working?(chat, false)
-                if !self.hasInFlightSend(for: chat) {
-                    chat.runActive = false
-                }
+                chat.runActive = false
             }
         }
         guard open else {
@@ -890,10 +1029,12 @@ final class TelegramWorld {
     /// The Worker of this connection has said what it can do. A message the
     /// last connection left unanswered is sent again under its id where that
     /// starts nothing twice; elsewhere it is not sent, for the person to decide.
+    /// Of one the computer keeps, the list tells, which is read with the chat.
     private func capabilitiesRead(_ capabilities: Set<String>) {
         self.capabilities = capabilities
         self.abilities = capabilities
-        for (request, send) in self.sends {
+        for (request, send) in self.sends where !(send.isKept && self.keepsMessages(in: send.chat)) {
+            self.sends[request]?.isKept = false
             if self.repeatsSends(send.chat) {
                 TelegramServerLog.write("send again \(send.chat.id) req \(request.request.prefix(8))")
                 self.transmit(request)
@@ -901,60 +1042,23 @@ final class TelegramWorld {
                 self.refuse(request, code: "connection_lost")
             }
         }
-        // The Worker may have restarted with a turn running in one of these.
-        for chat in self.chats.values where !chat.queuedSends.isEmpty {
-            if chat.local {
-                // The computer does not have the chat yet: nothing to ask about.
-                chat.restartHold = nil
-                continue
-            }
-            self.holdForRestart(chat)
-            self.askRunState(chat)
-        }
         self.drainAllQueuedSends()
         self.sendChanges()
     }
 
-    // MARK: The queue after a restart of the Worker
-
     private func askRunState(_ chat: Chat) {
         self.send(["action": "get_run_state", "session_id": chat.id])
-    }
-
-    /// The Worker sends the run state again once it has decided. A lost one
-    /// is asked for, and with no answer the queue goes on.
-    private func holdForRestart(_ chat: Chat) {
-        self.restartHolds += 1
-        let hold = self.restartHolds
-        chat.restartHold = hold
-        self.queue.asyncAfter(deadline: .now() + Self.restartHold.ask) { [weak self, weak chat] in
-            guard let self, let chat, chat.restartHold == hold, self.connected else {
-                return
-            }
-            self.askRunState(chat)
-        }
-        self.queue.asyncAfter(deadline: .now() + Self.restartHold.limit) { [weak self, weak chat] in
-            guard let self, let chat, chat.restartHold == hold else {
-                return
-            }
-            chat.restartHold = nil
-            self.drainQueuedSend(for: chat)
-        }
     }
 
     private func runState(_ data: [String: Any]) {
         guard let session = data["session_id"] as? String, let chat = self.chats[session], self.isNews(data, of: chat) else {
             return
         }
-        if data["restart_undecided"] as? Bool == true {
-            self.holdForRestart(chat)
-            return
-        }
-        chat.restartHold = nil
         if data["run_active"] as? Bool == true {
             self.runs(chat, data["run_task"] as? [String: Any])
-        } else if self.hasInFlightSend(for: chat) {
-            return
+        } else if data["restart_undecided"] as? Bool == true {
+            // The turn may go on: the Worker says so once it has decided.
+            chat.runActive = true
         } else {
             // Its end was missed, or a load named a turn the restart had ended.
             self.runEnded(chat)
@@ -991,7 +1095,7 @@ final class TelegramWorld {
         for chat in Array(self.chats.values) {
             if let state = states[chat.id] {
                 self.runState(state)
-            } else if !self.hasInFlightSend(for: chat), chat.runActive || chat.stopWanted {
+            } else if chat.runActive || chat.stopWanted {
                 self.runEnded(chat)
             }
         }
@@ -1002,8 +1106,7 @@ final class TelegramWorld {
         let wasBusy = chat.runActive || chat.live != nil
         chat.runActive = false
         chat.execution = nil
-        chat.asksRunState = false
-        if !self.hasInFlightSend(for: chat) {
+        if !self.hasUnansweredSend(in: chat) {
             chat.stopWanted = false
         }
         self.catalogue.working?(chat, false)
@@ -1021,25 +1124,32 @@ final class TelegramWorld {
         return self.capabilities?.contains("repeat_send") == true && chat.machineID == nil && !chat.project.hasPrefix("@")
     }
 
+    /// Whether the computer keeps a message that has to wait. Every message is
+    /// then sent as it is written.
+    func keepsMessages(in chat: Chat) -> Bool {
+        return self.repeatsSends(chat) && self.capabilities?.contains("waiting_messages") == true
+    }
+
     /// The frames read below and by the screens that ask by type
     /// (`requestByType`). A turn's own events are not among them: what it does
     /// comes as `transcript_update`, and its text as it is written.
     private static let frames = [
         "projects_list", "projects_changed", "sessions_list", "session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted",
         "session_rename_result", "session_flags_result", "session_delete_result", "external_transcript_changed", "machines", "running_sessions", "run_state", "running_task", "running_task_clear",
-        "chat_ack", "chat_response:error", "chat_response:local_command", "chat_response:stream_event:text", "chat_response:stream_event:thinking",
+        "chat_ack", "chat_waiting", "waiting_messages", "chat_response:error", "chat_response:local_command", "chat_response:stream_event:text", "chat_response:stream_event:thinking", "chat_response:audio_transcription_updated",
         "transcript_update", "transcript_gap", "view_closed", "session_loaded", "session_history_page", "error", "action_error", "operation_error",
         "question.asked", "question.replied", "question.rejected", "execution.command.updated", "execution.updated",
-        "permission_changed", "sandbox_changed", "attended_changed", "provider_changed", "model_switched",
+        "permission_changed", "sandbox_changed", "attended_changed", "provider_changed", "model_switched", "voice_policy_changed",
         "project_updated", "models_list", "settings", "setting_result", "search_results",
-        "my_devices", "my_devices_view",
+        "my_devices", "my_devices_view", "machine_folder", "project_created",
     ]
 
     private func received(_ type: String, _ data: Any, envelope: [String: Any]) {
         if let data = data as? [String: Any], type != "chat_response" || (data["type"] as? String) != "stream_event" {
             TelegramServerLog.write("got \(type) \((data["type"] as? String) ?? "") \((data["session_id"] as? String) ?? "")")
         }
-        if let dict = data as? [String: Any], let requestId = dict["request_id"] as? String,
+        // A list of rows has the id beside it.
+        if let requestId = ((data as? [String: Any]) ?? envelope)["request_id"] as? String,
            let callback = self.pendingRequests.removeValue(forKey: requestId) {
             callback(type, data)
         }
@@ -1120,13 +1230,25 @@ final class TelegramWorld {
             if let data = data as? [String: Any] {
                 self.response(data)
             }
+        case "voice_policy_changed":
+            if let policy = (data as? [String: Any])?["cloud_policy"] as? String {
+                self.noteVoiceCloudPolicy(policy)
+            }
         case "running_task", "chat_ack":
             if type == "chat_ack", let data = data as? [String: Any], let session = data["session_id"] as? String, let request = self.sendNamed(by: data) {
                 TelegramServerLog.write("chat_ack \(session) req \(request.request.prefix(8))")
-                self.take(request, session: session, stored: (data["text"] as? String) ?? "", read: data["first_read"] as? [String: Any])
+                self.take(request, session: session, stored: (data["text"] as? String) ?? "", read: data["first_read"] as? [String: Any], msgId: data["msg_id"] as? String, audioAttachments: data["audioAttachments"] as? [[String: Any]])
             }
             if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session], self.isNews(data, of: chat) {
                 self.runs(chat, data)
+            }
+        case "chat_waiting":
+            if let data = data as? [String: Any], let request = self.sendNamed(by: data), let session = data["session_id"] as? String {
+                self.computerKeeps(request, in: session, Wire.ChatWaiting(json: data).message)
+            }
+        case "waiting_messages":
+            if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session] {
+                self.take(waiting: Wire.WaitingMessages(json: data), of: chat)
             }
         case "running_task_clear":
             if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session], self.isNews(data, of: chat) {
@@ -1193,8 +1315,8 @@ final class TelegramWorld {
                 self.handleWaitEnded(id: waitId, source: dict, summary: zh ? "已取消" : "Cancelled")
             }
         case "execution.command.updated":
-            if let command = (data as? [String: Any])?["command"] as? [String: Any] {
-                self.handleWaitCommandResult(Wire.CommandState(json: command))
+            if let command = ((data as? [String: Any])?["command"] as? [String: Any]).map(Wire.CommandState.init) {
+                self.handleWaitCommandResult(command)
             }
         case "permission_changed":
             if self.connected, let dict = data as? [String: Any], dict["error"] == nil,
@@ -1280,7 +1402,7 @@ final class TelegramWorld {
     }
 
     /// The fields of a chat's row that are read here; the computer sends these.
-    private static let rowFields = ["id", "title", "preview", "last", "status", "created_at", "updated_at", "archived", "pinned", "unread", "unread_at", "agent_id", "harness", "machine_id", "project", "project_id"]
+    static let rowFields = ["id", "title", "preview", "last", "status", "created_at", "updated_at", "archived", "pinned", "unread", "unread_at", "agent_id", "harness", "machine_id", "project", "project_id"]
     private static let projectFields = ["id", "name", "path", "is_default", "hidden", "same_as", "machine_id"]
 
     private static func byId(_ rows: [[String: Any]]) -> [String: [String: Any]] {
@@ -1354,6 +1476,7 @@ final class TelegramWorld {
             }
             let fields = row.filter { Self.rowFields.contains($0.key) }
             if fields["archived"] as? Bool == true {
+                self.settle(.archived, of: id)
                 if self.rawSessions?.removeValue(forKey: id) != nil {
                     changed.append(id)
                 }
@@ -1407,7 +1530,7 @@ final class TelegramWorld {
     /// The chat of a row of the list, as the row has it now; nil when it is
     /// not shown.
     private func listed(_ item: [String: Any], _ news: inout News, authors: [String: Int64]? = nil) -> Chat? {
-        guard let id = item["id"] as? String, (item["archived"] as? Bool) != true, self.kept.change(.deleted, of: id) == nil else {
+        guard let id = item["id"] as? String, (item["archived"] as? Bool) != true, self.kept.change(.deleted, of: id) == nil, self.kept.change(.archived, of: id) == nil else {
             return nil
         }
         let held = self.chats[id]
@@ -1420,7 +1543,7 @@ final class TelegramWorld {
                 held.projectBindPending = false
             } else if self.owners.channels[held.project] != nil {
                 let name = item["project"] as? String ?? ""
-                if held.projectBindPending || held.live != nil || self.hasInFlightSend(for: held)
+                if held.projectBindPending || held.live != nil || self.hasSend(in: held)
                     || (named == nil && (name.isEmpty || self.owners.names[held.project] == name)) {
                     // One list is ahead of the other for a chat begun a moment
                     // ago: it stays in its project.
@@ -1444,6 +1567,7 @@ final class TelegramWorld {
             // Moved to another project: there it is a chat Telegram has not seen.
             TelegramServerLog.write("moved \(id)")
             self.failQueuedSends(for: chat)
+            self.discardKept(in: chat)
             self.leave(chat)
             self.catalogue.gone?(chat)
             chat = Chat(world: self, id: id, title: title, preview: preview, updated: updated, created: created, pinned: false, unread: false, agent: "", project: project)
@@ -1535,6 +1659,7 @@ final class TelegramWorld {
         for chat in news.gone {
             TelegramServerLog.write("gone \(chat.id)")
             self.failQueuedSends(for: chat, code: "chat_gone")
+            self.discardKept(in: chat)
             self.kept.forget(chat.id)
             self.catalogue.gone?(chat)
         }
@@ -1718,11 +1843,7 @@ final class TelegramWorld {
             if let session, let chat = self.chats[session] {
                 chat.refreshing = false
                 chat.refreshAgain = false
-                if chat.runActive && !chat.queuedSends.isEmpty {
-                    self.scheduleRunActiveProbe(for: chat)
-                } else {
-                    self.drainQueuedSend(for: chat)
-                }
+                self.drainQueuedSend(for: chat)
             }
             return
         }
@@ -1838,7 +1959,9 @@ final class TelegramWorld {
 
     /// The fields of a read beside the turns that are read here; the computer
     /// sends these.
-    private static let headFields = ["active_branch_id", "settings", "provider_info", "run_active", "run_task", "run_seq", "restart_undecided"]
+    private static let headFields = ["active_branch_id", "settings", "provider_info", "run_active", "run_task", "run_seq", "restart_undecided", "waiting_messages"]
+    /// Those that say how the chat is and not what is in it: they are not kept for the next run of the app.
+    private static let runFields: Set<String> = ["run_active", "run_task", "run_seq", "restart_undecided", "waiting_messages"]
     /// How many of a chat's newest turns are kept for the next run of the app.
     private static let pageTurns = 20
 
@@ -1880,7 +2003,7 @@ final class TelegramWorld {
                 continue
             }
             if !chat.local, !chat.runActive, !chat.refreshing, !chat.changedPending, chat.live == nil, chat.filing == 0, chat.reading.isEmpty,
-               chat.queuedSends.isEmpty, chat.waits.isEmpty, !self.hasInFlightSend(for: chat) {
+               chat.queuedSends.isEmpty, chat.waits.isEmpty, !self.hasSend(in: chat) {
                 self.left.removeAll(where: { $0 == id })
                 self.release(chat)
             }
@@ -1976,7 +2099,7 @@ final class TelegramWorld {
     }
 
     func leaveOthers() {
-        for chat in self.chats.values where chat.opened && !chat.onScreen && !self.hasInFlightSend(for: chat) {
+        for chat in self.chats.values where chat.opened && !chat.onScreen && !self.hasUnansweredSend(in: chat) {
             self.leave(chat)
         }
     }
@@ -2026,7 +2149,14 @@ final class TelegramWorld {
         let transcript = TelegramTranscript()
         _ = transcript.take(read: page)
         let rows = transcript.turn(at: turn)?.rows.compactMap { self.row($0, Row.Source(version: $0.version, isStale: false, isStopped: false), of: chat) } ?? []
-        return rows.indices.contains(index) ? rows[index] : nil
+        return rows.indices.first(where: { Self.spot(of: $0, in: rows) == index }).map { rows[$0] }
+    }
+
+    /// What a row is numbered by in its turn. A steer stands before the reply,
+    /// which has a number already and gets one after it: Telegram shows
+    /// messages in the order of their numbers.
+    static func spot(of index: Int, in rows: [Row]) -> Int {
+        return index + 100 * rows[...index].filter(\.isSteer).count
     }
 
     private func take(head data: [String: Any], of chat: Chat) {
@@ -2096,7 +2226,7 @@ final class TelegramWorld {
         }
         let refresh = self.refreshes.remove(request) != nil
         let released = chat.released
-        chat.head = data.filter { Self.headFields.contains($0.key) && !$0.key.hasPrefix("r") }
+        chat.head = data.filter { Self.headFields.contains($0.key) && !Self.runFields.contains($0.key) }
         self.take(head: data, of: chat)
         guard self.taken(chat, read: data) else {
             // It names what is not held any more.
@@ -2104,18 +2234,18 @@ final class TelegramWorld {
             self.ask(chat, whole: true)
             return
         }
-        if data["restart_undecided"] as? Bool == true {
-            self.holdForRestart(chat)
-        } else {
-            chat.restartHold = nil
+        if let waiting = data["waiting_messages"] as? [String: Any] {
+            self.take(waiting: Wire.WaitingMessages(json: waiting), of: chat)
         }
         if self.isNews(data, of: chat), let active = data["run_active"] as? Bool {
             if active {
                 self.runs(chat, data["run_task"] as? [String: Any])
-            } else if !self.hasInFlightSend(for: chat) {
-                chat.runActive = false
+            } else {
+                chat.runActive = data["restart_undecided"] as? Bool == true
                 chat.execution = nil
-                chat.stopWanted = false
+                if !self.hasUnansweredSend(in: chat) {
+                    chat.stopWanted = false
+                }
                 self.catalogue.working?(chat, false)
                 if let live = chat.live {
                     // The computer took it and runs nothing: this read has all there is of it.
@@ -2278,6 +2408,7 @@ final class TelegramWorld {
             return
         }
         self.catalogue.touched?(chat)
+        self.pushAudioTranscriptions(chat)
         self.write(chat)
     }
 
@@ -2299,6 +2430,7 @@ final class TelegramWorld {
         }
         chat.changed = []
         chat.total = max(chat.transcript.end, (chat.turns.keys.max() ?? -1) + 1)
+        self.settle(chat)
     }
 
     /// The rows of a turn; those that are as they were stay.
@@ -2330,34 +2462,9 @@ final class TelegramWorld {
         guard live < next else {
             return
         }
-        guard let id = self.sends.first(where: { $0.value.chat === chat })?.key, let send = self.sends[id] else {
-            // The computer took it, and names it in a turn that is still to come.
-            chat.live = nil
-            chat.changed.insert(live)
-            return
-        }
-        // Somebody else's message came first.
-        let rows = chat.turns[live]
-        chat.live = next
-        chat.turns[live] = nil
+        // The computer took it, and names it in a turn that is still to come.
+        chat.live = nil
         chat.changed.insert(live)
-        for number in send.messages {
-            chat[keyPath: send.side.told][number] = nil
-        }
-        // Those turns have their numbers before the message that comes after them.
-        for place in chat.transcript.first ..< next where chat.turns[place] == nil {
-            chat.turns[place] = chat.transcript.turn(at: place).map { self.rows(of: $0, at: place, in: chat) }
-        }
-        var before = self.top(of: chat, send.side)
-        chat.turns[next] = rows
-        self.sends[id]?.turn = next
-        self.sends[id]?.messages = send.messages.indices.map { part in
-            before = self.number(chat, send.side, part == 0 ? .row(turn: next, row: 0) : .part(turn: next, row: 0, part: part), at: send.date, after: before)
-            return before
-        }
-        if send.files.isEmpty, let number = self.sends[id]?.messages.first {
-            chat[keyPath: send.side.told][number] = TelegramRich.mark(send.text)
-        }
     }
 
     /// Why a turn failed stands where its reply would, until there is one.
@@ -2405,7 +2512,15 @@ final class TelegramWorld {
             shown.append(failure.block)
             text = text.isEmpty ? failure.text : text + "\n\n" + failure.text
         }
-        return Row(id: row.id, role: row.role, kind: kind, content: text, date: Int32((row.fields["timestamp"] as? Double) ?? 0), blocks: shown, running: runs && row.fields["status"] as? String != "paused", files: written.files, source: source)
+        let rawAudio = (row.fields["audioAttachments"] as? [[String: Any]] ?? []).compactMap(AudioAttachment.init)
+        let audioAttachments = rawAudio.map { parsed -> AudioAttachment in
+            if let live = chat.liveAudioAttachments[parsed.attachmentId],
+               Self.shouldReplaceAudio(parsed, with: live) {
+                return live
+            }
+            return parsed
+        }
+        return Row(id: row.id, role: row.role, kind: kind, content: text, date: Int32((row.fields["timestamp"] as? Double) ?? 0), blocks: shown, running: runs && row.fields["status"] as? String != "paused", files: written.files, isSteer: row.fields["steering"] as? Bool == true, audioAttachments: audioAttachments, source: source)
     }
 
     /// Keeps Telegram's draft at the passage being written; a passage that
@@ -2591,26 +2706,43 @@ final class TelegramWorld {
         }
     }
 
-    /// A turn begins with what the person wrote.
-    func begin(_ chat: Chat, text: String, date: Int32) -> Int {
+    /// A turn begins with what the person wrote; of a message with files, where
+    /// the computer keeps them is still to come (`keep`).
+    private func begin(_ chat: Chat, _ side: Side, text: String, files: Int = 0) -> (turn: Int, ids: [Int32], date: Int32) {
+        let now = TelegramWorld.now
+        let newest = self.catalogue.newest
+        let date = newest > now && newest <= now + 120 ? newest + 1 : max(now, chat.updated)
+        let before = max(self.top(of: chat, side), self.catalogue.highest(beside: chat, side))
         let turn = chat.total ?? 0
         chat.lastError = nil
-        let written = TelegramMarkers.split(text)
+        let written = TelegramMarkers.split(files == 0 ? text : "")
+        if let live = chat.live {
+            chat.changed.insert(live)
+        }
         chat.turns[turn] = [Row(id: "", role: "user", kind: "user", content: written.text, date: date, blocks: [], running: false, files: written.files)]
         chat.total = turn + 1
         chat.live = turn
         chat.liveRequest = nil
-        chat.stopWanted = false
         chat.updated = max(chat.updated, date)
-        return turn
+        var ids = [self.number(chat, side, .row(turn: turn, row: 0), at: date, after: before)]
+        for part in 1 ..< max(1, files) {
+            ids.append(self.number(chat, side, .part(turn: turn, row: 0, part: part), at: date, after: ids[ids.count - 1]))
+        }
+        if files == 0 {
+            chat[keyPath: side.told][ids[0]] = TelegramRich.mark(text)
+        }
+        return (turn, ids, date)
     }
 
-    private func hasInFlightSend(for chat: Chat) -> Bool {
+    /// Whether a message of this phone is on its way in the chat, those that wait at the computer too.
+    private func hasSend(in chat: Chat) -> Bool {
         return self.sends.values.contains(where: { $0.chat === chat })
     }
 
-    private func isBusy(_ chat: Chat) -> Bool {
-        return chat.runActive || chat.live != nil || chat.refreshing || self.hasInFlightSend(for: chat)
+    /// Whether the computer has not said yet that it has the last message. The
+    /// next one goes out after that, so that they stay in order.
+    private func hasUnansweredSend(in chat: Chat) -> Bool {
+        return self.sends.values.contains(where: { $0.chat === chat && !$0.isKept })
     }
 
     /// Sends a message of the person's to a chat whose turns are read. The
@@ -2620,29 +2752,240 @@ final class TelegramWorld {
     ///
     /// A message with files is not one until the computer has kept them:
     /// where it keeps a file is what Telegram knows the file by.
-    /// If another turn is already running or refreshing on this chat, the
-    /// message is queued per chat and dispatched once the active run clears.
-    /// `random` is Telegram's own number of the message, 0 for one without.
+    /// It goes out at once. While the chat's branch is busy the computer keeps
+    /// it (`computerKeeps`), and words go into the turn that runs. `random` is
+    /// Telegram's own number of the message, 0 for one without.
     func send(_ chat: Chat, _ side: Side = .forum, text: String, files: [TelegramUpload] = [], random: Int64 = 0, completion: @escaping ((ids: [Int32], date: Int32)?) -> Void) {
         chat.written = true
         self.keepBegun(chat)
         let branch = chat.local ? nil : chat.branch.flatMap { $0.isEmpty ? nil : $0 }
         let target = self.kept.sendTarget(random, in: chat.id) ?? TelegramKept.SendTarget(branch: branch, request: nil)
-        if self.isBusy(chat) || !chat.queuedSends.isEmpty || self.mustWait {
-            let since = random == 0 ? TelegramWorld.now : self.kept.waits(random, since: TelegramWorld.now)
-            if !chat.local && (self.mustWait || self.repeatsSends(chat)) {
-                self.kept.remember(target, for: random, in: chat.id)
+        let item = QueuedSend(side: side, text: text, files: files, random: random, target: target, completion: completion)
+        if chat.queuedSends.isEmpty, self.canSend(in: chat) {
+            self.dispatch(chat, item)
+        } else {
+            self.enqueue(chat, item)
+        }
+    }
+
+    private func canSend(in chat: Chat) -> Bool {
+        return !self.mustWait && !chat.refreshing && !self.hasUnansweredSend(in: chat)
+            && (self.keepsMessages(in: chat) || !chat.runActive && chat.live == nil)
+    }
+
+    private func enqueue(_ chat: Chat, _ item: QueuedSend) {
+        var item = item
+        if item.random != 0, item.target.isKept != true {
+            item.since = self.kept.waits(item.random, since: TelegramWorld.now)
+        } else if item.random == 0 {
+            item.since = TelegramWorld.now
+        }
+        let isRepeated = !chat.local && (self.mustWait || self.repeatsSends(chat))
+        self.kept.remember(isRepeated ? item.target : nil, for: item.random, in: chat.id)
+        chat.queuedSends.append(item)
+        if item.since != 0 {
+            self.endWaiting(in: chat, at: item.since)
+        }
+        self.catalogue.remark()
+        TelegramServerLog.write("queued send \(chat.id.suffix(6)) queue=\(chat.queuedSends.count) connected=\(self.connected)")
+    }
+
+    // MARK: Messages the computer keeps
+
+    /// The computer has a message on its list of waiting messages and starts it
+    /// itself. Telegram shows it as on its way until its row is in the chat.
+    private func computerKeeps(_ request: SendID, in session: String, _ message: Wire.WaitingMessage?) {
+        guard var send = self.sends.removeValue(forKey: request) else {
+            return
+        }
+        let chat = send.chat
+        if !chat.local && send.frame.projectId != nil {
+            self.kept.took(chat.id)
+        }
+        self.adopt(chat, as: session)
+        let id = SendID(chat: chat.id, request: request.request)
+        (send.isKept, send.transmission, send.attempts) = (true, nil, 0)
+        self.sends[id] = send
+        var target = send.target
+        target.isKept = true
+        self.kept.remember(target, for: send.random, in: chat.id)
+        if let message, message.state == "held" {
+            self.held(id, message)
+        } else if !chat.waiting.contains(where: { $0.id == id.request }) {
+            // It may have started since.
+            self.lookFor(id)
+        }
+        self.drainQueuedSend(for: chat)
+    }
+
+    /// Takes the list of a chat's waiting messages, whoever sent them.
+    private func take(waiting list: Wire.WaitingMessages, of chat: Chat) {
+        guard let messages = list.messages, let revision = list.revision, revision >= chat.waitingRevision else {
+            return
+        }
+        chat.waitingRevision = revision
+        chat.waiting = messages.filter { $0.id != nil }
+        for request in self.sends.filter({ $0.value.chat === chat }).keys {
+            let message = chat.waiting.first(where: { $0.id == request.request })
+            if message == nil {
+                if self.sends[request]?.isKept == true {
+                    self.lookFor(request)
+                }
+            } else if self.sends[request]?.isKept == false {
+                self.computerKeeps(request, in: chat.id, message)
+            } else if let message, message.state == "held" {
+                self.held(request, message)
             }
-            chat.queuedSends.append(QueuedSend(side: side, text: text, files: files, random: random, target: target, since: since, completion: completion))
-            self.endWaiting(in: chat, at: since)
-            self.catalogue.remark()
-            TelegramServerLog.write("queued send \(chat.id.suffix(6)) queue=\(chat.queuedSends.count) busy=\(self.isBusy(chat)) connected=\(self.connected)")
-            if self.isBusy(chat) && !chat.refreshing && !self.hasInFlightSend(for: chat) && (self.isDemo || self.connected) {
-                self.scheduleRunActiveProbe(for: chat)
+        }
+        self.catalogue.waitingChanged?(chat)
+    }
+
+    /// The computer does not start it before the person says so: Telegram marks
+    /// it as not sent, and sending it again starts it.
+    private func held(_ request: SendID, _ message: Wire.WaitingMessage) {
+        guard let send = self.sends[request], !send.isStarting else {
+            return
+        }
+        if send.isAgain {
+            self.sends[request]?.isAgain = false
+            self.sends[request]?.isStarting = true
+            self.change(waiting: request.request, of: send.chat, to: "start") { [weak self] _ in
+                self?.sends[request]?.isStarting = false
             }
             return
         }
-        self.dispatchSend(chat, side, text: text, files: files, random: random, target: target, completion: completion)
+        self.sends[request] = nil
+        self.failedRequests[Self.content(of: send.chat, text: send.text, files: send.files)] = (send.target, true)
+        self.settleFiles(of: send)
+        send.completion(nil)
+        if let note = message.note, !note.isEmpty {
+            self.tellNotSent(code: message.code ?? "", detail: note)
+        }
+    }
+
+    /// The message that waits for the person with these words, as after the app
+    /// was closed: sending them again starts it.
+    private func heldMessage(like item: QueuedSend, in chat: Chat) -> Wire.WaitingMessage? {
+        return chat.waiting.first { message in
+            guard message.state == "held", message.files?.map({ $0.name ?? "" }) ?? [] == item.files.map(\.name) else {
+                return false
+            }
+            return TelegramMarkers.split(message.text ?? "").text == item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// A message that is not on the list any more has started, or was withdrawn
+    /// on another device. The first shows in the chat; the answer to a repeat
+    /// under its id tells which it is where the chat does not.
+    private func lookFor(_ request: SendID) {
+        guard let chat = self.sends[request]?.chat else {
+            return
+        }
+        if chat.transcript.revision == nil {
+            self.refresh(chat)
+        }
+        self.queue.asyncAfter(deadline: .now() + Self.startTime) { [weak self] in
+            guard let self, let send = self.sends[request], send.isKept, send.transmission == nil, send.commandAnswer == nil,
+                  self.keepsMessages(in: send.chat), !send.chat.waiting.contains(where: { $0.id == request.request }) else {
+                return
+            }
+            self.transmit(request)
+        }
+    }
+
+    /// The row of a message in the chat, by the id it was sent under.
+    private func row(of request: String, in chat: Chat) -> TelegramTranscript.Row? {
+        return chat.transcript.turns.reversed().lazy.flatMap(\.rows).first(where: { $0.role == "user" && $0.fields["clientRequestId"] as? String == request })
+    }
+
+    /// Ends the sends whose messages are rows of the chat by now.
+    private func settle(_ chat: Chat) {
+        for (request, send) in self.sends where send.chat === chat && !chat.local {
+            guard let row = self.row(of: request.request, in: chat) else {
+                continue
+            }
+            self.sends[request] = nil
+            self.kept.answered(request.request, in: request.chat)
+            let finish = { [weak self] in
+                guard let self else {
+                    return
+                }
+                send.completion(self.numbers(of: row, in: chat, send.side) ?? ([], TelegramWorld.now))
+                self.queue.async { [weak self] in
+                    self?.drainQueuedSend(for: chat)
+                }
+            }
+            if send.files.isEmpty {
+                finish()
+                continue
+            }
+            chat.filing += 1
+            self.keep(send, written: TelegramMarkers.split(row.content.value)) { [weak self] in
+                finish()
+                chat.filing -= 1
+                self?.touch(chat)
+            }
+        }
+    }
+
+    private func numbers(of row: TelegramTranscript.Row, in chat: Chat, _ side: Side) -> (ids: [Int32], date: Int32)? {
+        let entries = self.messages(of: chat, side).filter { $0.row?.id == row.id }
+        return entries.isEmpty ? nil : (entries.map(\.id), Int32((row.fields["timestamp"] as? Double) ?? Double(TelegramWorld.now)))
+    }
+
+    /// The message was withdrawn on another device: it leaves the chat.
+    private func discard(_ request: SendID) {
+        guard let send = self.sends.removeValue(forKey: request) else {
+            return
+        }
+        self.kept.answered(request.request, in: request.chat)
+        self.settleFiles(of: send)
+        send.completion(([], TelegramWorld.now))
+        self.drainQueuedSend(for: send.chat)
+    }
+
+    private func discardKept(in chat: Chat) {
+        self.sends.filter { $0.value.chat === chat && $0.value.isKept }.keys.forEach(self.discard)
+    }
+
+    private func settleFiles(of send: Send) {
+        for sent in send.files {
+            self.files.settle(sent.facts, session: send.chat.id)
+        }
+    }
+
+    /// An earlier version of the app sent the message into the turn that ran,
+    /// and was ended before it had the answer.
+    private func takeBack(_ command: String, of chat: Chat, _ item: QueuedSend) {
+        self.connection.http("/api/execution/command/\(command)/withdraw?conversation_session_id=\(chat.id)", method: "POST") { [weak self] value in
+            guard let self else {
+                return
+            }
+            let answer = value as? [String: Any]
+            let status = (answer?["command"] as? [String: Any])?["status"] as? String
+            var item = item
+            guard status != nil || answer?["error"] as? String == "not_found" else {
+                self.enqueue(chat, item)
+                self.queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    self?.drainQueuedSend(for: chat)
+                }
+                return
+            }
+            item.target = TelegramKept.SendTarget(branch: item.target.branch, request: nil)
+            guard let status, ["accepted", "applying", "applied"].contains(status) else {
+                self.dispatch(chat, item)
+                return
+            }
+            // It is in that turn, whose row has the command's id. It is not repeated: the computer knows no message by it.
+            let request = SendID(chat: chat.id, request: command)
+            self.sends[request] = Send(chat: chat, side: item.side, text: item.text, files: item.files, random: item.random,
+                                       frame: Wire.ChatCommand(text: item.text, sessionId: chat.id), target: item.target, completion: item.completion, repeated: true, isKept: true, transmission: command)
+            self.settle(chat)
+            self.refresh(chat)
+            self.queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+                self?.refuse(request, code: "unconfirmed")
+            }
+        }
     }
 
     /// Nothing can be sent to the computer now.
@@ -2683,6 +3026,18 @@ final class TelegramWorld {
     /// The person deleted a message that Telegram knows by `random`, while it
     /// waits. One that is on its way is the computer's to answer.
     func withdraw(_ random: Int64) {
+        if random != 0, let (request, send) = self.sends.first(where: { $0.value.random == random }) {
+            guard send.isKept || self.keepsMessages(in: send.chat) && !send.chat.local else {
+                return
+            }
+            // Too late for one that has started: it is a message of the chat then.
+            self.sends[request] = nil
+            self.settleFiles(of: send)
+            self.kept.remember(nil, for: random, in: send.chat.id)
+            self.send(Wire.WaitingMessageCommand(sessionId: send.chat.id, id: request.request, requestId: UUID().uuidString.lowercased(), do: "withdraw").json)
+            self.drainQueuedSend(for: send.chat)
+            return
+        }
         for chat in self.chats.values {
             guard let at = chat.queuedSends.firstIndex(where: { $0.random == random }) else {
                 continue
@@ -2704,29 +3059,22 @@ final class TelegramWorld {
         return self.chats.values.reduce(0) { $0 + $1.queuedSends.count }
     }
 
-    private func dispatchSend(_ chat: Chat, _ side: Side, text: String, files: [TelegramUpload], random: Int64, target: TelegramKept.SendTarget, completion: @escaping ((ids: [Int32], date: Int32)?) -> Void) {
+    private func dispatch(_ chat: Chat, _ item: QueuedSend) {
+        if let command = item.target.steer {
+            self.takeBack(command, of: chat, item)
+            return
+        }
+        let (text, files, random, target) = (item.text, item.files, item.random, item.target)
         let repeatable = self.repeatsSends(chat)
         if target.request != nil && !repeatable {
             // A different Worker cannot safely answer for the previous one.
-            completion(nil)
+            item.completion(nil)
             self.tellNotSent(code: "unconfirmed", detail: "")
             self.drainQueuedSend(for: chat)
             return
         }
-        let now = TelegramWorld.now
-        let maxKnown = self.catalogue.newest
-        let date = (maxKnown > now && maxKnown <= now + 120) ? maxKnown + 1 : max(now, chat.updated)
-        let before = self.top(of: chat, side)
-        let channelHighest = self.catalogue.highest(beside: chat, side)
-        let hadTotal = chat.total != nil
-        let turn = self.begin(chat, text: files.isEmpty ? text : "", date: date)
-        chat.runActive = true
-        var ids = [self.number(chat, side, .row(turn: turn, row: 0), at: date, after: max(before, channelHighest))]
-        for part in 1 ..< max(1, files.count) {
-            ids.append(self.number(chat, side, .part(turn: turn, row: 0, part: part), at: date, after: ids[ids.count - 1]))
-        }
-        if files.isEmpty {
-            chat[keyPath: side.told][ids[0]] = TelegramRich.mark(text)
+        if !chat.runActive {
+            chat.stopWanted = false
         }
         // The same message again after it was marked as not sent keeps its id,
         // and so does one Telegram sends again because the app was ended first.
@@ -2737,8 +3085,12 @@ final class TelegramWorld {
         }
         var branch = target.branch
         var opening = target.opening
+        let held = target.request == nil ? self.heldMessage(like: item, in: chat) : nil
         if let original = target.request {
             known = original
+        } else if let held {
+            known = held.id
+            branch = held.branchId
         } else if let failed, failed.target.branch == nil || branch == nil || failed.target.branch == branch {
             known = failed.target.request
             branch = failed.target.branch
@@ -2763,19 +3115,35 @@ final class TelegramWorld {
         } else if repeatable {
             frame.expectedBranchId = branch
         }
-        let sent = TelegramKept.SendTarget(branch: frame.expectedBranchId, request: repeatable ? request : nil, opening: opening)
-        self.kept.remember(repeatable ? sent : nil, for: random, in: chat.id)
+        if self.keepsMessages(in: chat) {
+            frame.wait = true
+            if files.isEmpty && !text.hasPrefix("/") && !chat.stopWanted {
+                frame.now = true
+            }
+        }
         for file in files {
             self.files.expect(file.facts, session: chat.id)
         }
         if self.isDemo {
-            self.demoSend(chat, side, text: text, files: files, ids: ids, date: date, completion: completion)
+            let begun = self.begin(chat, item.side, text: text, files: files.count)
+            chat.runActive = true
+            self.demoSend(chat, item.side, text: text, files: files, ids: begun.ids, date: begun.date, completion: item.completion)
             return
         }
+        let sent = TelegramKept.SendTarget(branch: frame.expectedBranchId, request: repeatable ? request : nil, opening: opening, isKept: target.isKept)
+        self.kept.remember(repeatable ? sent : nil, for: random, in: chat.id)
         let id = SendID(chat: chat.id, request: request)
-        chat.liveRequest = request
-        chat.filing += files.isEmpty ? 0 : 1
-        self.sends[id] = Send(chat: chat, turn: turn, hadTotal: hadTotal, side: side, text: text, messages: ids, date: date, files: files, random: random, frame: frame, target: sent, completion: completion, repeated: target.request != nil || (request == failed?.target.request && failed?.mayRun == true))
+        let isAgain = target.request == nil && (held != nil || request == failed?.target.request)
+        self.sends[id] = Send(chat: chat, side: item.side, text: text, files: files, random: random, frame: frame, target: sent, completion: item.completion, isAgain: isAgain, repeated: target.request != nil || (isAgain && failed?.mayRun == true))
+        // Its row may be here: the app was ended before Telegram had the answer.
+        self.settle(chat)
+        guard self.sends[id] != nil else {
+            return
+        }
+        if let held {
+            self.computerKeeps(id, in: chat.id, held)
+            return
+        }
         // The computer answers a message it has with what it took or why
         // not, in its own time: a chat's first file is one it sets a folder
         // up for. Until then the message is on its way, as Telegram shows
@@ -2789,15 +3157,28 @@ final class TelegramWorld {
         }
         let transmission = UUID().uuidString.lowercased()
         self.sends[request]?.attempts += 1
-        self.sends[request]?.repeated = send.repeated || send.interrupted || send.transmission != nil
+        self.sends[request]?.repeated = send.repeated || send.interrupted || send.isKept || send.transmission != nil
         self.sends[request]?.transmission = transmission
         var frame = send.frame
         frame.requestId = transmission
+        frame.client = Wire.ClientIdentity(name: "ios")
         if !send.files.isEmpty {
-            // A picture a model reads is handed to it; any other file is kept for the agent's tools.
+            // Images go as image attachments; voice notes and audio files carry explicit audio metadata; other files stay documents.
             frame.attachments = send.files.map { file in
                 let shown = ["image/jpeg", "image/png", "image/webp", "image/gif"].contains(file.facts.type)
-                return Wire.Attachment(data: file.data.base64EncodedString(), type: shown ? "image" : "document", mediaType: file.facts.type, filename: file.name)
+                let fileKind = file.facts.kind(named: file.name)
+                let isVoice = fileKind == .voice
+                let isAudio = isVoice || file.facts.type.hasPrefix("audio/")
+                let wireType = shown ? "image" : (isAudio ? "audio" : "document")
+                let durationMs = isAudio ? file.facts.seconds.map { Int($0) * 1000 } : nil
+                return Wire.Attachment(
+                    data: file.data.base64EncodedString(),
+                    type: wireType,
+                    mediaType: file.facts.type,
+                    filename: file.name,
+                    voice: isAudio ? isVoice : nil,
+                    durationMs: durationMs
+                )
             }
         }
         self.send(frame.json)
@@ -2852,10 +3233,6 @@ final class TelegramWorld {
               fields["client_request_id"] == nil || fields["client_request_id"] as? String == request.request else {
             return
         }
-        if code == "worker_stopping", let chat = self.sends[request]?.chat, !chat.queuedSends.isEmpty {
-            // Each message behind it would only be refused as well.
-            self.holdForRestart(chat)
-        }
         if Wire.sendRefusals[code] != nil, self.sends[request]?.repeated == false {
             // The computer's own words name rights and chats: they are not shown.
             self.refuse(request, code: code)
@@ -2876,7 +3253,7 @@ final class TelegramWorld {
     /// The computer has the message, in the chat it calls `session`. `stored`
     /// is its text as kept there; nil when the answer does not give it. `read`
     /// is the first read of a chat the computer sends the changes of from now on.
-    private func take(_ request: SendID, session: String, stored: String?, read: [String: Any]? = nil) {
+    private func take(_ request: SendID, session: String, stored: String?, read: [String: Any]? = nil, msgId: String? = nil, audioAttachments: [[String: Any]]? = nil) {
         guard let send = self.sends.removeValue(forKey: request) else {
             return
         }
@@ -2887,14 +3264,35 @@ final class TelegramWorld {
             self.kept.took(chat.id)
         }
         self.adopt(chat, as: session)
+        let begun = self.begin(chat, send.side, text: send.text, files: send.files.count)
+        chat.liveRequest = request.request
+        chat.runActive = chat.runActive || !send.isKept
+        chat.filing += send.files.isEmpty ? 0 : 1
+        let parsedAudio = (audioAttachments ?? []).compactMap(AudioAttachment.init)
+        if !parsedAudio.isEmpty {
+            for att in parsedAudio {
+                let held = chat.liveAudioAttachments[att.attachmentId]
+                if Self.shouldReplaceAudio(held, with: att) {
+                    chat.liveAudioAttachments[att.attachmentId] = att
+                }
+            }
+            if chat.turns[begun.turn]?.isEmpty == false {
+                if let msgId, !msgId.isEmpty {
+                    chat.turns[begun.turn]?[0].id = msgId
+                }
+                chat.turns[begun.turn]?[0].audioAttachments = parsedAudio.map { chat.liveAudioAttachments[$0.attachmentId] ?? $0 }
+            }
+        } else if let msgId, !msgId.isEmpty, chat.turns[begun.turn]?.isEmpty == false {
+            chat.turns[begun.turn]?[0].id = msgId
+        }
         let finish = { [weak self] in
-            send.completion((send.messages, send.date))
             guard let self else {
                 return
             }
+            send.completion(self.row(of: request.request, in: chat).flatMap { self.numbers(of: $0, in: chat, send.side) } ?? (begun.ids, begun.date))
             chat.filing -= send.files.isEmpty ? 0 : 1
             self.touch(chat)
-            if wasLocal || chat.transcript.revision == nil {
+            if wasLocal || send.isKept || chat.transcript.revision == nil {
                 // Its settings are not in the answer, or its turns are not.
                 self.refresh(chat)
             } else if !chat.opened {
@@ -2907,15 +3305,15 @@ final class TelegramWorld {
         if send.files.isEmpty {
             finish()
         } else if let stored {
-            self.keep(send, written: TelegramMarkers.split(stored), completion: finish)
+            self.keep(send, at: begun.turn, written: TelegramMarkers.split(stored), completion: finish)
         } else {
-            self.readStored(send, completion: finish)
+            self.readStored(send, at: begun.turn, completion: finish)
         }
     }
 
     /// Reads where the computer keeps the files of a message it took earlier:
     /// the answer to a repeated send says only that it has it.
-    private func readStored(_ send: Send, completion: @escaping () -> Void) {
+    private func readStored(_ send: Send, at turn: Int, completion: @escaping () -> Void) {
         self.request(["action": "load_session", "session_id": send.chat.id, "history_version": 3, "fields": [String]()]) { [weak self] _, data in
             let read = TelegramTranscript()
             _ = read.take(read: data)
@@ -2923,7 +3321,7 @@ final class TelegramWorld {
             let found = read.turns.flatMap(\.rows).filter { $0.role == "user" }.map { TelegramMarkers.split($0.content.value) }
                 .last(where: { $0.files.count == send.files.count && $0.text == words })
             // With no such row the files are given by name until the chat is read.
-            self?.keep(send, written: found ?? (send.text, send.files.map { TelegramFile(name: $0.name, path: "") }), completion: completion)
+            self?.keep(send, at: turn, written: found ?? (send.text, send.files.map { TelegramFile(name: $0.name, path: "") }), completion: completion)
         }
     }
 
@@ -2933,18 +3331,55 @@ final class TelegramWorld {
             return
         }
         switch code {
+        case "request_admitted" where send.isKept:
+            // It has started: its row is in the chat, or in the turn it went into.
+            self.refresh(send.chat)
+            self.queue.asyncAfter(deadline: .now() + Self.startTime) { [weak self] in
+                if self?.sends[request]?.transmission != nil {
+                    self?.take(request, session: send.chat.id, stored: nil)
+                }
+            }
         case "request_admitted":
             // It took the message on an earlier attempt.
             self.take(request, session: send.chat.id, stored: nil)
+        case "request_withdrawn" where send.isAgain:
+            // The person sends it once more: it is another message.
+            self.sends[request] = nil
+            self.spentRequests.insert(request)
+            self.settleFiles(of: send)
+            self.queueAgain(send, TelegramKept.SendTarget(branch: send.target.branch, request: nil, opening: send.target.opening))
+            self.drainQueuedSend(for: send.chat)
+        case "request_withdrawn":
+            self.discard(request)
         case "request_pending":
             // It has the message and is still at it: asking again is no attempt.
             self.sends[request]?.attempts -= 1
             self.transmitAgain(request, after: retryAfter)
+        case "run_active" where self.keepsMessages(in: send.chat):
+            // The chat's first message is still being taken in.
+            self.sends[request]?.attempts -= 1
+            self.transmitAgain(request, after: 2)
         case "run_active":
-            self.requeueAfterRunActive(request)
+            self.sends[request] = nil
+            self.settleFiles(of: send)
+            send.chat.runActive = true
+            self.queueAgain(send, send.target)
+            // The end of the turn is told. It is asked for as well: the computer may have been busy with something it tells no end of.
+            self.queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+                if let self, self.connected, send.chat.runActive, !send.chat.queuedSends.isEmpty {
+                    self.askRunState(send.chat)
+                }
+            }
         default:
             self.refuse(request, code: code, detail: detail)
         }
+    }
+
+    /// The message goes out again before those written after it.
+    private func queueAgain(_ send: Send, _ target: TelegramKept.SendTarget) {
+        send.chat.queuedSends.insert(QueuedSend(side: send.side, text: send.text, files: send.files, random: send.random, target: target, completion: send.completion), at: 0)
+        self.catalogue.remark()
+        TelegramServerLog.write("queued again \(send.chat.id.suffix(6)) queue=\(send.chat.queuedSends.count)")
     }
 
     /// A command the computer carried out itself: no turn runs and none is
@@ -2956,11 +3391,11 @@ final class TelegramWorld {
         self.sends[request] = nil
         self.kept.answered(request.request, in: request.chat)
         let chat = send.chat
-        send.completion((send.messages, send.date))
-        chat.filing -= send.files.isEmpty ? 0 : 1
+        let begun = self.begin(chat, send.side, text: send.text)
         chat.live = nil
-        chat.runActive = false
-        chat.turns[send.turn]?.append(Row(id: "command_" + request.request, role: "assistant", kind: "assistant", content: answer, date: TelegramWorld.now, blocks: [], running: false))
+        self.settleFiles(of: send)
+        send.completion((begun.ids, begun.date))
+        chat.turns[begun.turn]?.append(Row(id: "command_" + request.request, role: "assistant", kind: "assistant", content: answer, date: TelegramWorld.now, blocks: [], running: false))
         self.catalogue.touched?(chat)
         self.drainQueuedSend(for: chat)
     }
@@ -2968,45 +3403,23 @@ final class TelegramWorld {
     /// The computer kept a message's files: its text as stored names where,
     /// in the order they were sent, so what the phone knows of each file is
     /// known of the computer's.
-    private func keep(_ send: Send, written: (text: String, files: [TelegramFile]), completion: @escaping () -> Void) {
+    private func keep(_ send: Send, at turn: Int? = nil, written: (text: String, files: [TelegramFile]), completion: @escaping () -> Void) {
         let chat = send.chat
-        if chat.turns[send.turn]?.isEmpty == false {
-            chat.turns[send.turn]?[0].content = written.text
-            chat.turns[send.turn]?[0].files = written.files
+        if let turn, chat.live == turn, chat.turns[turn]?.isEmpty == false {
+            chat.turns[turn]?[0].content = written.text
+            chat.turns[turn]?[0].files = written.files
         }
         if written.files.count == send.files.count {
             for (file, sent) in zip(written.files, send.files) where !file.path.isEmpty {
                 self.files.know(file.path, sent.facts)
             }
         }
-        for sent in send.files {
-            self.files.settle(sent.facts, session: chat.id)
-        }
+        self.settleFiles(of: send)
         self.files.learn(written.files.filter { !$0.path.isEmpty }, session: chat.id, connection: self.connection, completion: completion)
     }
 
-    private func rollbackSend(_ send: Send) {
-        let chat = send.chat
-        chat.filing -= send.files.isEmpty ? 0 : 1
-        if chat.live == send.turn {
-            chat.live = nil
-            chat.turns[send.turn] = nil
-            if !send.hadTotal && chat.transcript.turns.isEmpty {
-                chat.total = nil
-            } else if chat.total == send.turn + 1 {
-                chat.total = send.turn
-            }
-            for id in send.messages {
-                chat[keyPath: send.side.told][id] = nil
-            }
-        }
-        for sent in send.files {
-            self.files.settle(sent.facts, session: chat.id)
-        }
-    }
-
-    /// A message the computer did not take, or may not have: the turn it
-    /// began is not one, and the person is told why. Not told with no `code`.
+    /// A message the computer did not take, or may not have: the
+    /// person is told why. Not told with no `code`.
     private func refuse(_ request: SendID, code: String?, detail: String = "") {
         guard let send = self.sends.removeValue(forKey: request) else {
             return
@@ -3022,8 +3435,7 @@ final class TelegramWorld {
                 self.failedRequests[Self.content(of: chat, text: send.text, files: send.files)] = (send.target, send.repeated || Self.openEnds.contains(code))
             }
         }
-        self.rollbackSend(send)
-        chat.runActive = false
+        self.settleFiles(of: send)
         send.completion(nil)
         if let code {
             self.tellNotSent(code: code, detail: detail)
@@ -3032,7 +3444,10 @@ final class TelegramWorld {
             // Turns missed while the message held the chat, or the message itself.
             self.refresh(chat)
         }
-        self.drainQueuedSend(for: chat)
+        if code != "worker_stopping" {
+            // It would refuse the next one as well: that one waits for the next connection.
+            self.drainQueuedSend(for: chat)
+        }
     }
 
     /// Telegram marks a message as not sent without a reason: the reason is
@@ -3075,45 +3490,9 @@ final class TelegramWorld {
         return (zh ? "消息未发送：" : "Message not sent. ") + reason
     }
 
-    /// Re-queues an unaccepted send after `run_active` without failing it back to Telegram.
-    private func requeueAfterRunActive(_ request: SendID) {
-        guard let send = self.sends.removeValue(forKey: request) else {
-            return
-        }
-        let chat = send.chat
-        self.rollbackSend(send)
-        chat.runActive = true
-        let target = send.target
-        chat.queuedSends.insert(QueuedSend(side: send.side, text: send.text, files: send.files, random: send.random, target: target, completion: send.completion), at: 0)
-        TelegramServerLog.write("requeue run_active \(chat.id.suffix(6)) queue=\(chat.queuedSends.count)")
-        self.scheduleRunActiveProbe(for: chat)
-    }
-
-    /// Messages wait for a run whose end the computer tells. Whether there is
-    /// one is asked a moment later, once: the computer may have been busy with
-    /// something it tells no end of.
-    private func scheduleRunActiveProbe(for chat: Chat) {
-        guard !chat.asksRunState else {
-            return
-        }
-        chat.asksRunState = true
-        self.queue.asyncAfter(deadline: .now() + 2.0) { [weak self, weak chat] in
-            guard let self, let chat, chat.asksRunState else {
-                return
-            }
-            chat.asksRunState = false
-            if self.connected, chat.runActive, !chat.queuedSends.isEmpty, !self.hasInFlightSend(for: chat) {
-                self.askRunState(chat)
-            }
-        }
-    }
-
+    /// Sends the next message that waits on the phone, where one can go out.
     func drainQueuedSend(for chat: Chat) {
-        guard !self.mustWait,
-              self.chats[chat.id] === chat,
-              !chat.queuedSends.isEmpty,
-              chat.restartHold == nil,
-              !self.isBusy(chat) else {
+        guard self.chats[chat.id] === chat, !chat.queuedSends.isEmpty, self.canSend(in: chat) else {
             return
         }
         self.failOverdue(in: chat)
@@ -3123,7 +3502,7 @@ final class TelegramWorld {
         let next = chat.queuedSends.removeFirst()
         self.catalogue.remark()
         self.kept.waited(next.random)
-        self.dispatchSend(chat, next.side, text: next.text, files: next.files, random: next.random, target: next.target, completion: next.completion)
+        self.dispatch(chat, next)
     }
 
     private func drainAllQueuedSends() {
@@ -3133,10 +3512,10 @@ final class TelegramWorld {
     }
 
     private func failQueuedSends(for chat: Chat, code: String? = nil) {
-        guard !chat.queuedSends.isEmpty else {
+        let pending = chat.queuedSends
+        guard !pending.isEmpty else {
             return
         }
-        let pending = chat.queuedSends
         chat.queuedSends = []
         for item in pending {
             self.kept.waited(item.random)
@@ -3210,16 +3589,40 @@ final class TelegramWorld {
     }
 
     func delete(_ chat: Chat) {
+        self.remove(chat, .deleted)
+    }
+
+    /// The chat leaves the phone, and is in the computer's archive (`archived`).
+    func archive(_ chat: Chat) {
+        let zh = AppLanguage.isChinese
+        guard !self.isDemo, !chat.local else {
+            self.catalogue.tell(self.isDemo ? (zh ? "演示模式下不能归档对话。" : "Chats cannot be archived in demo mode.")
+                : (zh ? "电脑还没有这个对话，请稍后再归档。" : "The computer does not have this chat yet. Archive it later."))
+            return
+        }
+        // They would leave the phone with the chat, unsent.
+        guard chat.queuedSends.isEmpty, !self.hasUnansweredSend(in: chat) else {
+            self.catalogue.tell(zh ? "这个对话还有没发出的消息，请等它们发出后再归档。" : "Messages of this chat have not been sent yet. Archive it once they are.")
+            return
+        }
+        self.remove(chat, .archived)
+    }
+
+    private func remove(_ chat: Chat, _ kind: TelegramKept.Change.Kind) {
         self.failQueuedSends(for: chat)
+        self.discardKept(in: chat)
         chat.runActive = false
         // Sent again on the next connection, it would begin the chat anew.
         for request in self.sends.filter({ $0.value.chat === chat }).keys {
             self.refuse(request, code: nil)
         }
         self.chats[chat.id] = nil
+        // In the archive it has what was changed of it before.
+        let others = kind == .archived ? self.kept.changes.filter { $0.chat == chat.id } : []
         self.kept.forget(chat.id)
+        others.forEach(self.kept.keep)
         self.catalogue.gone?(chat)
-        self.change(chat, .deleted)
+        self.change(chat, kind)
     }
 
     // MARK: Changes the computer has not confirmed
@@ -3255,7 +3658,7 @@ final class TelegramWorld {
                 isMade = row?["title"] as? String == change.title
             case .pinned:
                 isMade = (row?["pinned"] as? Bool ?? false) == change.pinned
-            case .deleted:
+            case .deleted, .archived:
                 isMade = row == nil
             }
             if isMade || row == nil && self.chats[change.chat]?.listing == nil {
@@ -3278,6 +3681,9 @@ final class TelegramWorld {
             frame["pinned"] = change.pinned ?? false
         case .deleted:
             frame["action"] = "delete_session"
+        case .archived:
+            frame["action"] = "update_session_flags"
+            frame["archived"] = true
         }
         self.send(frame)
     }
@@ -3327,7 +3733,7 @@ final class TelegramWorld {
                 self.rawSessions?[chat]?["pinned"] = pinned
             }
             self.apply([chat])
-        case .deleted:
+        case .deleted, .archived:
             self.rawSessions?[chat] = nil
         }
         self.keepLists()
@@ -3342,7 +3748,7 @@ final class TelegramWorld {
             // It restarts: the change is sent again on the next connection.
             return
         }
-        let title = change.kind == .deleted ? self.rawSessions?[change.chat]?["title"] as? String : self.chats[change.chat]?.title
+        let title = [.deleted, .archived].contains(change.kind) ? self.rawSessions?[change.chat]?["title"] as? String : self.chats[change.chat]?.title
         self.kept.settled(change)
         self.apply([change.chat])
         self.catalogue.tell(Self.refusal(of: change, title: title ?? "", code: code, by: self.catalogue.name(of: self)))
@@ -3358,6 +3764,8 @@ final class TelegramWorld {
             what = change.pinned == true ? (zh ? "“\(title)”没有置顶" : "“\(title)” was not pinned") : (zh ? "“\(title)”没有取消置顶" : "“\(title)” was not unpinned")
         case .deleted:
             what = zh ? "“\(title)”没有删除" : "“\(title)” was not deleted"
+        case .archived:
+            what = zh ? "“\(title)”没有归档" : "“\(title)” was not archived"
         }
         let why: String
         switch code {
@@ -3395,7 +3803,7 @@ final class TelegramWorld {
             self.touch(chat)
         }
         guard self.connected, let execution = chat.execution else {
-            chat.stopWanted = chat.runActive || !self.runsRead
+            chat.stopWanted = chat.runActive || self.hasUnansweredSend(in: chat) || !self.runsRead
             return
         }
         chat.stopWanted = false
@@ -3414,7 +3822,7 @@ final class TelegramWorld {
         self.pendingRequests[requestId] = { type, data in
             guard !done else { return }
             done = true
-            completion(type, (data as? [String: Any]) ?? [:])
+            completion(type, (data as? [String: Any]) ?? ["rows": data])
         }
         self.queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard !done else { return }
@@ -3802,10 +4210,14 @@ final class TelegramWorld {
         switch kind {
         case "stream_event":
             self.show(chat, chat.transcript.take(text: data))
+        case "audio_transcription_updated":
+            if let raw = data["attachment"] as? [String: Any], let updated = AudioAttachment(raw) {
+                self.applyAudioAttachmentUpdate(chat, msgId: data["msg_id"] as? String, attachment: updated)
+            }
         case "error":
             // The end of the run is told on its own, and a message the computer
             // refuses is named: this is a turn that failed.
-            guard !self.hasInFlightSend(for: chat), data["code"] as? String != "run_active" else {
+            guard !self.hasUnansweredSend(in: chat), data["code"] as? String != "run_active" else {
                 return
             }
             guard chat.total != nil else {
@@ -3822,6 +4234,155 @@ final class TelegramWorld {
             self.touch(chat)
         default:
             break
+        }
+    }
+
+    // MARK: Structured audio attachments & Telegram transcriptions
+
+    /// Monotonic freshness check so stale snapshots/frames never regress newer state,
+    /// while a newer retry (`updatedAt` greater) cleanly advances an older terminal failure.
+    static func shouldReplaceAudio(_ current: AudioAttachment?, with incoming: AudioAttachment) -> Bool {
+        guard let current else {
+            return true
+        }
+        if incoming.updatedAt > 0 && current.updatedAt > 0 {
+            if incoming.updatedAt < current.updatedAt {
+                return false
+            }
+            if incoming.updatedAt > current.updatedAt {
+                return true
+            }
+        }
+        if current.isTerminal && !incoming.isTerminal {
+            return false
+        }
+        if incoming.isTerminal && !current.isTerminal {
+            return true
+        }
+        return incoming != current
+    }
+
+    func applyAudioAttachmentUpdate(_ chat: Chat, msgId: String?, attachment: AudioAttachment) {
+        guard Self.shouldReplaceAudio(chat.liveAudioAttachments[attachment.attachmentId], with: attachment) else {
+            return
+        }
+        chat.liveAudioAttachments[attachment.attachmentId] = attachment
+        if attachment.errorCode == "cloud_blocked" {
+            self.noteVoiceCloudPolicy("local_only")
+        }
+        let hasMsgId = msgId?.isEmpty == false
+        var matched = false
+        for turn in chat.turns.keys {
+            guard var rows = chat.turns[turn] else {
+                continue
+            }
+            var changed = false
+            for idx in rows.indices where rows[idx].role == "user" {
+                if let existingIndex = rows[idx].audioAttachments.firstIndex(where: { $0.attachmentId == attachment.attachmentId }) {
+                    if Self.shouldReplaceAudio(rows[idx].audioAttachments[existingIndex], with: attachment) {
+                        rows[idx].audioAttachments[existingIndex] = attachment
+                        changed = true
+                    }
+                    matched = true
+                    break
+                }
+                if hasMsgId {
+                    if rows[idx].id == msgId {
+                        rows[idx].audioAttachments.append(attachment)
+                        changed = true
+                        matched = true
+                        break
+                    }
+                } else if rows[idx].id.isEmpty,
+                          !attachment.path.isEmpty,
+                          rows[idx].files.contains(where: { $0.path == attachment.path }) {
+                    rows[idx].audioAttachments.append(attachment)
+                    changed = true
+                    matched = true
+                    break
+                }
+            }
+            if changed {
+                chat.turns[turn] = rows
+            }
+            if matched {
+                break
+            }
+        }
+        self.pushAudioTranscriptions(chat)
+    }
+
+    private static func matchingAudioAttachment(in row: Row, filePath: String?) -> AudioAttachment? {
+        guard !row.audioAttachments.isEmpty else {
+            return nil
+        }
+        if let filePath, !filePath.isEmpty {
+            if let exact = row.audioAttachments.first(where: { $0.path == filePath }) {
+                return exact
+            }
+            let base = (filePath as NSString).lastPathComponent
+            if let byName = row.audioAttachments.first(where: { !$0.path.isEmpty && ($0.path as NSString).lastPathComponent == base }) {
+                return byName
+            }
+        }
+        if row.files.count <= 1 && row.audioAttachments.count == 1 {
+            return row.audioAttachments[0]
+        }
+        return nil
+    }
+
+    func audioAttachment(in chat: Chat, side: Side, telegramMessageId: Int32) -> (rowId: String, attachment: AudioAttachment)? {
+        guard let entry = self.messages(of: chat, side).first(where: { $0.id == telegramMessageId }),
+              let row = entry.row,
+              let attachment = Self.matchingAudioAttachment(in: row, filePath: entry.filePath) else {
+            return nil
+        }
+        return (row.id, attachment)
+    }
+
+    func pushAudioTranscriptions(_ chat: Chat) {
+        guard chat.total != nil, chat.filing == 0 else {
+            return
+        }
+        var updates: [Api.Update] = []
+        for side in [Side.forum, .agent] {
+            guard chat.shown.contains(side), let place = self.place(chat, side) else {
+                continue
+            }
+            let handed = chat[keyPath: side.told]
+            let peerKey: String
+            if case let .peerChannel(channel) = place.peer {
+                peerKey = "c\(channel.channelId)"
+            } else if case let .peerUser(user) = place.peer {
+                peerKey = "u\(user.userId)"
+            } else {
+                peerKey = "other"
+            }
+            for entry in self.messages(of: chat, side) {
+                // Only emit once Telegram holds this message id; otherwise Postbox drops the update.
+                guard handed[entry.id] != nil,
+                      let row = entry.row,
+                      !row.audioAttachments.isEmpty,
+                      let attachment = Self.matchingAudioAttachment(in: row, filePath: entry.filePath),
+                      let display = attachment.telegramDisplay else {
+                    continue
+                }
+                let key = "\(side):\(peerKey):\(entry.id)"
+                if let previous = chat.pushedTranscriptions[key], previous.flags == display.flags && previous.text == display.text {
+                    continue
+                }
+                chat.pushedTranscriptions[key] = display
+                updates.append(.updateTranscribedAudio(.init(
+                    flags: display.flags,
+                    peer: place.peer,
+                    msgId: entry.id,
+                    transcriptionId: attachment.transcriptionId,
+                    text: display.text
+                )))
+            }
+        }
+        if !updates.isEmpty {
+            self.catalogue.changed?(.updates(.init(updates: updates, users: [], chats: [], date: TelegramWorld.now, seq: 0)))
         }
     }
 }

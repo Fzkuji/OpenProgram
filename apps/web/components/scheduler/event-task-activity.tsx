@@ -9,7 +9,7 @@ import { recentTime } from "@/components/right-sidebar/running/running-format";
 import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { useTranslation } from "@/lib/i18n";
-import { checkNow, readState, runNewest } from "./event-task-api";
+import { checkNow, readState, runNow } from "./event-task-api";
 import { activityDetail, activityWords, type EventState } from "./event-task-model";
 import styles from "./scheduler-page.module.css";
 
@@ -49,7 +49,7 @@ export function EventTaskActivity({ taskId, enabled, checked }: {
     setWorking(what);
     setSaid(null);
     try {
-      const next = await (what === "check" ? checkNow : runNewest)(taskId, zh);
+      const next = await (what === "check" ? checkNow : runNow)(taskId, zh);
       if (next.busy) { setSaid({ text: text("A check is going on.", "正在检查。"), failed: false }); return; }
       setState(next);
       if (!next.error) {

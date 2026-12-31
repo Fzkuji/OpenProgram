@@ -144,7 +144,7 @@
 <ul>
 <li><strong>回退。</strong>一个事务给目标之后的内容写上 <code translate="no">hidden</code> 并移动 head。只有这一列说明它们已撤回。</li>
 <li><strong>带文件的回退。</strong>先写下计划，再改文件，最后在一个事务里写入消息的变化和结果。中途被杀死的进程留下计划：下一次为写入而打开时把文件恢复原状；如果消息已经移动，则完成剩下的部分。只读的 store 在此之前拒绝这个对话（<code translate="no">UnfinishedRewindError</code>）。</li>
-<li><strong>删除。</strong>消息及其调用被隐藏，后面的内容接到前一条消息上。24 小时内可以撤销，之后由批量进程清除（<code translate="no">operations/utility_host/upkeep.py</code>）。</li>
+<li><strong>删除。</strong>消息及其调用被隐藏，后面的内容接到前一条消息上。24 小时内可以撤销，之后由批量进程清除（<code translate="no">operations/utility_host/upkeep.py</code>），对话的 <code translate="no">events.jsonl</code> 只留下不含参数的安全事件。</li>
 <li><strong>由消息生成的名称。</strong><code translate="no">title_from</code> 和 <code translate="no">name_from</code> 保存自动标题或分支名所依据的消息编号。清除其中一条消息时，名称一并移除。用户自己起的名称保留。</li>
 <li><strong>副本。</strong>把对话分支到新对话时，消息会得到新的 id。<code translate="no">fork.ids</code> 从原消息指向它的副本，所以删除时能列出仍保留副本的对话。</li>
 <li><strong>合并。</strong>回复保存 <code translate="no">merged_from</code>，即它由哪些分支末端合成；每个被合并的分支保存 <code translate="no">merged_into</code>。两者在同一个事务里写入。</li>

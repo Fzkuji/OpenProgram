@@ -3,7 +3,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { DesktopAttentionService, DEDUPE_MS } = require("../../main/windows/attention-service");
+const { DesktopAttentionService, AWAY_SECONDS } = require("../../main/windows/attention-service");
 
 function fakeBlocker() {
   let next = 1;
@@ -31,7 +31,7 @@ function harness(overrides = {}) {
   const opened = [];
   const emitted = [];
   let focused = false;
-  let clock = 1_000;
+  let idle = 0;
   const blocker = fakeBlocker();
   const service = new DesktopAttentionService({
     statePath: path.join(dir, "attention.json"),
@@ -47,17 +47,23 @@ function harness(overrides = {}) {
     },
     powerSaveBlocker: blocker,
     isAppFocused: () => focused,
-    openSession: (sender, sessionId) => opened.push([sender, sessionId]),
+    secondsSinceInput: () => idle,
+    text: (_english, chinese) => chinese,
+    openSession: (sessionId) => opened.push(sessionId),
     emit: (prefs) => emitted.push(prefs),
-    now: () => clock,
     ...overrides,
   });
   return {
     dir, service, shown, opened, emitted, blocker,
     setFocused(value) { focused = value; },
-    advance(ms) { clock += ms; },
+    setIdle(seconds) { idle = seconds; },
   };
 }
+
+const notice = (fields = {}) => ({
+  id: "n1", title: { en: "Fix tests", zh: "修测试" }, body: { en: "Finished", zh: "已完成" },
+  session_id: "s1", urgent: false, phones: false, ...fields,
+});
 
 function checkDefaultsAndPersistence() {
   const h = harness();
@@ -83,53 +89,62 @@ function checkDefaultsAndPersistence() {
   assert.deepEqual(repaired.getPrefs(), { notifications: true, keepAwake: true, sound: "default" }, "a broken file falls back to defaults");
 }
 
-function checkOneNotificationPerKey() {
+function checkWhatBecomesOfANotice() {
   const h = harness();
-  const request = { key: "done:s1:e1", title: "Fix tests", body: "Finished", sessionId: "s1" };
-  assert.equal(h.service.notify(1, request), true);
-  assert.equal(h.service.notify(2, request), false, "a second window's copy of the same event is dropped");
-  assert.equal(h.shown.length, 1);
+  assert.equal(h.service.tell(notice()), "shown");
+  assert.deepEqual([h.shown[0].options.title, h.shown[0].options.body], ["修测试", "已完成"], "in the App's language");
   h.shown[0].click();
-  assert.deepEqual(h.opened, [[1, "s1"]], "clicking opens the session in the window that reported it");
-  h.advance(DEDUPE_MS + 1);
-  assert.equal(h.service.notify(1, request), true, "the key is forgotten after the dedupe window");
-}
+  assert.deepEqual(h.opened, ["s1"], "clicking opens the conversation");
 
-function checkFocusedAppStaysQuiet() {
-  const h = harness();
   h.setFocused(true);
-  assert.equal(h.service.notify(1, { key: "k", title: "T", sessionId: "s" }), false);
+  assert.equal(h.service.tell(notice()), "shown");
+  assert.equal(h.shown.length, 1, "the user already looks at the App");
+  assert.equal(h.service.tell(notice({ urgent: true })), "shown");
+  assert.equal(h.shown.length, 2, "a reminder the user set shows even while the App has focus");
+
+  h.setIdle(AWAY_SECONDS);
+  assert.equal(h.service.tell(notice({ phones: true })), "away", "a phone can take it while nobody is here");
   h.setFocused(false);
-  assert.equal(h.service.notify(2, { key: "k", title: "T", sessionId: "s" }), false,
-    "an event the user saw while focused is not replayed by a slower window");
-  assert.equal(h.shown.length, 0);
+  assert.equal(h.service.tell(notice()), "shown", "no phone: it waits on the computer");
+  assert.equal(h.shown.length, 3);
+
+  h.service.setPrefs({ notifications: false });
+  assert.equal(h.service.tell(notice({ urgent: true })), "off");
+  assert.equal(harness({ notificationsSupported: () => false }).service.tell(notice()), "", "the Worker posts it itself");
 }
 
-function checkDisabledAndMalformed() {
+async function checkTheWorkerIsAskedAgainAndAgain() {
   const h = harness();
-  assert.equal(h.service.notify(1, { title: "no key" }), false);
-  assert.equal(h.service.notify(1, null), false);
-  h.service.setPrefs({ notifications: false });
-  assert.equal(h.service.notify(1, { key: "k", title: "T" }), false);
-  assert.equal(h.shown.length, 0);
-  const long = harness();
-  long.service.notify(1, { key: "x", title: "t".repeat(500), body: "b\n\n".repeat(500) });
-  assert.ok(long.shown[0].options.title.length <= 120);
-  assert.ok(long.shown[0].options.body.length <= 240);
-  assert.ok(!long.shown[0].options.body.includes("\n"));
+  const asked = [];
+  const stop = new AbortController();
+  const answers = [null, { notice: null }, { notice: notice() }, { notice: { id: "broken" } }, null];
+  let pauses = 0;
+  await h.service.watch(async (route, body) => {
+    assert.equal(route, "/api/desktop/notices/next");
+    asked.push(body);
+    if (asked.length === answers.length) stop.abort();
+    return answers[asked.length - 1];
+  }, { signal: stop.signal, pause: async () => { pauses += 1; } });
+  assert.deepEqual(asked, [
+    { notifications: true }, { notifications: true }, { notifications: true },
+    { id: "n1", result: "shown", notifications: true },
+    { id: "broken", result: "", notifications: true },
+  ], "each question says what became of the notice before");
+  assert.equal(pauses, 1, "only a Worker that does not answer is waited for");
+  assert.equal(h.shown.length, 1);
 }
 
 function checkSounds() {
   const played = [];
   const h = harness({ listSystemSounds: () => ["Ping", "Glass", "bad/name"], playSound: (name) => played.push(name) });
   assert.deepEqual(h.service.getSounds(), ["Glass", "Ping"], "only safe names are offered");
-  h.service.notify(1, { key: "a", title: "Done" });
+  h.service.tell(notice());
   assert.equal(h.shown.at(-1).options.sound, undefined, "default keeps the system sound");
   h.service.setPrefs({ sound: "system:Glass" });
-  h.service.notify(1, { key: "b", title: "Done" });
+  h.service.tell(notice());
   assert.equal(h.shown.at(-1).options.sound, "Glass");
   h.service.setPrefs({ sound: "none" });
-  h.service.notify(1, { key: "c", title: "Done" });
+  h.service.tell(notice());
   assert.equal(h.shown.at(-1).options.silent, true);
   h.service.setPrefs({ sound: "system:../../etc" });
   assert.equal(h.service.getPrefs().sound, "default", "an unknown value falls back to default");
@@ -155,15 +170,6 @@ function checkKeepAwake() {
   assert.equal(h.blocker.started.size, 1, "turning it back on while busy holds again");
 }
 
-function checkUrgentShowsWhileFocused() {
-  const h = harness();
-  h.setFocused(true);
-  assert.equal(h.service.notify(1, { key: "turn", title: "Chat", body: "Finished", sessionId: "s1" }), false);
-  assert.equal(h.service.notify(1, { key: "reminder:1", title: "Reminder", body: "Stretch", sessionId: "", urgent: true }), true,
-    "a reminder the user set shows even while the App has focus");
-  assert.equal(h.shown.length, 1);
-}
-
 function checkBusyTransitions() {
   const events = [];
   const h = harness({ onBusyChange: (busy) => events.push(busy) });
@@ -179,8 +185,8 @@ function checkBusyTransitions() {
 
 function checkWaitingAndAttention() {
   const counts = [];
-  const flashed = [];
-  const h = harness({ onWaitingChange: (count) => counts.push(count), onAttention: (sender) => flashed.push(sender) });
+  let flashed = 0;
+  const h = harness({ onWaitingChange: (count) => counts.push(count), onAttention: () => { flashed += 1; } });
   h.service.reportWaiting(1, 2);
   h.service.reportWaiting(2, 2);
   h.service.reportWaiting(1, 0);
@@ -188,25 +194,20 @@ function checkWaitingAndAttention() {
   h.service.reportWaiting(2, 1);
   h.service.forgetSender(2);
   assert.deepEqual(counts, [2, 0, 1, 0], "windows report the same chats, so they are not added up");
-  const event = (key) => ({ key, title: "Chat", body: "Finished", sessionId: "s1" });
-  h.service.notify(3, event("a"));
-  h.service.notify(4, event("a"));
-  assert.deepEqual(flashed, [3], "once per event");
+  h.service.tell(notice());
+  assert.equal(flashed, 1);
   h.setFocused(true);
-  h.service.notify(3, event("b"));
+  h.service.tell(notice());
   h.setFocused(false);
   h.service.setPrefs({ notifications: false });
-  h.service.notify(3, event("c"));
-  assert.deepEqual(flashed, [3], "not while the App is in front, nor with notifications off");
+  h.service.tell(notice());
+  assert.equal(flashed, 1, "not while the App is in front, nor with notifications off");
 }
 
 checkDefaultsAndPersistence();
-checkOneNotificationPerKey();
-checkFocusedAppStaysQuiet();
-checkDisabledAndMalformed();
+checkWhatBecomesOfANotice();
 checkKeepAwake();
 checkBusyTransitions();
 checkWaitingAndAttention();
 checkSounds();
-checkUrgentShowsWhileFocused();
-console.log("attention service checks passed");
+checkTheWorkerIsAskedAgainAndAgain().then(() => console.log("attention service checks passed"));

@@ -49,7 +49,7 @@
 <p>Each tool call writes a DAG node with its input, output and caller (<code translate="no">turn_runtime/call_records.py</code> for a chat call, <code translate="no">runtime/agent/runtime/history.py</code> for a call inside an <code translate="no">Agent</code> method). A Program declared <code translate="no">hidden</code> writes none, and gate decisions and model response times are not nodes. The DAG is therefore incomplete as a causal record. Audit reads the events in <code translate="no">events.jsonl</code>.</p>
 
 <h2 id="verification">Checking a wiring change</h2>
-<p><code translate="no">py_compile</code>, relevant unit tests, a deploy to the development instance, healthy <code translate="no">/healthz</code>, one real message through the Web UI (<code translate="no">npm --prefix apps/web run build</code> first for frontend changes).</p>
+<p><code translate="no">py_compile</code>, relevant unit tests, an <a href="../repository/integration.html#delivery">install into the stable App</a>, healthy <code translate="no">/healthz</code>, one real message through the Web UI (<code translate="no">npm --prefix apps/web run build</code> first for frontend changes).</p>
 <p>To check event order, run a turn with one tool call and inspect the session’s <code translate="no">events.jsonl</code>. The response that requested the tool ends before dispatch. A follow-up request has its own response events.</p>
 <pre translate="no" tabindex="0"><code>user.prompt_submitted → model.response_started → model.response_completed → tool.before → tool.after</code></pre>
 <p class="note">Each entry carries session and turn in metadata.</p>

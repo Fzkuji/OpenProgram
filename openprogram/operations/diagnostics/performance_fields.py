@@ -27,7 +27,8 @@ _EXTRA_IDS = {
     "turn_delivery": (),
 }
 #: What an attempt's line adds up over its steps, beside its own times.
-ATTEMPT_TIMES = ("ack_ms", "request_ms", "frame_ms", "tool_ms", "compaction_ms", "cpu_ms", "process_cpu_ms")
+ATTEMPT_TIMES = ("ack_ms", "request_ms", "start_ms", "message_ms", "bind_ms", "resolve_ms", "context_ms", "send_ms",
+                 "frame_ms", "tool_ms", "compaction_ms", "cpu_ms", "process_cpu_ms")
 _STATUSES = frozenset({
     "completed", "cancelled", "failed", "handoff", "incomplete", "not_started", "unknown",
 })
@@ -181,7 +182,7 @@ _KINDS: dict[str, Callable[[Any], dict[str, Any] | None]] = {
                    cpu_ms=_number, peak_mb=_number),
     "computer_use": _fields(
         form=_name, family=_name, target=_name, actions=_each(_name, 20), steps=_number, ok=_flag, sent=_flag,
-        ms=_number, lock_ms=_number, code=_token, cause=_name, stage=_name, recovered=_like("[a-z_,]{1,200}"),
+        ms=_number, lock_ms=_number, read_ms=_number, code=_token, cause=_name, stage=_name, recovered=_like("[a-z_,]{1,200}"),
         delivery=_name),
     "background": _fields(owner=_name, thread=_name, count=_number, ms=_number, cpu_ms=_number, reasons=_counts),
     "background_total": _fields(ms=_number, cpu_ms=_number, passes_cpu_ms=_number, rest_cpu_ms=_number, load=_number),

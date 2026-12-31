@@ -20,10 +20,16 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, TYPE_CHECKING
 
-from .backend import MemoryWriteFailureCode, WriteFailure
+from .backend import MemoryWriteFailureCode, WriteFailure, sanitize_context
 from .management import load_memory_config, organize_topics
 from .management.agent import _run_agent
-from .management.api import extract_facts, render_writer_task
+from .management.api import (
+    changed_files_from_audit,
+    extract_facts,
+    render_writer_task,
+    resolve_writer_agent,
+    trim_sessions_to_facts,
+)
 from .management.transaction import (
     BatchCommit,
     TransactionError,
@@ -34,6 +40,7 @@ from .management.transaction import (
 from .runtime.batch_sources import (
     BatchSources,
     marked_ids as _marked_ids,
+    partially_marked_workspaces,
     pending_turns,
 )
 from .runtime.online import OnlineMemoryRuntime
@@ -161,24 +168,21 @@ def is_trivial_batch(batch: Sequence[ChatTurn]) -> bool:
 
 
 def _agent(
-    model: str | None = None, *, session_model: str | None = None,
+    model: str | None = None,
+    *,
+    session_model: str | None = None,
+    prefer_fast: bool = False,
 ) -> MemoryWriterAgent:
     """A detached writer on the model this write should use.
 
-    ``model`` (an explicit request) and then the ``memory.writer.model``
-    setting win. Otherwise a conversation is written on the model it was
-    chatting with (``session_model``), and an organize pass, which
-    belongs to no conversation, on the last used chat model. The runtime
-    falls back to the default Agent's model, then the last used one, when
-    that model no longer resolves or cannot be used.
+    ``model`` (an explicit request), then ``memory.writer.extract_model``
+    (for ``prefer_fast=True``), then ``memory.writer.model`` win. When
+    ``prefer_fast=True`` with no explicit override, prefers the cheapest ready
+    ``fast``-tier model and falls back cleanly to ``session_model``.
     """
-    from openprogram.state.user.config import read_config
-    from .writer_agent import writer_agent
-
-    configured = (((read_config().get("memory") or {}).get("writer") or {})
-                  .get("model"))
-    configured = str(configured).strip() if configured else None
-    return writer_agent(model or configured or session_model or None)
+    return resolve_writer_agent(
+        model, session_model=session_model, prefer_fast=prefer_fast,
+    )
 
 
 def chat_model(messages: list[dict[str, Any]]) -> str | None:
@@ -199,16 +203,107 @@ def _counter() -> Callable[[str], int]:
     return TokenCounter.resolve(requested_model="claude").count
 
 
+_TOOL_DIGEST_TURN_CHARS = 400
+_TOOL_DIGEST_BATCH_CHARS = 2_000
+_SKIP_DIGEST_TOOLS = frozenset({
+    "memory_search", "memory_get", "memory_update", "memory_save",
+    "memory_forget", "tool_search",
+})
+
+
+def _safe_digest_piece(text: str, limit: int = 120) -> str:
+    """Sanitize and bound one tool-digest snippet, dropping any secret material."""
+    cleaned = " ".join(sanitize_context(str(text or "")).split())
+    if not cleaned:
+        return ""
+    try:
+        from openprogram.state.safeguards.taint_ledger import contains_secret_material
+
+        if contains_secret_material(cleaned):
+            return ""
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("memory digest: secret filter unavailable, dropping snippet: %s", exc)
+        return ""
+    if len(cleaned) > limit:
+        cleaned = cleaned[: max(0, limit - 1)].rstrip() + "…"
+    return cleaned
+
+
+def _tool_outcome_digest(message: dict[str, Any], *, max_chars: int) -> str:
+    """Compact sanitized summary of files edited and tool outcomes for an assistant turn.
+
+    Reads reply calls exclusively via ``session/reading/parts.calls_of`` so
+    storage-format details stay encapsulated.
+    """
+    if message.get("role") != "assistant" or max_chars <= 0:
+        return ""
+    pieces: list[str] = []
+    turn_files = message.get("turn_files")
+    if isinstance(turn_files, dict):
+        file_items: list[str] = []
+        for entry in (turn_files.get("files") or ())[:8]:
+            if not isinstance(entry, dict):
+                continue
+            path = _safe_digest_piece(str(entry.get("path") or ""), 80)
+            op = str(entry.get("op") or "modify").strip()
+            if path:
+                file_items.append(f"{path} ({op})")
+        if file_items:
+            pieces.append("files: " + ", ".join(file_items))
+
+    try:
+        from openprogram.state.store.session.reading.parts import calls_of
+
+        calls = calls_of(message)
+    except Exception:  # noqa: BLE001
+        calls = []
+    for call in calls[:6]:
+        name = str(getattr(call, "name", "") or "").strip()
+        if not name or name in _SKIP_DIGEST_TOOLS:
+            continue
+        arg_hint = ""
+        seen_in = getattr(call, "seen_input", None)
+        if isinstance(seen_in, dict):
+            for key in ("file_path", "path", "command", "cmd", "query", "url", "title"):
+                val = seen_in.get(key)
+                if isinstance(val, str) and val.strip():
+                    arg_hint = _safe_digest_piece(val, 60)
+                    if arg_hint:
+                        break
+        status = "error" if getattr(call, "error", False) else "ok"
+        out_hint = ""
+        seen_out = getattr(call, "seen_output", None)
+        if isinstance(seen_out, str) and seen_out.strip() and (
+            status == "error" or name in ("ask_user", "ask_user_question")
+        ):
+            out_hint = _safe_digest_piece(seen_out, 80)
+        entry_txt = f"{name}({arg_hint})" if arg_hint else name
+        if status == "error":
+            entry_txt += f" [error: {out_hint}]" if out_hint else " [error]"
+        elif out_hint:
+            entry_txt += f" -> {out_hint}"
+        pieces.append(entry_txt)
+
+    if not pieces:
+        return ""
+    joined = "; ".join(pieces)
+    if len(joined) > max_chars:
+        joined = joined[: max(0, max_chars - 1)].rstrip() + "…"
+    return f"\n[Tool outcomes: {joined}]"
+
+
 def _records(
     session_id: str, messages: list[dict[str, Any]]
 ) -> list[ChatTurn]:
     """Conversation turns as a write reads them, in session order.
 
     The words that may become memory (``waiting_turns.turn_source``), from
-    turns this execution's memory policy covers.
+    turns this execution's memory policy covers, enriched with bounded,
+    sanitized tool-outcome digests on assistant turns.
     """
     imported = load_memory_config().writer_imported_sessions
     rows: list[ChatTurn] = []
+    digest_budget = _TOOL_DIGEST_BATCH_CHARS
     for index, message in enumerate(messages):
         if message.get("session_id") and message["session_id"] != session_id:
             raise TransactionError("SOURCE_NOT_ALLOWED", "memory source belongs to another session")
@@ -219,13 +314,21 @@ def _records(
         source = turn_source(message)
         if source is None or not source_matches_execution(message):
             continue
+        content = source.text
+        if message.get("role") == "assistant" and digest_budget > 0:
+            digest = _tool_outcome_digest(
+                message, max_chars=min(_TOOL_DIGEST_TURN_CHARS, digest_budget),
+            )
+            if digest:
+                content = content + digest
+                digest_budget = max(0, digest_budget - len(digest))
         authority = source.authority
         rows.append(ChatTurn(
             session_id=session_id or "session",
             message_id=source.message_id,
             ordinal=index,
             role=message["role"],
-            content=source.text,
+            content=content,
             timestamp=observed_at(message.get("timestamp")),
             speaker_id=authority.get("speaker_id", message.get("speaker_id")),
             speaker_display=authority.get(
@@ -253,6 +356,61 @@ def _first_batch(
     return records[start:]
 
 
+def _layer_banner(*, project_name: str | None) -> str:
+    if project_name:
+        return (
+            f"Workspace scope: PROJECT memory for `{project_name}`. Record only "
+            "project-specific architecture, decisions, conventions, and project-wide "
+            "standing rules (in `topics/core.md`). Do NOT write personal cross-project "
+            "preferences or personal life facts here."
+        )
+    return (
+        "Workspace scope: PERSONAL memory (shared across all projects). Record only "
+        "the user's identity, cross-project style/workflow rules (in `topics/core.md`), "
+        "personal life, people, and general preferences."
+    )
+
+
+def _run_write_phase_two(
+    memory_dir: str | Path,
+    *,
+    agent: Any,
+    sessions: list[dict[str, Any]],
+    facts: list[dict[str, Any]] | None,
+    config: Any = None,
+    batch_commit: BatchCommit | None = None,
+    layer_context: str = "",
+) -> list[str] | None:
+    """Run Phase-2 writer on ``sessions``, trimming to cited ±1 turns when ``facts`` exist."""
+    writer_sessions = (
+        trim_sessions_to_facts(sessions, facts)
+        if facts else sessions
+    )
+    allowed_refs = {
+        ref for session in writer_sessions for ref in session.get("refs") or ()
+    }
+    if batch_commit is not None:
+        batch_commit.validate()
+    audit = _run_agent(
+        memory_dir,
+        agent=agent,
+        task=render_writer_task(
+            writer_sessions,
+            memory_dir=memory_dir,
+            facts=facts,
+            layer_context=layer_context,
+        ),
+        config=config,
+        stage="write",
+        allowed_new_source_refs=allowed_refs,
+        batch_commit=batch_commit,
+    )
+    changed = _changed_files(audit)
+    if not changed:
+        return [] if _declined(audit) else None
+    return changed
+
+
 def write_batch(
     memory_dir: str | Path,
     *,
@@ -262,41 +420,42 @@ def write_batch(
     refs: list[str],
     config: Any = None,
     batch_commit: BatchCommit | None = None,
+    extract_agent: Any = None,
+    project_name: str | None = None,
+    layer_context: str = "",
 ) -> list[str] | None:
     """Write one batch in two phases. The changed topic files, ``[]`` when
     the batch holds nothing worth keeping, None when it is still owed.
 
-    Phase one reads the conversation alone and lists what is worth
-    keeping, without tools or the workspace (Codex's memory pipeline
-    extracts first and consolidates second). Nothing listed ends the
-    batch there, as a writer that declines it would, for a fraction of
-    the writer's prompt. Otherwise phase two is the writer run, handed
-    those facts and the whole conversation to cite from. A reply phase
-    one cannot read sends the batch to phase two as it is.
+    Phase one reads the conversation alone (on the fast extraction model when
+    available) and lists what is worth keeping, without tools or the workspace.
+    Nothing listed ends the batch there. Otherwise phase two is handed those
+    facts plus only the cited turns (±1 adjacent turn) instead of the entire
+    raw transcript; an unreadable phase-one reply falls back to the full
+    conversation.
     """
     sessions = [{
         "observation_date": observation_date, "turns": turns, "refs": refs,
     }]
-    facts = extract_facts(memory_dir, agent=agent, sessions=sessions, config=config)
+    extract_kwargs: dict[str, Any] = {
+        "agent": extract_agent or agent,
+        "sessions": sessions,
+        "config": config,
+    }
+    if project_name:
+        extract_kwargs["project_name"] = project_name
+    facts = extract_facts(memory_dir, **extract_kwargs)
     if facts == []:
         return []
-    if batch_commit is not None:
-        batch_commit.validate()
-    audit = _run_agent(
+    return _run_write_phase_two(
         memory_dir,
         agent=agent,
-        task=render_writer_task(sessions, memory_dir=memory_dir, facts=facts),
+        sessions=sessions,
+        facts=facts,
         config=config,
-        stage="write",
-        allowed_new_source_refs=set(refs),
         batch_commit=batch_commit,
+        layer_context=layer_context,
     )
-    changed = _changed_files(audit)
-    if not changed:
-        # Nothing installed. A writer that judged the batch not worth
-        # keeping is done with it; one whose edits kept failing is not.
-        return [] if _declined(audit) else None
-    return changed
 
 
 def write_session(
@@ -357,15 +516,45 @@ def _write_session(
         return False
 
     agent = None
+    extract_agent_cached = None
+
+    def get_extract_agent():
+        nonlocal extract_agent_cached
+        if extract_agent_cached is None:
+            try:
+                extract_agent_cached = _agent(
+                    model, session_model=chat_model(messages), prefer_fast=True,
+                )
+            except TypeError:
+                # Tests often monkeypatch ``writing._agent`` with a 1-arg lambda.
+                extract_agent_cached = _agent(model, session_model=chat_model(messages))
+        return extract_agent_cached
 
     def get_agent():
         nonlocal agent
         if agent is None:
-            agent = _agent(model, session_model=chat_model(messages))
+            # Reuse the extract agent when no distinct extract/fast model was used.
+            if (
+                extract_agent_cached is not None
+                and not memory_config.writer_extract_model
+                and not getattr(extract_agent_cached, "used_fast_tier", False)
+            ):
+                agent = extract_agent_cached
+            else:
+                agent = _agent(model, session_model=chat_model(messages))
         return agent
 
-    def commit_repair() -> None:
-        git_commit_state(root, "memory: verify batch")
+    from . import project_layer
+
+    active_project = project_layer.active_root()
+    active_project_name = (
+        project_layer.project_name(session_id)
+        if active_project is not None else None
+    )
+    dual_layer_enabled = active_project is not None and memory_config.project_writes
+
+    def commit_repair(target_dir: Path) -> Callable[[], None]:
+        return lambda: git_commit_state(target_dir, "memory: verify batch")
 
     def writer(commit: BatchCommit, batch: tuple[ChatTurn, ...]) -> list[str] | None:
         observed = next(
@@ -377,21 +566,225 @@ def _write_session(
         )
         turns = [(r.speaker_label, r.content) for r in batch]
         refs = [r.ref for r in batch]
-        changed = write_batch(
-            commit.memory_dir, agent=get_agent(), observation_date=observed,
-            turns=turns, refs=refs, config=memory_config, batch_commit=commit,
-        )
-        if not changed:
-            return changed
-        if memory_config.writer_verify:
-            from .management.verification import verify_after_write
+        sessions = [{"observation_date": observed, "turns": turns, "refs": refs}]
 
-            changed = sorted({*changed, *verify_after_write(
-                commit.memory_dir, agent=get_agent(),
-                observation_date=observed, turns=turns, refs=refs,
-                batch_commit=BatchCommit(root, commit.validate, commit_repair),
-            )})
-        return changed
+        if not dual_layer_enabled:
+            ext = get_extract_agent()
+            try:
+                facts = extract_facts(
+                    commit.memory_dir,
+                    agent=ext,
+                    sessions=sessions,
+                    config=memory_config,
+                )
+            except TypeError:
+                facts = extract_facts(
+                    commit.memory_dir, agent=ext, sessions=sessions,
+                )
+            if facts == []:
+                return []
+            changed = _run_write_phase_two(
+                commit.memory_dir,
+                agent=get_agent(),
+                sessions=sessions,
+                facts=facts,
+                config=memory_config,
+                batch_commit=commit,
+                layer_context=_layer_banner(project_name=None),
+            )
+            if not changed:
+                return changed
+            if memory_config.writer_verify:
+                from .management.verification import verify_after_write
+
+                changed = sorted({*changed, *verify_after_write(
+                    commit.memory_dir, agent=get_agent(),
+                    observation_date=observed, turns=turns, refs=refs,
+                    batch_commit=BatchCommit(
+                        root, commit.validate, commit_repair(root),
+                    ),
+                )})
+            return changed
+
+        # Dual-layer project write: run Phase 1 once with scope classification
+        # and dispatch Phase 2 only to non-empty partitions (project / personal).
+        proj_label = active_project_name or root.parent.name
+        extract_kwargs: dict[str, Any] = {
+            "agent": get_extract_agent(),
+            "sessions": sessions,
+            "config": memory_config,
+            "project_name": proj_label,
+        }
+        try:
+            facts = extract_facts(commit.memory_dir, **extract_kwargs)
+        except TypeError:
+            extract_kwargs.pop("project_name", None)
+            facts = extract_facts(commit.memory_dir, **extract_kwargs)
+
+        if facts == []:
+            return []
+        if facts is None:
+            # Unreadable extraction falls back to single-target project write.
+            changed = _run_write_phase_two(
+                commit.memory_dir,
+                agent=get_agent(),
+                sessions=sessions,
+                facts=None,
+                config=memory_config,
+                batch_commit=commit,
+                layer_context=_layer_banner(project_name=proj_label),
+            )
+            if not changed:
+                return changed
+            if memory_config.writer_verify:
+                from .management.verification import verify_after_write
+
+                changed = sorted({*changed, *verify_after_write(
+                    commit.memory_dir, agent=get_agent(),
+                    observation_date=observed, turns=turns, refs=refs,
+                    batch_commit=BatchCommit(
+                        root, commit.validate, commit_repair(root),
+                    ),
+                )})
+            return changed
+
+        personal_facts = [
+            f for f in facts if str(f.get("scope") or "").lower() == "personal"
+        ]
+        project_facts = [
+            f for f in facts if str(f.get("scope") or "").lower() != "personal"
+        ]
+        already_done = sources.already_marked_workspaces(batch, messages)
+
+        if not personal_facts:
+            # Single-scope project batch (common case): 0 extra LLM calls.
+            if workspace_id in already_done:
+                # Project leg already committed on a prior attempt; finalize
+                # the receipt without duplicating writes or bumping counters.
+                sources.mark(batch, completed_workspaces=tuple(sorted(already_done)))
+                commit._accepted = True
+                commit._finished = True
+                return []
+            changed = _run_write_phase_two(
+                commit.memory_dir,
+                agent=get_agent(),
+                sessions=sessions,
+                facts=project_facts,
+                config=memory_config,
+                batch_commit=commit,
+                layer_context=_layer_banner(project_name=proj_label),
+            )
+            if not changed:
+                return changed
+            if memory_config.writer_verify:
+                from .management.verification import verify_after_write
+
+                changed = sorted({*changed, *verify_after_write(
+                    commit.memory_dir, agent=get_agent(),
+                    observation_date=observed, turns=turns, refs=refs,
+                    batch_commit=BatchCommit(
+                        root, commit.validate, commit_repair(root),
+                    ),
+                )})
+            return changed
+
+        # Personal-only or mixed dual-layer batch.
+        all_changed: list[str] = []
+        completed_ids: list[str] = list(already_done)
+        batch_tokens = sum(counter(r.content) for r in batch)
+
+        if project_facts and workspace_id not in already_done:
+            def _record_project_history() -> None:
+                from .runtime.state import RuntimeStateStore
+
+                try:
+                    git_commit_state(
+                        root, f"memory: write {_session_label(db, session_id)} ({len(batch)} turns)",
+                    )
+                finally:
+                    p_store = RuntimeStateStore(root)
+                    p_state = p_store.load()
+                    p_state.local_batches += 1
+                    p_state.local_tokens += batch_tokens
+                    p_state.write_commits_since_global += 1
+                    p_store.save(p_state)
+
+            partial_commit = BatchCommit(
+                root,
+                commit.validate,
+                _record_project_history,
+                mark=lambda: sources.mark_partial_workspace(batch, workspace_id),
+            )
+            proj_changed = _run_write_phase_two(
+                root,
+                agent=get_agent(),
+                sessions=sessions,
+                facts=project_facts,
+                config=memory_config,
+                batch_commit=partial_commit,
+                layer_context=_layer_banner(project_name=proj_label),
+            )
+            if proj_changed is None:
+                return None
+            if proj_changed:
+                all_changed.extend(proj_changed)
+            else:
+                partial_commit.finish()
+            completed_ids.append(workspace_id)
+
+        # Dispatch personal facts to personal memory workspace.
+        with project_layer.use_personal(write=True) as personal_root:
+            personal_ws_id = store.workspace_id()
+            if personal_ws_id not in already_done:
+                def _record_personal_history() -> None:
+                    from .runtime.state import RuntimeStateStore
+
+                    try:
+                        git_commit_state(
+                            personal_root,
+                            f"memory: write {_session_label(db, session_id)} ({len(batch)} turns)",
+                        )
+                    finally:
+                        p_store = RuntimeStateStore(personal_root)
+                        p_state = p_store.load()
+                        p_state.local_batches += 1
+                        p_state.local_tokens += batch_tokens
+                        p_state.write_commits_since_global += 1
+                        p_store.save(p_state)
+
+                personal_commit = BatchCommit(
+                    personal_root,
+                    sources.validate_secondary,
+                    _record_personal_history,
+                    mark=lambda: sources.mark_partial_workspace(batch, personal_ws_id),
+                )
+                pers_changed = _run_write_phase_two(
+                    personal_root,
+                    agent=get_agent(),
+                    sessions=sessions,
+                    facts=personal_facts,
+                    config=memory_config,
+                    batch_commit=personal_commit,
+                    layer_context=_layer_banner(project_name=None),
+                )
+                if pers_changed is None:
+                    return None
+                if pers_changed:
+                    all_changed.extend(pers_changed)
+                    from .runtime.writer_status import record_success
+
+                    record_success(personal_root)
+                else:
+                    personal_commit.finish()
+                completed_ids.append(personal_ws_id)
+
+        # Finalize the primary project receipt so neither layer re-processes this batch.
+        # Mark commit finished so OnlineMemoryRuntime.process() does not double-bump
+        # project RuntimeStateStore counters (especially on personal-only batches).
+        sources.mark(batch, completed_workspaces=tuple(completed_ids))
+        commit._accepted = True
+        commit._finished = True
+        return all_changed
 
     # Reserve only this session across model calls. Another session's
     # writer or an interactive edit needs the workspace only briefly.
@@ -457,17 +850,37 @@ def _eligible_session_branches(
     session_id: str,
     fallback: list[dict[str, Any]] | None,
 ) -> list[tuple[str | None, list[dict[str, Any]]]]:
-    """Current head path first, followed by the other live tip paths."""
+    """Active/selected branch only (``head_id``) by default.
+
+    Mutually-exclusive unarchived retry/sibling forks are excluded so
+    discarded branches never overwrite active-branch decisions or create
+    phantom pending-turn drift in ``waiting_counts``. If ``head_id`` itself
+    ends in a scheduled task run, falls back to the newest non-scheduled,
+    non-archived branch (e.g. a branch where the owner replied to a task).
+    """
     from openprogram.state.store.session.session_store.branches import live_heads
 
     session = db.get_session(session_id)
-    heads = live_heads((session or {}).get("head_id"), db.list_branches(session_id))
-    branches = [
-        (head, db.get_branch(session_id, head) or []) for head in heads
-    ]
-    if not branches and fallback is not None:
-        branches.append((None, fallback))
-    return [branch for branch in branches if not _scheduled_branch(branch[1])]
+    head = (session or {}).get("head_id")
+    if head:
+        rows = db.get_branch(session_id, head) or []
+        if rows:
+            if not _scheduled_branch(rows):
+                return [(head, rows)]
+            # Head is a scheduled run; check if the owner replied on another live branch.
+            for tip in live_heads(None, db.list_branches(session_id)):
+                if tip == head:
+                    continue
+                alt = db.get_branch(session_id, tip) or []
+                if alt and not _scheduled_branch(alt):
+                    return [(tip, alt)]
+            return []
+    rows = db.get_branch(session_id) or []
+    if rows:
+        return [] if _scheduled_branch(rows) else [(rows[-1].get("id"), rows)]
+    if fallback is not None and not _scheduled_branch(fallback):
+        return [(None, fallback)]
+    return []
 
 
 def _force_branches(
@@ -489,6 +902,7 @@ def _write_workspace(
     force: bool = False,
     due: bool = False,
     wrote_any: list[bool] | None = None,
+    preloaded_branches: tuple[Any, list[tuple[str | None, list[dict[str, Any]]]]] | None = None,
 ) -> WriteFailure | None:
     """Fold a session's conversation into memory. Nothing back on success.
 
@@ -524,7 +938,11 @@ def _write_workspace(
     from . import store
 
     if force:
-        db, branches = _force_branches(session_id, messages)
+        db, branches = (
+            preloaded_branches
+            if preloaded_branches is not None
+            else _force_branches(session_id, messages)
+        )
         candidates = [row for _, branch in branches for row in branch]
         rows = candidates
     else:
@@ -589,14 +1007,16 @@ def write(session_id: str, messages=None, *, token_threshold: int,
     from .policy import current, eligible, from_snapshot, node_policy, scope
 
     ticket = _compacted.ticket(session_id) if due else None
-    rows = messages if messages is not None else _branch(session_id)
+    preloaded_branches = None
     if force and session_id:
-        _, branches = _force_branches(session_id, messages)
-        rows = [row for _, branch in branches for row in branch]
-    elif not force and _scheduled_branch(rows):
-        # The per-turn pass reads the checked-out path, and the owner can
-        # have a task's branch open when any turn finishes.
-        return None
+        preloaded_branches = _force_branches(session_id, messages)
+        rows = [row for _, branch in preloaded_branches[1] for row in branch]
+    else:
+        rows = messages if messages is not None else _branch(session_id)
+        if not force and _scheduled_branch(rows):
+            # The per-turn pass reads the checked-out path, and the owner can
+            # have a task's branch open when any turn finishes.
+            return None
     policies = {}
     outer = current()
     for row in rows:
@@ -622,6 +1042,7 @@ def write(session_id: str, messages=None, *, token_threshold: int,
                 token_threshold=token_threshold,
                 turn_threshold=turn_threshold,
                 force=force, due=due, wrote_any=wrote_any,
+                preloaded_branches=preloaded_branches,
             )
         if left is not None:
             return left
@@ -637,12 +1058,7 @@ def write(session_id: str, messages=None, *, token_threshold: int,
 
 def _changed_files(audit: list[dict[str, Any]]) -> list[str]:
     """The topic files an agent run committed a change to."""
-    return sorted({
-        path
-        for entry in audit
-        if entry.get("tool") == "commit" and entry.get("status") == "ok"
-        for path in entry.get("topic_paths") or []
-    })
+    return changed_files_from_audit(audit)
 
 
 def _session_label(db: Any, session_id: str) -> str:
@@ -665,7 +1081,7 @@ def _declined(audit: list[dict[str, Any]]) -> bool:
     finished = any(entry.get("tool") == "agent" for entry in audit)
     return finished and not any(
         entry.get("status") == "error"
-        and entry.get("tool") in ("Write", "Edit", "Delete", "commit")
+        and entry.get("tool") in ("ApplyRecords", "Write", "Edit", "Move", "Delete", "commit")
         for entry in audit
     )
 

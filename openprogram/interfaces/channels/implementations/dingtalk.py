@@ -1,9 +1,10 @@
-"""DingTalk Enterprise Internal App bot channel gateway.
+"""DingTalk bot channel: messages over Stream mode, replies over sessionWebhook and the OpenAPI.
 
-Uses DingTalk OpenAPI v1.0 (``https://api.dingtalk.com``) for OAuth2
-``access_token`` auto-refresh and proactive/fallback delivery, and validated
-``sessionWebhook`` replies (``https://oapi.dingtalk.com``) for low-latency
-in-session responses.
+The app is an enterprise internal app with a robot in Stream mode. This
+machine asks for an address (``/v1.0/gateway/connections/open``) and dials it,
+so no public address is needed (:mod:`._long_connection`). Replies go to the
+validated ``sessionWebhook`` of the chat (``https://oapi.dingtalk.com``) while
+it is valid and to DingTalk OpenAPI v1.0 (``https://api.dingtalk.com``) after.
 
 Credentials stored under
 ``<state>/channels/dingtalk/accounts/<account_id>/credentials.json``:
@@ -12,19 +13,14 @@ Credentials stored under
     app_secret (or client_secret)  — Enterprise Internal App AppSecret / ClientSecret
     robot_code                     — optional: defaults to app_key
     bot_name                       — optional: bot display name to strip from @mentions
-    webhook_host                   — optional local bind host when webhook_port is set (default 127.0.0.1)
-    webhook_port                   — optional local HTTP webhook listener port (disabled by default)
 
 All outbound HTTP calls use the managed ``channel.dingtalk.api`` safe_http client.
 """
 from __future__ import annotations
 
-import base64
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 import contextlib
-import hashlib
-import hmac
 import json
 import logging
 import math
@@ -32,11 +28,12 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote_plus, unquote, urlsplit
 
 from openprogram.host._platform.language import Both
 from openprogram.host.security.url_policy import URLPolicyError, normalize_origin
 from openprogram.interfaces.channels.base import Channel
+from openprogram.interfaces.channels.implementations import _long_connection
 
 _log = logging.getLogger(__name__)
 
@@ -46,12 +43,8 @@ ALLOWED_DINGTALK_ORIGINS = frozenset({DINGTALK_API_BASE, DINGTALK_OAPI_BASE})
 
 #: Refresh OAuth2 access_token this many seconds before platform expiry.
 TOKEN_REFRESH_LEAD_SECONDS = 300.0
-#: Default replay-protection window for DingTalk webhook ``timestamp`` header (seconds).
-DEFAULT_REPLAY_WINDOW_SECONDS = 300.0
-#: Maximum accepted inbound webhook body size (1 MiB).
-MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
-#: Socket timeout for the optional standalone local webhook HTTP server (seconds).
-LOCAL_WEBHOOK_SOCKET_TIMEOUT_SECONDS = 10.0
+#: What the robot's messages arrive under.
+MESSAGES_TOPIC = "/v1.0/im/bot/messages/get"
 #: Default sessionWebhook lifetime when payload omits sessionWebhookExpiredTime.
 DEFAULT_SESSION_WEBHOOK_TTL_SECONDS = 120.0
 #: Safety margin subtracted from sessionWebhookExpiredTime before fallback to OpenAPI.
@@ -63,6 +56,7 @@ DINGTALK_AUTH_ERROR_CODES = frozenset({
     "InvalidAccessToken",
     "invalidClient",
     "invalidClientSecret",
+    "invalidClientIdOrSecret",
     "40014",
     "42001",
     "88",
@@ -81,7 +75,6 @@ DINGTALK_RATE_LIMIT_CODES = frozenset({
     "429",
 })
 
-_MS_DIGITS = re.compile(r"^[0-9]{12,16}$", re.ASCII)
 _SESSION_PARAM_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{1,512}$", re.ASCII)
 _FORBIDDEN_WEBHOOK_QUERY_KEYS = frozenset({
     "access_token",
@@ -91,22 +84,14 @@ _FORBIDDEN_WEBHOOK_QUERY_KEYS = frozenset({
     "timestamp",
 })
 
-_MSG_DEDUP_MAX = 2048
-_MSG_DEDUP_TTL = 24 * 3600.0
 _SESSION_CACHE_MAX = 4096
 _SESSION_CACHE_TTL = 24 * 3600.0
 
 _TOKEN_CACHE_LOCK = threading.Lock()
 _TOKEN_MANAGERS: dict[tuple[str, str], "DingTalkTokenManager"] = {}
 
-_MSG_DEDUP_LOCK = threading.Lock()
-_SEEN_MESSAGES: OrderedDict[tuple[str, str], float] = OrderedDict()
-
 _SESSION_LOCK = threading.Lock()
 _SESSION_CONTEXTS: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
-
-_ACTIVE_LOCK = threading.Lock()
-_ACTIVE_ADAPTERS: dict[str, "DingTalkChannel"] = {}
 
 
 class DingTalkError(RuntimeError):
@@ -142,21 +127,6 @@ def credentials_pair(creds: Mapping[str, Any]) -> tuple[str, str, str]:
     app_secret = str(creds.get("app_secret") or creds.get("client_secret") or "").strip()
     robot_code = str(creds.get("robot_code") or app_key).strip()
     return app_key, app_secret, robot_code
-
-
-def _parse_webhook_port(raw_port: Any) -> int:
-    """Validate optional ``webhook_port`` as an integer in ``0..65535``."""
-    if raw_port is None or raw_port == "":
-        return 0
-    if isinstance(raw_port, bool):
-        raise ValueError("DingTalk webhook_port must be an integer between 0 and 65535")
-    try:
-        port = int(raw_port)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("DingTalk webhook_port must be an integer between 0 and 65535") from exc
-    if not (0 <= port <= 65535):
-        raise ValueError("DingTalk webhook_port must be between 0 and 65535")
-    return port
 
 
 def validate_session_webhook(url: str) -> str | None:
@@ -471,83 +441,11 @@ def get_chat_context(account_id: str, target: str) -> dict[str, Any] | None:
 
 
 def clear_state() -> None:
-    """Reset cached tokens, sessionWebhook state, and dedup cache (intended for tests)."""
+    """Reset cached tokens and sessionWebhook state (intended for tests)."""
     with _TOKEN_CACHE_LOCK:
         _TOKEN_MANAGERS.clear()
-    with _MSG_DEDUP_LOCK:
-        _SEEN_MESSAGES.clear()
     with _SESSION_LOCK:
         _SESSION_CONTEXTS.clear()
-
-
-# ---------------------------------------------------------------------------
-# Strict HMAC-SHA256 webhook verification & deduplication
-# ---------------------------------------------------------------------------
-
-def compute_dingtalk_signature(timestamp_ms: str, app_secret: str) -> str:
-    """Compute DingTalk callback HMAC-SHA256 signature (base64)."""
-    string_to_sign = f"{timestamp_ms}\n{app_secret}".encode("utf-8")
-    digest = hmac.new(
-        app_secret.encode("utf-8"),
-        string_to_sign,
-        hashlib.sha256,
-    ).digest()
-    return base64.b64encode(digest).decode("ascii")
-
-
-def verify_dingtalk_signature(
-    headers: Mapping[str, str],
-    app_secret: str,
-    *,
-    now: float | None = None,
-    replay_window_s: float = DEFAULT_REPLAY_WINDOW_SECONDS,
-) -> tuple[bool, str | None]:
-    """Verify DingTalk callback ``timestamp`` (ms) and ``sign`` (HMAC-SHA256) headers.
-
-    Rejects missing headers, malformed/non-millisecond timestamps, timestamps
-    outside ``replay_window_s``, and signature mismatches using constant-time
-    :func:`hmac.compare_digest`.
-    """
-    if not app_secret:
-        return False, "missing_app_secret"
-    lowered = {str(k).lower(): str(v).strip() for k, v in headers.items()}
-    ts_raw = lowered.get("timestamp") or ""
-    sign = lowered.get("sign") or ""
-    if not ts_raw or not sign:
-        return False, "missing_dingtalk_signature_headers"
-    if not _MS_DIGITS.fullmatch(ts_raw):
-        return False, "invalid_dingtalk_timestamp"
-    ts_ms = int(ts_raw)
-    cur_ms = (time.time() if now is None else float(now)) * 1000.0
-    if abs(cur_ms - ts_ms) > float(replay_window_s) * 1000.0:
-        return False, "timestamp_outside_replay_window"
-    expected = compute_dingtalk_signature(ts_raw, app_secret)
-    if hmac.compare_digest(sign.encode("utf-8"), expected.encode("utf-8")):
-        return True, None
-    return False, "invalid_dingtalk_signature"
-
-
-def _first_msg(account_id: str, msg_id: str, *, now: float | None = None) -> bool:
-    """Return True if ``msg_id`` has not been seen recently for ``account_id``."""
-    clean = str(msg_id or "").strip()
-    if not clean:
-        return True
-    cur = time.monotonic() if now is None else float(now)
-    key = (account_id, clean)
-    with _MSG_DEDUP_LOCK:
-        while _SEEN_MESSAGES:
-            oldest_key, oldest_ts = next(iter(_SEEN_MESSAGES.items()))
-            if len(_SEEN_MESSAGES) > _MSG_DEDUP_MAX or (cur - oldest_ts > _MSG_DEDUP_TTL):
-                _SEEN_MESSAGES.popitem(last=False)
-            else:
-                break
-        if key in _SEEN_MESSAGES:
-            return False
-        _SEEN_MESSAGES[key] = cur
-        _SEEN_MESSAGES.move_to_end(key)
-        while len(_SEEN_MESSAGES) > _MSG_DEDUP_MAX:
-            _SEEN_MESSAGES.popitem(last=False)
-        return True
 
 
 def _extract_message_text(payload: Mapping[str, Any], *, bot_name: str = "") -> str:
@@ -578,54 +476,6 @@ def _extract_message_text(payload: Mapping[str, Any], *, bot_name: str = "") -> 
         pattern = re.compile(rf"@{re.escape(bot_name)}(?:\s+|$)")
         text = pattern.sub("", text).strip()
     return text
-
-
-# ---------------------------------------------------------------------------
-# Active adapter registry for server webhook routing
-# ---------------------------------------------------------------------------
-
-def get_active_adapter(account_id: str) -> "DingTalkChannel | None":
-    with _ACTIVE_LOCK:
-        return _ACTIVE_ADAPTERS.get(account_id)
-
-
-def dispatch_webhook(
-    account_id: str,
-    headers: Mapping[str, str],
-    body: bytes | str,
-    *,
-    now: float | None = None,
-) -> tuple[int, dict[str, Any]]:
-    """Deliver an HTTP webhook request to the active DingTalk adapter.
-
-    Never instantiates ad-hoc adapters or thread pools per request. When no
-    active adapter is running, validates configuration and HMAC-SHA256
-    authentication first and returns ``503`` so DingTalk retries once active.
-    """
-    adapter = get_active_adapter(account_id)
-    if adapter is not None:
-        return adapter.handle_webhook(headers, body, now=now)
-
-    from openprogram.interfaces.channels import accounts as _accounts
-
-    try:
-        creds = _accounts.load_credentials("dingtalk", account_id)
-        app_key, app_secret, _ = credentials_pair(creds)
-        if not app_key or not app_secret:
-            return 503, {"error": "channel_account_misconfigured"}
-        _parse_webhook_port(creds.get("webhook_port"))
-    except (ValueError, RuntimeError):
-        _log.warning("[dingtalk:%s] webhook rejected due to invalid account configuration", account_id)
-        return 503, {"error": "channel_account_misconfigured"}
-
-    raw_body = body.encode("utf-8") if isinstance(body, str) else bytes(body)
-    if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
-        return 413, {"error": "payload_too_large"}
-
-    ok, reason = verify_dingtalk_signature(headers, app_secret, now=now)
-    if not ok:
-        return 401, {"error": reason or "invalid_dingtalk_signature"}
-    return 503, {"error": "channel_adapter_not_running"}
 
 
 # ---------------------------------------------------------------------------
@@ -661,54 +511,64 @@ class DingTalkChannel(Channel):
         self.app_secret = app_secret
         self.robot_code = robot_code
         self.bot_name = str(creds.get("bot_name") or "").strip()
-        self.webhook_host = str(creds.get("webhook_host") or "127.0.0.1").strip() or "127.0.0.1"
-        self.webhook_port = _parse_webhook_port(creds.get("webhook_port"))
         self._token_manager = _token_manager_for_creds(creds, clock=clock)
+        self._handled = _long_connection.Handled()
 
     def get_access_token(self, *, force_refresh: bool = False) -> str:
         return self._token_manager.get_token(force_refresh=force_refresh)
 
-    def handle_webhook(
-        self,
-        headers: Mapping[str, str],
-        body: bytes | str,
-        *,
-        now: float | None = None,
-        replay_window_s: float = DEFAULT_REPLAY_WINDOW_SECONDS,
-    ) -> tuple[int, dict[str, Any]]:
-        """Verify HMAC-SHA256 signature, deduplicate by ``msgId``, and ingest callback."""
-        raw_body = body.encode("utf-8") if isinstance(body, str) else bytes(body)
-        if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
-            return 413, {"error": "payload_too_large"}
+    def receive(self, raw: str | bytes) -> str | None:
+        """Take one message of the stream; the answer, once a chat message is saved."""
+        frame = _long_connection.json_object(raw)
+        headers = frame.get("headers") if isinstance(frame.get("headers"), Mapping) else {}
+        kind, topic = frame.get("type"), headers.get("topic")
 
-        ok, reason = verify_dingtalk_signature(
-            headers,
-            self.app_secret,
-            now=now,
-            replay_window_s=replay_window_s,
-        )
-        if not ok:
-            return 401, {"error": reason or "invalid_dingtalk_signature"}
+        def answer(data: Any, code: int = 200) -> str:
+            return json.dumps({
+                "code": code, "message": "OK" if code == 200 else "failed",
+                "headers": {"messageId": headers.get("messageId"), "contentType": "application/json"},
+                "data": data if isinstance(data, str) else json.dumps(data, ensure_ascii=False),
+            }, ensure_ascii=False)
 
+        if kind == "SYSTEM":
+            if topic == "disconnect":
+                raise _long_connection.PlatformEnded(answer(frame.get("data") or {}))
+            return answer(frame.get("data") or {})
+        if kind != "CALLBACK" or topic != MESSAGES_TOPIC:
+            return None
         try:
-            payload = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return 400, {"error": "invalid_json"}
-        if not isinstance(payload, dict):
-            return 400, {"error": "invalid_json"}
+            payload = _long_connection.json_object(frame.get("data"))
+            message_id = str(payload.get("msgId") or "")
+            if message_id not in self._handled:
+                message = self.parse_callback(payload)
+                if message is not None:
+                    self.handle_inbound(message)
+                self._handled.add(message_id)
+        except Exception:  # noqa: BLE001 - the platform is told, and sends the message again
+            _log.exception("[dingtalk:%s] message not handled", self.account_id)
+            return answer({"response": None}, 500)
+        return answer({"response": None})
 
-        msg_id = str(payload.get("msgId") or "").strip()
-        if not msg_id:
-            return 400, {"error": "missing_msg_id"}
-        if not _first_msg(self.account_id, msg_id):
-            return 200, {"ok": True, "duplicate": True, "msgId": msg_id}
+    def _address(self) -> str:
+        """Ask the platform where to connect."""
+        from openprogram.host.security.safe_http import safe_client
 
-        ch_msg = self.parse_callback(payload, now=now)
-        if ch_msg is None:
-            return 200, {"ok": True, "ignored": True, "msgId": msg_id}
-
-        self.handle_inbound(ch_msg)
-        return 200, {"ok": True, "msgId": ch_msg.message_id}
+        with safe_client("channel.dingtalk.api") as client:
+            resp = client.post(
+                f"{DINGTALK_API_BASE}/v1.0/gateway/connections/open",
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                json={"clientId": self.app_key, "clientSecret": self.app_secret, "ua": "openprogram",
+                      "subscriptions": [{"type": "CALLBACK", "topic": MESSAGES_TOPIC}]},
+                timeout=15)
+        data = _long_connection.read_answer(resp)
+        endpoint, ticket = str(data.get("endpoint") or ""), str(data.get("ticket") or "")
+        if not resp.is_success or not endpoint or not ticket:
+            code = str(data.get("code") or "")
+            if resp.status_code == 401 or code in DINGTALK_AUTH_ERROR_CODES:
+                raise DingTalkAuthError(f"DingTalk stream refused (HTTP {resp.status_code} {code})")
+            raise DingTalkAPIError(f"DingTalk gave no stream (HTTP {resp.status_code} {code})",
+                                   status_code=resp.status_code, code=code)
+        return f"{endpoint}?ticket={quote_plus(ticket)}"
 
     def parse_callback(
         self,
@@ -716,7 +576,7 @@ class DingTalkChannel(Channel):
         *,
         now: float | None = None,
     ):
-        """Parse a verified DingTalk callback payload into :class:`ChannelMessage`, or ``None``."""
+        """Parse a DingTalk callback payload into :class:`ChannelMessage`, or ``None``."""
         from openprogram.interfaces.channels.inbound._message import ChannelMessage
 
         text = _extract_message_text(payload, bot_name=self.bot_name)
@@ -820,106 +680,17 @@ class DingTalkChannel(Channel):
         )
 
     def run(self, stop: threading.Event) -> None:
-        """Verify credentials, register active webhook receiver, and wait until ``stop``."""
-        tag = f"dingtalk:{self.account_id}"
+        """Receive messages on the stream until ``stop``."""
         try:
             self.get_access_token()
+            _long_connection.run(self, stop, self._address, self.receive)
         except DingTalkAuthError as exc:
-            _log.error("[%s] DingTalk credentials rejected (%s) — operator action needed.", tag, exc)
-            return
-
-        with _ACTIVE_LOCK:
-            _ACTIVE_ADAPTERS[self.account_id] = self
-
-        server = None
-        server_thread = None
-        try:
-            if self.webhook_port > 0:
-                server, server_thread = self._start_local_webhook_server()
-                _log.info(
-                    "[%s] listening for DingTalk webhooks on %s:%s",
-                    tag, self.webhook_host, server.server_address[1],
-                )
-            with self.waiting_for_platform():
-                stop.wait()
-        finally:
-            with _ACTIVE_LOCK:
-                if _ACTIVE_ADAPTERS.get(self.account_id) is self:
-                    _ACTIVE_ADAPTERS.pop(self.account_id, None)
-            if server is not None:
-                with contextlib.suppress(Exception):
-                    server.shutdown()
-                    server.server_close()
-            if server_thread is not None:
-                server_thread.join(timeout=2.0)
-
-    def _start_local_webhook_server(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        adapter = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            timeout = LOCAL_WEBHOOK_SOCKET_TIMEOUT_SECONDS
-
-            def setup(self) -> None:
-                super().setup()
-                self.connection.settimeout(self.timeout)
-
-            def do_POST(self) -> None:  # noqa: N802
-                if str(self.headers.get("Transfer-Encoding") or "").strip():
-                    self._send_json(411, {"error": "length_required"})
-                    return
-                raw_length = self.headers.get("Content-Length")
-                if raw_length is None:
-                    self._send_json(411, {"error": "length_required"})
-                    return
-                try:
-                    length = int(raw_length)
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_content_length"})
-                    return
-                if length < 0:
-                    self._send_json(400, {"error": "invalid_content_length"})
-                    return
-                if length > MAX_WEBHOOK_BODY_BYTES:
-                    self._send_json(413, {"error": "payload_too_large"})
-                    return
-                try:
-                    raw = self.rfile.read(length) if length else b""
-                except (TimeoutError, OSError):
-                    return
-                if len(raw) != length:
-                    self._send_json(400, {"error": "incomplete_body"})
-                    return
-                headers = {k.lower(): v for k, v in self.headers.items()}
-                status, payload = adapter.handle_webhook(headers, raw)
-                self._send_json(status, payload)
-
-            def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-                encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.end_headers()
-                self.wfile.write(encoded)
-
-            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-                _log.debug("[dingtalk:%s] " + format, adapter.account_id, *args)
-
-        server = ThreadingHTTPServer((self.webhook_host, self.webhook_port), _Handler)
-        server.daemon_threads = True
-        thread = threading.Thread(
-            target=server.serve_forever,
-            daemon=True,
-            name=f"dingtalk-webhook-{self.account_id}",
-        )
-        thread.start()
-        return server, thread
+            _log.error("[dingtalk:%s] credentials rejected (%s) — run `openprogram channels "
+                       "accounts login dingtalk --id %s`.", self.account_id, exc, self.account_id)
 
 
 __all__ = [
     "ALLOWED_DINGTALK_ORIGINS",
-    "DEFAULT_REPLAY_WINDOW_SECONDS",
     "DEFAULT_SESSION_WEBHOOK_TTL_SECONDS",
     "DINGTALK_API_BASE",
     "DINGTALK_AUTH_ERROR_CODES",
@@ -931,16 +702,11 @@ __all__ = [
     "DingTalkChannel",
     "DingTalkError",
     "DingTalkTokenManager",
-    "LOCAL_WEBHOOK_SOCKET_TIMEOUT_SECONDS",
-    "MAX_WEBHOOK_BODY_BYTES",
     "SESSION_WEBHOOK_EXPIRY_MARGIN_SECONDS",
     "TOKEN_REFRESH_LEAD_SECONDS",
     "clear_state",
-    "compute_dingtalk_signature",
     "credentials_pair",
-    "dispatch_webhook",
     "get_access_token",
-    "get_active_adapter",
     "get_chat_context",
     "get_session_webhook",
     "invalidate_access_token",
@@ -948,5 +714,4 @@ __all__ = [
     "markdown_title",
     "remember_session_context",
     "validate_session_webhook",
-    "verify_dingtalk_signature",
 ]

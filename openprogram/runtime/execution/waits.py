@@ -24,8 +24,6 @@ from .model import CommandKind, CommandStatus, ControlCommand, ExecutionStatus, 
 from .store import ExecutionConflict, ExecutionStore
 
 _log = logging.getLogger(__name__)
-_APPROVAL_WAIT_ON_OPEN: Callable[..., None] | None = None
-_APPROVAL_WAIT_ON_RESOLVE: Callable[..., None] | None = None
 _WAIT_LISTENERS_LOCK = threading.Lock()
 _WAIT_CHANGE_LISTENERS: set[Callable[[str, str, str], None]] = set()
 
@@ -53,17 +51,6 @@ def _notify_wait_change(event_kind: str, wait_id: str, execution_id: str) -> Non
             _log.debug("wait change listener failed for %s (%s)", wait_id, event_kind, exc_info=True)
 
 
-def register_approval_wait_hooks(
-    *,
-    on_open: Callable[..., None] | None = None,
-    on_resolve: Callable[..., None] | None = None,
-) -> None:
-    """Register lifecycle hooks for approval wait creation and resolution."""
-    global _APPROVAL_WAIT_ON_OPEN, _APPROVAL_WAIT_ON_RESOLVE
-    _APPROVAL_WAIT_ON_OPEN = on_open
-    _APPROVAL_WAIT_ON_RESOLVE = on_resolve
-
-
 #: A conversation's open system-access waits changed. A wait opens and closes
 #: with its run's pause and resume, so the run's lifecycle signals it
 #: (``event_effects``) for the run's session and the sessions above it.
@@ -86,11 +73,6 @@ class WaitStatus(str, Enum):
 _TERMINAL_WAIT_STATUSES = frozenset({
     WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED,
 })
-#: What an ended approval means for its escalation.
-_DECISIONS = {
-    WaitStatus.RESOLVED: "approve", WaitStatus.DECLINED: "deny",
-    WaitStatus.EXPIRED: "expired", WaitStatus.CANCELLED: "cancelled",
-}
 _WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "system_access", "human_takeover", "secure_input"})
 _HUMAN_TAKEOVER_ACTIONS = frozenset({"handback", "resume", "completed", "cancel"})
 _MAX_WAIT_REQUEST_BYTES = 256 * 1024
@@ -282,25 +264,17 @@ def publish_wait_opened(
     exec_rec: Any = None,
     session_id: str | None = None,
 ) -> None:
-    """Broadcast wait-open hooks and publish open wait metadata to the distributed bridge."""
+    """Tell the listeners that a wait opened, and the distributed bridge what it asks."""
     if record is None:
         return
     from openprogram.state.backend_adapter import distributed_coordination_enabled
 
-    if not (distributed_coordination_enabled() or (record.kind == "approval" and _APPROVAL_WAIT_ON_OPEN is not None)):
-        _notify_wait_change("opened", record.wait_id, record.execution_id)
-        return
-    eff_session = str(session_id or record.request.get("asked_in_session") or "")
-    if exec_rec is None and executions is not None and (not eff_session or distributed_coordination_enabled()):
-        exec_rec = executions.get_execution(record.execution_id)
-    if not eff_session and exec_rec is not None:
-        eff_session = str(exec_rec.session_id or "")
-    if record.kind == "approval" and _APPROVAL_WAIT_ON_OPEN is not None:
-        try:
-            _APPROVAL_WAIT_ON_OPEN(record, session_id=eff_session)
-        except Exception:
-            _log.debug("approval escalation on_open failed for %s", record.wait_id, exc_info=True)
     if distributed_coordination_enabled():
+        eff_session = str(session_id or record.request.get("asked_in_session") or "")
+        if exec_rec is None and executions is not None:
+            exec_rec = executions.get_execution(record.execution_id)
+        if not eff_session and exec_rec is not None:
+            eff_session = str(exec_rec.session_id or "")
         try:
             from .store.distributed_wait_bridge import get_distributed_wait_bridge
 
@@ -313,39 +287,6 @@ def publish_wait_opened(
         except Exception:
             _log.debug("distributed wait bridge publish failed for %s", record.wait_id, exc_info=True)
     _notify_wait_change("opened", record.wait_id, record.execution_id)
-
-
-def resolve_wait_requester_actor(wait_rec: Any, fallback_actor: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Return original requester actor attributes from *wait_rec.request* for ABAC quorum checks."""
-    req = getattr(wait_rec, "request", None) if wait_rec is not None else None
-    if isinstance(req, Mapping):
-        for key in ("requester_actor", "actor"):
-            candidate = req.get(key)
-            if isinstance(candidate, Mapping) and candidate:
-                return dict(candidate)
-        if req.get("requester_principal_id") or req.get("requester_role") or req.get("requester_kind"):
-            return {
-                "kind": str(req.get("requester_kind") or "agent"),
-                "principal_id": str(req.get("requester_principal_id") or ""),
-                "role": str(req.get("requester_role") or ""),
-            }
-    return dict(fallback_actor) if isinstance(fallback_actor, Mapping) else {}
-
-
-def _extract_abac_quorum_min(abac_decision: Any) -> int:
-    if getattr(abac_decision, "effect", None) != "require_approval":
-        return 1
-    req_n = 1
-    for matched in getattr(abac_decision, "matched_rules", ()) or ():
-        reason = str(matched.get("reason") or "")
-        if "quorum=" in reason:
-            tail = reason.split("quorum=", 1)[1].split()[0].strip(",;")
-            if tail.isdigit():
-                req_n = max(req_n, max(2, min(int(tail), 10)))
-    dec_reason = str(getattr(abac_decision, "reason", "") or "").lower()
-    if req_n < 2 and ("four_eyes" in dec_reason or "quorum" in dec_reason):
-        req_n = 2
-    return req_n
 
 
 class DurableWaitStore:
@@ -392,12 +333,11 @@ class DurableWaitStore:
                         continue
                 elif self._live_owner_valid(connection, row["execution_id"], row["attempt_id"], int(row["generation"])):
                     continue
-                if self._end(connection, row, WaitStatus.CANCELLED, "cancelled",
-                             by="live_owner_ended", reason="live_owner_ended"):
+                if self._end(connection, row, WaitStatus.CANCELLED, "cancelled", reason="live_owner_ended"):
                     closed.append(row["wait_id"])
         return tuple(closed)
 
-    def _end(self, connection, row: Mapping[str, Any], status: WaitStatus, outcome: str, *, by: str,
+    def _end(self, connection, row: Mapping[str, Any], status: WaitStatus, outcome: str, *,
              command_id: str | None = None, answer_ref: str | None = None, claim_owner: str | None = None,
              now: float | None = None, **details: Any) -> bool:
         """The one way a wait ends: its row and event in the caller's transaction, and, once that is
@@ -422,10 +362,10 @@ class DurableWaitStore:
             payload={"wait_id": wait_id, "generation": int(row["claim_generation"]), "outcome": outcome, **details},
             created_at=now,
         )
-        self.executions.tables.after_commit(lambda: self._tell_ended(wait_id, by))
+        self.executions.tables.after_commit(lambda: self._tell_ended(wait_id))
         return True
 
-    def _tell_ended(self, wait_id: str, by: str) -> None:
+    def _tell_ended(self, wait_id: str) -> None:
         """Each of them is told, whatever another one does with it. Nothing raises: the end is written."""
         try:
             wait = self.get_wait(wait_id)
@@ -434,10 +374,6 @@ class DurableWaitStore:
             return
         if wait is None:
             return
-
-        def approval() -> None:
-            if wait.kind == "approval" and _APPROVAL_WAIT_ON_RESOLVE is not None:
-                _APPROVAL_WAIT_ON_RESOLVE(wait_id, decision=_DECISIONS[wait.status], resolved_by=by)
 
         def other_workers() -> None:
             from .store.distributed_wait_bridge import get_distributed_wait_bridge
@@ -449,7 +385,7 @@ class DurableWaitStore:
             announce_wait_ended(wait, session_id=wait.request.get("asked_in_session")
                                 or (execution.session_id if execution is not None else None))
 
-        for tell in (approval, other_workers, clients):
+        for tell in (other_workers, clients):
             try:
                 tell()
             except Exception:
@@ -889,7 +825,7 @@ class DurableWaitStore:
             rows = connection.rows(
                 "execution_waits", where=lambda wait: 0 < wait["expires_at"] <= current, status=["open", "claimed"],
             )
-            return sum(self._end(connection, row, WaitStatus.EXPIRED, "timeout", by="expiry", now=current) for row in rows)
+            return sum(self._end(connection, row, WaitStatus.EXPIRED, "timeout", now=current) for row in rows)
 
     def cancel_execution(self, execution_id: str) -> int:
         with self.executions._transaction() as connection:
@@ -898,7 +834,7 @@ class DurableWaitStore:
     def cancel_execution_in_transaction(self, connection, execution_id: str) -> int:
         """Cancel unresolved waits in the caller's canonical transaction."""
         rows = connection.rows("execution_waits", execution_id=execution_id, status=["open", "claimed"])
-        return sum(self._end(connection, row, WaitStatus.CANCELLED, "cancelled", by="execution_ended") for row in rows)
+        return sum(self._end(connection, row, WaitStatus.CANCELLED, "cancelled") for row in rows)
 
     def resolve_system_access(
         self, wait_id: str, *, report: Mapping[str, Any], owner_id: str,
@@ -933,93 +869,19 @@ class DurableWaitStore:
                 }
             ):
                 return None
-            self._end(connection, row, WaitStatus.RESOLVED, "granted", by=owner_id, claim_owner=owner_id)
+            self._end(connection, row, WaitStatus.RESOLVED, "granted", claim_owner=owner_id)
         return self.get_wait(wait_id)
-
-    def _enforce_quorum_before_answer(self, wait_id: str, *, actor: Mapping[str, Any]) -> None:
-        from openprogram.state import abac_policy as _abac_mod
-        from openprogram.state.paths import get_state_dir
-        from openprogram.state.relational import configured_relational_dialect
-        from openprogram.state.session_collab import (
-            get_session_collab_store,
-            has_initialized_collab_store,
-        )
-
-        quorum: dict[str, Any] | None = None
-        if has_initialized_collab_store():
-            quorum = get_session_collab_store().get_quorum(wait_id)
-            if quorum is not None and quorum.get("status") != "approved":
-                raise PermissionError(
-                    f"quorum_approval_required: wait {wait_id!r} requires "
-                    f"{quorum['required_approvals']} distinct approvals (status={quorum['status']})"
-                )
-
-        eng = _abac_mod._DEFAULT_ENGINE
-        abac_present = (
-            (eng is not None and eng._store is not None)
-            or configured_relational_dialect() == "postgres"
-            or (
-                eng._default_db_path()
-                if eng is not None
-                else (get_state_dir() / "audit" / "abac_policies.sqlite")
-            ).exists()
-        )
-        if not abac_present:
-            return
-        abac = _abac_mod.get_abac_policy_engine()
-        if not abac.has_active_policies():
-            return
-        wrec = self.get_wait(wait_id)
-        if wrec is None or wrec.kind not in {"approval", "confirm"}:
-            return
-        exec_rec = self.executions.get_execution(wrec.execution_id)
-        ws = resolve_wait_workspace_id(wrec, exec_rec)
-        req_doc = dict(wrec.request) if isinstance(wrec.request, Mapping) else {}
-        action_name = str(req_doc.get("tool") or req_doc.get("action") or wrec.kind)
-        try:
-            dec = abac.evaluate(
-                actor=resolve_wait_requester_actor(wrec, actor),
-                action=action_name,
-                resource=req_doc,
-                workspace_id=ws,
-            )
-        except Exception:
-            _log.debug("quorum ABAC pre-answer check failed for %s", wait_id, exc_info=True)
-            return
-        req_n = _extract_abac_quorum_min(dec)
-        if req_n < 2:
-            return
-        if quorum is None:
-            raise PermissionError(
-                f"quorum_approval_required: ABAC policy requires {req_n} distinct approvals for wait {wait_id!r}"
-            )
-        distinct_approvals = {
-            str(v.get("principal_id") or "")
-            for v in (quorum.get("votes") or ())
-            if isinstance(v, Mapping) and v.get("decision") == "approve" and str(v.get("principal_id") or "")
-        }
-        if (
-            not bool(quorum.get("distinct_principals_only"))
-            or int(quorum.get("required_approvals") or 0) < req_n
-            or len(distinct_approvals) < req_n
-        ):
-            raise PermissionError(
-                f"quorum_approval_required: quorum for wait {wait_id!r} does not satisfy ABAC minimum {req_n} distinct approvals"
-            )
 
     def resolve_with_command(
         self,
         *, command_id: str, execution_id: str, expected_version: int,
         actor: Mapping[str, Any], kind: CommandKind, wait_id: str,
         generation: int, answer: Any = None,
-        bypass_quorum_check: bool = False,
     ) -> tuple[ControlCommand, WaitRecord, bool]:
         if kind not in {CommandKind.WAIT_ANSWER, CommandKind.WAIT_DECLINE}:
             raise ExecutionConflict("invalid_wait_command", "unsupported wait command")
         if not wait_id or type(generation) is not int:
             raise ExecutionConflict("invalid_wait", "wait id and generation are required")
-        if kind is CommandKind.WAIT_ANSWER and not bypass_quorum_check:
-            self._enforce_quorum_before_answer(wait_id, actor=actor)
         payload: dict[str, Any] = {"wait_id": wait_id, "generation": generation}
         if kind is CommandKind.WAIT_ANSWER:
             payload["answer"] = answer
@@ -1031,7 +893,6 @@ class DurableWaitStore:
                 payload["reason"] = answer
             answer_bytes = self._encode(answer, limit=_MAX_WAIT_ANSWER_BYTES, field="decline reason") if answer is not None else None
         now = time.time()
-        by = str(actor.get("principal_id") or actor.get("id") or "command")
         resolved_duplicate = False
         result_command: ControlCommand | None = None
         with self.executions._transaction() as connection:
@@ -1052,7 +913,7 @@ class DurableWaitStore:
                 result_command = command
             else:
                 if 0 < float(row["expires_at"]) <= now:
-                    self._end(connection, row, WaitStatus.EXPIRED, "timeout", by=by, now=now)
+                    self._end(connection, row, WaitStatus.EXPIRED, "timeout", now=now)
                     result_command = self.executions._transition_command(connection, command_id, expected_status=CommandStatus.ACCEPTED, target=CommandStatus.REJECTED, result_version=expected_version, rejection_code="wait_expired")
                 elif row["status"] != WaitStatus.OPEN.value or int(row["claim_generation"]) != generation:
                     raise ExecutionConflict("wait_generation", "wait is not open at this generation")
@@ -1091,7 +952,7 @@ class DurableWaitStore:
                         )
                     status = WaitStatus.RESOLVED if kind is CommandKind.WAIT_ANSWER else WaitStatus.DECLINED
                     outcome = "answered" if kind is CommandKind.WAIT_ANSWER else "declined"
-                    self._end(connection, row, status, outcome, by=by, command_id=command_id,
+                    self._end(connection, row, status, outcome, command_id=command_id,
                               answer_ref=answer_ref, claim_owner=f"command:{command_id}", now=now)
                     execution = self.executions._require_execution(connection, execution_id)
                     result_command = self.executions._transition_command(connection, command_id, expected_status=CommandStatus.APPLYING, target=CommandStatus.APPLIED, result_version=execution.status_version, receipt={"wait_id": wait_id, "outcome": outcome})
@@ -1104,7 +965,6 @@ __all__ = [
     "DurableWaitStore",
     "WaitRecord",
     "WaitStatus",
-    "register_approval_wait_hooks",
     "register_wait_change_listener",
     "unregister_wait_change_listener",
 ]

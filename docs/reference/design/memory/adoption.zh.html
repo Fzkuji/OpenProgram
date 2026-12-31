@@ -2,7 +2,7 @@
 <meta name="description" content="OpenProgram 采用其他 Agent 的哪些记忆做法，每条如何放进自己的结构，以及为什么否掉一条。">
 <h1>方案采用与适配</h1>
 
-<p><a href="comparison.zh.html">框架横向对比</a>挑出的每条做法的去向。设计见<a href="overview.html">总览</a>，机制见<a href="architecture.zh.html">图解</a>。</p>
+<p><a href="comparison.zh.html">框架横向对比</a>挑出的每条做法的去向。设计见<a href="overview.zh.html">总览</a>，机制见<a href="architecture.zh.html">图解</a>。</p>
 
 <h2 id="board">四条判决</h2>
 <table class="stack">
@@ -53,14 +53,14 @@
 <thead><tr><th scope="col"></th><th scope="col">openclaw</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
 <tr><th scope="row">谁写</th><td>自动升上来的和手写的，同在一个文件</td><td>写入 Agent 和人编辑 <code translate="no">topics/core.md</code>，Runtime 渲染 core 区</td></tr>
-<tr><th scope="row">上限</th><td>10000 字符</td><td>渲染预算 <code translate="no">core_max_tokens</code>，2000</td></tr>
-<tr><th scope="row">满了</th><td>丢最旧的自动段落，手写的不动（<code translate="no">memory-budget.ts</code>）</td><td>按文件顺序渲染，到下一段放不下为止；下面没内容的标题一并去掉</td></tr>
-<tr><th scope="row">丢等于销毁</th><td>是，所以要记归属</td><td>否：其余段落留在源文件，仍被索引，仍引证据</td></tr>
-<tr><th scope="row">何时运行</th><td>写入时</td><td>每次写入后，和 <code translate="no">timeline/</code>、<code translate="no">recent_events.jsonl</code>、<code translate="no">relations.json</code> 一起</td></tr>
-<tr><th scope="row">报告</th><td>丢掉的日期，返回调用方</td><td>渲染 token 数和未放入的块 ID，在 <code translate="no">last_core_block</code> 上</td></tr>
+<tr><th scope="row">上限</th><td>10000 字符</td><td>可配置的渲染预算 <code translate="no">memory.core.max_tokens</code>（默认 2000 token，在去脚注后的注入文本上计量）</td></tr>
+<tr><th scope="row">满了</th><td>丢最旧的自动段落，手写的不动（<code translate="no">memory-budget.ts</code>）</td><td>先渲染显式置顶的块（<code translate="no">core-pins.json</code>），再按文件顺序渲染其余段落，到下一段放不下为止；下面没内容的标题一并去掉</td></tr>
+<tr><th scope="row">丢等于销毁</th><td>是，所以要记归属</td><td>否：其余段落留在源文件，仍被索引，仍引证据；<code translate="no">topics/core.md</code> 同时豁免陈旧衰减</td></tr>
+<tr><th scope="row">何时运行</th><td>写入时</td><td>每次写入与切换置顶后，和 <code translate="no">timeline/</code>、<code translate="no">recent_events.jsonl</code>、<code translate="no">relations.json</code> 一起</td></tr>
+<tr><th scope="row">报告</th><td>丢掉的日期，返回调用方</td><td>去脚注后的注入 token、源文件 token、置顶 ID 与未放入的块 ID，经 <code translate="no">CoreBlock</code>、<code translate="no">GET /api/memory/core</code>、Web 界面与 <code translate="no">openprogram memory core</code> 暴露</td></tr>
 </tbody>
 </table>
-<p class="note">想让一段常驻，就把它挪到文件前面。没有专门标记。</p>
+<p class="note">想让一段常驻，可在记忆页置顶它（写入 <code translate="no">core-pins.json</code>）或在 <code translate="no">topics/core.md</code> 中将其挪到前面。</p>
 
 <details>
 <summary>为什么做成派生，为什么是预算而不是拒绝写入的上限</summary>
@@ -138,7 +138,7 @@
 <thead><tr><th scope="col">路径</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row" colspan="2">派生 core</th></tr>
-<tr><th scope="row"><code translate="no">runtime/derived_views.py</code></th><td><code translate="no">render_core_block</code></td></tr>
+<tr><th scope="row"><code translate="no">runtime/derived_views.py</code>、<code translate="no">runtime/core_pins.py</code></th><td><code translate="no">render_core_block</code> 与显式置顶持久化</td></tr>
 <tr><th scope="row"><code translate="no">runtime/memory_guide.py</code></th><td>把 core 写进 <code translate="no">MEMORY.md</code> 的标记之间</td></tr>
 <tr><th scope="row"><code translate="no">management/block_views.py</code></th><td>在其他视图之后调用渲染</td></tr>
 <tr><th scope="row"><code translate="no">management/transaction.py</code></th><td>可写路径</td></tr>
@@ -157,7 +157,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>派生 core、会话边界写全部分支、读不出来的状态当空状态、节点标记、<code translate="no">changed_files</code></td></tr>
-<tr><th scope="row">尚未</th><td>结果最低分；不重建评分语料的检索；由 head 变化直接通知写入（目前靠每轮阈值和空闲监视器触发）</td></tr>
+<tr><th scope="row">已实现</th><td>带去脚注 token 预算、被裁块报告与显式置顶（<code translate="no">core-pins.json</code>）的派生 core；持久化 SQLite 倒排索引（<code translate="no">topics.sqlite</code>）与检索最低分/覆盖率门槛；会话边界写全部分支；读不出来的状态当空状态；节点标记；<code translate="no">changed_files</code></td></tr>
+<tr><th scope="row">尚未</th><td>由 head 变化直接通知写入（目前靠每轮阈值和空闲监视器触发）</td></tr>
 </tbody>
 </table>

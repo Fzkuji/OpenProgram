@@ -22,7 +22,6 @@ every computer that uses it.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import logging
 import os
@@ -116,34 +115,31 @@ def _stored(path: PurePosixPath) -> PurePosixPath | None:
     return None if None in names else PurePosixPath(*names)
 
 
-def take(provider_id: str, remote_name: str, body: bytes, *, force: bool = False) -> dict[str, Any]:
+def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
     """Keep the Library ``body`` the remote ``provider_id`` (named
     ``remote_name``) shares, in place of what was taken in of it before;
-    ``{"added", "kept", "left_out", "blocked"}``, the last being skills
-    refused by static security scanning. Raises ``ValueError`` for a body
+    ``{"added", "kept", "left_out", "held"}``: the skills whose names this
+    system cannot store are left out, those in which the check of their files
+    found something wait on the Skills page. Raises ``ValueError`` for a body
     that isn't one."""
     del remote_name  # its skills are named by their folders, as there
     data = json.loads(body or b"null")
     if not isinstance(data, dict) or not isinstance(data.get("skills"), list):
         raise ValueError("not a Library")
-    from .loader import skill_text, user_dir
-    from openprogram.state.safeguards.skill_scanner import (
-        compute_skill_directory_sha256,
-        evaluate_scan_policy,
-        get_install_scan_policy,
-        record_scan_override,
-        scan_directory,
-    )
+    from openprogram.state.safeguards.skill_scanner import check_files
+
+    from . import trust
+    from .loader import user_dir
 
     root = deep_directory(remotes_dir())  # another system's file names may pass MAX_PATH here
     target = root / provider_id
     stage = root / f".{provider_id}.{secrets.token_hex(6)}"
     own = deep_directory(user_dir())
-    added, kept, left_out, blocked = [], [], [], []
-    forced_overrides: dict[str, tuple[Any, ...]] = {}
+    added, kept, left_out = [], [], []
+    #: The new or changed skills, with what the check of their files found.
+    checked: dict[str, list[dict[str, Any]]] = {}
     folders: set[str] = set()
-    scan_policy = get_install_scan_policy()
-    src_label = f"openprogram:{provider_id}"
+    source = f"openprogram:{provider_id}"
     try:
         for skill in data["skills"]:
             if not isinstance(skill, dict) or not isinstance(skill.get("files"), dict):
@@ -157,29 +153,21 @@ def take(provider_id: str, remote_name: str, body: bytes, *, force: bool = False
                 left_out.append(told.as_posix())
                 continue
             folders.add(folder)
-            skill_stage = stage / name
+            contents: dict[str, bytes] = {}
             for rel, encoded in files:
-                path = skill_stage / rel
+                contents[rel.as_posix()] = content = base64.b64decode(str(encoded), validate=True)
+                path = stage / name / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(base64.b64decode(str(encoded), validate=True))
-            if scan_policy != "off":
-                report = scan_directory(skill_stage, trust_tier=src_label)
-                allowed, _detail = evaluate_scan_policy(
-                    report,
-                    kind="skill",
-                    subject=f"{src_label}:{name.as_posix()}",
-                    policy=scan_policy,
-                    force=force,
-                )
-                if not allowed:
-                    shutil.rmtree(skill_stage, ignore_errors=True)
-                    blocked.append(name.as_posix())
-                    continue
-                if report.verdict == "block" and force:
-                    forced_overrides[name.as_posix()] = report.blocking_findings
+                path.write_bytes(content)
+            if not trust.installed_same(source, name.as_posix(), target / name, contents):
+                checked[name.as_posix()] = check_files(contents, kind="skill", subject=f"{source}:{name}")
             if (own / name / "SKILL.md").exists():
                 kept.append(name.as_posix())  # the user's own of that name wins
             added.append(name.as_posix())
+        for skill_name, found in checked.items():
+            skill_md = stage / skill_name / "SKILL.md"
+            if skill_md.is_file():
+                trust.pin_installed(source, skill_name, skill_md, found)
         stage.mkdir(parents=True, exist_ok=True)
         old = None
         if target.exists():
@@ -188,26 +176,6 @@ def take(provider_id: str, remote_name: str, body: bytes, *, force: bool = False
         stage.rename(target)
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
-        try:
-            from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
-
-            pin_store = get_extension_supply_chain_store()
-            for skill_name in set(added):
-                skill_md = target / Path(*_safe(skill_name).parts) / "SKILL.md"
-                if skill_md.is_file() and not skill_md.is_symlink():
-                    sha = hashlib.sha256(skill_text(skill_md).encode("utf-8")).hexdigest()
-                    pin_store.record_pin("skill", f"{src_label}:{skill_name}", sha, source=src_label)
-                    if skill_name in forced_overrides:
-                        dir_digest = compute_skill_directory_sha256(skill_md.parent, skip_nested_skills=True)
-                        record_scan_override(
-                            "skill",
-                            f"{src_label}:{skill_name}",
-                            dir_digest,
-                            reason="remote_library_force_override",
-                            findings=forced_overrides[skill_name],
-                        )
-        except Exception:
-            _log.warning("failed recording supply-chain pins for remote library %s", provider_id, exc_info=True)
     except (ValueError, TypeError) as exc:
         shutil.rmtree(stage, ignore_errors=True)
         raise ValueError(str(exc)) from exc
@@ -219,7 +187,7 @@ def take(provider_id: str, remote_name: str, body: bytes, *, force: bool = False
         "added": sorted(set(added) - set(kept)),
         "kept": sorted(kept),
         "left_out": sorted(left_out),
-        "blocked": sorted(blocked),
+        "held": sorted(name for name, found in checked.items() if found and name not in kept),
     }
 
 

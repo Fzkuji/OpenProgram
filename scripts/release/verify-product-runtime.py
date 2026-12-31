@@ -50,10 +50,9 @@ def _verify_openprogram_version(expected: object) -> None:
         )
 
 
-def _probe_pdf_tools() -> None:
+def _probe_pdf() -> None:
     from pypdf import PdfWriter
 
-    from openprogram.programs.tools.web.pdf import execute as pdf_extract
     from openprogram.programs.tools.files.read import _read_pdf
 
     with tempfile.TemporaryDirectory(prefix="openprogram-pdf-probe-") as temp_dir:
@@ -63,10 +62,7 @@ def _probe_pdf_tools() -> None:
         with pdf_path.open("wb") as stream:
             writer.write(stream)
 
-        pdf_result = pdf_extract(file_path=str(pdf_path))
         read_result = _read_pdf(str(pdf_path), offset=1, limit=1)
-        if "unavailable" in pdf_result.lower():
-            raise RuntimeError("built-in pdf tool is unavailable")
         if "unavailable" in read_result.lower():
             raise RuntimeError("built-in read PDF support is unavailable")
 
@@ -275,7 +271,7 @@ def _probe(
     ):
         importlib.import_module(module)
 
-    _probe_pdf_tools()
+    _probe_pdf()
     _probe_images()
     _probe_rich_terminal()
     _probe_ink_terminal(root, tui)

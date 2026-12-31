@@ -37,7 +37,8 @@ _WITH_DATA = (
     "application-audio", "application", "artifact-send", "bound-reply", "channel-cmd", "channel-dispatch", "channel",
     "computer-use-audio", "diagnosis", "feature-size", "feature", "harness-read", "hooks", "live-control-check",
     "live-control-history", "live-control-job", "live-progress", "local-server", "lsp-err", "lsp-prewarm", "lsp",
-    "machine-check", "op-cancel-grace", "openprogram-agent", "openprogram-fleet-hb", "openprogram-print",
+    "machine-check", "op-cancel-grace", "openprogram-agent", "openprogram-fleet-hb", "openprogram-pipe-stdin",
+    "openprogram-print",
     "openprogram-sched-workflow", "refresh", "reminder", "remote-list", "remove-instances", "shutdown", "source-repair",
     "stop-requests", "utility-host",
 )

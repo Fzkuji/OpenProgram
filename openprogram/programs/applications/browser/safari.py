@@ -296,12 +296,12 @@ class SafariBrowser(ScriptPage):
         return [{"key": row["key"], "url": row["url"], "title": row["title"], "current": row["key"] == chosen}
                 for row in rows]
 
-    def select(self, index: int, url: str) -> bool:
-        rows = self.tabs()
-        if not 0 <= index < len(rows) or rows[index]["url"] != url:
-            return False
-        with _lock:
-            _selected[self.session] = rows[index]["key"]
+    def select(self, row: dict[str, Any], *, at_url: bool = True) -> bool:
+        if not row.get("current"):
+            if (row["key"], row["url"]) not in [(tab["key"], tab["url"]) for tab in self.tabs()]:
+                return False
+            with _lock:
+                _selected[self.session] = row["key"]
         return True
 
     def _tab(self) -> str:

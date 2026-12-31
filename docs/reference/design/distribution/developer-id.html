@@ -19,7 +19,7 @@
 <tr><th scope="row">Artifacts</th><td><code translate="no">OpenProgram-&lt;version&gt;-mac-&lt;arch&gt;.dmg</code> and <code translate="no">.zip</code>, arch <code translate="no">arm64</code> or <code translate="no">x64</code></td></tr>
 <tr><th scope="row">Updater</th><td>Prefers the signed name; still selects <code translate="no">-unsigned.dmg</code> for older releases</td></tr>
 <tr><th scope="row">Notarization wait</th><td>45 minutes. A timeout does not cancel the submission: the signer reads the status, and only <code translate="no">Accepted</code> continues</td></tr>
-<tr><th scope="row">Local signing</th><td>The keychain in <code translate="no">~/Library/Application Support/OpenProgram/developer-id</code> and a validated <code translate="no">notarytool</code> profile. A release script unlocks it with the file <code translate="no">password</code> beside it, or the one <code translate="no">OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE</code> names, or stops before it signs anything. It is on the keychain search list <a href="dev-instance.html#signing-keychain">only while <code translate="no">codesign</code> signs</a></td></tr>
+<tr><th scope="row">Local signing</th><td>The keychain in <code translate="no">~/Library/Application Support/OpenProgram/developer-id</code> and a validated <code translate="no">notarytool</code> profile. A release script unlocks it with the file <code translate="no">password</code> beside it, or the one <code translate="no">OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE</code> names, or stops before it signs anything. It is on the keychain search list <a href="#signing-keychain">only while <code translate="no">codesign</code> signs</a></td></tr>
 <tr><th scope="row">CI signing</th><td>Temporary keychain, on the search list only while <code translate="no">codesign</code> signs. It is removed when the job ends and when its setup fails. Secrets <code translate="no">MAC_CSC_LINK</code>, <code translate="no">MAC_CSC_KEY_PASSWORD</code>, <code translate="no">APPLE_ID</code>, <code translate="no">APPLE_APP_SPECIFIC_PASSWORD</code>, <code translate="no">APPLE_TEAM_ID</code>; variable <code translate="no">MAC_SIGNING_IDENTITY</code></td></tr>
 <tr><th scope="row">Missing credentials</th><td>No production artifacts</td></tr>
 <tr><th scope="row">In build output</th><td>Only the public certificate identity. Keys and credentials stay out of the repository</td></tr>
@@ -37,6 +37,34 @@
 <li>Both architecture builds pass the packaged-runtime smoke tests.</li>
 <li>Published size and SHA-256 match the release manifest.</li>
 </ul>
+
+<h2 id="release-run">Running a release</h2>
+<p>The <code translate="no">Release</code> workflow runs for a <code translate="no">v*</code> tag or manually for an existing immutable tag. It signs the App and native components with Developer ID, waits for notarization, staples and validates tickets, runs the packaged-runtime checks, then publishes checksummed artifacts. Branch pushes do not trigger it.</p>
+<ul>
+<li>Repository Secrets: <code translate="no">MAC_CSC_LINK</code> (base64 encrypted PKCS#12), <code translate="no">MAC_CSC_KEY_PASSWORD</code>, <code translate="no">APPLE_ID</code>, <code translate="no">APPLE_APP_SPECIFIC_PASSWORD</code>, <code translate="no">APPLE_TEAM_ID</code>. Repository variable: <code translate="no">MAC_SIGNING_IDENTITY</code>. Keep them in GitHub settings, never in source.</li>
+<li>Rebuild a reviewed tag with <strong>Release → Run workflow</strong> or <code translate="no">gh workflow run release.yml -f tag=vX.Y.Z</code>. Tag, package versions and release notes must agree.</li>
+<li>Do not recreate a certificate or app password per release. If one expires or is revoked, update its Secret and retry.</li>
+<li>The submission ID is in the signing job log. <code translate="no">In Progress</code>: Apple is not done. <code translate="no">Accepted</code>: publication allowed. Anything else stops publication. The 45-minute wait timeout does not cancel the submission.</li>
+<li>Inspect with <code translate="no">xcrun notarytool info SUBMISSION_ID --keychain-profile PROFILE</code> and <code translate="no">xcrun notarytool log SUBMISSION_ID --keychain-profile PROFILE</code>. After fixing the cause, rerun the failed workflow for the same tag; a new build may create a new submission.</li>
+</ul>
+
+<h2 id="signing-keychain">The signing keychain</h2>
+<p>A certificate used for signing has a keychain of its own, with a password no person knows. A program that looks for a password asks every keychain on the user's search list, and macOS prompts for each locked one. A signing keychain that stays there causes prompts nobody can answer.</p>
+<p><code translate="no">delivery/signing_keychain.py</code> prevents this for local signing, a Developer ID release, the release job and the binaries of a base; a contract test keeps every other file from changing a keychain or the list.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">On the list only for <code translate="no">codesign --sign</code></th><td>Added before the call and removed after it, also after an error, <code translate="no">SIGTERM</code>, <code translate="no">SIGHUP</code> or Ctrl-C. <code translate="no">man codesign</code> requires the list for the identity and its certificate chain. Verifying, notarizing and every <code translate="no">security</code> command work without it</td></tr>
+<tr><th scope="row">No automatic lock</th><td><code translate="no">set-keychain-settings</code> without <code translate="no">-l</code>, <code translate="no">-u</code> or <code translate="no">-t</code>, at creation and at each unlock, so a keychain made earlier gets it too</td></tr>
+<tr><th scope="row">Other entries stay</th><td>The list is read again before each write, and only our own entry is added or removed. An earlier copy is never written back. A list in an unknown form is not written</td></tr>
+<tr><th scope="row">Several signings</th><td>A lock file in <code translate="no">~/Library/Application Support/OpenProgram/signing-search-list</code> covers each read and write. Each signing holds a lock on a note of its own there; the last one that uses a keychain removes the entry</td></tr>
+<tr><th scope="row">A killed signing</th><td>The system releases the lock on its note. A write of the list it had started keeps the lock file until it ends, so it cannot undo a later one. The next signing, or <code translate="no">python scripts/release/local-macos-signing.py clear</code> by hand, removes the entry the note names</td></tr>
+<tr><th scope="row">Cost</th><td>Six calls of <code translate="no">security</code> for a signing: two to unlock, two to add the entry, two to remove it</td></tr>
+<tr><th scope="row">Identity</th><td>The certificate and the password stay the same, so macOS keeps the permissions given to the App</td></tr>
+<tr><th scope="row">Sandbox</th><td>A candidate's build and trial can read neither <code translate="no">local-signing</code> nor <code translate="no">developer-id</code></td></tr>
+</tbody>
+</table>
+<p>For people: <a href="../../../capabilities/permissions.html#password-prompts">which password macOS asks for</a>.</p>
 
 <details>
 <summary>Why these tools</summary>
@@ -59,7 +87,6 @@
 <tr><th scope="row">Apple authentication, certificate issuance, notarization</th><td>External gates. Passing source tests is not evidence for them</td></tr>
 <tr><th scope="row">Both-architecture notarization on a public release</th><td>Not established by the repository; the release workflow's run is the proof</td></tr>
 <tr><th scope="row">Helper privacy-grant gate</th><td>Not performed: two version switches in a separate macOS user account</td></tr>
-<tr><th scope="row">Installed local development App</th><td>Keeps its own identity; a production build is not part of local iteration</td></tr>
 </tbody>
 </table>
 

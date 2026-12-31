@@ -136,6 +136,12 @@ export function WorktreeChip() {
     return text(`${count} ${count === 1 ? "file" : "files"} changed`, `${count} 个文件有改动`);
   };
 
+  const kept = confirmDiscard?.summary?.commits
+    ? text(" Commits that are merged nowhere stay reachable for 30 days.", "没有合并到任何地方的提交会保留 30 天。")
+    : "";
+  const committed = (row: WorktreeRow) => row.summary?.commits
+    ? text(` · ${row.summary.commits} commits`, ` · ${row.summary.commits} 个提交`) : "";
+
   return (
     <>
       <Popover open={open} onOpenChange={onOpenChange}>
@@ -169,7 +175,7 @@ export function WorktreeChip() {
             </div>
             {own ? (
               <>
-                <div className={MENU_NOTE}>{`${fileCount(own)}${own.summary?.commits ? text(` · ${own.summary.commits} commits`, ` · ${own.summary.commits} 个提交`) : ""}`}</div>
+                <div className={MENU_NOTE}>{`${fileCount(own)}${committed(own)}`}</div>
                 <div className={MENU_SEPARATOR} />
                 {worktreeItems(own)}
               </>
@@ -201,8 +207,8 @@ export function WorktreeChip() {
           destructive
           title={text("Discard this worktree?", "丢弃这个 worktree？")}
           description={text(
-            `Deletes ${confirmDiscard.worktree_path} and its branch ${confirmDiscard.branch_name}, with ${fileCount(confirmDiscard)}. This can't be undone; files Git ignores go to the trash, and the checkout is not touched.`,
-            `会删除 ${confirmDiscard.worktree_path} 和分支 ${confirmDiscard.branch_name}（${fileCount(confirmDiscard)}），无法撤销；被 Git 忽略的文件会移到回收站，工作目录不受影响。`,
+            `Deletes ${confirmDiscard.worktree_path} and its branch ${confirmDiscard.branch_name}, with ${fileCount(confirmDiscard)}${committed(confirmDiscard)}. This can't be undone.${kept} Files Git ignores go to the trash, and the checkout is not touched.`,
+            `会删除 ${confirmDiscard.worktree_path} 和分支 ${confirmDiscard.branch_name}（${fileCount(confirmDiscard)}${committed(confirmDiscard)}），无法撤销。${kept}被 Git 忽略的文件会移到回收站，工作目录不受影响。`,
           )}
           confirmLabel={text("Discard", "丢弃")}
           onCancel={() => setConfirmDiscard(null)}

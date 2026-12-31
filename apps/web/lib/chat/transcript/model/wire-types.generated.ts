@@ -3,9 +3,39 @@
 export type RowKind = "user" | "assistant" | "function_run" | "system_text" | "system_event" | "compaction_card" | "agent_notice" | "received_message" | "spawned_root" | "sub_agent_step" | "external_reference" | "silent";
 export type RowStatus = "pending" | "running" | "streaming" | "paused" | "cancelling" | "done" | "error" | "cancelled" | "interrupted";
 export type RowOrigin = "person" | "agent_delivery";
+export type AudioTranscriptionStatus = "pending" | "transcribing" | "completed" | "silent" | "failed" | "cancelled" | "blocked_by_privacy" | "skipped";
 export type CallState = "queued" | "waiting" | "running" | "done" | "failed" | "not_run" | "stopped" | "unknown";
 export type CallReason = "approval" | "access" | "answer" | "declined" | "blocked";
 export type TranscriptChange = TurnUpsert | RowUpsert | ItemUpsert | RowPatch | WindowStale;
+
+export interface AudioTranscription {
+  status?: AudioTranscriptionStatus;
+  text?: string;
+  language?: string;
+  engine?: string;
+  model?: string;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  service?: string;
+  progress?: number | null;
+  chunkIndex?: number | null;
+  chunkTotal?: number | null;
+  updatedAt?: number | null;
+}
+
+export interface AudioAttachment {
+  attachmentId?: string;
+  sha256?: string;
+  path?: string;
+  filename?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  durationMs?: number | null;
+  kind?: string;
+  origin?: string;
+  trustLevel?: string;
+  transcription?: AudioTranscription;
+}
 
 export interface Block {
   id?: string;
@@ -54,6 +84,7 @@ export interface Row {
   attachCards?: Row[];
   runtimeChildren?: Row[];
   callRoots?: Record<string, unknown>[];
+  audioAttachments?: AudioAttachment[];
   same?: boolean;
   kept?: Kept;
 }

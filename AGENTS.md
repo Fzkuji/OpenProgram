@@ -2,9 +2,9 @@
 
 ## 本地只使用稳定版
 
-本仓库的本地运行、调试、部署和验收只使用稳定版 `/Applications/OpenProgram.app`。App、Web、CLI 和 TUI 共用默认 profile、端口 `18100` 和数据目录 `~/.openprogram`。`dev` 是 Git 分支名。其他文档中的开发版操作步骤不适用于本机。
+本仓库的本地运行、调试、部署和验收只使用稳定版 `/Applications/OpenProgram.app`。App、Web、CLI 和 TUI 共用默认 profile、端口 `18100` 和数据目录 `~/.openprogram`。`dev` 是 Git 分支名，没有对应的安装。
 
-- 不启动、部署或切换到开发版，不使用开发版 profile、端口 `18200` 或热更新代理。不要另起前端、Worker 或可见 App 副本。禁止将 `node_modules/electron`、`npm run dev --workspace apps/desktop` 或临时 E2E Electron 用作用户可见 App。
+- 不要另起前端、Worker 或可见 App 副本。禁止将 `node_modules/electron`、`npm run dev --workspace apps/desktop` 或临时 E2E Electron 用作用户可见 App。
 - 功能完成并合入 `dev` 后，先检查稳定版有没有运行中的任务。等任务结束，再从主检出运行 `scripts/local-instances/update-stable.py`。只改测试或工作指引时无需部署或重启。
 - 更新脚本先构建，在数据副本上试跑，再切换并观察两分钟，异常时自动回退。切换会重启 Worker，App 可能重新打开一次。脚本保留 App 外壳和签名，正式 Release 仍由 App 自己更新。
 - 不直接改 `~/.openprogram/runtime`，不在 `post-commit` 里自动部署，不从旧 worktree 或旧环境单独运行 `openprogram worker restart`。
@@ -23,7 +23,7 @@
 
 - 提交只带自己的路径：`git commit -- <paths>`，提交前看 `git diff --cached`，不要用裸 `git commit` 或 `git add -A`。
 - 代码改动进入 `dev` 前先通过 gate：`.venv/bin/python -m scripts.testing.gate -- <paths>` 在单独的工作树里测试 HEAD 加上这些路径，通过后再提交；之后又改了这些文件就要重跑。只改 `docs/`、`drafts/`、`plans/`、`website/` 的提交不需要。开发时可用 `.venv/bin/python -m scripts.testing.affected_tests --quick --run <paths>` 先跑指定测试或关联测试，不产生 gate 通过记录。gate 耗时取决于选测范围和可复用结果（改动 Python 包或 Web 源码时会数主要路径的工作量，超出预算就拒绝），整台机器同时只运行一个，所以零碎提交先收在 worktree 的分支上，一次合入。
-- `pre-commit` 发现没有通过记录时只报告，并打印要运行的命令，提交照常通过；改成拒绝由用户决定（`git config openprogram-gate.refuse true`），会话不要自己改这个设置。确实来不及测试时用 `OPENPROGRAM_SKIP_GATE='<原因>' git commit …`，原因会记下来。没有记录的提交会在合并后和部署时列出。
+- `pre-commit` 发现没有通过记录时只报告，并打印要运行的命令，提交照常通过；改成拒绝由用户决定（`git config openprogram-gate.refuse true`），会话不要自己改这个设置。确实来不及测试时用 `OPENPROGRAM_SKIP_GATE='<原因>' git commit …`，原因会记下来。没有记录的提交会在合并后列出。
 - gate 先运行契约、改动过的测试、上次失败的测试和各项短检查，有新失败就停；修正后再运行同一条命令，只重测失败的和修正触及的文件，不要为此手工缩小范围。`--status` 列出最慢的测试文件和 `dev` 本身的失败。
 - 对 `apps/desktop`、`apps/mobile`，gate 只运行指名其文件的测试，它们自己的检查要另外运行；分别通过的两个改动合在一起仍可能失败。设计见 `docs/reference/design/testing/test-system.html`。
 - 移动、重命名、拆分文件这类结构改动在自己的 worktree 里做完，测试通过后一次合入 `dev`；不要在共享 index 里长期留着暂存的重命名或半成品。

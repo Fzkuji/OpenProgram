@@ -223,10 +223,10 @@ def refused(capsys, *words):
 
 
 def test_an_unknown_command_names_the_closest_ones(capsys, monkeypatch):
-    code, said = refused(capsys, "update")
-    assert code == 2 and 'There is no command "update".' in said
-    assert "upgrade " in said and "self-update " in said and "usage:" not in said
-    assert said.index(" upgrade ") < said.index("self-update "), "the everyday command comes first"
+    code, said = refused(capsys, "schedule")
+    assert code == 2 and 'There is no command "schedule".' in said
+    assert "scheduler " in said and "scheduler-worker " in said and "usage:" not in said
+    assert said.index(" scheduler ") < said.index("scheduler-worker "), "the everyday command comes first"
     monkeypatch.setattr(sys, "argv", ["openprogram", "--profile", "dev", "sessions", "list", "--runing"])
     code, said = refused(capsys, "--profile", "dev", "sessions", "list", "--runing")
     assert code == 2 and "unrecognized arguments: --runing" in said

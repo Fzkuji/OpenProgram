@@ -305,17 +305,17 @@ def test_installed_plugin_defaults_to_community_and_warns_on_pin_mismatch(plugin
         loader.load_plugin("direct")
     trust.set_trust("direct", "community")
 
-    # Local edits to a pinned plugin warn by default and block under strict mode.
+    # Local edits to a pinned plugin block under strict mode; by default they
+    # warn once, and the plugin is pinned as it is now.
     store = get_extension_supply_chain_store()
     store.record_pin("plugin", "direct", compute_directory_sha256(root), source="git")
     (root / "commands" / "greet.md").write_text("---\ndescription: Edited\n---\nHi\n", encoding="utf-8")
+    monkeypatch.setenv("OPENPROGRAM_EXTENSION_PIN_MODE", "strict")
+    with pytest.raises(PermissionError):
+        loader.load_plugin("direct")
     monkeypatch.delenv("OPENPROGRAM_EXTENSION_PIN_MODE", raising=False)
     with caplog.at_level("WARNING", logger="openprogram.extensions.plugins.loader"):
         p = loader.load_plugin("direct")
     assert p.loaded and p.contrib["_commands"][0]["prompt"] == "Hi"
     assert any("supply-chain warning" in rec.message for rec in caplog.records)
     loader.unload_plugin("direct")
-
-    monkeypatch.setenv("OPENPROGRAM_EXTENSION_PIN_MODE", "strict")
-    with pytest.raises(PermissionError):
-        loader.load_plugin("direct")

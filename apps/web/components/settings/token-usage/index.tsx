@@ -87,6 +87,8 @@ type Summary = {
     included_cost?: number;
     /** Pay-per-token calls with no known price. */
     unpriced_events?: number;
+    /** Calls a subscription covers that `included_cost` leaves out: their model has no list price. */
+    included_unpriced?: number;
   };
   by_model: ModelRow[];
   by_kind: KindRow[];
@@ -241,11 +243,14 @@ function costCard(totals: Summary["totals"], label: string, text: Text): Card {
   }
   const unpriced = totals.unpriced_events ?? 0;
   const included = totals.included_cost ?? 0;
+  const left = totals.included_unpriced ?? 0;
+  const covered = included > 0 ? text(`Subscriptions cover ${fmtCost(included)} at API prices`, `订阅已覆盖按 API 价约 ${fmtCost(included)}`) : "";
+  const outside = left > 0 ? text(`${left} subscription calls have no API price`, `${left} 次订阅调用没有 API 价`) : "";
   return {
     label,
     value: fmtCost(totals.billed_cost),
     note: unpriced > 0 ? text(`${unpriced} calls unpriced`, `${unpriced} 次调用无价格`) : undefined,
-    tip: included > 0 ? text(`Subscriptions cover ${fmtCost(included)} at API prices`, `订阅已覆盖按 API 价约 ${fmtCost(included)}`) : undefined,
+    tip: [covered, outside].filter(Boolean).join(text("; ", "；")) || undefined,
   };
 }
 

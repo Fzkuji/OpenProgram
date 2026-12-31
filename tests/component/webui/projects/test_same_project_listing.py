@@ -1,4 +1,4 @@
-"""``same_as`` in the project list, the action that stores a choice, and the mesh's fingerprint."""
+"""``same_as`` in the project list and the action that stores a choice."""
 from __future__ import annotations
 
 import asyncio
@@ -8,9 +8,8 @@ import subprocess
 
 import pytest
 
-from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+from openprogram.interfaces.server.remote_machines import links
 from openprogram.interfaces.server.websocket_actions import project as ws_project
-from openprogram.state.mesh_state import MeshStateStore
 from openprogram.state.store.project import project_store as store, registry
 
 
@@ -107,28 +106,3 @@ def test_a_linked_computer_keeps_its_value(work, monkeypatch):
     found = rows()
     assert found["@m/x"]["same_as"] == "home"
     assert "same_as" not in found["@m/old"]  # an older OpenProgram: never merged
-
-
-def test_the_mesh_fingerprint_is_the_same_value(work, tmp_path, monkeypatch):
-    mesh = MeshStateStore(tmp_path / "mesh.db")
-    try:
-        node = mesh.get_identity().node_id
-        project = store.resolve_project(repository(work / "a", "name"))
-        given = [{"project_id": project.id, "name": "a", "repo_fingerprint": "made-up"},
-                 {"project_id": "elsewhere", "name": "b", "repo_fingerprint": "git:b"}]
-        mesh.upsert_projects(node, mesh_bridge.with_repo_fingerprints(given))
-
-        def fingerprints():
-            return {row["project_id"]: row["repo_fingerprint"] for row in mesh.list_unified_projects()}
-
-        assert fingerprints() == {project.id: "git:github.com/owner/name", "elsewhere": "git:b"}
-        monkeypatch.setattr(mesh_bridge, "active_mesh_store", lambda: mesh)
-        store.update_project(project.id, {"same_as_choice": "separate"})
-        mesh_bridge.refresh_repo_fingerprints()
-        assert fingerprints() == {project.id: None, "elsewhere": "git:b"}
-        assert mesh.refresh_local_repo_fingerprints(store.same_as_by_project()) == 0
-        # The other computer hears that there is none, instead of keeping the last one.
-        peer = mesh.export_delta_snapshot()["projects"]
-        assert {row["project_id"]: row["repo_fingerprint"] for row in peer} == {project.id: "", "elsewhere": "git:b"}
-    finally:
-        mesh.close()

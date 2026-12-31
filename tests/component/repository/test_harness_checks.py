@@ -28,7 +28,7 @@ def test_empty_file_in_a_nonempty_group_cannot_pass():
 
 
 def test_no_required_check_is_for_one_system_only():
-    """A skipped case stops a deployment, so a test for Windows alone has a file of its own."""
+    """A skipped case fails the run, so a test for Windows alone has a file of its own."""
     for path in harness.required_files():
         if path.endswith(".py") and not path.endswith("test_harness_checks.py"):
             assert "skipif(sys.platform" not in (harness.ROOT / path).read_text(encoding="utf-8"), path
@@ -54,7 +54,7 @@ def test_contracts_cover_all_three_clients_and_late_admission():
         "tests/unit/programs/live_control/test_stop_confirm_steer_regressions.py",
         "apps/cli/tests/repl/workerRestart.test.tsx",
         "apps/cli/tests/repl/resumeHydration.test.tsx",
-        "apps/web/tests/chat/send/returned-sends.test.mjs",
+        "apps/web/tests/chat/send/send-connection.test.mjs",
         "apps/web/tests/live-control/composer-menu-row.test.mjs",
         "tests/integration/execution/test_chat_client_parity.py",
         "tests/component/cli/test_print_admission.py",
@@ -126,14 +126,6 @@ def test_a_foreign_or_unattributed_terminal_case_is_not_evidence(tmp_path, bad):
     assert result["unexpected"] == 1
     assert result["missing"] == ["apps/cli/tests/b.test.ts"]
     assert not result["passed"]
-
-
-def test_client_checks_run_after_dependency_staging_and_before_the_runtime_install():
-    source = (harness.ROOT / "scripts/local-instances/refresh-dev-instance.sh").read_text(encoding="utf-8")
-    stage = source.index('OPENPROGRAM_INCREMENTAL_ASSETS=1 "$repo_root/scripts/release/stage-release-assets.sh"')
-    contracts = source.index("-m scripts.testing.harness")
-    switch = source.index('"$uv_bin" pip install')
-    assert stage < contracts < switch
 
 
 def test_the_files_that_are_handed_out_first_are_among_the_checked_ones():

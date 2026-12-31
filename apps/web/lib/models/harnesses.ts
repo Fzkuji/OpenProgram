@@ -339,9 +339,14 @@ export function listedModel(harness: Harness | undefined, id: string | null | un
   const byResolved = models.find((m) => m.resolved_model === id && m.id !== "default")
     ?? models.find((m) => m.resolved_model === id);
   if (byResolved) return byResolved;
+  const aliasOf = (raw: string) => raw.trim().toLowerCase().replace(/^gemini-4-/, "gemini-");
+  const byAlias = models.find((m) => aliasOf(m.id) === aliasOf(id));
+  if (byAlias) return byAlias;
   const { base, effort } = splitEffortModelId(id);
   if (effort) {
-    const byBase = models.find((m) => m.id === base || m.label.toLowerCase() === base.toLowerCase());
+    const byBase = models.find((m) =>
+      m.id === base || aliasOf(m.id) === aliasOf(base) || m.label.toLowerCase() === base.toLowerCase(),
+    );
     if (byBase) return byBase;
     const baseLower = base.toLowerCase();
     const byNormalizedLabel = models.find((m) =>

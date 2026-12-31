@@ -63,7 +63,16 @@ def test_a_message_deleted_a_day_ago_is_purged_and_a_younger_one_can_come_back(r
             w.set(w.find(id), hidden=True)
             w.operation(f"deletion:{key}", "deletion", nodes=[w.find(id)], created_at=time.time() - age, deleted=[id])
     record.rest()
+    said = json.dumps({"ts": 1.0, "type": "chat.before_send", "payload": {"text": "forget zircon"}}) + "\n"
+    refused = json.dumps({"ts": 2.0, "type": "sandbox.violation", "metadata": {"session": "c"},
+                          "payload": {"session_id": "c", "tool": "bash", "args": {"command": "echo zircon"}}}) + "\n"
+    (root / "c" / "events.jsonl.1").write_text(said, encoding="utf-8")
+    (root / "c" / "events.jsonl").write_text(refused + said, encoding="utf-8")
     _keep(root)
+    log = root / "c" / "events.jsonl"
+    assert [path.name for path in log.parent.glob("events.jsonl*")] == [log.name]
+    assert json.loads(log.read_text(encoding="utf-8")) == {
+        "ts": 2.0, "type": "sandbox.violation", "payload": {"session_id": "c", "tool": "bash", "reason_code": "SANDBOX_VIOLATION", "layer": "sandbox"}}
     record = open_record("c", root=root)
     assert record.node("c1").status == "purged" and record.node("c2").status == "done"
     assert {key: (op["state"], bool(op["facts"])) for key, op in record.items("op").items()} == {

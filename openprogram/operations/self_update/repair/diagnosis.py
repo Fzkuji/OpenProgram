@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import stat
 import threading
 import time
 
@@ -17,6 +18,7 @@ from ..verification.verification_channel import _read
 from ..verification.verification_channel import _digest
 from ..verification.verification_channel import job_digest
 from openprogram.host._platform import filesystem
+from openprogram.host._platform.filesystem import is_link_metadata, user_private_metadata
 
 PREFIX = "diagnosis-config-sha256:"
 TOOLS = ["read", "glob", "grep", "list"]
@@ -113,11 +115,20 @@ def _evidence(store, record):
                 rollback=intent, restored_system=gate)
 
 
+def _check_owner(store, record):
+    from openprogram.state.paths import get_active_profile
+    if get_active_profile() is not None:
+        raise ValueError("self-update diagnosis requires the default profile")
+    for directory in (store.root, store.root / record.request.update_id):
+        info = directory.lstat()
+        if is_link_metadata(info) or not stat.S_ISDIR(info.st_mode) or not user_private_metadata(info):
+            raise ValueError("self-update state is not owned privately by this local user")
+
+
 def _load_request(store, record):
     from .next_candidate import ensure_not_cancelled
     ensure_not_cancelled(store, record)
-    from .owner_repair import _owner
-    _owner(store, record)
+    _check_owner(store, record)
     config = _config(store, record)
     value = _read(_path(store, record, "request"))
     deadline = record.state.updated_at + SECONDS

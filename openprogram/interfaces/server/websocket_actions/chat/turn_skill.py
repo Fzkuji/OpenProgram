@@ -65,6 +65,8 @@ def _expand_skill_command(req: _ChatRequest) -> tuple[str, str] | None:
         from openprogram.extensions.skills.loader import (
             AmbiguousSkillError, disabled_names, resolve as _skill_resolve, untrusted_match,
         )
+        from openprogram.extensions.skills.trust import held
+        from openprogram.state.safeguards.skill_scanner import found_text
         from openprogram.state.store.project.current import current_folder
         project = current_folder(req.session_id) if req.session_id else None
         # Resolve the skill first so we have a stable object to
@@ -78,10 +80,12 @@ def _expand_skill_command(req: _ChatRequest) -> tuple[str, str] | None:
                 f"Candidates: {', '.join(e.candidates)}. "
                 f"Retry with the full hierarchical name."
             )
-        if resolved is None and untrusted_match(skill_name, project) is not None:
+        if resolved is None and (waiting := untrusted_match(skill_name, project)) is not None:
+            found = held(waiting)
             return "skill_untrusted", (
                 f"Skill {skill_name!r} is not trusted, so its text is not opened. "
-                f"Read it on the Skills page (/skills) and trust it there."
+                + (f"The check of its files found: {found_text(found)}. " if found else "")
+                + "Read it on the Skills page (/skills) and trust it there."
             )
         if resolved is None:
             return "skill_not_installed", (

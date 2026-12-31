@@ -15,7 +15,6 @@ import { openPrivateChats } from "@/lib/chat/private-chat-end";
 import { privateChats, subscribePrivateChats } from "@/lib/chat/private-chats";
 import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import { useTranslation } from "@/lib/i18n";
-import { haptic } from "@/lib/mobile/bridge";
 import { stateWords } from "@/lib/session-store/conversation-state";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { deleteSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
@@ -28,7 +27,6 @@ function PrivateChatRow({ id }: { id: string }) {
   const { text } = useTranslation();
   const running = useRunningConversations().has(id);
   function end() {
-    haptic("medium");
     const here = window.location.pathname + window.location.search;
     // Its end must not leave this page for another chat.
     void deleteSessionAndRefocus(id, () => {

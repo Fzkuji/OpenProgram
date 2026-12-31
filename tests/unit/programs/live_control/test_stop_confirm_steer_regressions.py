@@ -234,7 +234,7 @@ def test_barge_in_does_not_send_response_create_after_cancel():
             killswitch=KillSwitch(),
         )
         await rt.start()
-        await b.q.put(LiveEvent("tool_call", call_id="c1", name="quick_step", arguments={"line": "page back"}))
+        await b.q.put(LiveEvent("tool_call", call_id="c1", name="act", arguments={"lines": ["page back"]}))
         await asyncio.wait_for(exec_started.wait(), timeout=2.0)
         await b.q.put(LiveEvent("barge_in"))
         assert await _until(lambda: "response.cancel" in log)
@@ -422,14 +422,14 @@ def test_barge_in_lets_the_step_end_and_drops_the_call_that_waits():
             await b.q.put(LiveEvent(
                 "tool_call",
                 call_id="c1",
-                name="quick_step",
-                arguments={"line": "page back"},
+                name="act",
+                arguments={"lines": ["page back"]},
             ))
             await b.q.put(LiveEvent(
                 "tool_call",
                 call_id="c2",
-                name="quick_step",
-                arguments={"line": "page forward"},
+                name="act",
+                arguments={"lines": ["page forward"]},
             ))
             await asyncio.wait_for(step_started.wait(), timeout=2.0)
 
@@ -527,7 +527,7 @@ def test_disconnect_during_tool_execution_reconnects_without_replay_and_reports_
                 await b.queues[0].put(LiveEvent("transcript", role="assistant", text=f"assistant turn {i}", item_id=f"a{i}"))
             await _flush_loop(20)
 
-            await b.queues[0].put(LiveEvent("tool_call", call_id="c1", name="quick_step", arguments={"line": "page back"}))
+            await b.queues[0].put(LiveEvent("tool_call", call_id="c1", name="act", arguments={"lines": ["page back"]}))
             await asyncio.wait_for(cmd_started.wait(), timeout=2.0)
 
             # Drop connection while command is running!
@@ -924,7 +924,7 @@ def test_realtime_frame_gating_paused_idle_speech_and_execution(monkeypatch):
 
             # 4. Tool execution completes: sends post-action frame.
             ring.push(jpeg=_jpeg(4), width=8, height=8, scale=1.0)
-            await b.q.put(LiveEvent("tool_call", call_id="c1", name="annotate", arguments={"x": 1, "y": 1, "label": "hi"}))
+            await b.q.put(LiveEvent("tool_call", call_id="c1", name="show", arguments={"lines": ['mark 1 1 "hi"']}))
             assert await _until(lambda: b.frames >= 2, timeout=1.0)
         finally:
             await rt.close()
@@ -1015,14 +1015,18 @@ def _voice_scenario(run, **options) -> None:
 
 def test_a_tool_call_that_raises_is_answered_and_the_next_one_runs():
     async def run(session, backend):
+        async def fails(*_):
+            raise RuntimeError("no drawing")
+
+        session._realtime.executor.execute = fails
         backend.say(
-            LiveEvent("tool_call", call_id="c1", name="annotate", arguments={"x": 1, "y": 1, "w": "wide", "label": "a"}),
-            LiveEvent("tool_call", call_id="c2", name="annotate", arguments={"x": None, "y": None, "label": "b"}),
+            LiveEvent("tool_call", call_id="c1", name="show", arguments={"lines": ['mark 1 1 "a"']}),
+            LiveEvent("tool_call", call_id="c2", name="show", arguments={"lines": ['mark "b"']}),
             LiveEvent("tool_call", call_id="c3", name="remain_silent"),
         )
         assert await _until(lambda: len(backend.results) == 3)
-        assert backend.results[0][1]["ok"] is False and "wide" in backend.results[0][1]["error"]
-        assert "ref" in backend.results[1][1]["error"]
+        assert backend.results[0][1]["ok"] is False and "no drawing" in backend.results[0][1]["error"]
+        assert backend.results[1][1]["line"] == 1 and "#ID" in backend.results[1][1]["error"]
         assert backend.results[2] == ("c3", {})
         assert [step["ok"] for step in session.snapshot()["talk"]] == [False]
 
@@ -1105,7 +1109,7 @@ def test_the_voice_session_listens_again_when_its_work_is_over():
 
         session.executor.execute = click
         backend._active_response = True
-        backend.say(LiveEvent("tool_call", call_id="c1", name="quick_step", arguments={"line": "page back"}))
+        backend.say(LiveEvent("tool_call", call_id="c1", name="act", arguments={"lines": ["page back"]}))
         assert await _until(lambda: backend.results)
         await _flush_loop(20)
         assert session.state == "working" and session.input_monitor.watch_takeover(), "the model still answers"
@@ -1250,7 +1254,7 @@ class _AnsweringBackend(_VoiceBackend):
 
 
 def _step(call_id: str, line: str = "page back") -> LiveEvent:
-    return LiveEvent("tool_call", call_id=call_id, name="quick_step", arguments={"line": line})
+    return LiveEvent("tool_call", call_id=call_id, name="act", arguments={"lines": [line]})
 
 
 def _answering_scenario(run, execute=None, **options) -> None:

@@ -18,6 +18,8 @@ const { setSocket } = await import("../../../../lib/net/ws/socket.ts");
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
 const { useSendQueue, forgetQueuedSends } = await import("../../../../lib/chat/send/send-queue.ts");
 const { settleSendsOnDisconnect } = await import("../../../../lib/net/ws/unacked-sends.ts");
+const { noteWorkerCapabilities } = await import("../../../../lib/net/ws/worker-capabilities.ts");
+noteWorkerCapabilities({ capabilities: ["waiting_messages", "repeat_send"] });
 const { queueComposerPrompt } = await import("../../../../lib/chat/composer-inbox.ts");
 const { useChatSubmit } = await import("../../../../components/chat/composer/submit/use-chat-submit.ts");
 const { useQuickPrompts } = await import("../../../../components/chat/composer/submit/use-quick-prompts.ts");
@@ -39,8 +41,6 @@ function Composer() {
     slash: { close() {}, runCommand: (text, submitter) => slashRun(text, submitter) },
     pendingImages: [], pendingDocs: [doc],
     clearAttachmentsAfterSubmit: () => { detached.push("clear"); },
-    detachAttachmentsForSubmit: () => { detached.push("detach"); return { release() {}, restore() {} }; },
-    attachmentIds: () => ["d1"],
     thinking: "medium", webSearchEnabled: false, fastEnabled: false, fastSupported: false,
     dispatchFunction: () => false, ...options,
   });
@@ -64,7 +64,7 @@ test("prompts go out in order with their own text; the draft and its files stay"
   queueComposerPrompt(sid, { text: "first", autoSend: true });
   await prompt("second");
   assert.deepEqual(sent.filter((frame) => frame.action === "chat").map((frame) => [frame.text, frame.attachments]), [["first", undefined]]);
-  assert.deepEqual(queue().map((row) => [row.text, row.docs?.length ?? 0]), [["second", 0]], "the second waits behind the turn the first started");
+  assert.deepEqual(queue().map((row) => [row.text, row.docs?.length ?? 0]), [["first", 0], ["second", 0]], "the second waits for the answer to the first");
   assert.equal(draft(), "half written");
   assert.deepEqual(detached, []);
 });

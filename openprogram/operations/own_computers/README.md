@@ -8,8 +8,7 @@ Two computers belong together once one is paired with the other in Settings >
 Devices (``host.machines.peer``): the first holds a device credential of the
 second, with its owner's access. Everything here goes over that credential.
 The computer that holds it does the work in both directions, so nothing runs
-on the other one but its answers. A computer known only to the mesh has the
-limited rights of a mesh node and is no own computer here.
+on the other one but its answers.
 
   * ``items``        — what can be shared, read and written one item at a time.
   * ``kept``         — what is remembered: per computer what is shared and what

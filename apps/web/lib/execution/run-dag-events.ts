@@ -1,9 +1,9 @@
 /**
  * Pure types and live-update pub-sub for the center `run` tab.
  *
- * `tree_update` frames arrive over the shared WebSocket inside `chat_response`
- * envelopes (frames/chat.ts). The `run` tab subscribes here so it updates
- * node-by-node during a live run without polling on a tight timer.
+ * A running turn or Program reaches the page as `transcript_update` frames
+ * (frames/transcripts.ts). The `run` tab hears of each one here and reads its
+ * graph again, at most every half second.
  */
 import type { TNode } from "../../components/chat/messages/execution/tree-types.ts";
 
@@ -54,17 +54,11 @@ export interface RunDagPayload {
   error?: string;
 }
 
-export interface RunDagTreeUpdateEvent {
-  sessionId: string;
-  msgId?: string;
-  funcName?: string;
-  tree: TNode;
-}
-
-type RunDagListener = (event: RunDagTreeUpdateEvent) => void;
+type RunDagListener = (sessionId: string) => void;
 
 const listeners = new Set<RunDagListener>();
 
+/** Hear that something in a conversation changed, and its graph with it. */
 export function subscribeRunDagUpdate(listener: RunDagListener): () => void {
   listeners.add(listener);
   return () => {
@@ -72,14 +66,39 @@ export function subscribeRunDagUpdate(listener: RunDagListener): () => void {
   };
 }
 
-export function emitRunDagUpdate(event: RunDagTreeUpdateEvent): void {
+export function emitRunDagUpdate(sessionId: string): void {
   for (const listener of listeners) {
     try {
-      listener(event);
+      listener(sessionId);
     } catch {
       /* isolate listener errors */
     }
   }
+}
+
+/** Reads again after a change: `gapMs` after the first one, never two at a
+ *  time. A change does not put off a read that is due, so a run that writes
+ *  without a pause is still shown as it goes. */
+export function createLiveReader(read: () => Promise<unknown>, gapMs = 500): { request(): void; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reading = false;
+  let again = false;
+  let stopped = false;
+  const request = () => {
+    if (stopped || timer !== undefined) return;
+    if (reading) { again = true; return; }
+    timer = setTimeout(() => {
+      timer = undefined;
+      reading = true;
+      void read().catch(() => undefined).then(() => {
+        reading = false;
+        if (!again) return;
+        again = false;
+        request();
+      });
+    }, gapMs);
+  };
+  return { request, stop: () => { stopped = true; clearTimeout(timer); } };
 }
 
 export interface RunDagTurnEndEvent {

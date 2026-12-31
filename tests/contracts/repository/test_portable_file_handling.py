@@ -86,20 +86,12 @@ KNOWN_STRICT_SUBPROCESS_TEXT = {
     "openprogram/host/sandbox/shims/sitecustomize.py": 1,
     # zenity, secret-tool, xdg-mime and the Linux clipboard and screen tools.
     "openprogram/interfaces/server/routes/files/workdir.py": 1,
-    "openprogram/models/gateway/agents/agy_keyring.py": 2,
-    "openprogram/models/gateway/agents/applink.py": 1,
     "openprogram/programs/tools/computer_use/computer_use/desktop/linux/screen.py": 2,
     # security, launchctl, open, sandbox-exec and codesign of macOS.
-    "openprogram/host/_platform/keychain.py": 1,
     "openprogram/operations/self_update/delivery/signing_keychain.py": 1,
-    "openprogram/models/gateway/agents/keychain.py": 1,
-    "openprogram/models/gateway/agents/userenv.py": 1,
-    "openprogram/operations/self_update/control/supervisor.py": 1,
     "openprogram/operations/self_update/delivery/launcher.py": 1,
     "openprogram/operations/self_update/delivery/local_signing.py": 1,
-    "openprogram/operations/worker/dev_instance.py": 1,
     # cp, and a launcher that is a POSIX script.
-    "openprogram/operations/self_update/delivery/controller_bundle.py": 1,
     "openprogram/operations/self_update/trial/engine.py": 1,
 }
 KNOWN_BARE_REPLACE = {
@@ -127,10 +119,7 @@ KNOWN_PRIVATE_FOLDER_MODE = {
 KNOWN_TEMPORARY_FOLDERS_BESIDE = {
     # macOS only.
     "openprogram/models/gateway/agents/claude_desktop.py": 1,
-    "openprogram/operations/self_update/control/supervisor.py": 1,
     "openprogram/operations/self_update/delivery/local_signing.py": 2,
-    # The Electron cache and install-app.sh of macOS, and a runtime copied with cp.
-    "openprogram/operations/self_update/delivery/controller_bundle.py": 3,
     # Files are moved out only where the filesystem clones them, which NTFS does not.
     "openprogram/operations/self_update/versions/sharing.py": 1,
     # The content is used in the folder and removed with it.

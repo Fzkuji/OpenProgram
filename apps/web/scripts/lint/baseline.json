@@ -143,7 +143,6 @@
     "components/files/surfaces/raster-surface.tsx": 1,
     "components/layout/use-resizable-rail.ts": 4,
     "components/memory/index.tsx": 1,
-    "components/phone/phone-home.tsx": 1,
     "components/programs/programs-page.tsx": 1,
     "components/right-sidebar/running/agent-chart/agent-chart.tsx": 4,
     "components/right-sidebar/running/pages/agent-page.tsx": 5,

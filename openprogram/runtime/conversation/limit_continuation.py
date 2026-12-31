@@ -69,7 +69,7 @@ WAITING, CANCELLED, OFF, STOPPED, EXPIRED, FAILED = (
 #: whoever asked for this one answer (``one_shot``).
 NOT_CONTINUED = "not_continued"
 #: Callers that wait for one answer and are gone when the limit resets.
-_ONE_ANSWER = frozenset({"cli", "api", "mcp", "a2a", "mesh"})
+_ONE_ANSWER = frozenset({"cli", "api", "mcp", "a2a"})
 
 PROMPT = (
     "The usage limit that ended the previous turn has reset. Continue from where it stopped, using the saved "
@@ -318,6 +318,27 @@ def latest(session_id: str) -> dict | None:
     return None if superseded(default_store(), record, reply_id) else _shown(reply_id, record)
 
 
+def messages_wait_until(session_id: str, branch_id: str) -> float | None:
+    """When a message that waits for ``branch_id`` may start, if a limit ended the last turn there: the
+    continuation goes first, and without one the message waits for the reset. None: nothing holds it back."""
+    from openprogram.runtime.execution import default_store
+
+    now, store = time.time(), default_store()
+    for reply_id, record in _read().items():
+        if record.get("session_id") != session_id:
+            continue
+        waits = _shown(reply_id, record)["state"] == WAITING
+        until = float(record.get("continues_at" if waits else "resets_at") or 0)
+        if until <= now and not waits:
+            continue
+        request = (store.get_agent_turn_input(record["execution_id"]) or {}).get("request") or {}
+        branch = _branch(session_id, request, store.get_execution_input(record["execution_id"]))
+        if branch in (None, branch_id) and not superseded(store, record, reply_id):
+            # One that is due starts in a moment; what waits for it is looked at again then.
+            return max(until, now + BUSY_RETRY_SECONDS)
+    return None
+
+
 def cancel(session_id: str, reply_id: str) -> dict | None:
     """The person does not want this continuation."""
     def change(record):
@@ -542,4 +563,4 @@ async def run_limit_continuations(stop: asyncio.Event) -> None:
 
 
 __all__ = ["MAX_IN_A_ROW", "NOT_CONTINUED", "PROMPT", "TOPIC", "ask", "cancel", "enabled", "forget", "latest",
-           "of_conversation", "run_limit_continuations", "superseded", "sweep", "turn_finished", "view"]
+           "messages_wait_until", "of_conversation", "run_limit_continuations", "superseded", "sweep", "turn_finished", "view"]

@@ -23,6 +23,7 @@ _log = logging.getLogger(__name__)
 from openprogram.runtime.context.token_accounting.tokens import _text_tokens, estimate_history_tokens, real_context_window
 from openprogram.models.providers.types import Context, SimpleStreamOptions, TextContent, UserMessage
 from openprogram.models.providers.failures.overflow import is_context_overflow
+from openprogram.runtime.context.compaction.prompts import length_limit
 
 #: Seconds a summary stream may go without an event once streaming has started.
 SUMMARY_INTER_EVENT_IDLE_S = 60.0
@@ -108,6 +109,9 @@ def _estimate_context_tokens(context, model=None, options: SimpleStreamOptions |
     return total
 
 
+#: Output a summary request may think with, beside the summary itself:
+#: reasoning counts towards the output cap.
+THINKING_TOKENS = 16_000
 #: Output-cap retries before giving up (Claude Code pattern: ask for a
 #: shorter summary up to three times before failing).
 MAX_TRUNCATION_RETRIES = 3
@@ -258,7 +262,9 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
     summaries and its final checkpoint. Provider overflow retries consume that
     same allowance. Authentication and other provider errors are not retried.
     Each request may run as long as its stream keeps producing
-    (:func:`summary_reply`).
+    (:func:`summary_reply`). ``max_tokens`` is the summary's own length, which
+    the instruction states; a reasoning model gets :data:`THINKING_TOKENS` more,
+    since it may think by default even when the request names no effort.
     """
     from openprogram.models.providers.failures.overflow import is_overflow_error
     from openprogram.models.usage import usage_scope
@@ -266,7 +272,9 @@ async def summarize_text(text, model, options: SimpleStreamOptions, *, instructi
     window = real_context_window(model)
     # The caller's cap within the model's output cap, and never more than a
     # quarter of the window, so the source keeps room in a small window.
-    output = min(max_tokens, model.max_tokens, max(1, window // 4))
+    most = min(model.max_tokens, max(1, window // 4))
+    output = min(max_tokens + (THINKING_TOKENS if model.reasoning else 0), most)
+    instruction += "\n" + length_limit(min(max_tokens, most))
     remaining = remaining if remaining is not None else [32]
     summary = ''
     position = 0

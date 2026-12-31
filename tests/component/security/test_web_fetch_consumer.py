@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import http.server
+import io
 import ipaddress
 import socketserver
 import threading
@@ -9,6 +10,8 @@ from dataclasses import replace
 
 import httpcore
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from openprogram.programs.tools.web import web_fetch
 from openprogram.runtime.permissions import refusal
@@ -18,6 +21,30 @@ from openprogram.host.security.safe_http import OutboundSecurityConfig
 
 _REAL_DECISION_BACKEND = safe_http.DecisionNetworkBackend
 _PUBLIC_IP = "93.184.216.34"
+
+
+def _pdf(*pages: str) -> bytes:
+    writer = PdfWriter()
+    for text in pages:
+        page = writer.add_blank_page(width=300, height=300)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        content = DecodedStreamObject()
+        content.set_data(f"BT /F1 12 Tf 20 200 Td ({text}) Tj ET".encode())
+        page[NameObject("/Contents")] = content
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+# The PDF is larger than a page may be, and its server calls it bytes.
+_PAGES = {
+    "/paper": (_pdf("First page of the paper", "Second page of the paper") + b"\n" * (6 * 1024 * 1024), "application/octet-stream"),
+    "/long-paper": (_pdf(*(f"Page {number} says " + "word " * 400 for number in range(1, 31))), "application/pdf"),
+    "/notice": ("<html><head><meta charset=gb2312><title>放假通知</title></head><body><h1>关于国庆放假的通知</h1></body></html>"
+                .encode("gbk"), "text/html"),
+}
 
 
 class _Server(http.server.ThreadingHTTPServer):
@@ -56,25 +83,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             body = b"\x89PNG\r\n"
             content_type = "image/png"
             encoding = None
+        elif self.path in _PAGES:
+            body, content_type = _PAGES[self.path]
+            encoding = None
         elif self.path in {"/large", "/large-more"}:
             size = web_fetch.MAX_BYTES + (1 if self.path == "/large" else 1024 * 1024)
             body = gzip.compress(b"a" * size)
             content_type = "text/plain; charset=utf-8"
             encoding = "gzip"
-        elif self.path == "/declared-large":
-            body = b""
-            content_type = "text/plain; charset=utf-8"
-            encoding = None
         else:
             body = "caf\xe9".encode("latin-1")
             content_type = "text/plain; charset=iso-8859-1"
             encoding = None
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        declared_length = (
-            web_fetch.MAX_BYTES + 2 if self.path == "/declared-large" else len(body)
-        )
-        self.send_header("Content-Length", str(declared_length))
+        self.send_header("Content-Length", str(len(body)))
         if encoding:
             self.send_header("Content-Encoding", encoding)
         self.end_headers()
@@ -294,7 +317,7 @@ def test_web_fetch_binary_mime_error_hides_signed_path_and_query(
     assert result == (
         "Error: unsupported Content-Type 'image/png' for "
         f"http://public.test:{server.port}. "
-        "Use `pdf` for PDFs or `image_analyze` for images."
+        "Use `image_analyze` for images."
     )
     assert "TOKEN-PATH" not in result
     assert "QUERY-SECRET" not in result
@@ -307,7 +330,7 @@ def test_web_fetch_decode_error_hides_signed_path_and_query(
 ) -> None:
     monkeypatch.setattr(
         web_fetch,
-        "_decode_body",
+        "page_source",
         lambda *_args: (_ for _ in ()).throw(UnicodeError("bad decode")),
     )
     result = web_fetch.execute(
@@ -336,15 +359,33 @@ def test_web_fetch_truncates_after_five_mib_of_decoded_content(
     assert body == "a" * web_fetch.MAX_BYTES
 
 
-@pytest.mark.parametrize("path", ["/large-more", "/declared-large"])
-def test_web_fetch_reports_managed_body_cap_as_truncation(
-    server: _Server, managed_web_fetch, path: str
+def test_web_fetch_reads_the_first_five_mib_of_a_larger_page(
+    server: _Server, managed_web_fetch
 ) -> None:
     result = web_fetch.execute(
-        f"http://public.test:{server.port}{path}",
+        f"http://public.test:{server.port}/large-more",
         format="text",
         max_chars=web_fetch.MAX_BYTES + 10,
     )
 
-    assert not result.startswith("Error:")
+    assert "a" * 1000 in result
     assert result.endswith("…[response exceeded 5 MB cap, truncated]")
+
+
+def test_web_fetch_returns_a_pdf_page_by_page(server: _Server, managed_web_fetch) -> None:
+    address = f"http://public.test:{server.port}/paper"
+    result = web_fetch.execute(address)
+    assert result.startswith(f"# {address}\n(content-type: application/pdf)\n\n") and "pages 1-2 of 2" in result
+    assert "First page of the paper" in result and "Second page of the paper" in result
+    second = web_fetch.execute(address, offset=2)
+    assert "Second page of the paper" in second and "First page" not in second
+    # A caller that divides the text itself, as the gateway does, gets all pages.
+    long = f"http://public.test:{server.port}/long-paper"
+    assert "use offset=" in web_fetch.execute(long)
+    whole = web_fetch.execute(long, max_chars=10_000_000)
+    assert "pages 1-30 of 30" in whole and "Page 30 says" in whole and "use offset=" not in whole
+
+
+def test_web_fetch_reads_a_gbk_page_that_only_names_its_encoding_itself(server: _Server, managed_web_fetch) -> None:
+    result = web_fetch.execute(f"http://public.test:{server.port}/notice")
+    assert "Title: 放假通知\n" in result and "# 关于国庆放假的通知" in result

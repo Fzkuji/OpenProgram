@@ -17,7 +17,7 @@ def _write_profile(root: Path, name: str, *, secret: str = "sk-test-123") -> Pat
     (profile_dir / "agents").mkdir(parents=True, exist_ok=True)
     (profile_dir / "sessions" / "sess-1").mkdir(parents=True, exist_ok=True)
     (profile_dir / "auth" / "accounts.json").write_text(
-        json.dumps({"deepseek": [{"token": secret}]}),
+        json.dumps({"deepseek": [{"token": secret, "data": {"refresh_token": "rt-1"}}]}),
         encoding="utf-8",
     )
     (profile_dir / "auth" / "accounts.json.lock").write_text("locked", encoding="utf-8")
@@ -35,7 +35,7 @@ def _write_profile(root: Path, name: str, *, secret: str = "sk-test-123") -> Pat
     return profile_dir
 
 
-def test_resolve_host_profile_dir_respects_env_and_fallback_order(
+def test_resolve_host_profile_dir_respects_env_and_defaults_to_the_usual_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_home = tmp_path / "home"
@@ -44,17 +44,16 @@ def test_resolve_host_profile_dir_respects_env_and_fallback_order(
     monkeypatch.setattr(live_harness, "host_home", lambda: fake_home)
 
     monkeypatch.delenv("OPENPROGRAM_LIVE_PROFILE", raising=False)
-    assert live_harness.resolve_host_profile_dir() == fake_home / ".openprogram-dev"
+    assert live_harness.resolve_host_profile_dir() == fake_home / ".openprogram"
 
     monkeypatch.setenv("OPENPROGRAM_LIVE_PROFILE", "default")
     assert live_harness.resolve_host_profile_dir() == fake_home / ".openprogram"
 
+    monkeypatch.setenv("OPENPROGRAM_LIVE_PROFILE", "dev")
+    assert live_harness.resolve_host_profile_dir() == fake_home / ".openprogram-dev"
+
     monkeypatch.setenv("OPENPROGRAM_LIVE_PROFILE", "missing")
     assert live_harness.resolve_host_profile_dir() is None
-
-    monkeypatch.delenv("OPENPROGRAM_LIVE_PROFILE", raising=False)
-    (fake_home / ".openprogram-dev").rmdir()
-    assert live_harness.resolve_host_profile_dir() == fake_home / ".openprogram"
 
 
 def test_stage_live_state_copies_auth_and_safe_config_without_sessions_or_locks(
@@ -68,7 +67,9 @@ def test_stage_live_state_copies_auth_and_safe_config_without_sessions_or_locks(
     env = live_harness.stage_live_state(tmp_path / "run", monkeypatch, profile="dev")
     try:
         assert env.source_profile_dir == src_profile
-        assert (env.state_dir / "auth" / "accounts.json").is_file()
+        # The copy cannot renew a sign-in, which would end the one it was copied from.
+        assert json.loads((env.state_dir / "auth" / "accounts.json").read_text(encoding="utf-8")) == {
+            "deepseek": [{"token": "sk-live-abc", "data": {"refresh_token": ""}}]}
         assert not (env.state_dir / "auth" / "accounts.json.lock").exists()
         assert not (env.state_dir / "sessions").exists()
         assert not (env.state_dir / "memory.db").exists()

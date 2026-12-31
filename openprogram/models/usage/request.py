@@ -17,23 +17,23 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from .context import UsageContext, request_context
 from .event import UsageEvent
 from .recorder import build_message_event, run_usage_hooks
+from openprogram.models.providers.charges import charged_price, charged_usd
 import logging
 
 _log = logging.getLogger(__name__)
 
 
 def _exposure(conn, goal, sid, *, excluding=None):
-    """Known usage plus conservative outstanding bounds, across all revisions."""
+    """Known usage plus conservative outstanding bounds, across all revisions.
+
+    A call whose charge is unknown adds nothing to the cost."""
     from openprogram.models.providers.streaming.budget import QuotaExceeded
     legacy = goal.get("legacy_usage") or {}
     limits = goal.get("budget") or {}
     tokens = int(legacy.get("total_tokens") or 0)
     cost = Decimal(str(legacy.get("cost_usd") or 0)) * 1_000_000
-    incomplete = goal.get("external_usage_unavailable")
-    if limits.get("max_tokens") and (incomplete or not legacy.get("tokens_known", True)):
+    if limits.get("max_tokens") and (goal.get("external_usage_unavailable") or not legacy.get("tokens_known", True)):
         raise QuotaExceeded("quota.accounting_unavailable")
-    if limits.get("max_cost_usd") is not None and (incomplete or not legacy.get("cost_known", True)):
-        raise QuotaExceeded("quota.cost_unavailable")
     for row in conn.execute("""SELECT * FROM usage_requests
             WHERE goal_session_id = ? AND goal_id = ? AND state != 'released'""", (sid, goal["goal_id"])):
         if row["request_id"] == excluding:
@@ -49,12 +49,11 @@ def _exposure(conn, goal, sid, *, excluding=None):
             tokens += reservation["token_reservation"]
         elif row["state"] != "prepared" and limits.get("max_tokens"):
             raise QuotaExceeded("quota.accounting_unavailable")
-        if event is not None and event.cost_source != "unknown":
-            cost += Decimal(str(event.cost_total)) * 1_000_000
-        elif reservation.get("cost_reservation_microusd") is not None:
-            cost += reservation["cost_reservation_microusd"]
-        elif row["state"] != "prepared" and limits.get("max_cost_usd") is not None:
-            raise QuotaExceeded("quota.cost_unavailable")
+        charged = charged_usd(event.provider, event.cost_total, event.cost_source) if event is not None else None
+        if charged is not None:
+            cost += Decimal(str(charged)) * 1_000_000
+        else:
+            cost += reservation.get("cost_reservation_microusd") or 0
     return tokens, int(cost.to_integral_value(rounding=ROUND_CEILING))
 
 
@@ -64,19 +63,21 @@ def _reserve(conn, goal, sid, model, options, provider_context, provider):
     from openprogram.models.usage.reservation import plan_request_reservation
     limits = goal.get("budget") or {}
     token_limit, cost_limit = limits.get("max_tokens"), limits.get("max_cost_usd")
+    if getattr(options, "service_tier", None) not in {None, "default", "standard"} or charged_price(model) is None:
+        # Nothing to hold against the cost limit: a plan covers the call, or
+        # its price is unknown (catalog rates do not bound another service tier).
+        cost_limit = None
     if not token_limit and cost_limit is None:
         return None
     if (not has_audited_accounting(provider, model.api) or provider_context is None
             or getattr(options, "on_payload", None) is not None):
         raise QuotaExceeded("quota.accounting_unavailable", "Hard Goal budget requires an audited request bound")
-    if cost_limit is not None and getattr(options, "service_tier", None) not in {None, "default", "standard"}:
-        raise QuotaExceeded("quota.cost_unavailable", "Requested service tier has no fixed cost ceiling")
     tokens, cost = _exposure(conn, goal, sid)
     plan = plan_request_reservation(
         input_token_upper_bound=estimate_input_upper_bound(provider_context, options, model),
         requested_max_output_tokens=requested_output_cap(options, model),
         remaining_token_budget=max(0, token_limit - tokens) if token_limit else None,
-        model=model, cost_budget_configured=cost_limit is not None,
+        model=model,
     )
     if not plan.allowed:
         raise QuotaExceeded(plan.reason_code)
@@ -84,7 +85,8 @@ def _reserve(conn, goal, sid, model, options, provider_context, provider):
         ceiling = int((Decimal(str(cost_limit)) * 1_000_000).to_integral_value(rounding=ROUND_FLOOR))
         if cost + plan.cost_reservation_microusd > ceiling:
             raise QuotaExceeded("quota.cost_exhausted")
-    return dict(asdict(plan), expires_at=time.time() + 300)
+    held = asdict(plan) if cost_limit is not None else dict(asdict(plan), cost_reservation_microusd=None)
+    return dict(held, expires_at=time.time() + 300)
 
 
 # A Goal write of a request's check is redone this often when it meets a
@@ -203,7 +205,8 @@ def begin_external_work(session_id: str, *, admit_job: Callable[[], bool]) -> st
     with _goal_gate(sid):
         goal = _admitted_goal(sid, identity, "external dispatch")
         budget = goal.get("budget") or {}
-        for name in ("max_tokens", "max_cost_usd", "max_elapsed_s"):
+        # Its cost is unknown, and an unknown cost blocks nothing.
+        for name in ("max_tokens", "max_elapsed_s"):
             if budget.get(name) is not None:
                 return name
         # Check the Goal first, then authorize the Job before recording either
@@ -299,7 +302,7 @@ class RequestReceipt:
                         ("max_cost_usd", cost, reservation.get("cost_reservation_microusd"), "cost"),
                     ):
                         ceiling = limits.get(key)
-                        if ceiling is None:
+                        if ceiling is None or (reason == "cost" and amount is None):
                             continue
                         if amount is None:
                             raise QuotaExceeded("quota.accounting_unavailable")

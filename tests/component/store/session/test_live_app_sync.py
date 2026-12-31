@@ -203,20 +203,20 @@ def test_a_turn_being_answered_in_the_app_is_written_running_then_done(tmp_path,
 
 
 def test_a_turn_sent_here_waits_for_the_apps_own_turn(monkeypatch) -> None:
+    from openprogram.runtime.harnesses import turn as harness_turn
     from openprogram.runtime.harnesses.claude_code import engine
     from openprogram.state.store.session.external_import import claude_live
 
     turn = engine.ClaudeTurn.__new__(engine.ClaudeTurn)
-    turn.machine = None
     turn.req = type("Req", (), {"session_id": "local_x"})()
     turn.cancel_event = threading.Event()
-    monkeypatch.setattr(engine.handoff, "read_records", lambda db, sid, provider: {"main": {"thread_id": "cli-1"}})
+    monkeypatch.setattr(engine.handoff, "read_records", lambda *_a: {"main": {"thread_id": "cli-1"}})
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: None)
-    monkeypatch.setattr(engine, "APP_WAIT_SECONDS", 0.01)
-    monkeypatch.setattr(engine, "APP_SYNCED_SECONDS", 0.0)
+    monkeypatch.setattr(harness_turn, "APP_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(harness_turn, "APP_SYNCED_SECONDS", 0.0)
     looks = iter(["busy", "busy", "idle"])
     monkeypatch.setattr(claude_live, "registry", lambda: {"cli-1": {"status": next(looks), "pid": -1}})
-    turn._wait_for_app()
+    turn.wait_for_app(engine.PROVIDER)
     with pytest.raises(StopIteration):
         next(looks)  # it looked until the app's turn ended
 

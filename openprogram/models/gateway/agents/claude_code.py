@@ -63,7 +63,7 @@ Claude Code on the same file: while both are on the gateway the file says
 both's models, and either one turned off leaves the other's alone
 (:func:`sync_beside`).
 
-Where it compacts (magpie ``writeCompact`` and ``writePct``, after Grok's
+Where it compacts (magpie ``writeCompact`` and ``writePct``, after magpie's
 "Compact at"): ``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`` is the "Compact at" percent
 picked for Claude Code (a kept choice), else, on a model that isn't Claude,
 OpenProgram's own ``context.auto_compact_percent`` of the window each model is
@@ -88,11 +88,6 @@ OpenProgram's own Claude Code chats run on an OpenProgram model through a
 settings file of their own handed to ``claude --settings``
 (:func:`launch_settings`), so the user's settings.json is never written for
 them.
-
-Cindy (a desktop app that runs Claude Code) bundles a copy of its own that
-runs on ``~/.claude`` and ``~/.claude.json`` and makes them on its first run
-(magpie ``claudeOnlyCindys``, ``cindy.go``): with only that copy here,
-``~/.claude`` is no sign Claude Code is installed (:func:`only_cindys`).
 """
 from __future__ import annotations
 
@@ -107,7 +102,7 @@ from typing import Any, Callable, Iterable, Optional
 from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
-from .base import Agent, Field, Wiring, Write, agent_dir, find_tool, taken, worded
+from .base import Agent, Field, Wiring, Write, agent_dir, taken, worded
 
 TIER_VARS = {
     "opus": "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -473,119 +468,16 @@ def capabilities(models: Iterable[tuple[str, Iterable[str]]], first: Iterable[st
     return out
 
 
-# Claude Code installed or only Cindy's copy (magpie claudeOnlyCindys)
-
-def _exe(name: str) -> str:
-    return name + ".exe" if sys.platform == "win32" else name
-
-
-def cindy_claude_here() -> bool:
-    """Cindy has its own Claude Code here: ``<its data folder>/claude-code/
-    <version>/claude`` (magpie ``cindyClaudeHere``)."""
-    from . import cindy
-    for folder in cindy.dirs():
-        try:
-            versions = [v for v in (folder / "claude-code").iterdir() if v.is_dir()]
-        except OSError:
-            continue
-        if any((v / _exe("claude")).is_file() for v in versions):
-            return True
-    return False
-
-
-def _agent_host_sdk(user_home: Path) -> bool:
-    """VS Code's agent host keeps a whole copy of Claude Code (magpie ``agentHostSDK``)."""
-    import platform
-    plat = {"darwin": "darwin", "win32": "win32"}.get(sys.platform, "linux")
-    arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(platform.machine().lower(), "")
-    if not arch:
-        return False
-    if sys.platform == "darwin":
-        roots = [user_home / "Library" / "Application Support"]
-    elif sys.platform == "win32":
-        roots = [Path(os.environ[v]) for v in ("APPDATA", "LOCALAPPDATA") if os.environ.get(v)] \
-            or [user_home / "AppData" / "Roaming"]
-    else:
-        xdg = os.environ.get("XDG_CONFIG_HOME") or ""
-        roots = [Path(xdg) if xdg else user_home / ".config"]
-    for root in roots:
-        for name in ("Code", "Code - Insiders", "VSCodium"):
-            base = root / name / "agent-host" / "sdk-cache" / "claude"
-            try:
-                versions = [v for v in base.iterdir() if v.is_dir()]
-            except OSError:
-                continue
-            if any((v / f"{plat}-{arch}" / ".complete").is_file() for v in versions):
-                return True
-    return False
-
-
-def _extension_here(user_home: Path, ext_id: str) -> bool:
-    """An editor here has the extension installed: ``~/.<editor>/extensions/<id>-<version>``."""
-    try:
-        editors = [e for e in os.scandir(user_home) if e.name.startswith(".")]
-    except OSError:
-        return False
-    for editor in editors:
-        try:
-            if any(x.is_dir() and x.name.lower().startswith(ext_id + "-")
-                   for x in os.scandir(Path(editor.path) / "extensions")):
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def _desktop_here(user_home: Path) -> bool:
-    """Claude Desktop, whose Code tab runs Claude Code, is installed: on
-    Windows its installed program alone says so (magpie ``desktopInstalled``)."""
-    from . import desktop_apps, desktop_dirs
-    from .claude_desktop import APP
-    if sys.platform == "win32":
-        return desktop_dirs.installed(home=user_home)
-    return desktop_apps.installed(APP)
-
-
-def only_cindys(user_home: Optional[Path] = None) -> bool:
-    """``~/.claude`` is there for Cindy's bundled Claude Code alone: Cindy's
-    copy is here and nothing else that is Claude Code or reads the folder as
-    it does (magpie ``claudeOnlyCindys``): no claude command, no
-    ``~/.claude/local``, no editor extension or agent host copy, no Claude
-    Desktop, no JetBrains or Zed agent. Cindy strips CLAUDE_CONFIG_DIR when it
-    starts, so a folder that variable names is the user's own Claude Code's."""
-    user_home = Path(user_home) if user_home is not None else Path.home()
-    if home() != user_home / ".claude" or not cindy_claude_here():
-        return False
-    if find_tool("claude") or (user_home / ".claude" / "local" / _exe("claude")).is_file():
-        return False
-    if _agent_host_sdk(user_home) or _extension_here(user_home, "anthropic.claude-code") or _desktop_here(user_home):
-        return False
-    if sys.platform == "darwin":
-        jetbrains = [user_home / "Library" / "Application Support" / "JetBrains"]
-        zed = user_home / "Library" / "Application Support" / "Zed"
-    elif sys.platform == "win32":
-        local = Path(os.environ.get("LOCALAPPDATA") or user_home / "AppData" / "Local")
-        jetbrains = [Path(os.environ.get("APPDATA") or user_home / "AppData" / "Roaming") / "JetBrains",
-                     local / "JetBrains"]
-        zed = local / "Zed"
-    else:
-        jetbrains = [user_home / ".config" / "JetBrains", user_home / ".local" / "share" / "JetBrains"]
-        zed = user_home / ".local" / "share" / "zed"
-    return not any(d.is_dir() for d in jetbrains) and not (zed / "external_agents").is_dir()
-
-
 def _installed(agent: Agent) -> bool:
-    """Claude Code seems to be here (``Agent.installed``), its folder and
-    settings no sign of it while only Cindy's copy made them."""
+    """Claude Code seems to be here (``Agent.installed``)."""
     folder = home()
     if taken(folder):
         return False
     try:
-        config = config_path().is_file() or agent_dir(folder)
+        if config_path().is_file() or agent_dir(folder):
+            return True
     except OSError:
-        config = False
-    if config and not only_cindys():
-        return True
+        pass
     return bool(agent.bin_path())
 
 
@@ -629,6 +521,8 @@ PICKER_NOTE = "via OpenProgram"
 #: The percent of its auto-compact window at which Claude Code compacts
 #: (1 to 100; floor(window × pct / 100), never past the window less 13K).
 PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+#: The "Compact at" percents offered (magpie agentcompact.js ``PCTS``).
+COMPACT_PCTS = ("50", "60", "65", "70", "75", "80", "85", "90")
 #: The effort every session asks for; max lasts only a session in
 #: settings.json's effortLevel, so it is said here (magpie ``claudeEffortEnv``).
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
@@ -847,7 +741,7 @@ def openprogram_window() -> int:
 def compact_where(own: Own, rows: list[dict[str, Any]], budgeted: bool, user_window: bool) -> tuple[int, int]:
     """Where Claude Code compacts on the gateway, as (``CLAUDE_CODE_AUTO_COMPACT_WINDOW``,
     ``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE``), 0 for none of either (magpie
-    ``writeCompact`` and ``writePct``, after Grok's "Compact at"): the percent
+    ``writeCompact`` and ``writePct``, after magpie's "Compact at"): the percent
     picked of each model's whole window; else on a model that isn't Claude
     (Anthropic runs one to its whole window), with no window of the user's,
     where OpenProgram compacts, as its percent of the windows Claude Code
@@ -1455,7 +1349,6 @@ class Choices:
         return [] if has and not ours else [("on", tr("On", "开启"), tr(line.NOTE, line.NOTE_ZH))]
 
     def fields(self) -> list[Field]:
-        from .grok import COMPACT_PCTS
         from .model_rows import fixed
         return [
             Field("effort", "Effort", quiet=True, kept=True, options=self.efforts),
@@ -1512,7 +1405,7 @@ def _logins() -> list[tuple[str, str, str]]:
 def plan_base(at: Wiring) -> str:
     """Claude Code's base URL beside its Claude plan sign-in: the gateway's
     Anthropic path under the row's own path key, which lets it in whatever
-    bearer it sends (``Agent.path_keyed``, as Claude Science's address)."""
+    bearer it sends."""
     from urllib.parse import quote
     from ..address import PROTOCOL_PATHS
     from ..keys import path_key

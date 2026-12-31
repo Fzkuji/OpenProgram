@@ -510,7 +510,7 @@ _TAKES_A_SESSION = {"approvals", "compare", "goals", "jobs", "permissions", "res
 def _expand_short_ids(args) -> None:
     """Put the full id where an argument has a short one, as lists print it."""
     names = ["resume"]
-    if args.command in _TAKES_A_SESSION or getattr(args, "mesh_verb", None) == "handoff":
+    if args.command in _TAKES_A_SESSION:
         names += ["session_id", "session", *(("target", "branch") if args.command == "subagent" else ())]
     for name in names:
         typed = getattr(args, name, None)
@@ -544,7 +544,7 @@ def _prepare_environment(args) -> None:
 
 
 def _dispatch_maintenance_command(args) -> None:
-    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, features, trash, backup, import and terminal-setup."""
+    """Run rescue, versions, logs, completion, doctor, diagnostics, performance, features, trash, backup, import and terminal-setup."""
     if args.command == "terminal-setup":
         from openprogram.interfaces.cli.commands.maintenance.terminal_setup import cmd_terminal_setup
         sys.exit(cmd_terminal_setup(args))
@@ -552,15 +552,9 @@ def _dispatch_maintenance_command(args) -> None:
         from openprogram.interfaces.cli.commands.maintenance.rescue import _cmd_rescue
         sys.exit(_cmd_rescue())
 
-    if args.command == "dev":
-        from openprogram.interfaces.cli.commands.updates.dev import _cmd_dev
-        sys.exit(_cmd_dev(args))
     if args.command == "versions":
         from openprogram.interfaces.cli.commands.updates.versions import _cmd_versions
         sys.exit(_cmd_versions(args))
-    if args.command == "self-update":
-        from openprogram.interfaces.cli.commands.updates.self_update import _cmd_self_update
-        sys.exit(_cmd_self_update(args))
 
     if args.command == "logs":
         from openprogram.interfaces.cli.commands.maintenance.logs import (
@@ -1106,13 +1100,8 @@ def _dispatch_execution_command(args) -> None:
         from openprogram.interfaces.cli.commands.conversations.execution import (
             _cmd_execution_cache_health,
             _cmd_execution_control,
-            _cmd_execution_counterfactual,
-            _cmd_execution_fork_live,
-            _cmd_execution_invoices,
-            _cmd_execution_signal,
             _cmd_execution_trajectory,
             _cmd_execution_wait,
-            _cmd_execution_workspace_purge,
         )
 
         verb = getattr(args, "execution_verb", None)
@@ -1152,66 +1141,8 @@ def _dispatch_execution_command(args) -> None:
                 fmt=args.format,
                 include_audit=args.include_audit,
             ))
-        if verb == "counterfactual":
-            sys.exit(_cmd_execution_counterfactual(
-                args.execution_id,
-                fork_at_step=args.fork_at_step,
-                override_model=args.override_model,
-                override_prompt=args.override_prompt,
-                override_tool_results_json=args.override_tool_results,
-            ))
-        if verb == "signal":
-            sys.exit(_cmd_execution_signal(
-                args.execution_id,
-                signal_key=args.signal_key,
-                payload_json=args.payload,
-            ))
-        if verb == "fork-live":
-            sys.exit(_cmd_execution_fork_live(
-                args.execution_id,
-                fork_at_step=args.fork_at_step,
-                override_model=args.override_model,
-                override_prompt=args.override_prompt,
-                override_tool_results_json=args.override_tool_results,
-            ))
         if verb == "cache-health":
             sys.exit(_cmd_execution_cache_health(workspace_id=args.workspace_id, since=args.since))
-        if verb == "invoices":
-            sys.exit(_cmd_execution_invoices(
-                workspace_id=args.workspace_id,
-                period_start=args.period_start,
-                period_end=args.period_end,
-            ))
-        if verb == "workspace-purge":
-            sys.exit(_cmd_execution_workspace_purge(
-                args.workspace_id,
-                delete_sessions=not args.no_delete_sessions,
-                anonymize_audit=not args.no_anonymize_audit,
-                dry_run=args.dry_run,
-            ))
-        _need_subcommand(args._cmd_parser)
-
-    if args.command == "evals":
-        from openprogram.interfaces.cli.commands.conversations.execution import (
-            _cmd_evals_diff,
-            _cmd_evals_list,
-            _cmd_evals_matrix,
-            _cmd_evals_run,
-        )
-
-        verb = getattr(args, "evals_verb", None)
-        if verb == "list":
-            sys.exit(_cmd_evals_list(limit=args.limit))
-        if verb == "run":
-            sys.exit(_cmd_evals_run(args.suite_id, version=args.version))
-        if verb == "diff":
-            sys.exit(_cmd_evals_diff(args.baseline_id, args.candidate_id))
-        if verb == "matrix":
-            sys.exit(_cmd_evals_matrix(
-                args.suite_id,
-                variants_json=args.variants,
-                version=args.version,
-            ))
         _need_subcommand(args._cmd_parser)
 
     if args.command == "jobs":
@@ -1332,87 +1263,39 @@ def _dispatch_memory_command(args) -> None:
             print(tr(DISABLED_MESSAGE, "记忆已停用（memory.backend=none）"))
             sys.exit(1)
         verb = getattr(args, "memory_verb", None)
-        from openprogram.state.memory import store as _mstore
-        from openprogram.state.memory.retrieval import inspect as _inspect
+        from openprogram.interfaces.cli.commands.maintenance import memory as _mcli
         if verb == "status":
-            root = _mstore.ensure()
-            import json as _json
-            print(tr(f"memory root:     {root}", f"记忆目录：       {root}"))
-            # The local terminal is the owner's own surface, so the path
-            # belongs here — unlike the tool result a model can quote.
-            print(_json.dumps(
-                _inspect.status(root, include_path=True),
-                indent=2, ensure_ascii=False,
-            ))
-            sys.exit(0)
+            sys.exit(_mcli.cmd_status(args))
+        if verb == "core":
+            sys.exit(_mcli.cmd_core(args))
+        if verb == "doctor":
+            sys.exit(_mcli.cmd_doctor(args))
         if verb == "recall":
-            root = _mstore.ensure()
-            q = " ".join(args.query)
-            found = _inspect.search(root, q, top_k=8)
-            results = found.get("results", [])
-            if not results:
-                print(tr(f"No memories matched {q!r}.", f"没有与 {q!r} 匹配的记忆。"))
-                sys.exit(0)
-            for hit in results:
-                block = hit.get("event_id")
-                head = hit.get("path", "?") + (f"#^{block}" if block else "")
-                print(f"--- {head}")
-                print(hit.get("content", "").strip())
-                print()
-            sys.exit(0)
+            sys.exit(_mcli.cmd_recall(args))
+        if verb == "flush":
+            sys.exit(_mcli.cmd_flush(args))
+        if verb == "reindex":
+            sys.exit(_mcli.cmd_reindex(args))
         if verb == "show":
-            root = _mstore.ensure()
-            try:
-                found = _inspect.read_file(root, args.path)
-            except Exception as exc:  # noqa: BLE001
-                print(tr(f"Cannot read {args.path!r}: {exc}", f"无法读取 {args.path!r}：{said(exc)}"))
-                sys.exit(1)
-            print(found.get("content", ""))
-            sys.exit(0)
+            sys.exit(_mcli.cmd_show(args))
         if verb == "edit":
-            sys.exit(_memory_edit(_mstore.ensure(), args.path))
-        if verb == "sleep":
-            import openprogram.runtime  # noqa: F401 - registers the memory writer agent
-            from openprogram.state.memory.scheduler import reorganize_projects
-            from openprogram.state.memory.writing import reorganize
-            import json as _json
-            model = getattr(args, "model", None)
-            report = reorganize(model=model)
-            projects = reorganize_projects(model=model)
-            if projects:
-                report = {**report, "projects": projects}
-            print(_json.dumps(report, indent=2, ensure_ascii=False))
-            sys.exit(0)
-        if verb == "regroup":
-            import json as _json
-            from openprogram.state.memory.management import filing as _filing
-            from openprogram.state.memory.writing import regroup as _regroup
-            plan_file = getattr(args, "plan", None)
-            dry_run = bool(getattr(args, "dry_run", False))
-            if not plan_file and not dry_run:
-                import openprogram.runtime  # noqa: F401 - registers the memory writer agent
             try:
-                report = _regroup(
-                    root=getattr(args, "root", None),
-                    plan=_filing.load_plan(plan_file) if plan_file else None,
-                    dry_run=dry_run,
-                    model=getattr(args, "model", None),
-                )
-            except (OSError, ValueError) as exc:
-                print(tr(f"Cannot regroup: {exc}", f"无法重新归类：{said(exc)}"))
+                _lbl, root, is_proj = _mcli.resolve_workspaces(project=getattr(args, "project", None))[0]
+            except ValueError as exc:
+                print(str(exc))
                 sys.exit(1)
-            print(_json.dumps(report, indent=2, ensure_ascii=False))
-            sys.exit(0)
+            if is_proj:
+                from openprogram.state.memory import project_layer, store as _mstore
+                with project_layer.use(root, write=True):
+                    _mstore.ensure()
+                    sys.exit(_memory_edit(root, args.path))
+            sys.exit(_memory_edit(root, args.path))
+        if verb == "sleep":
+            sys.exit(_mcli.cmd_sleep(args))
+        if verb == "regroup":
+            sys.exit(_mcli.cmd_regroup(args))
         if verb == "export":
-            import datetime as _dt
-            import tarfile as _tar
-            out = getattr(args, "out", None) or (
-                f"./openprogram-memory-{_dt.date.today().isoformat()}.tar.gz"
-            )
-            with _tar.open(out, "w:gz") as t:
-                t.add(str(_mstore.root()), arcname="memory")
-            print(tr(f"exported to {out}", f"已导出到 {out}"))
-            sys.exit(0)
+            sys.exit(_mcli.cmd_export(args))
         _need_subcommand(args._cmd_parser)
 
 
@@ -1700,9 +1583,6 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "scheduler":
         from openprogram.interfaces.cli.commands.background_processes.scheduler import dispatch_scheduler
         sys.exit(dispatch_scheduler(args, args._cmd_parser))
-    if args.command == "mesh":
-        from openprogram.interfaces.cli.commands.capabilities.mesh import dispatch_mesh
-        sys.exit(dispatch_mesh(args, args._cmd_parser))
     if args.command == "usage":
         from openprogram.interfaces.cli.commands.maintenance.usage import dispatch_usage
         sys.exit(dispatch_usage(args, args._cmd_parser))
@@ -1740,23 +1620,8 @@ def _dispatch_domain_command(args) -> None:
         from openprogram.interfaces.cli.commands.capabilities.live_control import dispatch_live_control
         sys.exit(dispatch_live_control(args, args._cmd_parser))
     if args.command == "approvals":
-        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_approvals
+        from openprogram.interfaces.cli.commands.maintenance.approvals import dispatch_approvals
         sys.exit(dispatch_approvals(args, args._cmd_parser))
-    if args.command == "analytics":
-        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_analytics
-        sys.exit(dispatch_analytics(args, args._cmd_parser))
-    if args.command == "compliance":
-        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_compliance
-        sys.exit(dispatch_compliance(args, args._cmd_parser))
-    if args.command == "routing":
-        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_routing
-        sys.exit(dispatch_routing(args, args._cmd_parser))
-    if args.command == "policies":
-        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_policies
-        sys.exit(dispatch_policies(args, args._cmd_parser))
-    if args.command == "quotas":
-        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_quotas
-        sys.exit(dispatch_quotas(args, args._cmd_parser))
 
 
 # Subcommand name -> the helper that runs its family.
@@ -1766,7 +1631,6 @@ _COMMAND_DISPATCH = {
     "harnesses": _dispatch_domain_command,
     "models": _dispatch_domain_command,
     "scheduler": _dispatch_domain_command,
-    "mesh": _dispatch_domain_command,
     "usage": _dispatch_domain_command,
     "gateway": _dispatch_domain_command,
     "board": _dispatch_domain_command,
@@ -1780,17 +1644,10 @@ _COMMAND_DISPATCH = {
     "translate": _dispatch_domain_command,
     "live-control": _dispatch_domain_command,
     "approvals": _dispatch_domain_command,
-    "analytics": _dispatch_domain_command,
-    "compliance": _dispatch_domain_command,
-    "routing": _dispatch_domain_command,
-    "policies": _dispatch_domain_command,
-    "quotas": _dispatch_domain_command,
     "transcript": _dispatch_transcript_command,
     "trace": _dispatch_trace_command,
     "rescue": _dispatch_maintenance_command,
-    "dev": _dispatch_maintenance_command,
     "versions": _dispatch_maintenance_command,
-    "self-update": _dispatch_maintenance_command,
     "logs": _dispatch_maintenance_command,
     "completion": _dispatch_maintenance_command,
     "doctor": _dispatch_maintenance_command,
@@ -1817,7 +1674,6 @@ _COMMAND_DISPATCH = {
     "routines": _dispatch_catalog_command,
     "sessions": _dispatch_sessions_command,
     "execution": _dispatch_execution_command,
-    "evals": _dispatch_execution_command,
     "jobs": _dispatch_execution_command,
     "web": _dispatch_settings_command,
     "ports": _dispatch_settings_command,
@@ -1844,63 +1700,6 @@ _COMMAND_DISPATCH = {
 }
 
 
-#: ``agy.START_USAGE`` in Chinese.
-_AGY_USAGE_ZH = """openprogram agy run [参数…]   启动 agy；它的模型属于 OpenProgram 时，通过 OpenProgram 运行
-
-启动 PATH 中的 agy，并带上 GEMINI_API_KEY、GOOGLE_GEMINI_BASE_URL、
---settings <OpenProgram 的设置文件> 和 --model <它的模型>（你自己给出 --model 时不带）；
-其余参数都交给 agy。使用其他模型或 remote-control 时，按原样启动。
-OpenProgram 写入 shell 配置文件的函数 agy 运行的就是这条命令。
-
-openprogram agy env           启动 agy 时使用的变量和模型，每行一个 NAME=value；
-                              不通过 OpenProgram 运行时不输出。
-                              加 --escaped 时，% 和非 ASCII 字符写成 %XX
-"""
-
-
-def _agent_passthrough(argv: list[str]) -> int | None:
-    """``openprogram [--profile X] agy|dim run|env …`` and ``fast-tools …``:
-    what the shell functions agy and dima and agy's fast-tools plugin run. Every argument
-    after them is theirs, so they skip argparse; None for anything else."""
-    rest = list(argv)
-    profile = None
-    if rest[:1] == ["--profile"] and len(rest) >= 2:
-        profile, rest = rest[1], rest[2:]
-    elif rest and rest[0].startswith("--profile="):
-        profile, rest = rest[0].partition("=")[2], rest[1:]
-    if not rest or rest[0] not in ("agy", "dim", "fast-tools"):
-        return None
-    if rest[0] != "fast-tools" and (len(rest) < 2 or rest[1] not in ("run", "env")):
-        from openprogram.interfaces.cli import language as cli_language
-
-        cli_language.begin(rest, profile=profile)
-        if rest[0] == "agy":
-            from openprogram.models.gateway.agents import agy
-            usage = tr(agy.START_USAGE, _AGY_USAGE_ZH)
-        else:
-            usage = tr("openprogram dim run [args…]   start dima, on OpenProgram while Dim's daemon can't take its model\n"
-                       "openprogram dim env           the variables it starts dima with, a NAME=value a line\n",
-                       "openprogram dim run [参数…]   启动 dima；Dim 的守护进程无法使用所选模型时，通过 OpenProgram 运行\n"
-                       "openprogram dim env           启动 dima 时使用的变量，每行一个 NAME=value\n")
-        print(usage, end="", file=sys.stderr)
-        return 2
-    if profile:
-        from openprogram.state.paths import set_active_profile
-        set_active_profile(profile)
-    if rest[0] == "fast-tools":
-        from openprogram.models.gateway.agents.fasttools import run
-        return run(rest[1:])
-    if rest[0] == "dim":
-        from openprogram.models.gateway.agents import dim as started
-    else:
-        from openprogram.models.gateway.agents import agy as started
-    if rest[1] == "env":
-        for line in started.env_lines(escaped="--escaped" in rest[2:]):
-            print(line)
-        return 0
-    return started.run(rest[2:])
-
-
 def _fast_version_exit(argv: list[str]) -> bool:
     """Handle bare ``--version`` without building the argparse tree or loading worker runtime."""
     if argv != ["--version"]:
@@ -1916,9 +1715,6 @@ def _fast_version_exit(argv: list[str]) -> bool:
 def main():
     if _fast_version_exit(sys.argv[1:]):
         sys.exit(0)
-    code = _agent_passthrough(sys.argv[1:])
-    if code is not None:
-        sys.exit(code)
     from openprogram.host._platform.runtime_layout import apply_base_environment
     from openprogram.operations.worker.lifecycle import use_named_runtime_for_cli
     apply_base_environment()

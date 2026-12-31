@@ -6,7 +6,8 @@ import { MachineIcon, useMachineName } from "@/components/machines/machine-icon"
 import { useRemoteFolderPicker } from "@/components/machines/remote-folder-picker";
 import { addWslDistribution } from "@/components/settings/devices/device-requests";
 import { useFolderPicker } from "@/components/ui/folder-picker";
-import { MENU_NOTE, MENU_NOTE_ERROR, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { MenuCheck } from "@/components/ui/menu/menu-check";
+import { CHECK_SLOT_PAD, ITEM_TWO_LINE, MENU_NOTE, MENU_NOTE_ERROR, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
 import {
   LOCAL_ID,
@@ -82,6 +83,59 @@ export function useFolderPickerOn(machineId: string | null | undefined): {
 
 const NO_WSL: string[] = [];
 
+/** Compact an HTTP(S) endpoint URL to its host (`host[:port]`) for menu
+ *  subtitles, while keeping non-URL targets (`user@host`, container/WSL
+ *  names) untouched. */
+export function compactMachineWhere(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const { host } = new URL(trimmed);
+      if (host) return host;
+    } catch {
+      // Fall through to the original target string.
+    }
+  }
+  return trimmed;
+}
+
+/** Primary device name with an optional muted connection-target subtitle
+ *  below it so long URLs or hostnames never squeeze the device name. */
+export function MachineChoiceLabel({
+  name,
+  where,
+}: {
+  name: string;
+  where?: string | null;
+}) {
+  const rawWhere = where?.trim() ?? "";
+  const shortWhere = compactMachineWhere(rawWhere);
+  if (!shortWhere) {
+    return (
+      <span className="min-w-0 flex-1 text-left">
+        <span data-machine-name="" className="block truncate" title={name}>
+          {name}
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="flex min-w-0 flex-1 flex-col text-left">
+      <span data-machine-name="" className="block truncate" title={name}>
+        {name}
+      </span>
+      <span
+        data-machine-where=""
+        className="block truncate text-fs-xs text-text-muted"
+        title={rawWhere}
+      >
+        {shortWhere}
+      </span>
+    </span>
+  );
+}
+
 /** The machines a project can be on, this computer first, each with its
  *  icon and connection dot; one that is not connected is greyed and not
  *  chosen. On Windows an installed WSL distribution that is not a machine
@@ -90,9 +144,21 @@ const NO_WSL: string[] = [];
 export function MachineChoiceRows({
   onPick,
   onAddMachine,
+  selectedId,
+  extraMachines,
+  fillIcons = false,
+  showWhere = false,
 }: {
   onPick(machine: MachineInfo): void;
   onAddMachine(): void;
+  /** When set, marks the currently selected device with a checkmark. */
+  selectedId?: string;
+  /** Extra selectable devices (e.g. connected paired computers with projects). */
+  extraMachines?: MachineInfo[];
+  /** Render icons in the composer's filled style. */
+  fillIcons?: boolean;
+  /** Show each remote device's connection target beside its name. */
+  showWhere?: boolean;
 }) {
   const { text } = useTranslation();
   const items = useMachines((s) => s.items);
@@ -113,22 +179,37 @@ export function MachineChoiceRows({
     }
     setAdding(null);
   }
+  const choices = extraMachines?.length
+    ? [...environmentMachines(items), ...extraMachines]
+    : environmentMachines(items);
   return (
     <>
-      {environmentMachines(items).map((machine) => {
+      {choices.map((machine) => {
         const offline = machine.id !== LOCAL_ID && !machineOnline(machine);
+        const rawWhere = showWhere && machine.id !== LOCAL_ID ? machine.connection?.where ?? "" : "";
+        const shortWhere = compactMachineWhere(rawWhere);
         return (
           <button
             key={machine.id}
             type="button"
             disabled={offline}
             aria-disabled={offline || undefined}
-            className={cn(itemCls(false), "w-full border-0 bg-transparent text-left", offline && "pointer-events-none opacity-50")}
+            className={cn(
+              itemCls(false),
+              shortWhere && ITEM_TWO_LINE,
+              "w-full border-0 bg-transparent text-left",
+              offline && "pointer-events-none opacity-50",
+            )}
             data-machine-choice={machine.id}
             onClick={() => { if (!offline) onPick(machine); }}
           >
-            <MachineIcon machine={machine} />
-            <span className="flex-1 truncate">{machineName(machine)}</span>
+            <MachineIcon machine={machine} fill={fillIcons} className={shortWhere ? "mt-0.5" : undefined} />
+            <MachineChoiceLabel name={machineName(machine)} where={rawWhere} />
+            {selectedId !== undefined ? (
+              <span className={cn("inline-flex shrink-0 items-center", shortWhere && "h-5")}>
+                {machine.id === selectedId ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} aria-hidden="true" />}
+              </span>
+            ) : null}
           </button>
         );
       })}
@@ -141,8 +222,12 @@ export function MachineChoiceRows({
           data-wsl-choice={name}
           onClick={() => void pickWsl(name)}
         >
-          <MachineIcon machine={{ id: `wsl:${name}`, name, enabled: true, system: "linux", status: { state: adding === name ? "connecting" : "connected" } }} />
+          <MachineIcon
+            machine={{ id: `wsl:${name}`, name, enabled: true, system: "linux", status: { state: adding === name ? "connecting" : "connected" } }}
+            fill={fillIcons}
+          />
           <span className="flex-1 truncate">{text(`${name} (WSL)`, `${name}（WSL）`)}</span>
+          {selectedId !== undefined ? <span className={CHECK_SLOT_PAD} aria-hidden="true" /> : null}
         </button>
       ))}
       {problem ? <div className={cn(MENU_NOTE, MENU_NOTE_ERROR)} role="alert">{problem}</div> : null}

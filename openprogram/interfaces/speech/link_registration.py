@@ -67,49 +67,38 @@ class SpeechToText:
         return {"speech": speech, "ffmpeg": audio.ffmpeg() is not None, "ffmpeg_missing": audio.MISSING,
                 "ffmpeg_missing_zh": audio.MISSING_ZH}
 
+    def transcribe_attachment(
+        self,
+        path: str,
+        *,
+        sha256: str = "",
+        language: str = "auto",
+        cloud_policy: str | None = None,
+        allow_cloud_once: bool = False,
+        force: bool = False,
+        max_minutes: int | None = None,
+        cache_dir: str | None = None,
+        cancel_event=None,
+        on_progress=None,
+    ) -> dict:
+        from openprogram.interfaces.speech import ingest
+        return ingest.transcribe_attachment(
+            path,
+            sha256=sha256,
+            language=language,
+            cloud_policy=cloud_policy,
+            allow_cloud_once=allow_cloud_once,
+            force=force,
+            max_minutes=max_minutes,
+            cache_dir=cache_dir,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+        )
+
+    def probe_audio_duration_ms(self, path: str) -> int | None:
+        from pathlib import Path
+        from openprogram.interfaces.speech import audio
+        return audio.probe_duration_ms(Path(path))
+
 
 speech_link.register(SpeechToText())
-
-
-def _page_speaks(text: str, voice: str) -> bytes | None:
-    from openprogram.interfaces.speech import text_to_speech
-    return text_to_speech.synthesize(text, voice)
-
-
-def _page_hears(data: bytes, mime: str, language: str) -> str:
-    """An artifact page's dictation: its recording as WAV, then the engine
-    chosen in Settings → Voice; silence says nothing."""
-    import os
-    import tempfile
-    from pathlib import Path
-    from openprogram.interfaces.speech import audio, speech_to_text
-    from openprogram.models.gateway import speech_port
-
-    suffix = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/wav": ".wav"}.get(mime, ".webm")
-    fd, path = tempfile.mkstemp(prefix="openprogram-dictation-", suffix=suffix)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        try:
-            wav = audio.to_wav(Path(path))
-        except audio.AudioError as exc:
-            raise speech_port.Unavailable(str(exc), zh=exc.zh) from exc
-    finally:
-        Path(path).unlink(missing_ok=True)
-    if audio.wav_info(wav)[1] < audio.SILENCE_PEAK:
-        return ""
-    try:
-        if language:
-            found = speech_to_text.transcribe_segments(wav, language.split("-")[0].lower())
-            return " ".join(str(s.get("text") or "").strip() for s in found.get("segments") or []).strip()
-        return str(speech_to_text.transcribe(wav).get("text") or "").strip()
-    except speech_to_text.VoiceError as exc:
-        raise speech_port.Unavailable(str(exc), zh=exc.zh) from exc
-
-
-def _register_page_speech() -> None:
-    from openprogram.models.gateway import speech_port
-    speech_port.register(speak=_page_speaks, transcribe=_page_hears)
-
-
-_register_page_speech()

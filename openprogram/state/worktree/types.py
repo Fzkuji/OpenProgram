@@ -141,6 +141,9 @@ class Worktree:
     results_at: Optional[str] = None
     # Those of ``results`` that are in the trash although the folder stayed: moving the next one failed.
     results_in_trash: list[str] = field(default_factory=list)
+    # The last commits that were merged nowhere when it was discarded, the newest first. They stay
+    # reachable for 30 days (``manager.DISCARDED_REFS``); then this is empty again.
+    discarded_commits: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

@@ -1,26 +1,23 @@
 """Owner-only conversational self-update request tools.
 
-These tools only validate and persist an immutable candidate request. App
-building, activation, restart, verification, and rollback are owned by the
-external supervisor rather than this worker process.
+These tools only validate and persist an immutable candidate request.
+Building, activation, restart, verification, and rollback are owned by the
+update's controller rather than this worker process.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import functools
 import json
 from dataclasses import replace
 import os
 from pathlib import Path
 import time
-import tomllib
 from typing import Any, Mapping
 
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.agent.turns.request import get_turn_request
 from openprogram.programs._host.runtime import function
-from openprogram.operations.self_update.types import DEFAULT_APP_PATH
 from openprogram.operations.self_update import (
     ActiveUpdateError,
     IterationMode,
@@ -36,10 +33,8 @@ from openprogram.operations.self_update.candidate_source import (
     git,
     recorded_path,
     require_local_owner,
-    validate_candidate_snapshot,
-    validate_registered_worktree,
 )
-from openprogram.state.worktree.manager import WorktreeError, get_manager
+from openprogram.state.worktree.manager import get_manager
 from openprogram.state.worktree.types import WorktreeStatus
 
 
@@ -50,12 +45,6 @@ def _require_backend_host(name: str) -> None:
         backend.require_host(name)
     except backend.BackendUnavailable as exc:
         raise SelfUpdateToolError(str(exc)) from exc
-
-
-def _launch_supervisor(name: str, store: SelfUpdateStore, update_id: str, worktree: Path) -> None:
-    from openprogram.operations.self_update.control import backend
-
-    backend.launch(name, store, update_id, worktree=worktree)
 
 
 def _iteration_policy(value: Mapping[str, Any] | None) -> IterationPolicy:
@@ -90,41 +79,8 @@ def _iteration_policy(value: Mapping[str, Any] | None) -> IterationPolicy:
     return policy
 
 
-def _validate_openprogram_repo(source: Path, worktree: Path) -> None:
-    if source == worktree:
-        raise SelfUpdateToolError("candidate must be an isolated linked worktree")
-    try:
-        metadata = tomllib.loads((worktree / "pyproject.toml").read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise SelfUpdateToolError("candidate does not contain readable project metadata") from exc
-    project = metadata.get("project")
-    if not isinstance(project, dict) or project.get("name") != "openprogram":
-        raise SelfUpdateToolError("candidate is not an OpenProgram source checkout")
-
-
-def _git_directory(cwd: Path) -> Path:
-    value = Path(git(cwd, "rev-parse", "--absolute-git-dir"))
-    return value.resolve()
-
-
-def _check_candidate_sha(candidate_sha) -> None:
-    if (
-        not isinstance(candidate_sha, str)
-        or len(candidate_sha) != 40
-        or candidate_sha.lower() != candidate_sha
-        or any(ch not in "0123456789abcdef" for ch in candidate_sha)
-    ):
-        raise SelfUpdateToolError("candidate_sha must be a full lowercase Git SHA")
-
-
-def _check_prepare_arguments(candidate_sha, goal, assertions, iteration_policy, verification_plan) -> None:
-    """The checks of a prepare call that need nothing but its arguments."""
-    _check_candidate_sha(candidate_sha)
-    _check_plan_arguments(goal, assertions, iteration_policy, verification_plan)
-
-
 def _check_plan_arguments(goal, assertions, iteration_policy, verification_plan) -> None:
-    """Those that hold for both kinds of prepare: by commit, or by task under sealed versions."""
+    """The checks of a prepare call that need nothing but its arguments."""
     if not isinstance(goal, str) or not goal.strip():
         raise SelfUpdateToolError("goal is required")
     if (
@@ -148,198 +104,11 @@ def _precheck(args: dict) -> str | None:
     if action_of(args) != "prepare":
         return None
     try:
-        if args.get("task"):  # Under sealed versions a prepare names its task, not a commit.
-            _check_plan_arguments(args.get("goal"), args.get("assertions"),
-                                  args.get("iteration_policy"), args.get("verification_plan"))
-        else:
-            _check_prepare_arguments(args.get("candidate_sha"), args.get("goal"), args.get("assertions"),
-                                     args.get("iteration_policy"), args.get("verification_plan"))
+        _check_plan_arguments(args.get("goal"), args.get("assertions"),
+                              args.get("iteration_policy"), args.get("verification_plan"))
     except SelfUpdateToolError as exc:
         return str(exc)
     return None
-
-
-def _prepare_update(
-    *,
-    worktree_id: str,
-    candidate_sha: str,
-    goal: str,
-    assertions: list[str],
-    iteration_policy: Mapping[str, Any] | None,
-    req: Any,
-    assistant_id: str,
-    manager: Any,
-    store: SelfUpdateStore,
-    verification_plan: dict | None = None,
-) -> dict[str, Any]:
-    require_local_owner(req)
-    if not isinstance(assistant_id, str) or not assistant_id.strip():
-        raise SelfUpdateToolError("self-update must run inside a persisted chat turn")
-    if not isinstance(worktree_id, str) or not worktree_id.strip():
-        raise SelfUpdateToolError("worktree_id is required")
-    _check_prepare_arguments(candidate_sha, goal, assertions, iteration_policy, verification_plan)
-
-    worktree = manager.get_worktree(worktree_id)
-    if worktree is None:
-        raise SelfUpdateToolError(f"worktree does not exist: {worktree_id}")
-    if worktree.status is not WorktreeStatus.ACTIVE:
-        raise SelfUpdateToolError("candidate worktree must be active")
-
-    source = recorded_path(worktree.source_repo, "source repo")
-    candidate = recorded_path(worktree.worktree_path, "candidate worktree")
-    _validate_openprogram_repo(source, candidate)
-    candidate_common = Path(git(candidate, "rev-parse", "--git-common-dir"))
-    if not candidate_common.is_absolute():
-        candidate_common = candidate / candidate_common
-    if candidate_common.resolve() != _git_directory(source):
-        raise SelfUpdateToolError("candidate worktree is not linked to its source repo")
-    if Path(git(candidate, "rev-parse", "--show-toplevel")).resolve() != candidate:
-        raise SelfUpdateToolError("candidate path is not the worktree root")
-    validate_registered_worktree(
-        source, candidate, candidate_sha, worktree.branch_name
-    )
-    validate_candidate_snapshot(candidate, candidate_sha)
-
-    from openprogram.operations.self_update.control import backend
-    backend_name = backend.select(source)
-    if backend_name == backend.CHECKOUT:
-        return backend.checkout_result()
-    _require_backend_host(backend_name)
-    # On the development line the controller rebases the candidate onto `dev`,
-    # so it may fork from any earlier commit of that line.
-    rebases = backend_name == backend.DEV_DEPLOY
-    base_sha = git(source, "rev-parse", "refs/heads/dev" if rebases else "HEAD")
-    if base_sha == candidate_sha:
-        raise SelfUpdateToolError("candidate must differ from the source checkout HEAD")
-    fork_point = git(candidate, "merge-base", base_sha, candidate_sha)
-    if not rebases and fork_point != base_sha:
-        raise SelfUpdateToolError("candidate is not based on the source checkout HEAD")
-    changed = tuple(
-        path
-        for path in git(
-            candidate,
-            "diff",
-            "--name-only",
-            "--diff-filter=ACDMRTUXB",
-            "-z",
-            f"{fork_point}..{candidate_sha}",
-        ).split("\0")
-        if path
-    )
-    if not changed:
-        raise SelfUpdateToolError("candidate commit contains no changes")
-    if any(any(ord(char) < 32 for char in path) for path in changed):
-        raise SelfUpdateToolError("candidate contains unsupported control characters in paths")
-
-    policy = _iteration_policy(iteration_policy)
-    if policy.mode is IterationMode.BOUNDED_AUTO:
-        outside = [
-            path
-            for path in changed
-            if not any(fnmatch.fnmatchcase(path, pattern) for pattern in policy.allowed_paths)
-        ]
-        if outside:
-            raise SelfUpdateToolError(
-                "candidate changes paths outside iteration_policy: " + ", ".join(outside)
-            )
-
-    origin_turn_id = getattr(req, "user_msg_id", None)
-    if not origin_turn_id and assistant_id.endswith("_reply"):
-        origin_turn_id = assistant_id[: -len("_reply")]
-    request = UpdateRequest(
-        update_id=mint_update_id(),
-        session_id=req.session_id,
-        origin_turn_id=origin_turn_id or assistant_id,
-        origin_assistant_id=assistant_id,
-        agent_id=req.agent_id,
-        repo=os.path.normpath(str(source)),
-        worktree_id=worktree.id,
-        base_sha=base_sha,
-        candidate_sha=candidate_sha,
-        changed_paths=changed,
-        pre_update_evidence=(
-            "git-status:clean",
-            f"source-head:{base_sha}",
-            f"candidate-head:{candidate_sha}",
-            *backend.evidence(backend_name),
-        ),
-        goal=goal.strip(),
-        assertions=tuple(value.strip() for value in assertions),
-        iteration_policy=policy,
-        timeout_seconds=backend.timeout_seconds(backend_name),
-    )
-    try:
-        request, configs = _freeze_configs(request, req, policy, verification_plan,
-                                           candidate=candidate, branch_name=worktree.branch_name)
-        state = store.create(request, **configs)
-    except ActiveUpdateError as exc:
-        raise SelfUpdateToolError(str(exc)) from exc
-    except (SelfUpdateError, ValueError) as exc:
-        raise SelfUpdateToolError(str(exc)) from exc
-    try:
-        validate_registered_worktree(
-            source, candidate, candidate_sha, worktree.branch_name
-        )
-        validate_candidate_snapshot(candidate, candidate_sha)
-    except SelfUpdateToolError as exc:
-        try:
-            store.transition(
-                request.update_id,
-                UpdatePhase.ABORTED,
-                expected_phase=UpdatePhase.PREPARING,
-                detail={"reason": "candidate drifted during prepare"},
-            )
-        except SelfUpdateError as abort_exc:
-            raise SelfUpdateToolError(
-                f"{exc}; failed to abort prepared request: {abort_exc}"
-            ) from abort_exc
-        raise
-    try:
-        _launch_supervisor(backend_name, store, request.update_id, candidate)
-    except Exception as exc:
-        try:
-            store.transition(
-                request.update_id,
-                UpdatePhase.ABORTED,
-                expected_phase=UpdatePhase.PREPARING,
-                detail={"reason": "supervisor launch failed", "error": str(exc)[:1000]},
-            )
-        except SelfUpdateError as abort_exc:
-            raise SelfUpdateToolError(
-                f"supervisor launch failed: {exc}; request abort failed: {abort_exc}"
-            ) from abort_exc
-        raise SelfUpdateToolError(f"supervisor launch failed: {exc}") from exc
-    if rebases:
-        return {
-            "update_id": request.update_id,
-            "backend": backend_name,
-            "phase": state.phase.value,
-            "candidate_sha": candidate_sha,
-            "base_sha": base_sha,
-            "changed_paths": list(changed),
-            "turn_release_pending": True,
-            "next": (
-                "After this turn ends the controller rebases the candidate onto dev and lands it, "
-                "deploys it to the development instance on port 18200, which restarts this worker, "
-                "and checks the instance on that commit. That is the whole update: the stable App "
-                "is the official release and changes only through its own updater. "
-                "The result arrives in this conversation; self_update() shows progress."
-            ),
-        }
-    from openprogram.operations.self_update.delivery.activation import predict
-    activation = predict(Path(DEFAULT_APP_PATH), candidate, candidate_sha)
-    return {
-        "update_id": request.update_id,
-        "phase": state.phase.value,
-        "candidate_sha": candidate_sha,
-        "base_sha": base_sha,
-        "changed_paths": list(changed),
-        # hot: nothing restarts; worker: the worker restarts, the App stays
-        # open; app: the App quits and reopens.
-        "restart": activation.restart,
-        "rebuild": list(activation.components) if activation.scope == "incremental" else "complete App",
-        "turn_release_pending": True,
-    }
 
 
 # ``UpdateRequest`` names a worktree; going back to a built version has none.
@@ -470,7 +239,7 @@ def _prepare_version_update(
     *, task: Any, goal: str, assertions: list[str], iteration_policy: Mapping[str, Any] | None, req: Any,
     assistant_id: str, manager: Any, store: SelfUpdateStore, verification_plan: dict | None = None,
 ) -> dict[str, Any]:
-    """``prepare`` on the versions backend: validate, then start or queue."""
+    """Validate the task's commits, then start the update or queue it."""
     from openprogram.operations.self_update.control import backend
 
     require_local_owner(req)
@@ -490,7 +259,7 @@ def _prepare_version_update(
     if git(candidate, "status", "--porcelain=v1", "--untracked-files=all"):
         raise SelfUpdateToolError("commit your changes first")
     candidate_sha = git(candidate, "rev-parse", "HEAD")
-    _check_prepare_arguments(candidate_sha, goal, assertions, iteration_policy, verification_plan)
+    _check_plan_arguments(goal, assertions, iteration_policy, verification_plan)
     local = git(layout.repo, "rev-parse", "refs/heads/local")
     if candidate_sha == local or git(candidate, "rev-list", "--count", f"{local}..{candidate_sha}") == "0":
         raise SelfUpdateToolError("the task has no commits beyond the running code")
@@ -507,7 +276,7 @@ def _prepare_version_update(
         worktree_id=worktree.id, base_sha=local, candidate_sha=candidate_sha, changed_paths=changed,
         pre_update_evidence=("git-status:clean", f"source-head:{local}", f"candidate-head:{candidate_sha}"),
         goal=goal.strip(), assertions=tuple(value.strip() for value in assertions), iteration_policy=policy,
-        timeout_seconds=backend.timeout_seconds(backend.VERSIONS), kind="change",
+        timeout_seconds=backend.VERSIONS_TIMEOUT_SECONDS, kind="change",
         controller_version=runtime.version, task=name,
     )
     try:
@@ -516,7 +285,7 @@ def _prepare_version_update(
     except (SelfUpdateError, ValueError) as exc:
         raise SelfUpdateToolError(str(exc)) from exc
     return _start_version_update(
-        request, configs, store, worktree=candidate,
+        request, configs, store,
         summary={"task": name},
         next_step=("After this turn ends the running version builds the change, tries it on a copy of your "
                    "data, switches to it and watches it, going back on any failure. "
@@ -526,7 +295,7 @@ def _prepare_version_update(
 
 def _start_version_update(
     request: UpdateRequest, configs: dict[str, Any], store: SelfUpdateStore, *,
-    worktree: Path, summary: dict[str, Any], next_step: str,
+    summary: dict[str, Any], next_step: str,
 ) -> dict[str, Any]:
     """Save the request and start its controller, or queue it behind the running one."""
     from openprogram.operations.self_update.control import backend
@@ -543,43 +312,12 @@ def _start_version_update(
     except (SelfUpdateError, ValueError) as exc:
         raise SelfUpdateToolError(str(exc)) from exc
     try:
-        backend.launch(backend.VERSIONS, store, request.update_id, worktree=worktree)
+        backend.launch(store, request.update_id)
     except Exception as exc:
         store.transition(request.update_id, UpdatePhase.ABORTED, expected_phase=UpdatePhase.PREPARING,
                          detail={"reason": "controller launch failed", "error": str(exc)[:1000]})
         raise SelfUpdateToolError(f"the controller could not be started: {exc}") from exc
     return {**result, "phase": state.phase.value, "turn_release_pending": True, "next": next_step}
-
-
-def _undo_on_development_line(
-    *, target: str, req: Any, assistant_id: str, manager: Any, store: SelfUpdateStore
-) -> dict[str, Any]:
-    """In the development instance, an undo is a revert on dev going forward."""
-    from openprogram.operations.self_update.control import undo
-    from openprogram.operations.worker import dev_instance
-
-    source = dev_instance.source_repo()
-    try:
-        commit, subject = undo.commit_on_line(source, target, "refs/heads/dev")
-    except undo.UndoError as exc:
-        raise SelfUpdateToolError(str(exc)) from exc
-    tip = git(source, "rev-parse", "refs/heads/dev")
-    plan = undo.UndoPlan(undo.UNDO_COMMIT, target, commit, tip, subject)
-    try:
-        worktree = manager.create_worktree(
-            str(source), base_ref="dev", label=f"undo-{commit[:12]}", parent_session=req.session_id
-        )
-    except WorktreeError as exc:
-        raise SelfUpdateToolError(f"could not create a worktree for the revert: {exc}") from exc
-    try:
-        head = undo.revert_in(Path(worktree.worktree_path), commit)
-    except undo.UndoError as exc:
-        manager.discard_worktree(worktree.id, force=True)
-        raise SelfUpdateToolError(str(exc)) from exc
-    return _prepare_update(
-        worktree_id=worktree.id, candidate_sha=head, goal=plan.goal, assertions=list(plan.assertions),
-        iteration_policy=None, req=req, assistant_id=assistant_id, manager=manager, store=store,
-    )
 
 
 def _submit_version_undo(
@@ -617,7 +355,7 @@ def _submit_version_undo(
         worktree_id=worktree_id, base_sha=base_sha, candidate_sha=candidate_sha, changed_paths=changed,
         pre_update_evidence=("git-status:clean", f"source-head:{base_sha}", f"candidate-head:{candidate_sha}"),
         goal=goal, assertions=assertions, iteration_policy=policy,
-        timeout_seconds=backend.timeout_seconds(backend.VERSIONS),
+        timeout_seconds=backend.VERSIONS_TIMEOUT_SECONDS,
         controller_version=runtime.version, **fields,
     )
     try:
@@ -625,7 +363,7 @@ def _submit_version_undo(
     except (SelfUpdateError, ValueError) as exc:
         raise SelfUpdateToolError(str(exc)) from exc
     return _start_version_update(
-        request, configs, store, worktree=path or layout.repo,
+        request, configs, store,
         summary={"kind": plan.kind, "target": plan.target},
         next_step=("After this turn ends the running version tries the older code on a copy of your data, "
                    "switches to it and watches it, returning on any failure. "
@@ -644,15 +382,6 @@ def _undo_update(
     backend_name = backend.select()
     if backend_name == backend.CHECKOUT:
         return backend.checkout_result()
-    if backend_name == backend.DEV_DEPLOY:
-        return _undo_on_development_line(
-            target=target.strip(), req=req, assistant_id=assistant_id, manager=manager, store=store
-        )
-    if backend_name == backend.LEGACY_APP:
-        raise SelfUpdateToolError(
-            "This packaged App keeps no earlier versions to go back to. "
-            "Published releases are changed with `openprogram upgrade` or the Desktop updater."
-        )
     _require_backend_host(backend_name)
     from openprogram.host._platform.runtime_layout import Layout
 
@@ -731,9 +460,7 @@ tool_profiles.register("self_update", tool_profiles.ToolProfile(
 
 
 def _overview() -> str:
-    from openprogram.operations.self_update.control import backend
-    if backend.select() == backend.VERSIONS:
-        return """
+    return """
         Change OpenProgram itself. Writing is never gated; only activation is checked.
 
         1. self_update(action="begin", task="short-name") opens a private copy of the code and
@@ -745,79 +472,37 @@ def _overview() -> str:
         3. self_update() reads progress and the queue; self_update(action="versions") lists
            what is kept. self_update(action="cancel") stops an update before the switch.
     """
-    return """
-        Change and install OpenProgram itself, from a commit in an isolated worktree.
-
-        1. worktree_create a worktree of the OpenProgram repo; edit, test and commit there.
-        2. self_update(action="prepare", ...) with that worktree and commit. The supervisor
-           rebuilds only the changed parts, installs, verifies the assertions and rolls back
-           on failure. The call returns once the request is saved. In the development
-           instance the commit is rebased onto dev, landed, deployed to the development
-           instance and checked there, and the update ends; a change that fails is fixed by
-           the next commit on dev.
-        3. self_update() reads status. After a rollback the supervisor diagnoses, repairs the
-           source in isolation and tests it; a tested repair is installed with action="retry".
-        4. self_update(action="cancel") stops the update and everything it started.
-           A transaction that already activated still finishes verification or rollback.
-        5. self_update(action="undo", target=...) goes back to a kept version or removes one
-           commit, and goes through the same checks as any other change.
-
-        What restarts depends on the changed paths: web, docs and terminal UI swap in while
-        everything runs; Python restarts only the worker; the Desktop shell or dependencies
-        restart the App. Published CLI/Desktop releases use `openprogram upgrade` instead.
-    """
 
 
 def _prepare_guide() -> str:
-    from openprogram.operations.self_update.control import backend
     from openprogram.operations.self_update.verification.native_checks import NATIVE_ENTRIES
-    if backend.select() == backend.VERSIONS:
-        return """
+    from openprogram.operations.self_update.verification.system_probe import DOCS_PAGE, OBSERVATION_ENTRIES
+    entries = ", ".join(sorted({*OBSERVATION_ENTRIES, *NATIVE_ENTRIES, "ui:main", DOCS_PAGE}))
+    return f"""
         self_update(action="prepare", task, goal, assertions, iteration_policy=None, verification_plan=None)
 
         - task: the name given to begin. Its worktree must be clean, with commits beyond the
           running code. A change based on an older commit is rebased for you.
         - goal: one sentence on what the change is for.
         - assertions: non-empty list of observable facts the new version must satisfy.
-        - iteration_policy, verification_plan: as in the other install path.
-
-        When another update holds the slot this request waits in the queue. The result names
-        the update_id or the queue position.
-    """
-    from openprogram.operations.self_update.verification.system_probe import DOCS_PAGE, OBSERVATION_ENTRIES
-    entries = ", ".join(sorted({*OBSERVATION_ENTRIES, *NATIVE_ENTRIES, "ui:main", DOCS_PAGE}))
-    return f"""
-        self_update(action="prepare", worktree_id, candidate_sha, goal, assertions,
-                    iteration_policy=None, verification_plan=None)
-
-        - worktree_id: an active worktree of the OpenProgram repo.
-        - candidate_sha: the full 40-character lowercase SHA of its clean HEAD; it must
-          change at least one path. It must be based on the source checkout HEAD, except in
-          the development instance, where it is rebased onto dev for you.
-        - goal: one sentence on what the change is for.
-        - assertions: non-empty list of observable facts the installed App must satisfy.
           They are numbered acceptance-1, acceptance-2, ... in order.
         - iteration_policy: {{"mode": "approve_each_activation" | "bounded_auto",
           "max_attempts": 1-3 (default 3), "deadline": unix seconds, "allowed_paths": [globs],
           "required_tests": [test paths]}}. The default mode installs each new SHA only when
           retry is called, and that call is decided like any other. bounded_auto installs
           repairs on its own, inside the attempt budget, a future deadline, allowed_paths
-          (the first candidate must fit them too) and non-empty required_tests.
+          and non-empty required_tests.
         - verification_plan: {{"schema": 1, "checks": [...]}} with one check per assertion:
           {{"id", "assertion_id": "acceptance-N", "entry", "timeout_seconds": 1-60,
           "max_output_bytes": 1-262144 (1-1572864 for ui:main)}}. entry is one of: {entries}.
-          /docs/<path>.html reads a page of the installed docs site (for documentation
+          /docs/<path>.html reads a page of the new version's docs site (for documentation
           changes, e.g. /docs/install/upgrade.html for docs/install/upgrade.html);
           "test:python" adds "argv": [relative script.py, ...] run in the candidate;
-          "ui:main" captures the main window (the model needs image input) and may add
-          "interaction": {{"kind": "scroll", "delta_y": -1200..1200}} or
-          {{"kind": "view", "target": "session" | "dag"}}.
+          "ui:main" captures the page of the version being tried (the model needs image input).
           Without a plan the verifier judges the assertions from its own observations.
 
-        The update may pause and resume active tasks at a safe point, runs a follow-up turn
-        in this session afterwards, and repairs in isolation with the listed tests after a
-        rollback. The result names the update_id, the predicted restart
-        (hot / worker / app) and what will be rebuilt.
+        When another update holds the slot this request waits in the queue. The result names
+        the update_id or the queue position.
     """
 
 
@@ -825,7 +510,7 @@ def _retry_guide() -> str:
     return """
         self_update(action="retry", update_id, candidate_sha)
 
-        After a rollback, status shows the repaired candidate the supervisor tested. retry
+        After a rollback, status shows the repaired candidate that was tested. retry
         submits exactly that SHA as the next attempt of the same update: the original goal,
         assertions, scope, model and attempt budget carry over. The result is the new child
         request, not proof that it installed; read status afterwards.
@@ -842,8 +527,6 @@ def _undo_guide() -> str:
           If later commits changed the same lines the undo stops and names the files.
         - A version that is no longer on disk is built again from its commit.
 
-        In the development instance target is a commit, and the revert is landed on dev
-        and deployed like any other change.
         From a terminal, `openprogram versions use <id>` switches at once with no checks.
     """
 
@@ -866,8 +549,7 @@ def _with_progress(run):
     name="self_update",
     description=(
         "Install a committed change to OpenProgram itself and follow it through build, "
-        "verification, rollback and repair. In the development instance (port 18200) prepare "
-        "lands the candidate on dev, deploys it to that instance and checks it there. "
+        "verification, rollback and repair. "
         "Actions: status (default), begin, prepare, retry, cancel, versions, undo. "
         "The first result explains the workflow; each action's parameters come from help."
     ),
@@ -881,7 +563,6 @@ def self_update(
     action: str = "status",
     update_id: str | None = None,
     task: str | None = None,
-    worktree_id: str | None = None,
     candidate_sha: str | None = None,
     goal: str | None = None,
     assertions: list[str] | None = None,
@@ -894,11 +575,10 @@ def self_update(
     Args:
         action: status, begin, prepare, retry, cancel, versions or undo.
         update_id: The update to read, retry or cancel; defaults to the active one.
-        task: begin, prepare: a short name for the piece of work (sealed-version installs).
-        worktree_id: prepare: the worktree holding the candidate commit.
-        candidate_sha: prepare, retry: the exact commit to install.
+        task: begin, prepare: a short name for the piece of work.
+        candidate_sha: retry: the exact commit to install.
         goal: prepare: what the change is for.
-        assertions: prepare: facts the installed App must satisfy.
+        assertions: prepare: facts the new version must satisfy.
         iteration_policy: prepare: retry mode and repair budget.
         verification_plan: prepare: checks bound to each assertion.
         target: undo: the version id to go back to, or the commit to remove.
@@ -916,25 +596,15 @@ def self_update(
             require_local_owner(req)
             return _list_versions()
         return _begin_update(task=task, req=req, manager=get_manager())
-    if action == "prepare" and task:
-        from openprogram.operations.self_update.control import backend
-        if backend.select() == backend.VERSIONS:
-            return _prepare_version_update(
-                task=task, goal=goal or "", assertions=assertions, iteration_policy=iteration_policy, req=req,
-                assistant_id=assistant_id, manager=get_manager(), store=SelfUpdateStore(),
-                verification_plan=verification_plan,
-            )
     if action == "prepare":
-        return _prepare_update(
-            worktree_id=worktree_id or "",
-            candidate_sha=candidate_sha or "",
-            goal=goal or "",
-            assertions=assertions,
-            iteration_policy=iteration_policy,
-            req=req,
-            assistant_id=assistant_id,
-            manager=get_manager(),
-            store=SelfUpdateStore(),
+        from openprogram.operations.self_update.control import backend
+        backend_name = backend.select()
+        if backend_name == backend.CHECKOUT:
+            return backend.checkout_result()
+        _require_backend_host(backend_name)
+        return _prepare_version_update(
+            task=task, goal=goal or "", assertions=assertions, iteration_policy=iteration_policy, req=req,
+            assistant_id=assistant_id, manager=get_manager(), store=SelfUpdateStore(),
             verification_plan=verification_plan,
         )
     if action == "retry":
@@ -943,10 +613,6 @@ def self_update(
         backend_name = backend.select()
         if backend_name == backend.CHECKOUT:
             return backend.checkout_result()
-        if backend_name == backend.DEV_DEPLOY:
-            raise SelfUpdateToolError(
-                "In the development instance a failed update is repaired forward on dev: fix it in a worktree "
-                "and call self_update(action=\"prepare\") again.")
         _require_backend_host(backend_name)
         return submit(update_id, candidate_sha, req=req, assistant_id=assistant_id)
     if action == "undo":
@@ -1013,7 +679,7 @@ _guides.register("self_update", [
 @function(
     name="self_update_observe",
     description=("For the active post-update verifier only: execute an approved frozen check_id "
-                 "and save identity-bound evidence (local HTTP, fixed CLI, candidate script or main-window capture). "
+                 "and save identity-bound evidence (local HTTP, fixed CLI, candidate script or page capture). "
                  "Do not supply execution arguments. Legacy requests accept entry: /api/commands, /api/diagnostics, "
                  "/api/doctor, /healthz, /chat, or a docs page /docs/<path>.html. "
                  "HTML and candidate tests are not installed UI evidence."),

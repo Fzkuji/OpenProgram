@@ -125,9 +125,6 @@ def _worker_service() -> dict:
 
 
 def _conversational_update() -> dict:
-    from openprogram.host._platform.environment import conversational_update_backend
-    if conversational_update_backend() is not None:
-        return {"available": True, "reason": ""}
     # A runtime in the version store updates through its own controller on
     # every platform (a Scheduled Task on Windows): install the new version,
     # move the pointer, keep the previous one for rollback.
@@ -135,9 +132,9 @@ def _conversational_update() -> dict:
     if managed():
         return {"available": True, "reason": ""}
     return {"available": False,
-            "reason": Both("Updating from a conversation needs the version-store runtime, or the App on macOS; "
+            "reason": Both("Updating from a conversation needs the version-store runtime; "
                            "use `openprogram upgrade` or the App's updater.",
-                           "在对话中更新需要由版本库管理的运行时，或 macOS 上的 App；请使用 `openprogram upgrade` 或 App 自己的更新。")}
+                           "在对话中更新需要由版本库管理的运行时；请使用 `openprogram upgrade` 或 App 自己的更新。")}
 
 
 def _command_shell() -> dict:

@@ -296,7 +296,7 @@ def test_product_runtime_installs_complete_default_capabilities() -> None:
     assert "_reject_excluded_runtime_wheels()" in verifier
     assert "product runtime must not ship excluded distributions or wheels" in verifier
     assert '"pypdf",' in verifier
-    assert "_probe_pdf_tools()" in verifier
+    assert "_probe_pdf()" in verifier
     assert "_probe_images()" in verifier
     assert "_probe_rich_terminal()" in verifier
     assert "GPA-GUI-Detector" not in product_config
@@ -340,7 +340,7 @@ def test_product_runtime_pdf_tool_probe() -> None:
     verifier = runpy.run_path(
         str(ROOT / "scripts" / "release" / "verify-product-runtime.py")
     )
-    verifier["_probe_pdf_tools"]()
+    verifier["_probe_pdf"]()
 
 
 def test_product_runtime_rich_terminal_probe() -> None:
@@ -443,19 +443,15 @@ def test_missing_bundled_pdf_dependency_requires_complete_reinstall(
 ) -> None:
     import sys
 
-    from openprogram.programs.tools.web.pdf import execute as pdf_extract
     from openprogram.programs.tools.files.read import _read_pdf
 
     pdf_path = tmp_path / "probe.pdf"
     pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
     monkeypatch.setitem(sys.modules, "pypdf", None)
 
-    for result in (
-        pdf_extract(file_path=str(pdf_path)),
-        _read_pdf(str(pdf_path), offset=1, limit=1),
-    ):
-        assert "reinstall the complete OpenProgram release" in result
-        assert "pip install" not in result
+    result = _read_pdf(str(pdf_path), offset=1, limit=1)
+    assert "reinstall the complete OpenProgram release" in result
+    assert "pip install" not in result
 
 
 @pytest.mark.parametrize(

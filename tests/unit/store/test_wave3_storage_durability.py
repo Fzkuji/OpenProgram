@@ -1,4 +1,4 @@
-"""Wave 3A unit tests: storage durability, WAL PRAGMAs, ShadowGit/checkpoint caps, and store atomicity."""
+"""Wave 3A unit tests: storage durability, WAL PRAGMAs, checkpoint caps, and store atomicity."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,6 @@ from openprogram.runtime.execution.store.run_tables import (
     RunTables,
 )
 from openprogram.state.store.session.session_store import SessionStore
-from openprogram.state.store.shadow_git.store import ShadowGitStore
 from openprogram.state.store.snapshot.checkpoint import garbage_collection
 from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import (
     MAX_WRITERS_PER_PATH,
@@ -64,25 +63,6 @@ def test_sqlite_stores_wal_and_batched_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.host.resources.session.process_identity", lambda pid: "different")
     assert rs.list("s1") == []
     assert id1 and id2
-
-
-def test_shadow_git_batched_add_size_cap_and_flag_filename(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    flag_file = proj / "-dash-name.txt"
-    flag_file.write_text("hello", encoding="utf-8")
-    big_file = proj / "big.bin"
-    big_file.write_bytes(b"x" * 200)
-
-    store = ShadowGitStore(str(proj))
-    monkeypatch.setattr(store, "MAX_TRACKED_FILE_BYTES", 50)
-    sha = store.commit_turn("t1", [str(flag_file), str(big_file)], "safe")
-    assert sha is not None
-    diff_out = store.diff(f"{sha}^", sha)
-    assert "-dash-name.txt" in diff_out
-    assert "big.bin" not in diff_out
-    assert store.head_sha() == sha
 
 
 def test_prompt_checkpoints_cache_started_cap_and_gc_intent_protection(tmp_path, monkeypatch):

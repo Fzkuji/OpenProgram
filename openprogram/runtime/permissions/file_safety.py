@@ -7,8 +7,8 @@ filesystem.ts（DANGEROUS_FILES / DANGEROUS_DIRECTORIES + Windows 绕过检测�
   1. 落在允许的工作目录集内（cwd + additional_working_dirs）；
   2. 不是危险配置文件（.bashrc / .gitconfig / …）；
   3. 不在危险目录内（.git / .ssh / .aws / …，从包含它的工作目录往下判断）；
-  4. 无 Windows 文件名绕过手法（NTFS 流、8.3 短名、UNC、尾部点空格、
-     DOS 设备名、三连点遍历）。
+  4. 在 Windows 上，无文件名绕过手法（NTFS 流、8.3 短名、UNC、尾部点空格、
+     DOS 设备名、整段路径名为三连点）。
 任一不满足 → 不安全 → acceptEdits 下不自动放行、safetyCheck 下强制审批。
 """
 from __future__ import annotations
@@ -53,12 +53,13 @@ DANGEROUS_DIRECTORIES = frozenset({
 _PROFILE_DIRECTORY_PREFIX = ".openprogram-"
 
 # Windows 文件名绕过：NTFS 数据流、8.3 短名、UNC、尾部点/空格、DOS 设备名、三连点。
+# 这些写法只在 Windows 上指向别的文件；其他系统上是普通文件名（``app/[...slug]/page.tsx``）。
 _WIN_BYPASS = re.compile(
     r"::\$|"                    # NTFS 备用数据流  foo.txt::$DATA
     r"~\d|"                     # 8.3 短名        PROGRA~1
     r"^\\\\|"                   # UNC 路径        \\server\share
     r"[ .]$|"                   # 尾部点或空格    foo. / foo(空格)
-    r"\.\.\.|"                  # 三连点遍历      .../
+    r"(?:^|[\\/])\.{3,}(?:[\\/]|$)|"  # 三连点遍历  .../
     r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)",  # DOS 设备名
     re.IGNORECASE,
 )
@@ -90,7 +91,7 @@ def dangerous_path(path: str, within=(), *, unwatched_read: bool = False) -> str
     named = os.path.normpath(path)
 
     # Windows 绕过（在 realpath 之前查原始字符串——realpath 会规范化掉手法）。
-    if _WIN_BYPASS.search(named):
+    if os.name == "nt" and _WIN_BYPASS.search(named):
         return f"path uses a Windows filename bypass: {path}"
 
     ap = os.path.realpath(path)

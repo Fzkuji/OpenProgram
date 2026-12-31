@@ -1,12 +1,10 @@
-"""Claude Code's parity pieces, Paseo, NewMax, MiniMax Code and ZCode, after
-yetone/magpie's tests of the same agents (``internal/agent/claude_dirs_test.go``,
-``claude_subagent_test.go``, ``internal/gateway/claude_subagent_test.go``,
-``claude_launch_test.go``, ``paseo_test.go``, ``newmax_test.go``,
-``minimax_test.go``, ``zcode_test.go``; MIT License)."""
+"""Claude Code's parity pieces, after yetone/magpie's
+``internal/agent/claude_dirs_test.go``, ``claude_subagent_test.go``,
+``internal/gateway/claude_subagent_test.go`` and ``claude_launch_test.go``
+(MIT License)."""
 from __future__ import annotations
 
 import json
-import sqlite3
 
 import pytest
 
@@ -19,7 +17,7 @@ ROWS = [
     {"id": "deepseek/flash", "name": "Flash", "provider": "deepseek", "context_window": 64000, "max_tokens": None,
      "vision": True, "thinking_levels": [], "default_thinking_level": None},
 ]
-MODULES = ("codex", "claude_code", "paseo", "newmax", "minimax", "zcode")
+MODULES = ("codex", "claude_code")
 
 
 @pytest.fixture
@@ -29,8 +27,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.setenv("USERPROFILE", str(user))
-    for name in ("CLAUDE_CONFIG_DIR", "PASEO_HOME", "NEWMAX_USER_DATA_DIR", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     from openprogram.models.gateway import address, agents, conversion
     monkeypatch.setattr(agents, "MODULES", MODULES)
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: GW)
@@ -219,312 +216,6 @@ def test_claude_launch_after_restores_the_users_model(home) -> None:
     assert _json(path)["model"] == "deepseek/flash"
 
 
-# Flat ids (provider/flat.go)
-
-def test_flat_ids_are_taken_back(home) -> None:
-    from openprogram.models.gateway.conversion import flat_id, unflat
-    assert flat_id("deepseek/pro") == "deepseek~pro"
-    assert unflat("deepseek~pro") == "deepseek/pro"
-    assert unflat("deepseek/pro") == "" and unflat("plain") == "" and unflat("nobody~x") == ""
-
-
-# Paseo (paseo_test.go)
-
-def test_paseo_additional_models(home) -> None:
-    from openprogram.models.gateway.agents import engine, find
-    folder = home / ".paseo"
-    path = folder / "config.json"
-    assert not find("paseo").installed()
-    folder.mkdir()
-    assert find("paseo").installed()
-    user = {"version": 1, "daemon": {"listen": "127.0.0.1:6767"},
-            "agents": {"providers": {"claude": {"additionalModels": [{"id": "mine/x", "label": "Mine"}],
-                                                "env": {"A": "b"}}, "codex": {"enabled": True}}}}
-    path.write_text(json.dumps(user))
-    engine.connect("paseo", {"model": "deepseek/flash"})
-    doc = _json(path)
-    claude = doc["agents"]["providers"]["claude"]
-    assert doc["daemon"]["listen"] == "127.0.0.1:6767" and claude["env"] == {"A": "b"}
-    ids = [entry["id"] for entry in claude["additionalModels"]]
-    assert ids == ["mine/x", "deepseek/pro", "deepseek/flash"]  # the user's first, then the catalog's order
-    assert all(entry["label"] and entry["description"].endswith("via OpenProgram")
-               for entry in claude["additionalModels"][1:])
-    assert not engine.sync("paseo")  # a sync changes nothing that is in step
-
-    # Paseo rewrote its list since (an entry of the user's added): off still takes out only ours
-    claude["additionalModels"].append({"id": "mine/y", "label": "Y"})
-    path.write_text(json.dumps(doc))
-    assert not engine.status("paseo")["config"]["drift"]
-    engine.disconnect("paseo")
-    assert [e["id"] for e in _json(path)["agents"]["providers"]["claude"]["additionalModels"]] == ["mine/x", "mine/y"]
-
-    # on with no file at all, then off leaves nothing behind
-    path.unlink()
-    engine.connect("paseo", {"model": "deepseek/pro"})
-    assert _json(path)["agents"]["providers"]["claude"]["additionalModels"]
-    engine.disconnect("paseo")
-    assert not path.exists() or "additionalModels" not in path.read_text()
-
-
-# NewMax (newmax_test.go)
-
-def _newmax_db(folder, app=None):
-    folder.mkdir(parents=True, exist_ok=True)
-    db = folder / "newmax.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        conn.execute("CREATE TABLE other (x)")
-        if app is not None:
-            conn.execute("INSERT INTO settings VALUES ('app', ?)", (app,))
-    return db
-
-
-def _row(db):
-    with sqlite3.connect(db) as conn:
-        hit = conn.execute("SELECT value FROM settings WHERE key = 'app'").fetchone()
-    return hit[0] if hit else None
-
-
-def test_newmax_provider_in_its_sqlite_row(home) -> None:
-    from openprogram.models.gateway.agents import engine, find
-    from openprogram.models.gateway.agents.engine import AgentConfigError
-    with pytest.raises(AgentConfigError, match="open NewMax once"):
-        engine.connect("newmax", {"model": "deepseek/pro"})
-    assert find("newmax") is not None and not find("newmax").installed()
-    app = ('{"theme":"dark","providerId":"default","model":"default",'
-           '"providers":[{"id":"default","name":"Default"}],"providerOrder":["default"]}')
-    db = _newmax_db(home / ".newmax", app)
-    assert find("newmax").installed()
-
-    engine.connect("newmax", {"model": "deepseek/flash"})
-    doc = json.loads(_row(db))
-    entry = doc["providers"][1]
-    assert doc["theme"] == "dark" and doc["providers"][0] == {"id": "default", "name": "Default"}
-    assert entry["id"] == "openprogram-gateway" and entry["apiFormat"] == "anthropic"
-    assert entry["baseUrl"] == GW + "/gateway/anthropic" and entry["apiKeyField"] == "ANTHROPIC_AUTH_TOKEN"
-    assert entry["apiKey"].startswith("opgw-agent-newmax.") and entry["apiKeys"] == [entry["apiKey"]]
-    assert entry["models"] == entry["enabledModels"] == ["deepseek/pro", "deepseek/flash"]  # the catalog's order
-    assert entry["modelContextWindows"] == {"deepseek/pro": 128000, "deepseek/flash": 64000}
-    assert doc["providerOrder"] == ["default", "openprogram-gateway"]
-
-    # NewMax renamed it, turned it off and added what it tested; it then picked it
-    entry.update({"name": "Mine", "enabled": False, "capabilities": {"tools": True}})
-    doc["providerId"] = "openprogram-gateway"
-    with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE settings SET value = ? WHERE key = 'app'", (json.dumps(doc),))
-    engine.connect("newmax", {"model": "deepseek/pro"})
-    entry = json.loads(_row(db))["providers"][1]
-    assert entry["name"] == "Mine" and entry["enabled"] is False and entry["capabilities"] == {"tools": True}
-    assert entry["models"][0] == "deepseek/pro"
-
-    engine.disconnect("newmax")
-    after = json.loads(_row(db))
-    assert [p["id"] for p in after["providers"]] == ["default"] and after["providerOrder"] == ["default"]
-    assert after["providerId"] == "default" and after["model"] == "default" and after["theme"] == "dark"
-
-    # a row OpenProgram made goes again
-    with sqlite3.connect(db) as conn:
-        conn.execute("DELETE FROM settings")
-    engine.connect("newmax", {"model": "deepseek/pro"})
-    assert json.loads(_row(db))["providerOrder"] == ["default", "openprogram-gateway"]
-    engine.disconnect("newmax")
-    assert _row(db) is None
-
-
-def test_sqlite_row_read_leaves_nothing_beside_the_database(tmp_path) -> None:
-    """A read writes no -shm or -wal beside another app's database, its WAL
-    content still read (magpie sessions.OpenUntouched)."""
-    from openprogram.models.gateway.edit import ConfigText, row_path
-    db = _newmax_db(tmp_path / "app", '{"a":1}')
-    assert ConfigText.read(row_path(db, "settings", "app")).text == '{"a":1}'
-    assert sorted(p.name for p in db.parent.iterdir()) == ["newmax.db"]
-    # the app holds it open in WAL mode with a change not yet checkpointed
-    app = sqlite3.connect(db, isolation_level=None)
-    app.execute("PRAGMA journal_mode=WAL")
-    app.execute("PRAGMA wal_autocheckpoint=0")
-    app.execute("UPDATE settings SET value = '{\"a\":2}' WHERE key = 'app'")
-    before = sorted(p.name for p in db.parent.iterdir())
-    assert ConfigText.read(row_path(db, "settings", "app")).text == '{"a":2}'
-    assert sorted(p.name for p in db.parent.iterdir()) == before
-    app.close()
-
-
-def test_newmax_refused_while_it_runs(home, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import engine, newmax
-    from openprogram.models.gateway.agents.engine import AgentConfigError
-    db = _newmax_db(home / ".newmax", "{}")
-    monkeypatch.setattr(newmax, "_running", lambda: True)
-    with pytest.raises(AgentConfigError, match="quit NewMax"):
-        engine.connect("newmax", {"model": "deepseek/pro"})
-    assert _row(db) == "{}"
-
-
-# MiniMax Code (minimax_test.go)
-
-MCODE = """# mine
-defaultModel: minimax/MiniMax-M2.7
-defaultModelVariant: thinking
-custom_provider:
-  other:
-    name: other
-provider:
-  minimax:
-    models:
-      MiniMax-M2.7: {}
-"""
-
-
-def test_minimax_code_custom_provider(home) -> None:
-    from openprogram.models.gateway import edit
-    from openprogram.models.gateway.agents import engine
-    folder = home / ".minimax"
-    folder.mkdir()
-    path = folder / "config.yaml"
-    path.write_text(MCODE)
-    engine.connect("minimax_code", {"model": "deepseek/pro"})
-    text = path.read_text()
-    doc = edit.load("yaml", text)
-    assert text.startswith("# mine\n")
-    assert doc["defaultModel"] == "custom_provider:openprogram/deepseek~pro" and "defaultModelVariant" not in doc
-    entry = doc["custom_provider"]["openprogram"]
-    assert doc["custom_provider"]["other"] == {"name": "other"}
-    assert entry["api"] == "anthropic-messages" and entry["options"]["baseURL"] == GW + "/gateway/anthropic"
-    assert entry["options"]["headers"]["User-Agent"] == "minimax-code"
-    pro, flash = entry["models"]["deepseek~pro"], entry["models"]["deepseek~flash"]
-    assert pro["limit"] == {"context": 128000, "output": 8000} and pro["reasoning"] is True
-    assert pro["thinking"] == {"effortOptions": ["low", "medium", "high"], "defaultEffort": "high"}
-    assert flash["reasoning"] is False and flash["capabilities"] == {"support_image": True}
-    assert not engine.status("minimax_code")["config"]["error"]
-
-    # a default effort set by hand stays; a key MiniMax Code put on the entry stays
-    entry["models"]["deepseek~pro"]["thinking"]["defaultEffort"] = "low"
-    entry["timeout"] = 30
-    path.write_text(edit.edit("yaml", path.read_text(), sets={"custom_provider.openprogram": entry}))
-    engine.sync("minimax_code")
-    entry = edit.load("yaml", path.read_text())["custom_provider"]["openprogram"]
-    assert entry["models"]["deepseek~pro"]["thinking"]["defaultEffort"] == "low" and entry["timeout"] == 30
-
-    engine.disconnect("minimax_code")
-    doc = edit.load("yaml", path.read_text())
-    assert doc["defaultModel"] == "minimax/MiniMax-M2.7" and doc["defaultModelVariant"] == "thinking"
-    assert doc["custom_provider"] == {"other": {"name": "other"}}
-
-
-# ZCode (zcode_test.go)
-
-def test_zcode_both_files(home) -> None:
-    from openprogram.models.gateway.agents import engine
-    v2 = home / ".zcode" / "v2"
-    v2.mkdir(parents=True)
-    config, rules = v2 / "config.json", v2 / "provider_config.json"
-    config.write_text(json.dumps({"provider": {"zhipu": {"name": "Zhipu"}}, "theme": "dark"}))
-    rules.write_text(json.dumps({"schemaVersion": 1, "config": {
-        "providerConfigRules": {"providerRules": [{"providerId": "zhipu"}]},
-        "modelConfigRules": {"providerModelRules": [{"providerId": "zhipu", "modelId": "glm"}],
-                             "manualProviderModelRules": [{"providerId": "openprogram", "modelId": "deepseek/flash",
-                                                           "config": {"mine": True}}]}}}))
-    engine.connect("zcode", {"model": "deepseek/pro"})
-    entry = _json(config)["provider"]["openprogram"]
-    assert entry["kind"] == "anthropic" and entry["options"]["baseURL"] == GW + "/gateway/anthropic"
-    pro = entry["models"]["deepseek/pro"]
-    assert pro["reasoning"]["levels"] == ["disabled", "low", "medium", "high"]
-    assert pro["reasoning"]["defaultLevel"] == "medium"
-    assert pro["reasoning"]["providerOptionsByLevel"]["disabled"] == {"thinking": {"type": "disabled"}}
-    assert pro["reasoning"]["providerOptionsByLevel"]["high"]["thinking"]["type"] == "enabled"
-    assert entry["models"]["deepseek/flash"]["modalities"]["input"] == ["text", "image"]
-    doc = _json(rules)
-    providers = doc["config"]["providerConfigRules"]["providerRules"]
-    assert [p["providerId"] for p in providers] == ["zhipu", "openprogram"]
-    ours = providers[1]["config"]
-    assert ours["api"] == {"type": "anthropic-messages", "baseUrl": GW + "/gateway/anthropic"}
-    assert ours["personalModelIds"] == ["deepseek/pro", "deepseek/flash"]
-    models = doc["config"]["modelConfigRules"]["providerModelRules"]
-    # the model set by hand keeps its manual rule and gets none of OpenProgram's
-    assert [(m["providerId"], m["modelId"]) for m in models] == [("zhipu", "glm"), ("openprogram", "deepseek/pro")]
-    assert models[1]["config"]["properties"]["contextWindow"] == 128000
-
-    # the user picked Chat Completions and renamed it in ZCode: a sync keeps both
-    providers[1]["config"]["api"]["type"] = "openai-chat-completions"
-    providers[1]["providerName"] = "Mine"
-    rules.write_text(json.dumps(doc))
-    engine.sync("zcode")
-    ours = _json(rules)["config"]["providerConfigRules"]["providerRules"][1]
-    assert ours["providerName"] == "Mine" and ours["config"]["api"] == {
-        "type": "openai-chat-completions", "baseUrl": GW + "/gateway/openai/v1"}
-    assert _json(config)["provider"]["openprogram"]["kind"] == "openai-compatible"
-
-    engine.disconnect("zcode")
-    assert _json(config) == {"provider": {"zhipu": {"name": "Zhipu"}}, "theme": "dark"}
-    doc = _json(rules)["config"]
-    assert doc["providerConfigRules"]["providerRules"] == [{"providerId": "zhipu"}]
-    assert doc["modelConfigRules"]["providerModelRules"] == [{"providerId": "zhipu", "modelId": "glm"}]
-    assert doc["modelConfigRules"]["manualProviderModelRules"] == []
-
-
-def test_zcode_native_web_search(home, monkeypatch) -> None:
-    """Each model whose provider searches gets ZCode's native web search; one
-    unticked in ZCode stays unticked through syncs, a value in the rule stays,
-    and on another format OpenProgram's on goes (zcode_websearch_test.go)."""
-    from openprogram.models.gateway.agents import engine, zcode
-    lite = {**ROWS[1], "id": "deepseek/lite", "name": "Lite"}
-    nosearch = {**ROWS[1], "id": "other/x", "name": "X"}
-    from openprogram.models.gateway import conversion
-    monkeypatch.setattr(conversion, "enabled_model_refs", lambda: [dict(r) for r in (*ROWS, lite, nosearch)])
-    monkeypatch.setattr(zcode, "searches", lambda model: not model.startswith("other/"))
-    v2 = home / ".zcode" / "v2"
-    v2.mkdir(parents=True)
-    rules = v2 / "provider_config.json"
-    rules.write_text(json.dumps({"schemaVersion": 1, "config": {"modelConfigRules": {"manualProviderModelRules": [
-        {"providerId": "openprogram", "modelId": "deepseek/lite",
-         "config": {"properties": {"supportsNativeWebSearch": False}}}]}}}))
-
-    def search():
-        doc = _json(rules)["config"]["modelConfigRules"]
-        out = {}
-        for rule in doc["providerModelRules"]:
-            out[rule["modelId"].split("/")[1]] = rule["config"]["properties"].get("supportsNativeWebSearch")
-        return out
-
-    def change(model, fn):
-        doc = _json(rules)
-        for rule in doc["config"]["modelConfigRules"]["providerModelRules"]:
-            if rule["modelId"] == model:
-                fn(rule["config"]["properties"])
-        rules.write_text(json.dumps(doc))
-
-    def api(kind):
-        doc = _json(rules)
-        for rule in doc["config"]["providerConfigRules"]["providerRules"]:
-            if rule["providerId"] == "openprogram":
-                rule["config"]["api"]["type"] = kind
-        rules.write_text(json.dumps(doc))
-
-    engine.connect("zcode", {"model": "deepseek/pro"})
-    # every model whose provider searches; the manual rule is the user's; no search, no key
-    assert search() == {"pro": True, "flash": True, "x": None}
-    change("deepseek/flash", lambda p: p.pop("supportsNativeWebSearch"))  # unticked in ZCode
-    for _ in range(2):
-        engine.sync("zcode")
-        assert search() == {"pro": True, "flash": None, "x": None}
-    change("deepseek/flash", lambda p: p.update(supportsNativeWebSearch=True))  # ticked again
-    engine.sync("zcode")
-    assert search()["flash"] is True
-    # on Chat Completions ZCode can't send the search: OpenProgram's on goes
-    api("openai-chat-completions")
-    engine.sync("zcode")
-    assert search() == {"pro": None, "flash": None, "x": None}
-    api("anthropic-messages")
-    engine.sync("zcode")
-    assert search() == {"pro": True, "flash": True, "x": None}
-    # an unreadable record is unknown: nothing turned on, the rules' values stay
-    change("deepseek/flash", lambda p: p.pop("supportsNativeWebSearch"))
-    zcode.searched_path().write_text("{not json")
-    engine.sync("zcode")
-    assert search() == {"pro": True, "flash": None, "x": None}
-    engine.disconnect("zcode")
-    assert not zcode.searched_path().exists()
-
-
 def test_gateway_asks_the_provider_to_search(home, monkeypatch) -> None:
     """Anthropic's web_search server tool asks a provider that searches to;
     a tool_choice naming it is no function's to force."""
@@ -546,6 +237,4 @@ def test_gateway_asks_the_provider_to_search(home, monkeypatch) -> None:
 
 def test_registry_rows(home) -> None:
     from openprogram.models.gateway.agents import find
-    assert find("mcode").id == "minimax_code" and find("z-code").id == "zcode"
-    assert find("getpaseo").id == "paseo" and find("newmax-ai").id == "newmax"
     assert [f.key for f in find("claude_code").fields][:6] == ["model", "opus", "sonnet", "haiku", "fable", "subagent"]

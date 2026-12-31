@@ -415,6 +415,12 @@ async def handle_turn_history_state(ws, cmd: dict) -> None:
     }, default=str))
 
 
+def _one_file(cmd: dict) -> str | None:
+    """The file a request to undo or redo a turn is about; None for all of them."""
+    path = cmd.get("path")
+    return path if isinstance(path, str) and path else None
+
+
 async def handle_revert_turn(ws, cmd: dict) -> None:
     session_id = (cmd.get("session_id") or "").strip()
     msg_id = (cmd.get("msg_id") or "").strip()
@@ -431,6 +437,7 @@ async def handle_revert_turn(ws, cmd: dict) -> None:
             result = await _run(lambda: revert_turn(
                 session_id, msg_id,
                 idempotency_key=(cmd.get("idempotency_key") or None),
+                path=_one_file(cmd),
             ))
         finally:
             await _run(lambda: server.release_branches_operation(held))
@@ -440,7 +447,7 @@ async def handle_revert_turn(ws, cmd: dict) -> None:
     await ws.send_text(json.dumps({
         "type": "revert_turn_result",
         "data": {
-            "session_id": session_id, "msg_id": msg_id,
+            "session_id": session_id, "msg_id": msg_id, "path": _one_file(cmd),
             "request_id": cmd.get("request_id"),
             "action": "revert_turn",
             "reverted_paths": result.get("restored_paths") or [],
@@ -473,6 +480,7 @@ async def handle_reapply_turn(ws, cmd: dict) -> None:
             result = await _run(lambda: reapply_turn(
                 session_id, msg_id,
                 idempotency_key=(cmd.get("idempotency_key") or None),
+                path=_one_file(cmd),
             ))
         finally:
             await _run(lambda: server.release_branches_operation(held))
@@ -482,7 +490,7 @@ async def handle_reapply_turn(ws, cmd: dict) -> None:
     await ws.send_text(json.dumps({
         "type": "reapply_turn_result",
         "data": {
-            "session_id": session_id, "msg_id": msg_id,
+            "session_id": session_id, "msg_id": msg_id, "path": _one_file(cmd),
             "request_id": cmd.get("request_id"),
             "action": "reapply_turn",
             "reapplied_paths": result.get("restored_paths") or [],

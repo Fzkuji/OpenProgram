@@ -172,9 +172,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Phase</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">1. Extract</th><td>One call on the writer model with no tools and no workspace structure: a short instruction and the conversation with its refs, answered with JSON <code translate="no">{"facts": [{"fact", "refs"}]}</code>. Usage <code translate="no">call_label</code> and history stage <code translate="no">extract</code>.</td></tr>
+<tr><th scope="row">1. Extract</th><td>One call on <code translate="no">memory.writer.extract_model</code> (falling back to the writer model when unset) with no tools and no workspace structure: a short instruction and the conversation with its refs, answered with JSON <code translate="no">{"facts": [{"fact", "refs", "scope"}]}</code> where <code translate="no">scope</code> is <code translate="no">"project"</code> or <code translate="no">"personal"</code>. Usage <code translate="no">call_label</code> and history stage <code translate="no">extract</code>.</td></tr>
 <tr><th scope="row">Nothing to keep</th><td>An empty list ends the batch as a declined write does: marked, no workspace call, nothing to verify</td></tr>
-<tr><th scope="row">2. Consolidate</th><td>The writer run, given the facts ahead of the full conversation, so it still cites exactly and can correct the reading</td></tr>
+<tr><th scope="row">2. Consolidate</th><td>The writer run, given the facts ahead of the full conversation, so it still cites exactly and can correct the reading. When a project conversation extracts both project-scoped and personal-scoped facts, each subset routes to its matching layer instead of mixing personal preferences into project memory. The writer uses structured <code translate="no">ApplyRecords</code> mutations alongside staged file tools.</td></tr>
 <tr><th scope="row">Unreadable reply</th><td>JSON in a code fence or a sentence is read; anything else sends the batch to phase 2 as it is. A failed call fails the write, classified as any write failure.</td></tr>
 </tbody>
 </table>
@@ -265,9 +265,9 @@
 <thead><tr><th scope="col">Map over budget</th><th scope="col">What the prompt shows (<code translate="no">fit_map</code>)</th></tr></thead>
 <tbody>
 <tr><th scope="row">Budget</th><td>6,000 bytes less the list of files written outside OpenProgram. With <a href="#project-memory">two layers</a> the maps share it: the project's fits first, the personal one in what is left, or a pointer to <code translate="no">personal:MEMORY.md</code> when under 1,500 bytes remain</td></tr>
-<tr><th scope="row">Whole sections</th><td>Each <code translate="no">##</code> section kept whole while it fits, most recently active first: activity is the latest <code translate="no">recent_events.jsonl</code> change to a file the section names; untouched sections keep file order</td></tr>
+<tr><th scope="row">Whole sections</th><td>Each <code translate="no">##</code> section kept whole while it fits, ordered deterministically by latest <code translate="no">recent_events.jsonl</code> change to a file the section names; untouched sections keep file order. <code translate="no">fit_map()</code> never depends on volatile recall counters, keeping the prompt prefix cache-pure across turns.</td></tr>
 <tr><th scope="row">A section too long</th><td>Its heading and opening lines, then "… (the rest of this section is in MEMORY.md)"</td></tr>
-<tr><th scope="row">Left out</th><td>Named in a closing line, so the model knows to open <code translate="no">MEMORY.md</code></td></tr>
+<tr><th scope="row">Left out</th><td>Named in a closing line, so the model knows to open <code translate="no">MEMORY.md</code>. <code translate="no">memory_guide.map_stats()</code> reports <code translate="no">map_bytes</code>, <code translate="no">budget_bytes</code>, <code translate="no">truncated</code> and <code translate="no">dropped_sections</code> to the API, Web UI and CLI.</td></tr>
 <tr><th scope="row">Same input, same text</th><td>Deterministic, so the prompt cache holds until the map or the recent changes do</td></tr>
 </tbody>
 </table>
@@ -277,10 +277,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Source</th><td><code translate="no">topics/core.md</code>, an ordinary subject file; no root <code translate="no">core.md</code></td></tr>
-<tr><th scope="row">Budget</th><td>2,000 tokens (<code translate="no">tiktoken</code> <code translate="no">o200k_base</code>). Limits rendering, never refuses a write.</td></tr>
-<tr><th scope="row">Selection</th><td>File order until the next paragraph does not fit; moving a paragraph is an ordinary edit</td></tr>
-<tr><th scope="row">Left out</th><td>Stays indexed and reachable; the render reports tokens used and block IDs left out</td></tr>
+<tr><th scope="row">Source</th><td><code translate="no">topics/core.md</code>, an ordinary subject file; no root <code translate="no">core.md</code>. Exempt from staleness decay because it is already injected into every session rather than retrieved on demand.</td></tr>
+<tr><th scope="row">Budget</th><td>Configurable via <code translate="no">memory.core.max_tokens</code> (default 2,000 tokens, measured with <code translate="no">tiktoken</code> <code translate="no">o200k_base</code> on the footnote-stripped injected text). Limits rendering, never refuses a write.</td></tr>
+<tr><th scope="row">Selection</th><td>Explicitly pinned blocks (<code translate="no">core-pins.json</code> in the runtime directory, managed via Web UI or <code translate="no">POST /api/memory/core/pin</code>) are placed first, followed by remaining blocks in file order until the next paragraph does not fit.</td></tr>
+<tr><th scope="row">Left out</th><td>Stays indexed and reachable; <code translate="no">CoreBlock</code> reports stripped injected tokens, source master tokens, pinned IDs and dropped block IDs to <code translate="no">GET /api/memory/core</code>, the Web UI and <code translate="no">openprogram memory core</code>.</td></tr>
 <tr><th scope="row">In the prompt</th><td>Without evidence footnotes (<code translate="no">[^e-…]</code> and their definitions): the model needs the facts, and the messages they rest on stay in the file for <code translate="no">memory_get</code></td></tr>
 </tbody>
 </table>
@@ -302,8 +302,8 @@
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">What</th></tr></thead>
 <tbody>
 <tr><th scope="row">Every session</th><td>Each layer's <code translate="no">MEMORY.md</code>, project first: maps fit to 6,000 bytes together by <a href="#the-memory-map">whole sections</a>, each core whole without footnotes. Off with <code translate="no">memory.core.inject</code>.</td></tr>
-<tr><th scope="row">Every turn</th><td><code translate="no">search</code> on the message, at most <code translate="no">memory.retrieval.top_k</code> paragraphs (default 5) that pass <a href="#recall">the floor</a>, within 2,500 bytes</td></tr>
-<tr><th scope="row">On demand</th><td>The <code translate="no">memory_*</code> tools</td></tr>
+<tr><th scope="row">Every turn</th><td><code translate="no">search</code> on the message (short follow-ups such as "what about the budget?" are enriched with recent conversation context before querying), at most <code translate="no">memory.retrieval.top_k</code> paragraphs (default 5) that pass <a href="#recall">the floor</a>, within 2,500 bytes</td></tr>
+<tr><th scope="row">On demand</th><td>Resident <code translate="no">memory_search</code>, <code translate="no">memory_get</code>, <code translate="no">memory_update</code>, plus native <code translate="no">search_sessions</code>, <code translate="no">list_sessions</code> and <code translate="no">read_conversation</code> for verbatim chat lookup</td></tr>
 </tbody>
 </table>
 <p class="note">The first two arrive fenced in <code translate="no">&lt;memory-context&gt;</code>, so recalled facts are not mistaken for the user speaking now.</p>
@@ -367,7 +367,8 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead><tr><th scope="col">Hybrid step</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Candidates</th><td>Five times the requested hits per backend</td></tr>
-<tr><th scope="row">Fusion</th><td>Reciprocal Rank Fusion, <code translate="no">1 / (60 + rank)</code>, since BM25 and cosine share no scale. A one-backend hit keeps that rank; <code translate="no">matched_by</code> names backends.</td></tr>
+<tr><th scope="row">Fusion</th><td>Calibrated weighted fusion with cosine similarity gates and BM25 score normalization so weak semantic hits cannot outrank strong lexical matches; <code translate="no">matched_by</code> names backends, and <code translate="no">inspect.search(..., explain=True)</code> exposes per-signal scores and filter reasons to the Web UI Recall tester and <code translate="no">openprogram memory recall --explain</code>.</td></tr>
+<tr><th scope="row">CJK-aware encoder guard</th><td>When a query contains CJK characters and the active embedding model is English-only (such as <code translate="no">all-minilm</code>), hybrid recall bypasses the mismatched vector signal and relies on BM25 + CJK n-gram scoring instead of injecting unrelated cosine matches. Multilingual presets (<code translate="no">multilingual-e5-small</code>, <code translate="no">bge-small-zh</code>, <code translate="no">paraphrase-multilingual-minilm</code>) run full hybrid scoring on CJK queries.</td></tr>
 <tr><th scope="row"><code translate="no">memory.retrieval.hybrid.weighting</code></th><td>Embedding share: <code translate="no">keyword</code> 0.3, <code translate="no">balanced</code> 0.5, <code translate="no">semantic</code> 0.7; <code translate="no">auto</code> (default) 0.3 for a date, quoted phrase or capitalised name after a lowercase word, else 0.5</td></tr>
 <tr><th scope="row"><code translate="no">memory.retrieval.hybrid.file_boost</code></th><td>On by default. Lifts each file's best hit by the file's share of fused score, at most a fifth of the top score, so one lucky sentence elsewhere does not outrank it.</td></tr>
 </tbody>
@@ -436,10 +437,11 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">Use</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">memory_search</code></th><td>Paragraphs by meaning, with chat links (<code translate="no">top_k</code> up to 10, <code translate="no">path_prefix</code>). <code translate="no">exact</code>: a literal string line by line, the only mode under Agent recall.</td></tr>
-<tr><th scope="row"><code translate="no">memory_get</code></th><td>No path: contents, layers, writer health. A path: file, section or block with footnotes. <code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>: that message and its neighbouring turns.</td></tr>
-<tr><th scope="row"><code translate="no">memory_update</code></th><td>Create, update, delete or move records, in <code translate="no">layer</code> project or personal, for what the user asked to remember now or a visible error. Cites <code translate="no">sources</code>, else the current user message.</td></tr>
-<tr><th scope="row">Writer only</th><td>Read, Write, Edit, Move, Delete, Grep and Glob over a staging copy, and nothing else. Read takes several files in one call (<code translate="no">file_paths</code>) and Edit several changes across files (<code translate="no">edits</code>, all or none): each call resends the whole run, so fewer calls is what a run costs less by. No "save this" tool: recording is the writer's job.</td></tr>
+<tr><th scope="row"><code translate="no">memory_search</code></th><td>Resident tool. Paragraphs by meaning, with chat links (<code translate="no">top_k</code> up to 10, <code translate="no">path_prefix</code>, <code translate="no">layer</code> filter for <code translate="no">project</code> or <code translate="no">personal</code>). <code translate="no">exact</code>: a literal string line by line, the only mode under Agent recall.</td></tr>
+<tr><th scope="row"><code translate="no">memory_get</code></th><td>Resident tool. No path: concise capped overview of contents, layers and writer health. A path: file, section or block with footnotes (explicit Topic reads record usage citations in <code translate="no">recall-usage.json</code>). <code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>: that message and its neighbouring turns.</td></tr>
+<tr><th scope="row"><code translate="no">memory_update</code></th><td>Resident tool. Supports both a lightweight shorthand (<code translate="no">remember</code> / <code translate="no">content</code>, optional <code translate="no">topic_path</code>, <code translate="no">time</code> defaulting to <code translate="no">undated</code>, <code translate="no">forget_id</code>, and explicit <code translate="no">layer</code> / <code translate="no">scope</code>) and structured <code translate="no">memory_changes[]</code> batches (create, update, delete, move). Always respects an explicit <code translate="no">layer="personal"</code> even when project memory is empty.</td></tr>
+<tr><th scope="row"><code translate="no">search_sessions</code>, <code translate="no">list_sessions</code>, <code translate="no">read_conversation</code></th><td>Resident history lookup tools backed by <code translate="no">search.sqlite</code> that complement curated memory with lossless raw transcripts: <code translate="no">search_sessions</code> skips tool-output noise by default, <code translate="no">list_sessions</code> browses recent sessions by project or agent, and <code translate="no">read_conversation(find=..., around_message_id=...)</code> jumps directly to a matched turn with surrounding context.</td></tr>
+<tr><th scope="row">Writer only</th><td>Read, Write, Edit, Move, Delete, Grep, Glob and <code translate="no">ApplyRecords</code> over a staging copy, and nothing else. Read takes several files in one call (<code translate="no">file_paths</code>) and Edit several changes across files (<code translate="no">edits</code>, all or none): each call resends the whole run, so fewer calls is what a run costs less by.</td></tr>
 </tbody>
 </table>
 <p>The writer has no shell, following Claude Code's memory tool: view, create, replace, insert, delete and rename, confined to the memory directory. With a shell, a lost writer grepped <code translate="no">~/Projects</code> for its own error message.</p>
@@ -604,9 +606,9 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row">One step budget per write</th><td>A write and its fix and repair rounds share the writer step cap, <code translate="no">MemoryConfig.max_turns</code> (20). The write runs on all of it; each later round on what is left, at least 3; none starts once it is spent. A fix round that leaves the problem it was sent to fix is not repeated.</td></tr>
 <tr><th scope="row">Budget spent</th><td>Edits still failing raise <code translate="no">COMMIT_REJECTED</code>: nothing installs, the turns stay unmarked, every round is in the run history. Why one budget: each round used to get a full allowance and prompt, and one two-message batch measured seven runs at the 20-step cap, about 140 steps.</td></tr>
 <tr><th scope="row">Extraction first</th><td>A batch with nothing worth keeping costs one short call without tools or workspace (<code translate="no">call_label</code> <code translate="no">extract</code>, stage <code translate="no">extract</code> in the run history); see <a href="#two-phases">Two phases</a></td></tr>
-<tr><th scope="row">Per-memory organizing cap (<code translate="no">budget.py</code>)</th><td><code translate="no">memory.organize.daily_tokens</code>, default 300,000, 0 off; set with <code translate="no">openprogram config set</code>, not shown in Settings. Each memory (personal, each project's, each Agent's) counts its own: its <code translate="no">agent-history.jsonl</code>, input plus output tokens of today's <code translate="no">organize*</code> and <code translate="no">regroup</code> runs, failed runs included.</td></tr>
+<tr><th scope="row">Per-memory organizing cap (<code translate="no">budget.py</code>)</th><td><code translate="no">memory.organize.daily_tokens</code>, default 300,000, 0 off; configurable in Settings and via <code translate="no">openprogram config set</code>. Each memory (personal, each project's, each Agent's) counts its own: its <code translate="no">agent-history.jsonl</code>, input plus output tokens of today's <code translate="no">organize*</code> and <code translate="no">regroup</code> runs, failed runs included.</td></tr>
 <tr><th scope="row">When it is reached</th><td>A threshold-triggered pass returns <code translate="no">capped</code> and keeps its counters; a pass that runs out midway leaves the rest in <code translate="no">organize_pending</code>, first in line next time; the nightly regroup and split passes check before each step. Only that memory stops; the others carry on.</td></tr>
-<tr><th scope="row">Why only organizing</th><td>A write has one step budget and takes one batch at a time, so its cost follows the conversation; stopping it saves nothing, only delays. Organizing is the unbounded part: a fault reruns it again and again, and most of the 55M to 85M measured on faulty days was organizing. Counting per memory means one busy project reaching its cap holds back no other memory. A normal day organizes well under 1M; 3M leaves room.</td></tr>
+<tr><th scope="row">Why only organizing</th><td>A write has one step budget and takes one batch at a time, so its cost follows the conversation; stopping it saves nothing, only delays. Organizing is the unbounded part: a fault reruns it again and again, and most of the 55M to 85M measured on faulty days was organizing. Counting per memory means one busy project reaching its cap holds back no other memory. A normal day organizes well under 300,000 tokens.</td></tr>
 <tr><th scope="row">Run history</th><td><code translate="no">agent-history.jsonl</code> in the runtime directory: per run <code translate="no">ts</code>, <code translate="no">stage</code>, <code translate="no">model</code>, <code translate="no">input_tokens</code>, <code translate="no">output_tokens</code>, <code translate="no">steps</code>, <code translate="no">stop_reason</code>, every tool call, prompts cut to 4,000 characters; moves to <code translate="no">.1</code> past 20 MB. Usage events carry the stage as <code translate="no">call_label</code>.</td></tr>
 <tr><th scope="row">Model eval</th><td><code translate="no">scripts/benchmarks/memory_models.py --models …</code> or <code translate="no">--enabled</code>: replays fixed conversations (a preference, a decision, small talk) into a fresh memory through the real two-phase writer. A model passes when the facts are written and small talk is not, BM25 recalls each fact, and every write, all its runs summed, stays within 12 steps and 120K tokens; exit 1 on any failing model. Run it before relying on a new model.</td></tr>
 </tbody>
@@ -624,7 +626,6 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">system_prompt(tier=)</code></th><td>Session start; returns fenced text</td></tr>
 <tr><th scope="row"><code translate="no">search(query, session_id=, tier=)</code></th><td>Before each turn; returns fenced text</td></tr>
 <tr><th scope="row"><code translate="no">write(messages, session_id=, force=)</code></th><td>After each turn, at a session boundary</td></tr>
-<tr><th scope="row"><code translate="no">extract_before_discard(messages)</code></th><td>Before context compression. Stores nothing: says what in the dropped messages belongs in the summary.</td></tr>
 <tr><th scope="row"><code translate="no">reorganize(**kwargs)</code></th><td>Nightly</td></tr>
 </tbody>
 </table>
@@ -649,7 +650,8 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">backend.py</code></th><td><code translate="no">MemoryBackend</code>, the contract</td></tr>
 <tr><th scope="row"><code translate="no">local_backend.py</code></th><td><code translate="no">LocalMemoryBackend</code>, the shipped implementation</td></tr>
 <tr><th scope="row"><code translate="no">__init__.py</code></th><td><code translate="no">get_backend()</code>, <code translate="no">set_backend()</code></td></tr>
-<tr><th scope="row"><code translate="no">store.py</code></th><td>Where memory lives; migration off old layouts</td></tr>
+<tr><th scope="row"><code translate="no">store.py</code>, <code translate="no">store_migrations.py</code></th><td>Where memory lives; legacy layout and direct-chat-citation migrations</td></tr>
+<tr><th scope="row"><code translate="no">_io.py</code></th><td>Shared atomic JSON/file write helpers with restrictive permissions</td></tr>
 <tr><th scope="row"><code translate="no">workspace_layout.py</code></th><td>Names the runtime owns inside a workspace</td></tr>
 <tr><th scope="row"><code translate="no">chat_references.py</code></th><td>Refs, links, what may be cited, excerpts</td></tr>
 <tr><th scope="row"><code translate="no">references.py</code></th><td>Read-only references to current Topic blocks</td></tr>
@@ -666,7 +668,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">retrieval/</code></th><td><code translate="no">index.py</code> and <code translate="no">words.py</code> (<a href="#search-index">the search index</a>), BM25, embedding, <code translate="no">fusion.py</code>, <code translate="no">layers.py</code></td></tr>
 <tr><th scope="row"><code translate="no">markdown/</code></th><td>The Topic format</td></tr>
 <tr><th scope="row"><code translate="no">prompts/</code></th><td>What the writer is told</td></tr>
-<tr><th scope="row"><code translate="no">runtime/</code></th><td>Node marks, thresholds, derived views, writer status</td></tr>
+<tr><th scope="row"><code translate="no">runtime/</code></th><td>Node marks, thresholds, derived views, <code translate="no">core_pins.py</code>, writer status</td></tr>
 <tr><th scope="row"><code translate="no">writer_agent.py</code></th><td>Writer result types; hook the runtime registers its writer through</td></tr>
 </tbody>
 </table>
@@ -709,8 +711,6 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row">Prose that names a moved file</th><td>A sentence such as "see acme-applications.md" inside a note is not a link and keeps the old name; only links and the map follow a move</td></tr>
 <tr><th scope="row">Grouping checked against a model</th><td>The agent run that decides the grouping is covered by tests with a scripted agent; code cannot say whether a grouping is the right one, only that no rule is broken</td></tr>
 <tr><th scope="row">Organizing in the model eval</th><td><code translate="no">memory_models.py</code> checks writing and recall only; an organize pass on a new model is not measured</td></tr>
-<tr><th scope="row">Reordering <code translate="no">topics/core.md</code></th><td>A paragraph arriving past the budget is searchable but never rendered; the nightly pass does not know the budget</td></tr>
-<tr><th scope="row">Render report</th><td>Nothing reads it, so an over-budget block is noticed only by reading the file</td></tr>
 <tr><th scope="row">Tokenizer</th><td>The budget is approximate: <code translate="no">o200k_base</code> is not every model's tokenizer</td></tr>
 <tr><th scope="row">Per-tier core redaction</th><td><code translate="no">system_prompt</code> accepts <code translate="no">tier</code> but renders the same <code translate="no">MEMORY.md</code></td></tr>
 </tbody>

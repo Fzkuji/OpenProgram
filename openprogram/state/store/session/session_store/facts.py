@@ -42,7 +42,7 @@ FACTS_FILE = "facts.json"
 #: Raised whenever a function the values are made by answers differently
 #: (``test_conversation_facts.py`` compares their source): files written by the
 #: earlier rule are then worked out again.
-FACTS_VERSION = 8
+FACTS_VERSION = 9
 
 #: The session fields a value depends on. ``merged_heads`` decides which branches there are; ``branch_refs`` and
 #: ``branches`` hold their records, and the selected one runs the session's ``agent_id``. What a rewind withdrew is a
@@ -142,9 +142,42 @@ def compute_facts(idx, session_id: str) -> dict[str, Any]:
         row["chars"] = None if texts is None else sum(len(str(text or "")) for text in texts)
         row["last_text"] = None if read is None else last_text(read)[0]
 
-    heads = live_heads(idx.head_id, rows)
-    if heads:
-        for_memory = [chains[head] if head in chains else chain(head) for head in heads]
+    # Align memory waiting-turn counts with the writer's active-branch-only
+    # rule so abandoned sibling/retry forks never cause phantom pending turns.
+    # If the selected head ends in a scheduled run, fall back to the newest
+    # non-scheduled live branch (matching writing._eligible_session_branches).
+    def _is_scheduled(branch_msgs: list[dict[str, Any]]) -> bool:
+        last_user = next(
+            (row for row in reversed(branch_msgs) if row.get("role") == "user"),
+            None,
+        )
+        return last_user is not None and last_user.get("source") == "scheduler"
+
+    if idx.head_id:
+        primary = chains[idx.head_id] if idx.head_id in chains else selected
+        if primary is not None and _is_scheduled(primary):
+            chosen = None
+            broken = False
+            for tip in live_heads(None, rows):
+                if tip == idx.head_id:
+                    continue
+                alt = chains[tip] if tip in chains else chain(tip)
+                if alt is None:
+                    broken = True
+                    break
+                if alt and not _is_scheduled(alt):
+                    chosen = alt
+                    break
+            if broken:
+                for_memory = [None]
+            elif chosen is not None:
+                for_memory = [chosen]
+            else:
+                for_memory = []
+        else:
+            for_memory = [primary]
+    elif selected is not None:
+        for_memory = [selected]
     else:
         hidden = idx.hidden
         for_memory = [messages([node for node in idx.all_nodes() if _is_conversation_node(node, hidden)])]

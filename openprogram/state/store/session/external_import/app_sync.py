@@ -136,7 +136,9 @@ def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], arch
         effort = meta.effort
 
         def listed(session, title=title, model=model, effort=effort, cwd=meta.cwd) -> ExternalSession:
-            session.title = title or session.title
+            if title:
+                session.title = title
+                session.title_is_fallback = False
             session.cwd = session.cwd or cwd
             session.model = session.model or model
             session.thinking_effort = session.thinking_effort or effort
@@ -178,7 +180,8 @@ def _antigravity_extra_logs(c: antigravity.Conversation) -> tuple[Path, ...]:
 def _antigravity_items(homes: Optional[list[Path]]) -> list[Item]:
     return [Item(ANTIGRAVITY, c.id, c.title, c.cwd, c.updated_at, lambda c=c: antigravity.parse(c),
                  log=c.path, activity=lambda c=c: antigravity.activity(c),
-                 extra_logs=_antigravity_extra_logs(c))
+                 extra_logs=_antigravity_extra_logs(c),
+                 title_is_fallback=c.title_is_fallback)
             for c in antigravity.conversations(homes)]
 
 

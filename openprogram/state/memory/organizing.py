@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .management import load_memory_config, organize_topics
+from .management.api import changed_files_from_audit, resolve_writer_agent
 from .management.config import MemoryConfig
 from .management.transaction import (
     TransactionError,
@@ -137,17 +138,61 @@ def rank_organize_scope(
     return sorted(unique, key=lambda path: (-scores.get(path, 0.0), path))
 
 
+def _core_exceeds_budget(root: Path, budget_tokens: int) -> bool:
+    """Whether ``topics/core.md`` stripped text exceeds ``budget_tokens``."""
+    master = root / "topics" / "core.md"
+    if not master.is_file() or budget_tokens <= 0:
+        return False
+    try:
+        from openprogram.state.tokenizer import o200k
+        from .runtime import memory_guide
+
+        stripped = memory_guide.without_evidence(read_topic_text(master, lossy=True))
+        return len(o200k().encode(stripped, disallowed_special=())) > budget_tokens
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _layer_context_for(root: Path) -> str:
+    """Identify whether ``root`` is the personal workspace or a project workspace."""
+    try:
+        from . import project_layer, store
+
+        resolved = Path(root).resolve()
+        if project_layer.active_root() is not None and project_layer.active_root() == resolved:
+            project_name = resolved.parent.name if resolved.name == "memory" else resolved.name
+            return (
+                f"Workspace scope: PROJECT memory (`{project_name}`). Keep only "
+                "project-specific knowledge and project-wide standing rules here; "
+                "do not store personal cross-project preferences in `topics/core.md`."
+            )
+        personal = store.root().resolve()
+        if resolved != personal and resolved.name == "memory" and resolved.parent.parent.name == "projects":
+            return (
+                f"Workspace scope: PROJECT memory (`{resolved.parent.name}`). Keep only "
+                "project-specific knowledge and project-wide standing rules here; "
+                "do not store personal cross-project preferences in `topics/core.md`."
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("memory organize: failed to infer project layer context for %s: %s", root, exc)
+    return (
+        "Workspace scope: PERSONAL memory (shared across all projects). Keep owner "
+        "identity, cross-project preferences, personal notes, and global standing rules here."
+    )
+
+
 def organize_scope(
     root: Path,
     since: str | None,
     pending: Iterable[str] = (),
     *,
     now: datetime | None = None,
+    core_max_tokens: int | None = None,
 ) -> list[str]:
     """What a pass organizes: the changed files, the files a previous pass
     left, up to :data:`MAX_LINKED` files linked to or from them, and
-    ``topics/core.md`` when recall/citation usage flags promotion or stale
-    core-block cleanup candidates."""
+    ``topics/core.md`` only when a non-core hot block qualifies for promotion
+    or ``topics/core.md`` exceeds ``core_max_tokens``."""
     root = Path(root)
     changed = changed_topics(root, since) | {
         path for path in pending if (root / path).is_file()
@@ -166,23 +211,27 @@ def organize_scope(
     ][:MAX_LINKED]
     scope = set(changed) | set(extra)
     if "topics/core.md" not in scope and (root / "topics" / "core.md").is_file():
-        try:
-            from .runtime import recall_usage
+        budget = (
+            load_memory_config().core_max_tokens
+            if core_max_tokens is None else core_max_tokens
+        )
+        over_budget = _core_exceeds_budget(root, budget)
+        has_promotion = False
+        if not over_budget:
+            try:
+                from .runtime import recall_usage
 
-            usage = recall_usage.classify_usage(
-                root, [*scope, "topics/core.md"], now=now,
-            )
-            has_promotion = any(
-                not item["in_core"] and item["topic"] in scope
-                for item in usage.get("hot_blocks") or ()
-            )
-            has_stale_core = any(
-                item["in_core"] for item in usage.get("stale_blocks") or ()
-            )
-            if has_promotion or has_stale_core:
-                scope.add("topics/core.md")
-        except Exception:  # noqa: BLE001
-            logger.debug("memory: usage scope check skipped", exc_info=True)
+                usage = recall_usage.classify_usage(
+                    root, [*scope, "topics/core.md"], now=now,
+                )
+                has_promotion = any(
+                    not item["in_core"] and item["topic"] in scope
+                    for item in usage.get("hot_blocks") or ()
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("memory: usage scope check skipped", exc_info=True)
+        if has_promotion or over_budget:
+            scope.add("topics/core.md")
     return rank_organize_scope(root, scope, now=now)
 
 
@@ -220,14 +269,17 @@ def organize_changed(
         # the pass is still due tomorrow and starts where it would have.
         return {"status": "capped", "topics": 0, "changed_files": []}
     state = runtime.store.load()
+    base = config or load_memory_config()
     scope = organize_scope(
-        root, state.last_organized_commit, state.organize_pending, now=now,
+        root, state.last_organized_commit, state.organize_pending,
+        now=now, core_max_tokens=base.core_max_tokens,
     )
     audit: list[dict[str, Any]] = []
     left: list[str] = []
     failure: BaseException | None = None
     parts = chunks(scope)
     done = 0
+    layer_context = _layer_context_for(root)
     for index, part in enumerate(parts):
         if index and organize_capped(root):
             # The budget ran out mid-pass: the rest waits for tomorrow,
@@ -236,14 +288,21 @@ def organize_changed(
             break
         try:
             if agent is None:
-                from .writing import _agent
-
-                agent = _agent(model)
-            base = config or load_memory_config()
-            audit += organize_topics(
-                root, agent=agent, touched=set(part),
-                config=replace(base, max_turns=max_turns_for(len(part))),
-            )
+                agent = resolve_writer_agent(model)
+            part_config = replace(base, max_turns=max_turns_for(len(part)))
+            try:
+                audit += organize_topics(
+                    root, agent=agent, touched=set(part),
+                    config=part_config,
+                    layer_context=layer_context,
+                )
+            except TypeError as exc:
+                if "layer_context" not in str(exc):
+                    raise
+                audit += organize_topics(
+                    root, agent=agent, touched=set(part),
+                    config=part_config,
+                )
             git_commit_state(root, f"memory: organize {len(part)} topics")
             done += 1
         except Exception as exc:  # noqa: BLE001 - recorded below, retried next trigger
@@ -264,18 +323,7 @@ def organize_changed(
     runtime.store.save(state)
     if isinstance(failure, TransactionError) and failure.code == "CONCURRENT_UPDATE":
         raise failure
-    from .writing import _changed_files
-
-    changed = _changed_files(audit)
-    facts_consolidated = 0
-    try:
-        from .facts import consolidate_facts_for_topics
-
-        targets = changed or [path for part in parts for path in part]
-        if targets:
-            facts_consolidated = consolidate_facts_for_topics(root, targets)
-    except Exception:
-        logger.debug("memory fact consolidation skipped", exc_info=True)
+    changed = changed_files_from_audit(audit)
 
     usage_pruned = 0
     try:
@@ -290,7 +338,6 @@ def organize_changed(
         "topics": len(scope),
         "runs": done,
         "changed_files": changed,
-        "facts_consolidated": facts_consolidated,
         "usage_pruned": usage_pruned,
         **({"error": str(failure)} if failure is not None else {}),
     }

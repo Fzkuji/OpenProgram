@@ -43,6 +43,9 @@ export const terminalStatus = (status: unknown) =>
   || status === 'cancelled' || status === 'error';
 
 export class TurnLifecycle {
+  /** `onAnswered` is told when the message that was sent has an answer, or none is waited for. */
+  constructor(private readonly onAnswered: () => void = () => {}) {}
+
   private owner?: Owner;
   private admission?: AdmissionWait;
   private probe?: { id: string; timer: ReturnType<typeof setTimeout> };
@@ -204,6 +207,7 @@ export class TurnLifecycle {
     if (!this.admission) return;
     if (this.admission.retry) clearTimeout(this.admission.retry);
     this.admission = undefined;
+    this.onAnswered();
   }
 
   retryPending(wait: unknown): void {
@@ -365,6 +369,13 @@ export class TurnLifecycle {
     };
     this.stop = { commandId: null };
     return true;
+  }
+
+  /** Whether a run frame names a later turn of the branch than the one shown, whose end may still be on its
+   * way: the Worker starts a waiting message as soon as the branch is free. */
+  isSucceeded(data: TurnFrame): boolean {
+    return !!data.execution_id && !!this.executionId && data.execution_id !== this.executionId
+      && !this.ended.has(data.execution_id) && typeof data.run_seq === 'number' && this.ordered(data.run_seq);
   }
 
   clears(data: TurnFrame): boolean {

@@ -72,6 +72,7 @@
 <tr><th scope="row">提醒唤醒、从 App 其他部分移交过来的任务</th><td>准入前先占用（<code translate="no">owner_turn.start_owner_turn</code>）；分支被占用就拒绝，或最多等 10 分钟（<code translate="no">start_owner_turn_when_free</code>）</td></tr>
 <tr><th scope="row">后台命令结束的通知、拉取请求的修复、达到限额后的继续</th><td>准入前先占用，不等待；对话忙就留到下一次扫描</td></tr>
 <tr><th scope="row">Goal 的下一轮、它的验证、重启后的新轮次</th><td>先准入，再在自己的线程上等这条分支空出。它排队的行就是它的位置，开始时才得到占用对象</td></tr>
+<tr><th scope="row">分支忙时带 <code translate="no">wait</code> 发送的消息</th><td>由 Worker 保存，分支空闲后启动，先于没人输入的轮次（<a href="send-queue-reliability.zh.html#waiting-messages">由 Worker 保存的消息</a>）</td></tr>
 <tr><th scope="row">其他 Agent 发来的消息</th><td>是一个 Job。分支被占用时在<a href="../../runtime/collaboration/agent-collaboration.zh.html">收件箱</a>里等待；交给调度器之后排在下一个</td></tr>
 <tr><th scope="row">子代理的结果</th><td>分支被占用时留在通知列表里（<code translate="no">taken</code>），空出后才准入</td></tr>
 <tr><th scope="row">定时任务的运行</th><td>在自己的进程里运行。有操作占用它的分支时跳过这次；有轮次占用时等待</td></tr>
@@ -120,13 +121,13 @@
 </ul>
 
 <h2 id="stop">停止</h2>
-<p>切换分支时，客户端等所选分支的状态加载完成后才允许停止。原分支的执行和<a href="send-queue-reliability.zh.html#branch-destination">排队草稿</a>保持独立。第一轮的执行标识可能先于首个分支的确认回执到达，此时已经可以按执行标识停止。</p>
+<p>切换分支时，客户端等所选分支的状态加载完成后才允许停止。原分支的执行和<a href="send-queue-reliability.zh.html#branch-destination">排队消息</a>保持独立。第一轮的执行标识可能先于首个分支的确认回执到达，此时已经可以按执行标识停止。</p>
 <ol>
 <li>为规范执行发送 <code translate="no">execution.cancel</code>（<code translate="no">use-chat-submit.ts</code> 的 <code translate="no">stopSession</code>）。确认消息给出这一轮的 id 之前，停止改为按 <code translate="no">session_id</code> 和 <code translate="no">client_request_id</code> 指明这次发送；<code translate="no">/compact</code> 或回退用 <code translate="no">operation.cancel</code> 停止（<a href="../../runtime/execution/control.zh.html#branch-operations">每个分支一个前台操作</a>）。</li>
 <li>用 Stop 覆盖层（<code translate="no">stopOverlay</code>）把进行中的回复画成 <code translate="no">cancelled</code>，保留已流出的文字。覆盖层盖在行上，从不改写行：服务端的行到达已结束状态，或服务端拒绝这次取消的命令 id 时，它就结束。</li>
-<li><code translate="no">setRunningTaskFor(sessionId, null, "always")</code> 立即恢复输入框。服务端释放旧回合期间，客户端把后续消息加入队列。匹配的清除事件或空闲状态让队列继续发送，回执丢失时有超时保护。</li>
+<li><code translate="no">setRunningTaskFor(sessionId, null)</code> 立即恢复输入框。服务端释放旧回合期间发送的消息带 <code translate="no">wait</code> 交给 Worker，Worker 在释放后启动它。</li>
 </ol>
-<p class="note">如果运行任务上留着 <code translate="no">cancelling: true</code> 或用 <code translate="no">drain: "never"</code>，输入框会锁到 <code translate="no">running_task_clear</code>。Claude Code：运行时回车排队，Esc 打断后发送队列。Vercel AI SDK：stop 立即中止。</p>
+<p class="note">如果运行任务上留着 <code translate="no">cancelling: true</code>，输入框会锁到 <code translate="no">running_task_clear</code>。Claude Code：运行时回车排队，Esc 打断后发送队列。Vercel AI SDK：stop 立即中止。</p>
 
 <h2 id="occupancy-is-released-on-cancel-intent">在取消意图时释放</h2>
 <p><code translate="no">cancel_execution</code> 成功时：</p>
@@ -138,8 +139,8 @@
 <p class="note">停止之后立刻发出的消息等待这次释放（<a href="#finishing">见上文</a>）。只有与客户端显示的执行匹配的 clear 才生效；停止并发送后的无范围 clear 已过期。</p>
 
 <h2 id="send-receipts">发送回执</h2>
-<p>回执对应一个会话中的一个客户端请求。已经接收的重复请求只确认一次原始用户消息。当前执行以有序的运行状态为准。请求标识冲突时恢复草稿。其他请求的回执不能修改当前草稿、附件和停止记录。</p>
-<p>只有服务端明确告知请求仍在预留中，客户端才在同一连接上按指定延迟重发一次相同的报文。停止、断开连接或收到确认都会取消重发。等待确认有时限。用户重试未确认的文本或队列消息时沿用原编号，编辑后生成新请求。传输报文不写入持久化存储。</p>
+<p>回执对应一个会话中的一个客户端请求。已经接收的重复请求只确认一次原始用户消息。当前执行以有序的运行状态为准。请求标识冲突时，消息留在队列卡片里，标为“未发送”。其他请求的回执不能修改当前草稿、附件和停止记录。</p>
+<p>只有服务端明确告知请求仍在预留中，客户端才在同一连接上按指定延迟重发一次相同的报文。停止、断开连接或收到确认都会取消重发。等待确认有时限。重新连接后或用户重试时，未确认的消息沿用原编号再次发送，编辑后生成新请求。传输报文不写入持久化存储。</p>
 
 <h2 id="foreground-identity">前台回合标识</h2>
 <ul>
@@ -171,7 +172,7 @@
 <thead class="sr"><tr><th scope="col">帧</th><th scope="col">客户端</th></tr></thead>
 <tbody>
 <tr><th scope="row">乱序</th><td>加载读到“运行中”，却在 clear 之后才发出，所以只应用比该会话上次更新的 <code translate="no">run_seq</code>（<code translate="no">lib/chat/decisions/run-seq.ts</code> 的 <code translate="no">acceptRunFrame</code>）</td></tr>
-<tr><th scope="row">过期的加载</th><td>仍确认恢复的 steer 回执，但不动运行任务和队列</td></tr>
+<tr><th scope="row">过期的加载</th><td>其中已送达的消息从发送队列移除，但不动运行任务</td></tr>
 <tr><th scope="row">没有 <code translate="no">run_seq</code>（本地占位、聊天确认）</th><td>照旧应用，由 clear 的身份匹配把关</td></tr>
 </tbody>
 </table>

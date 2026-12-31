@@ -237,10 +237,10 @@ def test_an_old_run_goes_with_its_long_files(tmp_path, trash):
 def test_long_files_count_towards_the_size_limit(tmp_path, trash):
     base = trash.parents[1]
     oldest, _ = _run_with(base, "a", age_days=2, text="x" * 600)
-    newest, _ = _run_with(base, "b", age_days=1, text="x" * 600)
+    newest, _ = _run_with(base, "b", age_days=1.5, text="x" * 600)
     current, _ = _run_with(base, "c", age_days=0, text="x" * 600)
     assert trash_retention._size(oldest) == 603
-    assert trash_retention.prune(base, trash_retention.Policy(0, 1300), keep=current) == [oldest]
+    assert trash_retention.prune(base, trash_retention.Policy(0, 700), keep=current) == [oldest]
     assert _there(newest) and _there(current)
 
 

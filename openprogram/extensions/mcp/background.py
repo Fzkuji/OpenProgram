@@ -513,10 +513,10 @@ def _left_behind() -> list[dict]:
     """The records of calls whose process ended before them."""
     from openprogram.host.processes import ProcessStore
     from openprogram.host.processes.record_changes import supervisor_runs
-    from openprogram.host.processes.store import ACTIVE, uses_postgres
+    from openprogram.host.processes.store import ACTIVE
     from openprogram.state.paths import get_state_dir
 
-    if not uses_postgres() and not (get_state_dir() / "processes.db").exists():
+    if not (get_state_dir() / "processes.db").exists():
         return []
     return [record for record in ProcessStore().list()
             if record.get("kind") == RECORD_KIND and record["status"] in ACTIVE and not supervisor_runs(record)]

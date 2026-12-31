@@ -3,7 +3,7 @@
  * each project's memory is kept apart) and started ahead of the page.
  */
 import { prefetchKept } from "@/lib/abilities/kept-read";
-import type { RecentEvent, TimelineDay, TopicPage } from "./types";
+import type { CoreBlockInfo, RecentEvent, TimelineDay, TopicPage } from "./types";
 
 export interface CoreState {
   injected: string;
@@ -14,8 +14,18 @@ export interface CoreState {
     renderedMtime: number;
     renderedTokens: number;
     injectedTokens: number;
+    coreInjectedTokens: number;
+    masterTokens: number;
+    masterRawTokens: number;
     injectionEnabled: boolean;
     budgetTokens: number;
+    droppedBlocks: string[];
+    pinnedBlocks: string[];
+    coreBlocks: CoreBlockInfo[];
+    mapBytes: number;
+    mapBudgetBytes: number;
+    mapTruncated: boolean;
+    droppedSections: string[];
   };
 }
 
@@ -28,8 +38,18 @@ interface CoreReply {
   rendered_mtime?: number;
   rendered_tokens?: number;
   injected_tokens?: number;
+  core_injected_tokens?: number;
+  master_tokens?: number;
+  master_raw_tokens?: number;
   injection_enabled?: boolean;
   budget_tokens?: number;
+  dropped_blocks?: unknown;
+  pinned_blocks?: unknown;
+  core_blocks?: unknown;
+  map_bytes?: number;
+  map_budget_bytes?: number;
+  map_truncated?: boolean;
+  dropped_sections?: unknown;
 }
 
 async function readJson(url: string): Promise<{ data: unknown; response: Response }> {
@@ -69,8 +89,18 @@ export async function readCore(url: string): Promise<CoreState> {
       renderedMtime: d.rendered_mtime ?? 0,
       renderedTokens: d.rendered_tokens ?? 0,
       injectedTokens: d.injected_tokens ?? 0,
+      coreInjectedTokens: d.core_injected_tokens ?? d.injected_tokens ?? 0,
+      masterTokens: d.master_tokens ?? 0,
+      masterRawTokens: d.master_raw_tokens ?? 0,
       injectionEnabled: d.injection_enabled ?? true,
       budgetTokens: d.budget_tokens ?? 2000,
+      droppedBlocks: Array.isArray(d.dropped_blocks) ? d.dropped_blocks.filter((x): x is string => typeof x === "string") : [],
+      pinnedBlocks: Array.isArray(d.pinned_blocks) ? d.pinned_blocks.filter((x): x is string => typeof x === "string") : [],
+      coreBlocks: Array.isArray(d.core_blocks) ? d.core_blocks as CoreBlockInfo[] : [],
+      mapBytes: d.map_bytes ?? 0,
+      mapBudgetBytes: d.map_budget_bytes ?? 6000,
+      mapTruncated: d.map_truncated === true,
+      droppedSections: Array.isArray(d.dropped_sections) ? d.dropped_sections.filter((x): x is string => typeof x === "string") : [],
     },
   };
 }

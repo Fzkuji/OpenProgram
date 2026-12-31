@@ -111,3 +111,13 @@
 "StorageManagement.DescriptionCleared" = "需要时可以从你的电脑重新下载所有媒体。";
 "StorageManagement.SectionsDescription" = "所有媒体都保留在你的电脑上，需要时可以重新下载。";
 "StorageManagement.AutoremoveDescription" = "在此期间你**未曾访问过**的照片、视频和其他文件将从此设备中删除，以节省磁盘空间。";
+/* Telegram 的定时消息在这里是等 Agent 空闲后开始的消息；日期是写下它的日期。 */
+"VoiceOver.ScheduledMessages" = "等待中的消息";
+"ScheduledMessages.Title" = "等待中的消息";
+"ScheduledMessages.ScheduledDate" = "%@";
+"ScheduledMessages.ScheduledToday" = "今天";
+"ScheduledMessages.ClearAllConfirmation" = "清除等待中的消息";
+"ScheduledMessages.Delete" = "删除等待中的消息";
+"ScheduledMessages.DeleteMany" = "删除等待中的消息";
+"ScheduledMessages.EmptyPlaceholder" = "还没有等待中的消息……";
+"Undo.ScheduledMessagesCleared" = "已清除等待中的消息";

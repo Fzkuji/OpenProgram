@@ -41,4 +41,15 @@
 </table>
 
 <h2 id="delivery">交付</h2>
-<p><code translate="no">openprogram dev deploy</code>；见<a href="../distribution/dev-instance.zh.html">稳定版与开发版实例</a>。App 验收使用开发版，即端口 <code translate="no">18200</code> 上的 <code translate="no">dev</code> profile；稳定版 App 是正式发布版，只由它自己的更新器改动。</p>
+<p>改动在稳定版 App 里验收：<code translate="no">/Applications/OpenProgram.app</code>，端口 <code translate="no">18100</code>，数据在 <code translate="no">~/.openprogram</code>。等那里没有任务运行时，从主检出安装这个提交，打开改动的控件，核对显示的内容。</p>
+<pre translate="no"><code>scripts/local-instances/update-stable.py [ref]</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col"><code translate="no">update-stable.py</code> 的做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">提交</th><td>把 <code translate="no">ref</code>（默认 <code translate="no">dev</code>）的文件接到 App 自己的历史线上（<code translate="no">~/.openprogram/runtime/repo</code>，分支 <code translate="no">local</code>），并更新检出的 Git hook</td></tr>
+<tr><th scope="row">构建和试运行</th><td>在运行中的版本旁边构建，再在数据副本上试运行，和一次<a href="../runtime/self-update.zh.html#trial">更新</a>相同。<code translate="no">--fast</code> 和 <code translate="no">--skip-trial</code> 只导入它；声明了破坏性迁移时仍做完整试运行</td></tr>
+<tr><th scope="row">切换</th><td>让 Worker 在新版本上重启，观察两分钟（<code translate="no">--observe</code>）。不能正常服务的版本自动回退</td></tr>
+<tr><th scope="row">保持不变</th><td>App 外壳和签名。下一个发布版会替换这个提交，或把它带过去</td></tr>
+</tbody>
+</table>
+<p>可能破坏数据或中断任务的实验用副本或测试数据。<code translate="no">dev</code> 分支没有单独的安装。</p>

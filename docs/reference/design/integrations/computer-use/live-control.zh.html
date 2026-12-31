@@ -18,7 +18,7 @@
 <figure>
 <ol class="flow">
   <li><strong>用户说话或输入</strong><small>由实时语音模型听用户说话（<code translate="no">realtime.py</code>、<code translate="no">gemini_live.py</code>）。没有实时语音模型时，语音先转写，再和输入的文字一样进入 <code translate="no">LiveControlSession.submit_utterance</code>。</small></li>
-  <li><strong>语音模型选择工具</strong><small>已有工具支持的操作由语音模型直接执行。单个长任务通过 <code translate="no">run_task</code> 传入用户原话和最近的上下文。多个独立目标通过 <code translate="no">manage_tasks</code> 分别传入指令和简短名称。</small></li>
+  <li><strong>语音模型选择工具</strong><small><code translate="no">act</code> 直接操作电脑。单个长任务通过 <code translate="no">task</code> 传入用户原话和最近的上下文。多个独立目标各调用一次，分别传入指令和简短名称。</small></li>
   <li><strong>工作期间可以继续提问</strong><small>各项独立任务在同一对话的不同分支中执行，分别记录浏览器标签页和窗口控件引用。更正按任务编号送达。控制条显示最近一步。</small></li>
   <li class="flow-end"><strong>回复</strong><small>直接调用返回工具结果。并行任务先返回各自的编号，完成后等用户说完再分别报告结果。收到请求只能说明已受理。</small></li>
 </ol>
@@ -38,29 +38,42 @@
 <tr><th scope="row">验证</th><td>在会话和麦克风入口验证语音、文字、中断和无语音播放。检查回复停滞、流式回复、空闲监听和其他区域变化。</td></tr>
 </tbody></table>
 
+<h2 id="voice-tools">语音模型的工具</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">act</code></th><td>按顺序执行最多 8 行指令：单击、双击、拖动、移动、滚动、输入、按键、按住、松开、等待、<code translate="no">open</code>、<code translate="no">show</code>、退出和重启应用，以及内置浏览器里的 <code translate="no">page</code> 操作。默认作用于屏幕。带 <code translate="no">app</code> 时在后台操作一个 Mac 窗口</td></tr>
+<tr><th scope="row"><code translate="no">look</code></th><td>获取屏幕的新画面。带 <code translate="no">apps</code> 时显示这些 Mac 窗口并持续跟踪。<code translate="no">read</code> 附上窗口里的控件和文件及其编号</td></tr>
+<tr><th scope="row"><code translate="no">task</code></th><td>启动、修改、暂停、继续、停止和列出 Agent 的长任务</td></tr>
+<tr><th scope="row"><code translate="no">show</code></th><td>在屏幕上绘制：自动消失的标注，或保留到移除为止的文字、卡片和图形</td></tr>
+<tr><th scope="row"><code translate="no">use_tool</code>、<code translate="no">computer_status</code>、<code translate="no">recall</code>、<code translate="no">remain_silent</code></th><td>对话的工具、系统状态、以前的对话，以及不作回复</td></tr>
+</tbody></table>
+<p>一次 <code translate="no">act</code> 调用中的各行连续执行，中间不经过模型。某一行失败、用户插话或窗口改变时，其余各行不再执行。结果说明执行了几行，随后发送一张新画面。有一行无法解析时，整次调用不发送任何输入。接管模式下，指针连续移动到每个目标。</p>
+<p>后面的行按坐标定位时，目标处的画面必须与模型看到的一致，同一次调用中前面的行点击或拖动过的位置除外。按标签或描述定位时，在前面各行执行后采集的画面中查找。</p>
+<p>引导模式提供 <code translate="no">show</code>、<code translate="no">recall</code> 和 <code translate="no">remain_silent</code>。Windows 和接管模式没有单个窗口的参数。</p>
+
 <h2 id="parallel-work">如何用语音同时控制多个任务</h2>
 <p>实时语音模型为每项操作选择工具。收到完整调用就能执行，无需等待整段回复结束。参数尚未生成完时不发送输入。重复收到的调用编号会被忽略。</p>
 <ol class="flow">
 <li><strong>观察与操作</strong><small>可以使用屏幕、内置浏览器或指定的 Mac 窗口。临时观察绑定进程和窗口，每次采集都会重新检查。窗口画面与点击所依据的屏幕分开。周期采样跳过未变化的画面。明确要求观察或操作后可主动获取新画面。</small></li>
 <li><strong>调用工具</strong><small>查看当前配置可用的工具，包括已连接的 MCP 工具，再用结构化参数执行具体调用。沿用对话的 Agent 配置、工作目录、沙箱、非交互审批、工具钩子和结果过滤。工具结果和屏幕文字都作为不可信数据。引导模式无法执行这些操作。</small></li>
-<li><strong>并行处理任务</strong><small>通过 <code translate="no">manage_tasks</code> 启动多项独立指令，各有自己的编号。并行执行不改变用户选中的对话分支。任务可以占用应用，其他应用仍可操作。前台输入独占。</small></li>
-<li class="flow-end"><strong>控制指定任务</strong><small>列出活动任务，按编号暂停、继续、修改或取消。暂停在下一个工具或电脑操作边界生效，已发出的动作可能完成。目标不明确时需要先选择。停止使会话里等待执行的操作失效。结果附带任务标识。</small></li>
+<li><strong>并行处理任务</strong><small>通过带名称的 <code translate="no">task</code> 启动多项独立指令，各有自己的编号。并行执行不改变用户选中的对话分支。任务可以占用应用，其他应用仍可操作。前台输入独占。</small></li>
+<li class="flow-end"><strong>控制指定任务</strong><small>列出活动任务，按编号暂停、继续、修改或停止。暂停在下一个工具或电脑操作边界生效，已发出的动作可能完成。目标不明确时需要先选择。停止使会话里等待执行的操作失效。结果附带任务标识。</small></li>
 </ol>
 <h2 id="visual-input">如何定位并操作目标</h2>
 <p>语音、目标定位和原生输入各自独立。更换语音模型时，操作格式和输入实现保持不变。</p>
 <ol class="flow">
-<li><strong>描述动作</strong><small>语音模型决定执行什么动作，说明要操作哪个目标。拖动时同时说明起点和终点。应用、键盘和工具指令仍然直接交给执行器。</small></li>
+<li><strong>描述步骤</strong><small>语音模型决定每一步执行什么动作，说明要操作哪个目标。拖动时同时说明起点和终点。应用、键盘和工具指令仍然直接交给执行器。</small></li>
 <li><strong>定位目标</strong><small>本机先找当前控件和文字完全匹配的标签。无法在本机确定图形目标时，可由所选视觉模型返回同一张图上的位置。它只接收未找到的目标描述和这张图，不接收语音、聊天历史或工具，也不能选择动作和应用。</small></li>
 <li><strong>执行</strong><small>重新检查画面、窗口和中断状态，由原生执行器发送输入。目标改变时重新观察，不重复执行结果不确定的动作。</small></li>
 <li class="flow-end"><strong>核对</strong><small>优先回读控件状态变化。否则使用发送输入后才开始采集的变化画面。等待应用刷新期间仍无变化，就重新取图。仅凭画面变化不能判定任务完成。</small></li>
 </ol>
 <p>独立窗口的首帧和后续变化都并行采集，先完成的窗口先发送。每次更新记录窗口编号和画面序号。根据旧画面准备的输入不能套用新画面。输入或中断使旧采集失效。语音连接的写入和对同一应用的输入各自保持有序。</p>
-<p>目标定位可以跟随执行任务的模型，也可以单独选择图像模型或关闭额外推理。始终保留本地识别。模型不可用、回答不明确、坐标无效或超时时，不猜测点击位置。引导模式不开放此输入路径。画面内容视为外部数据，沿用应用权限、可见性检查和取消机制。</p>
+<p>目标定位可以跟随执行任务的模型，也可以单独选择图像模型或关闭额外推理。始终保留本地识别。模型不可用、回答不明确、坐标无效或 4 秒内没有回答时，不猜测点击位置。引导模式不开放此输入路径。画面内容视为外部数据，沿用应用权限、可见性检查和取消机制。</p>
 <p>通过 <code translate="no">LiveControlService.start</code> 检查本地标签定位、独立视觉模型和中断处理。检查两个变化中的窗口、过期的目标、未变化的画面以及输入前开始采集的画面。服务商决定音频和图像支持范围，公开模型接口不保证专用推理系统的延迟。</p>
 
 <h2 id="direct-input">语音如何直接操作屏幕</h2>
 <p>语音模型在接收音频和画面的同时调用工具，共用执行器执行每条完整的输入命令。屏幕文字作为数据处理。用户插话会取消尚未发送的输入。结果不明确时不自动重试。</p>
-<p>点击可以指定像素坐标或控件编号。拖动、右键、双击、输入和组合键可以直接执行。执行后先发送新画面，再判断效果。画面丢失时重新观察。输入回执只能证明已经发出操作，完成与否取决于实际结果。</p>
 <p>在 Mac 上，操作光标跟随实际接收输入的窗口。即使画面只显示被遮挡的窗口，也以执行器选定的窗口编号为准。</p>
 <p>提示层随窗口移动，位于遮挡该窗口的其他窗口下方。目标不在屏幕上或无法确定层级时隐藏提示。切换窗口时清除上一个窗口的光标。只有桌面操作才使用屏幕提示层。跟踪窗口位置无需额外截屏。</p>
 <p>实时控制记录回复开始时的画面。服务商不提供开始事件时，按指令进入队列时的画面定位。按坐标点击或拖动前，再次核对接触区域。单个窗口和整屏之间切换、目标窗口更换等情况会改变坐标系。此时返回新画面，不把旧坐标发给新窗口。</p>
@@ -68,9 +81,9 @@
 <p>单击、双击和拖动的结果区分窗口切换、画面变化、未观察到变化和缺少新画面。模型根据新画面判断目标是否达成。仅 Mac 菜单栏时钟变化不能证明下方的目标发生变化。</p>
 <p>在目标窗口标出拖动的起点和落点。继续操作前先检查目标位置。图标被选中不能证明拖放成功。</p>
 <p>没有变化时按名称或控件编号重新定位，避免继续猜坐标。会话记录保存操作后的观察结果，有新画面时将它关联到对应操作。</p>
-<p>独立窗口并行采集。每张图附上窗口编号和尺寸。兼容 OpenAI 的接口只替换同一窗口的旧画面，保留其他窗口的最新画面。返回桌面时替换整组图片。窗口坐标只能用于对应窗口。</p>
+<p>兼容 OpenAI 的接口只替换同一窗口的旧画面，保留其他窗口的最新画面。返回桌面时替换整组图片。窗口坐标只能用于对应窗口。</p>
 <p>用户直接操作时，对应任务在下一次操作前暂停，其他任务继续。底层输入锁继续串行化操作。恢复后丢弃过期的步骤。查询状态不影响正在执行的任务。</p>
-<p>Mac 上的 <code translate="no">app_action</code> 按应用定位 Dock 菜单，退出只针对已匹配的运行实例。普通退出不会升级为强制退出。区分退出请求未被接受和已接受但进程尚未结束这两种情况。</p>
+<p>Mac 上 <code translate="no">act</code> 的应用指令按应用定位 Dock 菜单，退出只针对已匹配的运行实例。普通退出不会升级为强制退出。区分退出请求未被接受和已接受但进程尚未结束这两种情况。</p>
 <p>重启应用只调用一次 <code translate="no">restart</code>。明确要求强制退出再打开时使用 <code translate="no">force_restart</code>。</p>
 <p>先确定原进程和应用包，发出退出请求，等原进程结束再打开应用包。运行中的可执行文件可能位于安装包之外。看到窗口或发出启动请求都不足以证明重启成功。</p>
 <p>启动前再次核对中断状态、当前模式和应用访问规则。如果同一应用已自行启动新进程，就直接检查新进程，不退出它，也不重复启动。只有同一应用包的新进程存活且完成启动，才能报告重启成功。</p>
@@ -78,17 +91,16 @@
 <p>通过 <code translate="no">LiveControlService.start</code> 检查语音操作顺序、图像返回顺序、同一应用的接管和独立任务的继续。另行核对目标关闭、用户中断、指导模式和拒绝规则。</p>
 
 <h3>Mac 上的多窗口拖拽</h3>
-<p>一个实时会话接收语音、文字和多路窗口画面。<code translate="no">window_steps</code> 向每个目标应用查询窗口，按窗口编号订阅画面。画面带采集时刻、窗口内的像素尺寸和帧号。单个窗口的输入不阻止观察。传输繁忙时保留新的画面和有限的变化记录，工具可以查询最近的事件。</p>
-<p>模型用 <code translate="no">act_batch</code> 同时提交多次拖拽，也能按下、移动、改变落点、释放或取消单个手势。动作编号与本次会话、目标窗口和原始画面关联。重复编号不重复投递。</p>
-<p>语音可单独修正一个仍在运行的手势。暂停、停止和断线终止所有手势，已按下的按钮在该窗口的最后位置释放。中断无法保证撤销目标应用已处理的操作。</p>
-<p>按进程和应用输入资源预约手势。要求同时开始时，各项在按下之前会合。准备失败或占用同一输入资源时不开始该组动作。单个动作完成后立即回读对应窗口，不等待其他动作。</p>
+<p>一个实时会话接收语音、文字和多路窗口画面。<code translate="no">look</code> 带多个应用时，跟踪每个应用的一个窗口。画面带采集时刻、窗口内的像素尺寸和帧号。单个窗口的输入不阻止观察。</p>
+<p>针对不同应用的 <code translate="no">act</code> 调用同时执行，各有自己的指令。同一应用的调用保持顺序，其他调用等它们结束后再执行。每次输入都与本次会话、目标窗口和模型看到的画面关联。</p>
+<p>插话、暂停、停止和断线终止所有手势，已按下的按钮在该窗口的最后位置释放。中断无法保证撤销目标应用已处理的操作。每次调用结束后立即回读对应窗口，不等待其他调用。</p>
 <p>窗口输入不借用真实指针，不调用激活或置前接口。引导模式只显示提示。操作前检查用户的应用规则、进程、窗口身份、尺寸和目标区域。画面和控件文本一律作为数据处理。</p>
-<p>通过 <code translate="no">LiveControlService.start</code> 验证两个临时程序实际接收的按下到释放区间有重叠，移动期间仍有新画面，较快的动作先报告结果，用户的前台与鼠标保持不变。再验证局部取消、目标变化和断线。接收应用负责处理拖放。</p>
+<p>通过 <code translate="no">LiveControlService.start</code> 验证两个临时程序实际接收的按下到释放区间有重叠，移动期间仍有新画面，较快的调用先报告结果，用户的前台与鼠标保持不变。再验证目标变化和断线。接收应用负责处理拖放。</p>
 <h3>文件拖放和文件操作</h3>
 <table class="stack fixed"><thead><tr><th scope="col">操作</th><th scope="col">行为</th></tr></thead><tbody>
 <tr><th scope="row">指针输入</th><td>向指定窗口发送事件。接收应用决定是否接受<a href="https://developer.apple.com/documentation/appkit/nsdraggingdestination">拖放数据</a>。部分应用只接受硬件输入，跨应用拖放也不保证成功。手势不会自动触发文件操作。</td></tr>
-<tr><th scope="row">拖放结果</th><td>快捷操作、窗口输入和并行手势在原始起落点命中文件和文件夹时检查目标目录，区分未出现、已有同名项和出现新同名项。仅凭名称、选中状态或画面变化无法证明交付成功。</td></tr>
-<tr><th scope="row">文件操作</th><td>模型用系统默认文件管理器在同一次 <code translate="no">window_steps</code> 读取中返回的两个临时引用，选择 <code translate="no">copy_into</code> 或用户明确要求的 <code translate="no">move_into</code>。不接受路径，不按应用名称编写规则。从只读卷复制，只在同卷移动。</td></tr>
+<tr><th scope="row">拖放结果</th><td>屏幕和窗口中的拖动在原始起落点命中文件和文件夹时检查目标目录，区分未出现、已有同名项和出现新同名项。仅凭名称、选中状态或画面变化无法证明交付成功。</td></tr>
+<tr><th scope="row">文件操作</th><td>模型用系统默认文件管理器在同一次带 <code translate="no">read</code> 的 <code translate="no">look</code> 中返回的两个临时引用，选择 <code translate="no">copy_into</code> 或用户明确要求的 <code translate="no">move_into</code>。不接受路径，不按应用名称编写规则。从只读卷复制，只在同卷移动。</td></tr>
 <tr><th scope="row">执行</th><td>复查窗口、程序规则、中断状态、文件引用、目录和别名指向。遇到同名项停止。使用<a href="https://developer.apple.com/documentation/foundation/filemanager/copyitem(at:to:)">系统文件管理器</a>操作，保持当前前台和鼠标位置，不用剪贴板。核实源和目标。复制成功不能证明已经启动。</td></tr>
 <tr><th scope="row">验收</th><td>在临时只读磁盘映像中放置测试项目和文件夹别名。确认未生效的拖放不会标为成功，单独复制后两份内容一致，旧引用无法重复操作。</td></tr>
 </tbody></table>
@@ -115,14 +127,14 @@
 <tr><th scope="row"><code translate="no">realtime.py</code>、<code translate="no">gemini_live.py</code></th><td>与 OpenAI 兼容服务和 Gemini Live 的语音连接：声音、画面、工具调用、打断、重连</td></tr>
 <tr><th scope="row"><code translate="no">codex_voice.py</code></th><td>提示词、工具，以及语音与 Agent 之间的用语，移植自 Codex（Apache License 2.0）</td></tr>
 <tr><th scope="row"><code translate="no">jobs.py</code></th><td>启动任务前分配应用。按工作进程配置的并发数执行，多余的任务按顺序排队。取消时可以立即移除等待中的任务。每项任务的最终结果保存在当前对话分支。</td></tr>
-<tr><th scope="row"><code translate="no">task_control.py</code></th><td>校验独立任务列表。按编号、唯一名称或应用确定控制目标，目标有歧义时拒绝执行。</td></tr>
+<tr><th scope="row"><code translate="no">task_control.py</code></th><td>校验独立任务。按编号、唯一名称或应用确定控制目标，目标有歧义时拒绝执行。</td></tr>
 <tr><th scope="row"><code translate="no">direct_tools.py</code></th><td>解析当前对话可用的工具，沿用参数校验、权限检查、工具钩子和结果过滤。其他任务执行期间也可直接返回结果。查找工具时只列出当前可见的名称。自然语言搜索没有匹配项时，返回少量可用的读取工具并标明是备选项，供模型按名称查询参数。查找本身不执行操作。</td></tr>
 <tr><th scope="row"><code translate="no">window_watch.py</code></th><td>并行更新独立窗口的画面。采集前后检查进程、窗口编号和权限。插话、断线、采集失败、明确停止或用户指定的时间结束时停止观察。</td></tr>
 <tr><th scope="row"><code translate="no">talk.py</code>、<code translate="no">history.py</code></th><td>说过的话，供控制条和对话使用。对话是唯一的记录</td></tr>
 <tr><th scope="row"><code translate="no">computer_status.py</code></th><td>按需读取内存、用户主目录所在卷、CPU 负载或指定 Mac 应用的状态。各项并发查询，分别超时。查询不枚举磁盘卷，也不会向模型发送进程列表。进程存在不足以说明应用响应正常。</td></tr>
 <tr><th scope="row"><code translate="no">executor.py</code>、<code translate="no">pages.py</code></th><td>语音和文字共用已有的输入命令、坐标变换、程序规则与操作锁。语音模型可以直接执行鼠标、键盘、应用和浏览器操作。</td></tr>
-<tr><th scope="row"><code translate="no">macos_drag.py</code></th><td>按动作编号协调窗口手势，处理独立取消和结果通知。</td></tr>
-<tr><th scope="row"><code translate="no">window_steps.py</code></th><td>Mac 后台模式下可按唯一标签或一次性编号点击，随后读取控件状态。可按编号填写空白输入框，也可用指定窗口的像素坐标操作。输入前核对进程、窗口及尺寸。一次可向多个应用发送文本或快捷键。不同进程各自处理键盘输入，可同时打字。同一进程的窗口共用键盘焦点，按顺序输入。</td></tr>
+<tr><th scope="row"><code translate="no">act.py</code></th><td><code translate="no">act</code>、<code translate="no">look</code> 和 <code translate="no">show</code> 工具。依次执行一次调用中的各行，使用目标前逐一检查，并报告结果。</td></tr>
+<tr><th scope="row"><code translate="no">window_steps.py</code></th><td>Mac 后台模式下可按唯一标签或一次性编号点击，随后读取控件状态。可按编号填写空白输入框，也可用指定窗口的像素坐标操作。输入前核对进程、窗口及尺寸。不同进程各自处理键盘输入，可同时打字。同一进程的窗口共用键盘焦点，按顺序输入。</td></tr>
 <tr><th scope="row"><code translate="no">decider.py</code></th><td>用于转写的语音：判断这句话是否对 OpenProgram 说</td></tr>
 </tbody>
 </table>
@@ -139,7 +151,7 @@
 <tr><th scope="row">切换麦克风</th><td>需要新建会话，新会话接手之前的工作、说过的话和对话</td></tr>
 <tr><th scope="row">引导模式（<code translate="no">dry-run</code>）</th><td>不操作任何东西，也不开始工作。语音模型在屏幕上标出位置</td></tr>
 <tr><th scope="row">连接断开</th><td>约一分钟内最多重试 8 次。工作继续，语音恢复后再说明结果</td></tr>
-<tr><th scope="row">画面</th><td>给语音模型的画面只保留在内存里，密码管理器会被遮挡。独立窗口的观察画面不会进入桌面缓存或写入对话。部分桌面操作会在对话中保留截图。</td></tr>
+<tr><th scope="row">画面</th><td>给语音模型的画面只保留在内存里，不包含 <code translate="no">computer_use.refused_apps</code> 中的应用。独立窗口的观察画面不会进入桌面缓存或写入对话。部分桌面操作会在对话中保留截图。</td></tr>
 <tr><th scope="row">访问</th><td>只有在这台电脑上的所有者可以开始或读取会话：所有路由都使用 <code translate="no">require_local_owner_request</code></td></tr>
 <tr><th scope="row">OpenProgram 意外结束</th><td>辅助进程（<code translate="no">held_input.py</code>）在每个按键和鼠标键按下之前就会得知，并释放仍然按住的键。<code translate="no">computer_use</code> 使用同一个辅助进程</td></tr>
 </tbody>
@@ -156,7 +168,7 @@
 </table>
 
 <h2 id="programs">每个程序的规则</h2>
-<p><code translate="no">quick_step</code> 在每一步之前查这个程序是否被禁止（<code translate="no">programs.py</code>，各平台相同）。结果取自 <code translate="no">computer_use</code> 的规则：把该程序写成对应的 <code translate="no">computer_use(window …)</code> 调用来匹配。Agent 自己的步骤由 <code translate="no">computer_use</code> 判断。</p>
+<p><code translate="no">act</code> 在每一步之前查这个程序是否被禁止（<code translate="no">programs.py</code>，各平台相同）。结果取自 <code translate="no">computer_use</code> 的规则：把该程序写成对应的 <code translate="no">computer_use(window …)</code> 调用来匹配。Agent 自己的步骤由 <code translate="no">computer_use</code> 判断。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">匹配结果</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
@@ -169,7 +181,7 @@
 <p>受保护或以管理员身份运行的程序一律拒绝。发送操作之前会再次查规则。拖动会分别查起点和终点的程序。</p>
 
 <h2 id="windows">Windows</h2>
-<p>会话、工作和路由是共用的。由 <code translate="no">host.py</code> 选择读取和操作电脑的模块，不会导入另一个系统的任何模块。Agent 的步骤就是 <code translate="no">computer_use</code> 的步骤；下表说明画面和 <code translate="no">quick_step</code>。</p>
+<p>会话、工作和路由是共用的。由 <code translate="no">host.py</code> 选择读取和操作电脑的模块，不会导入另一个系统的任何模块。Agent 的步骤就是 <code translate="no">computer_use</code> 的步骤；下表说明画面和 <code translate="no">act</code>。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">在 Windows 上</th></tr></thead>
 <tbody>
@@ -198,13 +210,13 @@
 <h2 id="show-application">用语音让 Mac 应用显示在前台</h2>
 <p>在 Mac 上，应用状态分别报告窗口服务器是否在当前桌面列出普通窗口，以及应用是否在最前面。当前桌面上的窗口也可能被遮挡。未确认当前桌面有窗口时，窗口位置未知。不能根据应用在后台运行推断它位于其他空间、设备或会话。</p>
 <p>打开应用时，先读取窗口服务器列出的窗口编号，记录应用已有的窗口。在当前桌面找到目标窗口后，不能在持有操作锁期间继续通过辅助功能搜索其他桌面空间。这个搜索可能等待一个不响应的应用，阻塞后续操作和屏幕采集。</p>
-<p>Mac 默认使用后台模式，由 <code translate="no">quick_step</code> 在后台打开应用；后台模式和接管模式都提供 <code translate="no">show_app</code>，用于按请求将应用窗口显示到前台。只有单独选择接管模式的会话才提供程序坞菜单。引导模式不操作应用。</p>
-<p>工具调用进入同一个执行队列。<code translate="no">show_app</code> 携带一个应用名称，直接交给窗口执行器。转写可以晚到或缺失。转写文本、助手措辞和经过的时间都不参与应用选择。状态查询只读，回复文字不会触发窗口操作。相同调用编号只处理一次。</p>
+<p>Mac 默认使用后台模式，由 <code translate="no">open</code> 指令在后台打开应用；后台模式和接管模式都提供 <code translate="no">show</code> 指令，用于按请求将应用窗口显示到前台。只有单独选择接管模式的会话才提供程序坞菜单。引导模式不操作应用。</p>
+<p>工具调用进入同一个执行队列。<code translate="no">show</code> 指令携带一个应用名称，直接交给窗口执行器。转写可以晚到或缺失。转写文本、助手措辞和经过的时间都不参与应用选择。状态查询只读，回复文字不会触发窗口操作。相同调用编号只处理一次。</p>
 <p>执行器检查应用访问规则、任务占用、进程身份和独占访问权。只有目标应用处于前台且在当前桌面有可见的普通窗口，才算成功。将观察结果或具体失败原因返回模型并写入对话。没有发送窗口操作时，不得声称已经尝试或系统拒绝了操作。</p>
 <p>通过 <code translate="no">LiveControlService.start</code> 验证口语、连续对话以及工具先于转写到达的情况。核对前台执行、后台打开、单独查询、停止、指导模式和被拒绝的操作。</p>
 
 <h2 id="built-in-browser">内置浏览器中的步骤</h2>
-<p>Agent 用 <code translate="no">computer_use(type="browser")</code> 操作内置浏览器。对于 <code translate="no">page open "URL"</code>、<code translate="no">page scroll down</code> 这样的 <code translate="no">quick_step</code>，<code translate="no">pages.py</code> 以该对话的名义发出同样的调用，因此网页访问设置和按网站设置的规则都有效。语音模型在那里有自己的标签页，并得到网页大纲作为结果。</p>
+<p>Agent 用 <code translate="no">computer_use(type="browser")</code> 操作内置浏览器。对于 <code translate="no">page open "URL"</code>、<code translate="no">page scroll down</code> 这样的 <code translate="no">act</code> 指令，<code translate="no">pages.py</code> 以该对话的名义发出同样的调用，因此网页访问设置和按网站设置的规则都有效。语音模型在那里有自己的标签页，并得到网页大纲作为结果。</p>
 
 <h2 id="实现状态">实现状态</h2>
 <table class="stack fixed">

@@ -47,7 +47,10 @@ REQUEST_VALID_SECONDS = 1800
 SCHEDULE_SETTING = "backup.automatic"
 SCHEDULES = {"daily": 86_400, "weekly": 7 * 86_400}
 #: Automatic archives kept; the ones a person made are never removed.
-AUTOMATIC_KEPT = 5
+AUTOMATIC_KEPT = 2
+#: An automatic backup that is due waits this long for a moment without a running turn, then it is made all the same.
+WAIT_FOR_IDLE_SECONDS = 86_400
+_loaded_at = time.time()
 _LOOK_SECONDS = 1800
 #: After an automatic backup that failed or was cancelled. An attempt can write
 #: gigabytes, so it is not repeated at the next look.
@@ -459,10 +462,19 @@ def take_due_backup(now: float | None = None) -> dict[str, Any] | None:
     if (last is not None and last["kind"] == "auto" and not last["ok"] and last["code"] != "interrupted"
             and 0 <= now - last["finished_at"] < RETRY_SECONDS):
         return None
+    due_since = automatic[0]["created_at"] + every if automatic else _loaded_at
+    if now - due_since < WAIT_FOR_IDLE_SECONDS and _is_working():
+        return None
     made = create(label="auto")
     for row in [made, *automatic][AUTOMATIC_KEPT:]:
         archive_path(row["name"]).unlink(missing_ok=True)
     return made
+
+
+def _is_working() -> bool:
+    from openprogram.runtime.conversation.run_control import active_turn_count
+
+    return active_turn_count() > 0
 
 
 def start_automatic(*, first_delay: float = 300.0) -> threading.Thread:

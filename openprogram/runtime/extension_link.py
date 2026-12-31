@@ -42,53 +42,12 @@ class SkillSource(Protocol):
 
 
 _skills: SkillSource | Any | None = None
-_turn_observer: Any | None = None
 
 
 def register_skills(source: SkillSource | Any) -> None:
     """Install the skills source (the last one wins)."""
     global _skills
     _skills = source
-
-
-def register_turn_observer(observer: Any) -> None:
-    """Install the post-turn extension observer (e.g. opt-in skill evolution)."""
-    global _turn_observer
-    _turn_observer = observer
-
-
-def notify_turn_ended(
-    *,
-    req: Any,
-    anchor_id: str | None,
-    assistant_msg_id: str | None = None,
-    tool_calls: Any = (),
-    final_text: str = "",
-) -> None:
-    """Offer a finished turn to opt-in extension observers without loading them while disabled."""
-    try:
-        from openprogram.state.settings import setting_value
-
-        if not setting_value("skills.auto_evolve"):
-            return
-    except Exception:
-        return
-    observer = _turn_observer
-    if observer is None:
-        runtime_facts.load_programs()
-        observer = _turn_observer
-    if observer is None:
-        return
-    try:
-        observer(
-            req=req,
-            anchor_id=anchor_id,
-            assistant_msg_id=assistant_msg_id,
-            tool_calls=tool_calls,
-            final_text=final_text,
-        )
-    except Exception:
-        _log.debug("post-turn extension observer failed", exc_info=True)
 
 
 def skills() -> SkillSource | Any | None:
@@ -133,10 +92,8 @@ def ready_skill_tool(tools: Any, agent: Any = None) -> Any:
 
 __all__ = [
     "SkillSource",
-    "notify_turn_ended",
     "offered_skills",
     "ready_skill_tool",
     "register_skills",
-    "register_turn_observer",
     "skills",
 ]

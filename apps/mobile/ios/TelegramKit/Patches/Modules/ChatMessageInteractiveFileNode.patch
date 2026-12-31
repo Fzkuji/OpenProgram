@@ -1,0 +1,111 @@
+OpenProgram transcribes voice notes on the user's paired computer via
+`messages.transcribeAudio` without Telegram Premium or weekly trial limits.
+Always show the Transcribe button on non-secret voice notes (both incoming and
+outgoing), allow server transcription without Premium prompts or tooltips, and
+re-invoke `messages.transcribeAudio` when expanding a collapsed voice note so
+failed or privacy-blocked notices remain retryable while completed transcripts
+are served immediately from memory.
+
+--- a/Sources/ChatMessageInteractiveFileNode.swift
++++ b/Sources/ChatMessageInteractiveFileNode.swift
+@@ -412,46 +412,6 @@
+     /// Whether the server's transcription may be used now: Premium and group boosts always; without them the free
+     /// trial, else nothing. When it may not, this shows why (the cooldown note, or the Premium offer) and answers false.
+     private func serverTranscriptionAllowed() -> Bool {
+-        guard let arguments = self.arguments, let context = self.context else {
+-            return false
+-        }
+-        if arguments.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
+-            return true
+-        }
+-        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-        let premiumConfiguration = PremiumConfiguration.with(appConfiguration: arguments.context.currentAppConfiguration.with { $0 })
+-        if premiumConfiguration.audioTransciptionTrialCount > 0 {
+-            if !arguments.associatedData.isPremium {
+-                if self.presentAudioTranscriptionTooltip(finished: false) {
+-                    return false
+-                }
+-            }
+-        } else {
+-            guard arguments.associatedData.isPremium else {
+-                if self.hapticFeedback == nil {
+-                    self.hapticFeedback = HapticFeedback()
+-                }
+-                self.hapticFeedback?.impact(.medium)
+-                
+-                let tipController = UndoOverlayController(presentationData: presentationData, content: .universal(animation: "anim_voiceToText", scale: 0.065, colors: [:], title: nil, text: presentationData.strings.Message_AudioTranscription_SubscribeToPremium, customUndoText: presentationData.strings.Message_AudioTranscription_SubscribeToPremiumAction, timeout: nil), elevatedLayout: false, position: .top, animateInAsReplacement: false, action: { action in
+-                    if case .undo = action {
+-                        var replaceImpl: ((ViewController) -> Void)?
+-                        let controller = context.sharedContext.makePremiumDemoController(context: context, subject: .voiceToText, forceDark: false, action: {
+-                            let controller = context.sharedContext.makePremiumIntroController(context: context, source: .settings, forceDark: false, dismissed: nil)
+-                            replaceImpl?(controller)
+-                        }, dismissed: nil)
+-                        replaceImpl = { [weak controller] c in
+-                            controller?.replace(with: c)
+-                        }
+-                        arguments.controllerInteraction.navigationController()?.pushViewController(controller, animated: true)
+-                        
+-                        let _ = ApplicationSpecificNotice.incrementAudioTranscriptionSuggestion(accountManager: context.sharedContext.accountManager).startStandalone()
+-                    }
+-                    return false })
+-                arguments.controllerInteraction.presentControllerInCurrent(tipController, nil)
+-                return false
+-            }
+-        }
+         return true
+     }
+ 
+@@ -480,8 +440,8 @@
+             if let result = transcribedText(message: EngineMessage(message)) {
+                 shouldExpandNow = true
+                 
+-                if case let .success(_, isPending) = result {
+-                    shouldBeginTranscription = isPending
++                if case .success = result {
++                    shouldBeginTranscription = true
+                 } else {
+                     shouldBeginTranscription = true
+                 }
+@@ -581,12 +541,6 @@
+                         }
+                         strongSelf.transcribeDisposable?.dispose()
+                         strongSelf.transcribeDisposable = nil
+-                        
+-                        if let arguments = strongSelf.arguments, !arguments.associatedData.isPremium && !arguments.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
+-                            Queue.mainQueue().after(0.1, {
+-                                let _ = strongSelf.presentAudioTranscriptionTooltip(finished: true)
+-                            })
+-                        }
+                     })
+                 }
+             }
+@@ -874,28 +828,12 @@
+                 if Namespaces.Message.allNonRegular.contains(arguments.message.id.namespace) {
+                     displayTranscribe = false
+                 } else if !isViewOnceMessage && !arguments.presentationData.isPreview {
+-                    let premiumConfiguration = PremiumConfiguration.with(appConfiguration: arguments.context.currentAppConfiguration.with { $0 })
+                     if arguments.message.id.peerId.namespace == Namespaces.Peer.SecretChat {
+                         // A secret chat's are transcribed on the device only, and offered only where it can (the guide of
+                         // 2026-11-24, §8.3; before, never offered).
+                         displayTranscribe = LocalMessageTranscription.isEnabled(context: arguments.context, peerId: arguments.message.id.peerId) && LocalMessageTranscription.fitsOnDevice(EngineMessage(arguments.message))
+-                    } else if arguments.associatedData.isPremium || arguments.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
++                    } else {
+                         displayTranscribe = true
+-                    } else if LocalMessageTranscription.isEnabled(context: arguments.context, peerId: arguments.message.id.peerId) {
+-                        // Transcribed on the device: offered without Premium.
+-                        displayTranscribe = true
+-                    } else if premiumConfiguration.audioTransciptionTrialCount > 0 {
+-                        if arguments.incoming {
+-                            if audioDuration < premiumConfiguration.audioTransciptionTrialMaxDuration {
+-                                displayTranscribe = true
+-                            }
+-                        }
+-                    } else if arguments.associatedData.alwaysDisplayTranscribeButton.canBeDisplayed {
+-                        if audioDuration >= 60 {
+-                            displayTranscribe = true
+-                        } else if arguments.incoming && isConsumed == false && arguments.associatedData.alwaysDisplayTranscribeButton.displayForNotConsumed {
+-                            displayTranscribe = true
+-                        }
+                     }
+                 }
+                 

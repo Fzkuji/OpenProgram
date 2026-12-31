@@ -164,7 +164,7 @@ class FinalizationOperations:
             reason_code = execution.reason_code or "cancelled"
         elif failed:
             target, outcome = ExecutionStatus.FAILED, "failed"
-            reason_code = failure_reason or "agent_runner_error"
+            reason_code = failure_reason or getattr(result, "error_reason", None) or "agent_runner_error"
         else:
             target, outcome, reason_code = ExecutionStatus.COMPLETED, "completed", None
         failure_text = None if cancelled or not failed else _readable_failure(result)

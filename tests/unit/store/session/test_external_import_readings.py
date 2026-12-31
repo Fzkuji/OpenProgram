@@ -534,7 +534,7 @@ def test_the_part_written_before_a_later_one_fails_is_told_of(tmp_path, make_sto
 
     monkeypatch.setattr(bring, "sync", second_fails)
     follower = _follower(tmp_path, store)
-    monkeypatch.setattr(follower, "_removals", lambda: set())
+    monkeypatch.setattr(follower.writer, "removals", lambda _standing: set())
     monkeypatch.setattr(live, "sync_enabled", lambda: True)
 
     async def follow():
@@ -593,7 +593,7 @@ def test_a_costly_conversation_keeps_its_rest_while_all_others_are_checked(cost,
     follower = _follower(tmp_path, store)
     follower.batch_size = live.SYNC_BATCH_SIZE
     follower.files = SimpleNamespace(of=lambda path: (ANTIGRAVITY, None, str(path)), held=[])
-    monkeypatch.setattr(follower, "_removals", lambda: set())
+    monkeypatch.setattr(follower.writer, "removals", lambda _standing: set())
 
     def follow(seconds):
         """Wakes a second apart, the conversation written before each, everything read every minute."""

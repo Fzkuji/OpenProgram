@@ -11,6 +11,7 @@ from typing import Any
 
 from openprogram.host._platform import changes
 from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.interfaces.server.remote_machines import forward as remote_forward, links
 from openprogram.interfaces.server.server_runtime import private_chats
 from openprogram.interfaces.server.ws_errors import OperationError, safe_operation_metadata
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -75,6 +76,14 @@ async def handle_delete_session(ws, cmd: dict):
 async def handle_private_chats_open(ws, cmd: dict):
     """The private chats this window has in a tab (``server_runtime.private_chats``)."""
     private_chats.set_open(ws, cmd.get("session_ids"))
+    # After a restart, a message that waits in one starts only once a window shows the chat.
+    await asyncio.to_thread(_announce_due)
+
+
+def _announce_due() -> None:
+    from openprogram.runtime.jobs.notices import announce_due
+
+    announce_due()
 
 
 async def delete_session_now(session_id: str) -> None:
@@ -201,7 +210,7 @@ async def handle_rename_session(ws, cmd: dict):
             return
         if session_id in _s._sessions:
             _s._sessions[session_id]["title"] = title
-        await run_for_conversation(session_id, _sync_antigravity_annotations, session_id, title=title)
+        await run_for_conversation(session_id, _tell_apps, session_id, title=title)
         await reply("ok", title)
 
     if title:
@@ -335,10 +344,10 @@ async def handle_side_question(ws, cmd: dict):
     return task
 
 
-def _sync_antigravity_annotations(session_id: str, *, title: str | None = None, pinned: bool | None = None) -> None:
-    """Propagate manual title/pin updates to Antigravity App on a background worker thread."""
-    from openprogram.runtime.harnesses.archive_sync import schedule_antigravity_annotations
-    schedule_antigravity_annotations(session_id, title=title, pinned=pinned)
+def _tell_apps(session_id: str, **changes: Any) -> None:
+    """Have the apps the conversation belongs to take what the person just changed here."""
+    from openprogram.runtime.harnesses.archive_sync import schedule_sync
+    schedule_sync(session_id, **changes)
 
 
 def _llm_rename(session_id: str) -> tuple[str | None, list[str]]:
@@ -427,9 +436,11 @@ async def handle_update_session_flags(ws, cmd: dict):
     before: dict = {}
 
     def write() -> bool:
-        """Write the flags; False for a change written before.
+        """Write the flags; False for a change written before or a missing conversation.
         Read and written under the conversation's lock: in its lane."""
-        row = default_db().get_session(session_id) or {}
+        row = default_db().get_session(session_id)
+        if row is None:
+            return False
         # Read before the write: the row may be the live conversation's dict.
         before.update({name: row.get(name) for name in ("archived", *fields)})
         applied = _applied_changes(row)
@@ -453,18 +464,20 @@ async def handle_update_session_flags(ws, cmd: dict):
         await reply("failed", "not_saved", **{name: before[name] for name in fields if name in before})
     else:
         if not written:
-            await reply("ok", **{name: before[name] for name in fields})
+            if before:
+                await reply("ok", **{name: before[name] for name in fields if name in before})
+            else:
+                await reply("failed", "session_not_found")
             return
         was_archived = bool(before["archived"])
         if fields.get("archived"):
             _close_browser_tabs(session_id)
         if "archived" in fields and fields["archived"] != was_archived:
             from openprogram.runtime.conversation.always_on.runtime import archive_changed
-            from openprogram.runtime.harnesses.archive_sync import schedule_sync
             await run_for_conversation(session_id, archive_changed, session_id, fields["archived"])
-            await run_for_conversation(session_id, schedule_sync, session_id, fields["archived"])
+            await run_for_conversation(session_id, _tell_apps, session_id, archived=fields["archived"])
         if "pinned" in fields and bool(fields["pinned"]) != bool(before.get("pinned")):
-            await run_for_conversation(session_id, _sync_antigravity_annotations, session_id, pinned=bool(fields["pinned"]))
+            await run_for_conversation(session_id, _tell_apps, session_id, pinned=bool(fields["pinned"]))
         await reply("ok", **fields)
 
 
@@ -495,6 +508,18 @@ async def handle_mark_session_read(ws, cmd: dict):
     await _clear_unread(sid, "mark_session_read", cmd.get("read_up_to"))
 
 
+def _remote_owners_for(session_ids: list[str]) -> dict[str, str]:
+    """Map non-ambiguous remote session IDs to their owning machine ID."""
+    found: dict[str, str] = {}
+    for sid in session_ids:
+        if links.ambiguous(sid):
+            continue
+        owner = links.owner_of(sid)
+        if owner is not None:
+            found[sid] = owner
+    return found
+
+
 async def handle_mark_sessions_read(ws, cmd: dict):
     """The sidebar Activity's "Mark all as read": clear the dot and the
     pending news of each listed conversation, as opening it would, without
@@ -508,15 +533,55 @@ async def handle_mark_sessions_read(ws, cmd: dict):
     times = cmd.get("read_up_to")
     if times is not None and not isinstance(times, dict):
         return
-    for sid in dict.fromkeys(i for i in ids if isinstance(i, str) and i):
+    ordered = list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+    if not ordered:
+        return
+
+    can_forward = not remote_forward.stays_here(ws)
+    owners = _remote_owners_for(ordered) if can_forward else {}
+    local_ids: list[str] = []
+    by_machine: dict[str, list[str]] = {}
+    for sid in ordered:
+        owner = owners.get(sid)
+        if owner is not None and not await remote_forward._is_local_async(sid):
+            by_machine.setdefault(owner, []).append(sid)
+        else:
+            local_ids.append(sid)
+    for machine_ids in by_machine.values():
+        fwd_cmd: dict[str, Any] = {"action": "mark_sessions_read", "session_ids": machine_ids}
+        if times is not None:
+            sub_times = {sid: times[sid] for sid in machine_ids if sid in times}
+            if sub_times:
+                fwd_cmd["read_up_to"] = sub_times
+        await remote_forward.forward(ws, fwd_cmd)
+    for sid in local_ids:
         await _clear_unread(sid, "mark_sessions_read", (times or {}).get(sid))
+
+
+def _clear_unread_all(sid: str) -> bool:
+    """Clear ``unread`` on an existing local conversation without creating an empty stub."""
+    from openprogram.runtime.context.session_database import default_db
+
+    db = default_db()
+    is_there = getattr(db, "is_there", None)
+    if callable(is_there) and not is_there(sid):
+        return False
+    is_created = getattr(db, "is_created", None)
+    if callable(is_created) and not is_created(sid):
+        return False
+    get_meta = getattr(db, "get_session_meta", None)
+    if callable(get_meta):
+        meta = get_meta(sid)
+        if isinstance(meta, dict) and meta.get("unread") is False:
+            return False
+    db.update_session(sid, unread=False)
+    return True
 
 
 async def _clear_unread(sid: str, action: str, up_to: Any = None) -> None:
     """Clear a conversation's unread flag and its pending news, which
     every window is told. What arrived after ``up_to`` is left (``read_marks``)."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
 
     if up_to is not None and not valid_time(up_to):
         return
@@ -524,7 +589,7 @@ async def _clear_unread(sid: str, action: str, up_to: Any = None) -> None:
     try:
         # Writing the flag takes the conversation's lock: off the loop.
         if up_to is None:
-            await run_for_conversation(sid, default_db().update_session, sid, unread=False)
+            cleared = await run_for_conversation(sid, _clear_unread_all, sid)
         else:
             cleared = await run_for_conversation(sid, _clear_up_to, sid, up_to)
     except Exception as e:

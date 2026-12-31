@@ -827,10 +827,10 @@ def _starting_model(
             if variant.get("id") == raw:
                 return raw
 
-    base, embedded_effort = client.split_effort_model(raw)
+    canonical_base, embedded_effort = client.parse_model_selection(raw)
     matched = next((e for e in entries if e.get("id") == raw), None)
-    if matched is None and embedded_effort is not None:
-        matched = next((e for e in entries if e.get("id") == base), None)
+    if matched is None and canonical_base and canonical_base != raw:
+        matched = next((e for e in entries if e.get("id") == canonical_base), None)
 
     if matched is not None:
         efforts = [str(lv) for lv in matched.get("efforts") or [] if lv]

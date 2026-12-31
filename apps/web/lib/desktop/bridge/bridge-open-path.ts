@@ -18,7 +18,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { LOCAL_ID, ensureMachines, environmentMachines, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
 import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { listSessionProjects } from "@/lib/projects/list-projects";
+import { forgetProjectLists, listSessionProjects } from "@/lib/projects/list-projects";
 import { useSessionStore } from "@/lib/session-store";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import type { DesktopBridge, OpenPathPayload } from "./bridge-api";
@@ -99,7 +99,10 @@ export async function openPathFromSystem(target: OpenPathPayload): Promise<void>
       const list = await listSessionProjects<{ session_id?: string | null; projects?: OpenedProject[] }>(null);
       project = projectHolding(list?.projects ?? [], place.path, place.machineId);
     }
-    if (target.kind === "folder") project = await addProject(place.path, place.machineId);
+    if (target.kind === "folder") {
+      project = await addProject(place.path, place.machineId);
+      forgetProjectLists();
+    }
     // Read by this computer, also a file of a distribution through its network folder.
     const loose = target.kind === "file" && !project
       ? (await jsonFetch<{ path: string }>("/api/files/opened", { method: "POST", body: JSON.stringify({ path: target.path }) })).path

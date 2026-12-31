@@ -1,6 +1,6 @@
 /**
  * Mount the real useChatSubmit hook with React createRoot and the real sender,
- * queue, steer, pending-text and paste-store modules. Session/UI ports,
+ * queue, pending-text and paste-store modules. Session/UI ports,
  * Zustand storage and transport are controlled fixtures. These tests do not
  * verify native browser scrolling or backend ACK delivery.
  */
@@ -67,10 +67,6 @@ const mocks = {
     export const getExecutionSnapshot = async (eid, signal, sid) => host.snapshot ? host.snapshot(eid, sid) : ({
       session_id:sid, execution_id:eid, status_version:7, status:'running', capabilities:{steer:true}
     });
-    export const getExecutionCommandReceipt = async (identity, signal, sid) => {
-      host.reads.push({ identity, sid });
-      return host.readReceipt ? host.readReceipt(identity) : {command_id:identity.command_id,status:'applied'};
-    };
     export const postExecutionCommand = async command => {
       host.commands.push(command); if (host.postCommand) return host.postCommand(command); return {command_id:command.command_id,status:'applied'};
     };
@@ -104,7 +100,7 @@ globalThis.localStorage = { getItem: () => null, setItem() { } };
 globalThis.WebSocket = { OPEN: 1 };
 const { executionStops, sendStops } = await import("../../../../lib/chat/run/stop-records.ts");
 const { useChatSubmit } = await import("../../../../components/chat/composer/submit/use-chat-submit.ts");
-const { useSendQueue, queueFor, releaseStopHold } = await import("../../../../lib/chat/send/send-queue.ts");
+const { useSendQueue, queueFor } = await import("../../../../lib/chat/send/send-queue.ts");
 const { pasteStore } = await import("../../../../components/chat/composer/paste/paste-store.ts");
 const pending = await import("../../../../lib/chat/send/pending-user-text.ts");
 const { noteWorkerCapabilities } = await import("../../../../lib/net/ws/worker-capabilities.ts");
@@ -140,11 +136,10 @@ after(() => {
   }
 });
 beforeEach(() => {
-    noteWorkerCapabilities({ capabilities: ["repeat_send"] });
+    noteWorkerCapabilities({ capabilities: ["waiting_messages", "repeat_send"] });
     for (const sid of ["A", "B", "local_new"]) {
         pending.clearPendingUserText(sid);
         pending.clearPendingFirstAck(sid);
-        releaseStopHold(sid, false);
     }
     pasteStore.retainOnly(new Set());
     useSendQueue.setState({ queues: {} });
@@ -152,7 +147,7 @@ beforeEach(() => {
   for (const id of Object.keys(executionStops)) delete executionStops[id];
   for (const id of Object.keys(sendStops)) delete sendStops[id];
     Object.assign(host, {
-        snapshot: undefined, postCommand: undefined, readReceipt: undefined, frames: [], commands: [], reads: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
+        snapshot: undefined, postCommand: undefined, frames: [], commands: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
         globalRunWrites: [], welcomeWrites: [], collectPastesOnClear: false,
         expandMentions: async (text) => ({ text }),
     });
@@ -242,10 +237,9 @@ test("a second submit before the pending render keeps its own queued text", asyn
         await v.views[0].submit();
         assert.equal(host.frames.length, 1);
         assert.equal(pending.getPendingUserRequestId("A"), request);
-        assert.deepEqual(queueFor("A").map(row => row.text), ["queued second"]);
+        assert.deepEqual(queueFor("A").map(row => [row.text, Boolean(row.sending)]), [["queued first", true], ["queued second", false]]);
         pending.acknowledgePendingUserText("A");
         pending.clearPendingUserText("A");
-        host.sessions.setRunningTaskFor("A", null);
         useSendQueue.getState().drain("A");
         assert.deepEqual(host.frames.map(frame => frame.text), ["queued first", "queued second"]);
     } finally {
@@ -344,78 +338,29 @@ test("actual mention body timeout sends fallback without clearing an edited draf
     }
 });
 
-test("closed socket queues the draft for the reconnect instead of writing", async () => {
-    const view = await mounted([{ owner: "A", text: "send after reconnect" }]);
-    const socket = host.socket;
-    host.socket = { readyState: 3 };
-    try {
-        await view.views[0].submit();
-        assert.equal(host.frames.length, 0);
-        assert.deepEqual(queueFor("A").map(row => row.text), ["send after reconnect"]);
-        assert.equal(host.sessions.composerDrafts.A, "");
-    } finally {
-        host.socket = socket;
-        await view.close();
-    }
-});
-
-for (const failure of ["socket write exception"]) {
-    test(`${failure} retains the draft and releases preparation for explicit retry`, async (t) => {
-        const view = await mounted([{ owner: "A", text: "retry this draft" }]);
+for (const [failure, broken] of [
+    ["a closed socket", { readyState: 3 }],
+    ["a failing write", { readyState: 1, send() { throw new Error("controlled write failure"); } }],
+]) {
+    test(failure + " keeps the message in the queue for the reconnect", async (t) => {
+        t.mock.method(console, "error", () => {});
+        const view = await mounted([{ owner: "A", text: "send after reconnect" }]);
         const socket = host.socket;
-        let lookups = 0;
-        host.expandMentions = async text => { lookups += 1; return { text }; };
-        if (failure === "closed socket") {
-            host.socket = { readyState: 3 };
-        } else {
-            t.mock.method(console, "error", () => {});
-            host.socket = { readyState: 1, send() { throw new Error("controlled write failure"); } };
-        }
+        host.socket = broken;
         try {
             await view.views[0].submit();
-            assert.equal(host.frames.length, 0);
-            assert.equal(host.sessions.composerDrafts.A, "retry this draft");
-            assert.equal(host.draftWrites.length, 0);
+            assert.deepEqual(queueFor("A").map(row => [row.text, row.sending, row.request.outcome]), [["send after reconnect", false, "unsent"]]);
+            assert.equal(host.sessions.composerDrafts.A, "");
             assert.deepEqual(host.sessions.messageOrder.A ?? [], []);
             host.socket = socket;
-            await view.views[0].submit();
-            assert.equal(lookups, 2);
-            assert.equal(host.frames.length, 1);
-            assert.equal(host.frames[0].text, "retry this draft");
-            assert.equal(host.sessions.composerDrafts.A, "");
+            useSendQueue.getState().drain("A");
+            assert.deepEqual(host.frames.map(frame => frame.text), ["send after reconnect"]);
         } finally {
             host.socket = socket;
             await view.close();
         }
     });
 }
-
-test("escaped transport lookup exception retains draft and releases exact reservation", async () => {
-    const view = await mounted([{ owner: "A", text: "retry after exception" }]);
-    const socketDescriptor = Object.getOwnPropertyDescriptor(host, "socket");
-    let lookups = 0;
-    host.expandMentions = async text => { lookups += 1; return { text }; };
-    Object.defineProperty(host, "socket", {
-        configurable: true,
-        get() { throw new Error("controlled socket lookup failure"); },
-    });
-    try {
-        await assert.rejects(view.views[0].submit(), /controlled socket lookup failure/);
-        assert.equal(host.frames.length, 0);
-        assert.equal(host.sessions.composerDrafts.A, "retry after exception");
-        assert.equal(host.draftWrites.length, 0);
-        Object.defineProperty(host, "socket", socketDescriptor);
-        await view.views[0].submit();
-        // The connection check comes before mention resolution now.
-        assert.equal(lookups, 1);
-        assert.equal(host.frames.length, 1);
-        assert.equal(host.frames[0].text, "retry after exception");
-        assert.equal(host.sessions.composerDrafts.A, "");
-    } finally {
-        Object.defineProperty(host, "socket", socketDescriptor);
-        await view.close();
-    }
-});
 
 test("changed attachment intent keeps its unsent caption when older preparation settles", async () => {
     const d = deferMentions();
@@ -476,15 +421,8 @@ for (const isRunning of [false, true]) {
             host.sessions.composerSettingsBySession.A = { active_branch_id: "second", permission_mode: "bypass", sandbox: false };
             d[0].resolve();
             await send;
-            assert.equal(host.frames.length, 0);
-            if (isRunning) {
-                assert.equal(queueFor("A")[0].text, "for the first branch");
-                host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask", sandbox: true };
-                useSendQueue.getState().drain("A");
-                assert.deepEqual(host.frames.map(f => [f.expected_branch_id, f.permission_mode, f.sandbox_enabled]), [["first", "ask", true]]);
-            } else {
-                assert.equal(host.sessions.composerDrafts.A, "for the first branch");
-            }
+            assert.deepEqual(host.frames.map(f => [f.text, f.expected_branch_id, f.permission_mode, f.sandbox_enabled]),
+                [["for the first branch", "first", "inherit", undefined]], "that branch's own settings decide, not those now shown");
         } finally {
             await view.close();
         }
@@ -497,17 +435,10 @@ function sameMessage(again, original) {
     assert.deepEqual({ ...again, request_id: 0 }, { ...original, request_id: 0 });
 }
 
-for (const reason of ["run_active", "stopped_before_admission", "unconfirmed"]) {
-    test("branch queue keeps files off the new branch after " + reason, async () => {
+for (const reason of ["stopped_before_admission", "unconfirmed"]) {
+    test("a message with files stays on its branch after " + reason, async () => {
         host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
-        const files = { released: 0, restored: 0 };
-        const overrides = {
-            pendingDocs: [{ id: "data", ext: "txt", filename: "for-a.txt", dataB64: "QUFB", sizeBytes: 3 }],
-            detachAttachmentsForSubmit: () => ({
-                release() { files.released++; },
-                restore() { files.restored++; },
-            }),
-        };
+        const overrides = { pendingDocs: [{ id: "data", ext: "txt", filename: "for-a.txt", dataB64: "QUFB", sizeBytes: 3 }] };
         const view = await mounted([{ owner: "A", text: "for the first branch", overrides }]);
         try {
             await view.views[0].submit();
@@ -517,33 +448,26 @@ for (const reason of ["run_active", "stopped_before_admission", "unconfirmed"]) 
             host.sessions.composerDrafts.A = "new draft";
             pending.rejectPendingUserText("A", reason === "unconfirmed" ? { unanswered: true } : { code: reason });
             assert.equal(host.sessions.composerDrafts.A, "new draft");
-            assert.deepEqual(files, { released: 1, restored: 0 });
             const row = queueFor("A")[0];
             assert.equal(row.docs[0].dataB64, "QUFB");
             assert.equal(row.deliveryError, true);
-            useSendQueue.getState().retryDraft("A", row.id);
-            assert.equal(host.frames.length, 1);
-            host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
-            delete host.sessions.runningTasks.A;
-            useSendQueue.getState().drain("A");
-            assert.equal(host.frames.length, 1, "a refused file needs explicit retry");
+            assert.equal(host.frames.length, 1, "it waits for the person");
             useSendQueue.getState().retryDraft("A", row.id);
             const retry = host.frames[1];
             assert.equal(retry.expected_branch_id, "first");
             assert.equal(retry.text, original.text);
             assert.deepEqual(retry.attachments, original.attachments);
             if (reason === "unconfirmed") sameMessage(retry, original);
-            if (reason === "stopped_before_admission") assert.notEqual(retry.client_request_id, original.client_request_id);
+            else assert.notEqual(retry.client_request_id, original.client_request_id);
         } finally {
             await view.close();
         }
     });
 }
 
-test("branch queue holds a refused demonstration for explicit retry with its exact original request", async () => {
+test("a demonstration without an answer is repeated after a reload exactly as it was", async () => {
     const { useRecordingStore } = await import("../../../../lib/recording/recording-store.ts");
     const { parseQueues, storableQueues } = await import("../../../../lib/chat/send/queue-storage.ts");
-    const { steerQueuedMessage } = await import("../../../../lib/chat/send/steer-message.ts");
     const recording = { id: "demo-first", purpose: "workflow", steps: 2, duration_ms: 152, images: 1 };
     useRecordingStore.getState().setPending("focused", recording);
     host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
@@ -557,23 +481,11 @@ test("branch queue holds a refused demonstration for explicit retry with its exa
         const newer = { ...recording, id: "new-recording" };
         useRecordingStore.getState().setPending("focused", newer);
         pending.rejectPendingUserText("A", { unanswered: true });
-        assert.deepEqual(useRecordingStore.getState().pending.focused, newer);
         useSendQueue.setState({ queues: parseQueues(JSON.parse(JSON.stringify(storableQueues(useSendQueue.getState().queues)))) });
         const [held] = queueFor("A");
         assert.equal(held.deliveryError, true);
         assert.deepEqual(held.request, { requestId: original.client_request_id, branchId: "first", outcome: "unanswered" });
-        delete host.sessions.runningTasks.A;
         useSendQueue.getState().retryDraft("A", held.id);
-        assert.equal(host.frames.length, 1);
-        host.sessions.composerSettingsBySession.A = { active_branch_id: "first", permission_mode: "ask" };
-        useSendQueue.getState().drain("A");
-        assert.equal(host.frames.length, 1);
-        host.sessions.runningTasks.A = { session_id: "A", msg_id: "holder", execution_id: "e1" };
-        useSendQueue.getState().retryDraft("A", held.id);
-        await steerQueuedMessage("A", held.id);
-        assert.equal(host.commands.length, 0);
-        delete host.sessions.runningTasks.A;
-        useSendQueue.getState().drain("A");
         sameMessage(host.frames[1], original);
         assert.deepEqual(useRecordingStore.getState().pending.focused, newer);
     } finally {

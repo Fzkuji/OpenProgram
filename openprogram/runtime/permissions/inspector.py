@@ -1,4 +1,4 @@
-"""Pure, side-effect-free 12-layer permission decision inspector.
+"""Pure, side-effect-free 10-layer permission decision inspector.
 
 Mirrors the exact evaluation order of :mod:`openprogram.runtime.permissions.policy`
 so operators can explain any tool call (via ``/permissions explain`` or
@@ -297,7 +297,7 @@ def explain_permission_decision(
     req: Any = None,
     authority: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Explain how all 12 layers of :mod:`policy` decide ``(tool_name, args)``.
+    """Explain how all 10 layers of :mod:`policy` decide ``(tool_name, args)``.
 
     Pure and side-effect-free: never runs tools, mutates stores, or emits audit
     events. Returns structured JSON plus a pre-rendered ``markdown`` field.
@@ -440,76 +440,12 @@ def _evaluate_all_layers(
         else:
             layers.append(_layer_row("2", "read_only_reference", "Read-Only Reference Guard", "passed", detail="no read-only reference targeted"))
 
-    # Pre-resolve org / workspace / project context
+    # Org and workspace, for the scope of the taint and MCP pinning policies
     req_sid = getattr(eff_req, "session_id", None) or None
     auth_ctx = getattr(eff_req, "authority", None)
     auth_map = auth_ctx if isinstance(auth_ctx, dict) else {}
     ws_id = str(auth_map.get("workspace_id") or getattr(eff_req, "workspace_id", None) or "default")
     org_id = auth_map.get("org_id") or getattr(eff_req, "org_id", None)
-
-    # Layer 3: Org / Workspace / Project Policy Preset
-    mode_override: str | None = None
-    org_preset: str | None = None
-    org_configured = False
-    org_eff_policy = None
-    if decided:
-        layers.append(_layer_row("3", "org_policy", "Organization / Workspace Policy", "not_reached"))
-    else:
-        try:
-            org_configured = policy._org_hierarchy_configured()
-            req_proj_id = getattr(eff_req, "project_id", None) or auth_map.get("project_id")
-            if org_configured and req_proj_id is None and req_sid:
-                try:
-                    from openprogram.runtime.execution.projections.public import project_id_for_session
-
-                    cand_proj = project_id_for_session(str(req_sid))
-                    if cand_proj and cand_proj != "default":
-                        req_proj_id = cand_proj
-                except Exception:
-                    req_proj_id = None
-            if org_configured:
-                org_eff_policy = policy._resolve_effective_org_policy(
-                    org_id if isinstance(org_id, str) else None,
-                    ws_id,
-                    str(req_proj_id) if isinstance(req_proj_id, str) and req_proj_id else None,
-                )
-        except Exception:
-            if not org_configured and policy._is_local_owner(eff_req):
-                org_eff_policy = None
-            else:
-                from openprogram.runtime.permissions import refusal
-
-                dec = policy._deny(
-                    refusal.rule_deny(name, args, "org_policy_error", "Organization policy evaluation unavailable"),
-                    rule="org_policy_error",
-                )
-                _finish_hit("3", "org_policy", "Organization / Workspace Policy", dec, "organization policy evaluation failed (fail-closed)")
-        if not decided:
-            org_preset = getattr(org_eff_policy, "permission_preset", None) if org_eff_policy is not None else None
-            if org_preset == "read_only" and (not safe_call(name, args) or _unsafe_in_plan(name, args)):
-                from openprogram.runtime.permissions import refusal
-
-                dec = policy._deny(
-                    refusal.rule_deny(
-                        name, args, "org_policy:read_only",
-                        "Organization/workspace policy enforces read_only preset",
-                    ),
-                    rule="org_policy:read_only",
-                )
-                _finish_hit("3", "org_policy", "Organization / Workspace Policy", dec, "read_only preset blocks mutating call")
-            elif org_preset == "workspace":
-                if eff_mode in {"bypass", "auto"}:
-                    mode_override = "ask"
-                layers.append(_layer_row(
-                    "3", "org_policy", "Organization / Workspace Policy", "passed",
-                    detail=f"workspace preset active{'; downgraded mode to ask' if mode_override else ''}",
-                ))
-            elif not org_configured:
-                layers.append(_layer_row("3", "org_policy", "Organization / Workspace Policy", "skipped", detail="no org hierarchy configured"))
-            else:
-                layers.append(_layer_row("3", "org_policy", "Organization / Workspace Policy", "passed", detail=f"preset={org_preset or 'none'}"))
-
-    effective_mode = mode_override or eff_mode
 
     # Taint policy & firewall pre-evaluation (always read-only so summary is accurate)
     try:
@@ -527,95 +463,18 @@ def _evaluate_all_layers(
             args,
             session_id=req_sid,
             agent_tool=eff_tool,
-            permission_mode=effective_mode,
+            permission_mode=eff_mode,
             workspace_id=ws_id,
             org_id=org_id if isinstance(org_id, str) else None,
             taint=taint_summary,
             policy=taint_policy,
         )
 
-    # Layer 4: Declarative ABAC policies
+    # Layer 3: Dataflow-Taint Firewall
     if decided:
-        layers.append(_layer_row("4", "abac", "Declarative ABAC Policies", "not_reached"))
-    else:
-        abac_has_db = False
-        try:
-            abac_has_db = policy._abac_configured()
-            if not abac_has_db:
-                layers.append(_layer_row("4", "abac", "Declarative ABAC Policies", "skipped", detail="no ABAC policies configured"))
-            else:
-                from openprogram.state.abac_policy import get_abac_policy_engine
-                from openprogram.state.authority import _sanitize_groups
-
-                abac = get_abac_policy_engine()
-                if not abac.has_active_policies():
-                    layers.append(_layer_row("4", "abac", "Declarative ABAC Policies", "skipped", detail="no active ABAC policies"))
-                else:
-                    abac_actor = {
-                        "principal_id": auth_map.get("principal_id") or getattr(eff_req, "principal_id", None),
-                        "workspace_id": ws_id,
-                        "org_id": org_id,
-                        "role": auth_map.get("role") or auth_map.get("authority_tier") or "owner",
-                        "groups": list(_sanitize_groups(auth_map.get("groups"))),
-                        "source": getattr(eff_req, "source", None),
-                    }
-                    abac_res = {
-                        "tool": name,
-                        "args_keys": sorted(str(k) for k in args.keys()),
-                        "args": dict(args),
-                    }
-                    abac_dec = abac.evaluate(
-                        actor=abac_actor,
-                        action="tool:execute",
-                        resource=abac_res,
-                        context={
-                            "permission_mode": effective_mode,
-                            "session_id": req_sid,
-                            "remote_files": policy._files_are_remote(),
-                            "taint": {
-                                "tier": taint_summary.tier,
-                                "tainted": taint_summary.tainted,
-                                "suspicious": taint_summary.suspicious,
-                                "secret_bearing": taint_summary.secret_bearing,
-                                "sink": fw_decision.sink if fw_decision is not None else None,
-                                "arg_matched": fw_decision.arg_matched if fw_decision is not None else False,
-                            },
-                        },
-                        workspace_id=ws_id,
-                        org_id=org_id if isinstance(org_id, str) else None,
-                    )
-                    if abac_dec.effect == "deny":
-                        from openprogram.runtime.permissions import refusal
-
-                        rule_lbl = abac_dec.matched_rule_name or abac_dec.matched_rule_id or "abac"
-                        dec = policy._deny(
-                            refusal.rule_deny(name, args, rule_lbl, abac_dec.reason or "ABAC policy"),
-                            rule=abac_dec.matched_rule_id,
-                        )
-                        _finish_hit("4", "abac", "Declarative ABAC Policies", dec, abac_dec.reason or f"denied by ABAC rule {rule_lbl}")
-                    elif abac_dec.effect == "require_approval":
-                        rule_lbl = abac_dec.matched_rule_name or abac_dec.matched_rule_id
-                        dec = policy._ask_or_nobody(eff_tool, eff_req, args, "ABAC_APPROVAL", "rule", rule_lbl)
-                        _finish_hit("4", "abac", "Declarative ABAC Policies", dec, abac_dec.reason or f"ABAC rule {rule_lbl} requires approval")
-                    else:
-                        layers.append(_layer_row("4", "abac", "Declarative ABAC Policies", "passed", detail="no blocking ABAC rule matched"))
-        except Exception:
-            if not abac_has_db and policy._is_local_owner(eff_req):
-                layers.append(_layer_row("4", "abac", "Declarative ABAC Policies", "skipped", detail="unconfigured for local owner"))
-            else:
-                from openprogram.runtime.permissions import refusal
-
-                dec = policy._deny(
-                    refusal.rule_deny(name, args, "abac_error", "ABAC policy evaluation unavailable"),
-                    rule="abac_error",
-                )
-                _finish_hit("4", "abac", "Declarative ABAC Policies", dec, "ABAC evaluation error (fail-closed)")
-
-    # Layer 5: Dataflow-Taint Firewall
-    if decided:
-        layers.append(_layer_row("5", "taint_firewall", "Dataflow-Taint Firewall", "not_reached"))
+        layers.append(_layer_row("3", "taint_firewall", "Dataflow-Taint Firewall", "not_reached"))
     elif not taint_policy.enabled or fw_decision is None:
-        layers.append(_layer_row("5", "taint_firewall", "Dataflow-Taint Firewall", "skipped", detail="taint firewall disabled"))
+        layers.append(_layer_row("3", "taint_firewall", "Dataflow-Taint Firewall", "skipped", detail="taint firewall disabled"))
     elif fw_decision.action == "deny":
         from openprogram.runtime.permissions import refusal
 
@@ -626,22 +485,22 @@ def _evaluate_all_layers(
             ),
             rule=fw_decision.rule_id,
         )
-        _finish_hit("5", "taint_firewall", "Dataflow-Taint Firewall", dec, fw_decision.reason)
-    elif fw_decision.action == "ask" and effective_mode != "bypass" and not policy._reads_for_a_task(name, args, eff_req, fw_decision):
+        _finish_hit("3", "taint_firewall", "Dataflow-Taint Firewall", dec, fw_decision.reason)
+    elif fw_decision.action == "ask" and eff_mode != "bypass" and not policy._reads_for_a_task(name, args, eff_req, fw_decision):
         dec = policy._ask_or_nobody(eff_tool, eff_req, args, "TAINT_FIREWALL_ASK", "rule", rule=fw_decision.rule_id)
-        _finish_hit("5", "taint_firewall", "Dataflow-Taint Firewall", dec, fw_decision.reason)
+        _finish_hit("3", "taint_firewall", "Dataflow-Taint Firewall", dec, fw_decision.reason)
     else:
         layers.append(_layer_row(
-            "5", "taint_firewall", "Dataflow-Taint Firewall", "passed",
+            "3", "taint_firewall", "Dataflow-Taint Firewall", "passed",
             detail=f"tier={taint_summary.tier}, firewall_action={fw_decision.action}",
         ))
 
-    # Layer 6: MCP Supply-Chain Quarantine
+    # Layer 4: MCP Supply-Chain Quarantine
     mcp_srv = mcp_server_name(name, eff_tool)
     if decided:
-        layers.append(_layer_row("6", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "not_reached"))
+        layers.append(_layer_row("4", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "not_reached"))
     elif not mcp_srv:
-        layers.append(_layer_row("6", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "skipped", detail="not an MCP tool"))
+        layers.append(_layer_row("4", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "skipped", detail="not an MCP tool"))
     else:
         from openprogram.state.safeguards.mcp_supply_chain import (
             get_mcp_supply_chain_store,
@@ -649,12 +508,12 @@ def _evaluate_all_layers(
         )
 
         if not has_mcp_supply_chain_store():
-            layers.append(_layer_row("6", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "skipped", detail="MCP supply-chain store unconfigured"))
+            layers.append(_layer_row("4", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "skipped", detail="MCP supply-chain store unconfigured"))
         else:
             pin_store = get_mcp_supply_chain_store()
             pin_mode = pin_store.get_policy(ws_id).mode
             if pin_mode in {"off", "audit_only"}:
-                layers.append(_layer_row("6", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "skipped", detail=f"supply-chain policy mode={pin_mode}"))
+                layers.append(_layer_row("4", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "skipped", detail=f"supply-chain policy mode={pin_mode}"))
             else:
                 raw_mcp_tool = mcp_raw_tool_name(name, eff_tool)
                 ws_pin = pin_store.get_pin(str(mcp_srv), str(raw_mcp_tool), workspace_id=ws_id)
@@ -668,77 +527,77 @@ def _evaluate_all_layers(
                         ),
                         rule=f"mcp_pin:{ws_pin.status}",
                     )
-                    _finish_hit("6", "mcp_supply_chain", "MCP Supply-Chain Quarantine", dec, ws_pin.quarantine_reason or f"pin status={ws_pin.status}")
+                    _finish_hit("4", "mcp_supply_chain", "MCP Supply-Chain Quarantine", dec, ws_pin.quarantine_reason or f"pin status={ws_pin.status}")
                 else:
-                    layers.append(_layer_row("6", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "passed", detail=f"server={mcp_srv}, status={ws_pin.status if ws_pin else 'untracked'}"))
+                    layers.append(_layer_row("4", "mcp_supply_chain", "MCP Supply-Chain Quarantine", "passed", detail=f"server={mcp_srv}, status={ws_pin.status if ws_pin else 'untracked'}"))
 
     # Evaluate owner permission rules once (for both trace & rules_explanation)
     rules_explanation = policy.explain_rules(eff_rules, name, args)
     verdict, matched_rule = policy.rule_for_call(eff_rules, name, args, session_id=req_sid)
 
-    # Layer 7: Owner Deny Rules
+    # Layer 5: Owner Deny Rules
     if decided:
-        layers.append(_layer_row("7", "deny_rules", "Owner Deny Rules", "not_reached"))
+        layers.append(_layer_row("5", "deny_rules", "Owner Deny Rules", "not_reached"))
     elif verdict == "deny":
         from openprogram.runtime.permissions import refusal
 
         origin = rule_origin(eff_req.session_id, matched_rule, "deny")
         dec = policy._deny(refusal.rule_deny(name, args, matched_rule, origin), rule=matched_rule)
-        _finish_hit("7", "deny_rules", "Owner Deny Rules", dec, f"matched deny rule {matched_rule!r} ({origin})")
+        _finish_hit("5", "deny_rules", "Owner Deny Rules", dec, f"matched deny rule {matched_rule!r} ({origin})")
     else:
-        layers.append(_layer_row("7", "deny_rules", "Owner Deny Rules", "passed", detail="no deny rule matched"))
+        layers.append(_layer_row("5", "deny_rules", "Owner Deny Rules", "passed", detail="no deny rule matched"))
 
-    # Layer 8: Plan Mode Read-Only Promise
+    # Layer 6: Plan Mode Read-Only Promise
     if decided:
-        layers.append(_layer_row("8", "plan_mode", "Plan Mode Read-Only Guard", "not_reached"))
+        layers.append(_layer_row("6", "plan_mode", "Plan Mode Read-Only Guard", "not_reached"))
     elif eff_mode == "plan" and _unsafe_in_plan(name, args):
         from openprogram.runtime.permissions import refusal
 
         dec = policy._deny(refusal.plan(name, args))
-        _finish_hit("8", "plan_mode", "Plan Mode Read-Only Guard", dec, "Plan mode denies mutating tool calls")
+        _finish_hit("6", "plan_mode", "Plan Mode Read-Only Guard", dec, "Plan mode denies mutating tool calls")
     else:
         layers.append(_layer_row(
-            "8", "plan_mode", "Plan Mode Read-Only Guard",
+            "6", "plan_mode", "Plan Mode Read-Only Guard",
             "passed" if eff_mode == "plan" else "skipped",
             detail="read-only tool allowed in plan mode" if eff_mode == "plan" else f"mode is {eff_mode}, not plan",
         ))
 
-    # Layer 8.5: PreToolUse Hook "ask" Directive
+    # Layer 6.5: PreToolUse Hook "ask" Directive
     hook_dir = active_hook_directive(name)
     if decided:
-        layers.append(_layer_row("8.5", "hook_ask", "PreToolUse Hook Ask Directive", "not_reached"))
+        layers.append(_layer_row("6.5", "hook_ask", "PreToolUse Hook Ask Directive", "not_reached"))
     elif hook_dir is not None and hook_dir.decision == "ask":
         hook_rule = hook_dir.hook_name or "PreToolUse"
         dec = policy._ask_or_nobody(eff_tool, eff_req, args, "HOOK_ASK", "hook", hook_rule)
-        _finish_hit("8.5", "hook_ask", "PreToolUse Hook Ask Directive", dec, hook_dir.reason or f"hook {hook_rule} requested approval")
+        _finish_hit("6.5", "hook_ask", "PreToolUse Hook Ask Directive", dec, hook_dir.reason or f"hook {hook_rule} requested approval")
     else:
-        layers.append(_layer_row("8.5", "hook_ask", "PreToolUse Hook Ask Directive", "passed", detail="no active PreToolUse ask directive"))
+        layers.append(_layer_row("6.5", "hook_ask", "PreToolUse Hook Ask Directive", "passed", detail="no active PreToolUse ask directive"))
 
-    # Layer 9: Owner Ask Rules & Sensitive Site Guard
+    # Layer 7: Owner Ask Rules & Sensitive Site Guard
     if decided:
-        layers.append(_layer_row("9", "ask_rules", "Owner Ask Rules & Sensitive Sites", "not_reached"))
+        layers.append(_layer_row("7", "ask_rules", "Owner Ask Rules & Sensitive Sites", "not_reached"))
     elif verdict == "ask":
         code = "SITE_ASK" if site_rules.asks_about_site(name, matched_rule) else "RULE_ASK"
         dec = policy._ask_or_nobody(eff_tool, eff_req, args, code, "rule", matched_rule)
-        _finish_hit("9", "ask_rules", "Owner Ask Rules & Sensitive Sites", dec, f"matched ask rule {matched_rule!r}")
+        _finish_hit("7", "ask_rules", "Owner Ask Rules & Sensitive Sites", dec, f"matched ask rule {matched_rule!r}")
     elif site_rules.sensitive_question(name, args, eff_rules, req_sid):
         dec = policy._ask_or_nobody(eff_tool, eff_req, args, "SITE_ASK", "rule")
-        _finish_hit("9", "ask_rules", "Owner Ask Rules & Sensitive Sites", dec, "sensitive sign-in or payment page requires approval")
+        _finish_hit("7", "ask_rules", "Owner Ask Rules & Sensitive Sites", dec, "sensitive sign-in or payment page requires approval")
     else:
-        layers.append(_layer_row("9", "ask_rules", "Owner Ask Rules & Sensitive Sites", "passed", detail="no ask rule or sensitive site triggered"))
+        layers.append(_layer_row("7", "ask_rules", "Owner Ask Rules & Sensitive Sites", "passed", detail="no ask rule or sensitive site triggered"))
 
-    # Layer 10: Agent Outbound Hold
+    # Layer 8: Agent Outbound Hold
     if decided:
-        layers.append(_layer_row("10", "outbound_hold", "Agent Outbound Draft Hold", "not_reached"))
+        layers.append(_layer_row("8", "outbound_hold", "Agent Outbound Draft Hold", "not_reached"))
     elif policy._held_outbound(name, eff_req):
         dec = policy._ask_or_nobody(eff_tool, eff_req, args, "RULE_OUTBOUND_HOLD", "rule")
-        _finish_hit("10", "outbound_hold", "Agent Outbound Draft Hold", dec, "outbound send-on-behalf action held as draft")
+        _finish_hit("8", "outbound_hold", "Agent Outbound Draft Hold", dec, "outbound send-on-behalf action held as draft")
     else:
-        layers.append(_layer_row("10", "outbound_hold", "Agent Outbound Draft Hold", "passed", detail="not held as outbound draft"))
+        layers.append(_layer_row("8", "outbound_hold", "Agent Outbound Draft Hold", "passed", detail="not held as outbound draft"))
 
-    # Layer 11: Owner Allow Rules & Subordinate PreToolUse Hook Allow
+    # Layer 9: Owner Allow Rules & Subordinate PreToolUse Hook Allow
     if decided:
-        layers.append(_layer_row("11", "allow_rules", "Owner Allow Rules & Hook Allow", "not_reached"))
+        layers.append(_layer_row("9", "allow_rules", "Owner Allow Rules & Hook Allow", "not_reached"))
     else:
         hook_allowed = False
         eff_verdict, eff_rule = verdict, matched_rule
@@ -746,40 +605,27 @@ def _evaluate_all_layers(
             eff_verdict is None
             and hook_dir is not None
             and hook_dir.decision == "allow"
-            and effective_mode != "plan"
             and eff_mode != "plan"
             and name != "exit_plan_mode"
         ):
             eff_verdict, eff_rule, hook_allowed = "allow", (hook_dir.hook_name or "PreToolUse"), True
         if eff_verdict == "allow":
-            if org_preset == "workspace" and not safe_call(name, args) and not identity.path_is_safe(name, args, eff_req):
-                from openprogram.runtime.permissions import refusal
-
-                dec = policy._deny(
-                    refusal.rule_deny(
-                        name, args, "org_policy:workspace",
-                        "Organization/workspace policy forbids out-of-workspace mutation",
-                    ),
-                    rule="org_policy:workspace",
-                )
-                _finish_hit("11", "allow_rules", "Owner Allow Rules & Hook Allow", dec, "workspace preset forbids out-of-workspace mutation despite allow rule")
-            else:
-                dec = policy._allow("hook", "HOOK_ALLOW", eff_rule) if hook_allowed else policy._allow("rule", "RULE_ALLOW", eff_rule)
-                _finish_hit(
-                    "11", "allow_rules", "Owner Allow Rules & Hook Allow", dec,
-                    f"allowed by hook {eff_rule!r}" if hook_allowed else f"matched allow rule {eff_rule!r}",
-                )
+            dec = policy._allow("hook", "HOOK_ALLOW", eff_rule) if hook_allowed else policy._allow("rule", "RULE_ALLOW", eff_rule)
+            _finish_hit(
+                "9", "allow_rules", "Owner Allow Rules & Hook Allow", dec,
+                f"allowed by hook {eff_rule!r}" if hook_allowed else f"matched allow rule {eff_rule!r}",
+            )
         else:
-            layers.append(_layer_row("11", "allow_rules", "Owner Allow Rules & Hook Allow", "passed", detail="no allow rule matched"))
+            layers.append(_layer_row("9", "allow_rules", "Owner Allow Rules & Hook Allow", "passed", detail="no allow rule matched"))
 
-    # Layer 12: Mode Decision
+    # Layer 10: Mode Decision
     if decided:
-        layers.append(_layer_row("12", "mode", "Permission Mode Decision", "not_reached"))
+        layers.append(_layer_row("10", "mode", "Permission Mode Decision", "not_reached"))
     else:
-        dec = policy._mode_decision(eff_tool, eff_req, args, mode_override=mode_override)
+        dec = policy._mode_decision(eff_tool, eff_req, args)
         _finish_hit(
-            "12", "mode", "Permission Mode Decision", dec,
-            f"mode={effective_mode} resolved to {dec.outcome} ({dec.code})",
+            "10", "mode", "Permission Mode Decision", dec,
+            f"mode={eff_mode} resolved to {dec.outcome} ({dec.code})",
         )
 
     assert winner_decision is not None
@@ -829,8 +675,7 @@ def _evaluate_all_layers(
         "args": args,
         "session_id": session_id,
         "cwd": eff_cwd,
-        "permission_mode": effective_mode,
-        "requested_permission_mode": eff_mode,
+        "permission_mode": eff_mode,
         "decision": winner_decision.outcome,
         "code": winner_decision.code,
         "winning_layer": winner_layer_id,
@@ -875,7 +720,7 @@ def format_permission_explanation(report: dict[str, Any], *, markdown: bool = Tr
         lines.append(tr(f"- **Reason**: {refusal_info['why']}", f"- **拒绝原因**：{refusal_info['why']}"))
 
     lines.append("")
-    lines.append(tr("#### 12-Layer Evaluation", "#### 12 层权限评估"))
+    lines.append(tr("#### 10-Layer Evaluation", "#### 10 层权限评估"))
     for row in report.get("layers") or ():
         idx = row.get("index", "")
         lid = row.get("id", "")

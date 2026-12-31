@@ -56,7 +56,7 @@ def _parse_url_candidate(candidate: str) -> SessionLinkRef | None:
         session_id = _validate_id(raw_id)
         return SessionLinkRef(session_id=session_id, explicit_link=True) if session_id else None
 
-    if scheme in ("openprogram", "openprogram-dev"):
+    if scheme == "openprogram":
         segments = [p for p in [parsed.netloc, *parsed.path.split("/")] if p]
         if len(segments) == 2 and segments[0] in ("s", "session"):
             session_id = _validate_id(segments[1])

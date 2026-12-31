@@ -20,6 +20,7 @@
 <tbody>
 <tr><th scope="row">手柄</th><td><code translate="no">.rail-resize-handle</code>，分隔线两侧约 8px 可点击，不影响布局宽度。外壳允许它溢出，内部内容仍裁切。</td></tr>
 <tr><th scope="row">拖动</th><td>只有主键触发；手柄上禁用触摸平移和文字选择。悬停时出现和分屏分隔线相同的短条，位于两张卡片之间 8px 缝隙的正中；拖动时变实，仅在主动拖动并锁定到吸附宽度期间短条拉长并变成主题色，脱离吸附、松开、取消、窗口失焦或重置结束后立即消失。</td></tr>
+<tr><th scope="row">拖动开销</th><td>主动拖动与重置滑行自按下起通过 <code translate="no">lib/tabs/canvas/rail-motion.ts</code> 广播，使屏幕外聊天消息重排（<code translate="no">data-width-settling</code>）、输入框边缘环定位和列表底端锚定推迟到松开后执行；<code translate="no">aria-valuenow</code> 在松开或键盘调整时同步。</td></tr>
 <tr><th scope="row">回到默认</th><td>两侧相同：双击拖动条，或焦点在拖动条上时按 Enter，用 280ms 缓出回到 288px；宽度像拖动一样逐帧变化，侧栏里面的内容跟着边缘一起动。处于默认宽度时不保存，到达后拖动条不保留高亮。</td></tr>
 <tr><th scope="row">吸附</th><td>采用非对称滞回磁吸定位：拖动进入可达吸附点 14px 内即吸附过去（单帧快速越过吸附点且仍在 24px 范围内也会捕获），锁定后保持在吸附宽度上直到指针拉出超过 24px 才平滑脱离，双向一致且不抖动。左侧栏只有 288px 一个吸附点。右侧栏是 288、544、800px，正好放下一、二、三列完整的<a href="../chat/activity-panel.zh.html#agent-chart">运行记录时间图</a>。</td></tr>
 <tr><th scope="row">结束拖动</th><td>松开、指针取消或窗口失焦。窗口级结束事件作为被捕获手柄事件的补充；移动事件发现按键已松开也会结束。每次都恢复折叠动画。</td></tr>
@@ -27,7 +28,7 @@
 </table>
 
 <h2 id="left-width-levels">左侧栏在不同宽度下显示什么</h2>
-<p>列表按自己的宽度判断，不看窗口宽度。<code translate="no">components/sidebar/use-wide-list.ts</code> 把列表自己的宽度换算成列数，列数变化时所有部件在同一次渲染里一起变。</p>
+<p>列表按自己的宽度判断，不看窗口宽度。<code translate="no">components/sidebar/use-wide-list.ts</code> 把列表自己的宽度换算成列数，列数变化时所有部件在同一次渲染里一起变。窄栏模式下会固定导航行容量快照，避免窄栏拖动触发无效订阅更新。</p>
 <table class="stack">
 <thead><tr><th scope="col">列表宽度</th><th scope="col">显示</th></tr></thead>
 <tbody>
@@ -50,7 +51,7 @@
 <p>抽屉怎么动，列表的框都不变；列表末尾留出和抽屉一样高的空间，最后一个会话可以滚到抽屉上方。抽屉的每一部分都有侧边栏自己的底色，不会透出后面的列表。状态和时间在第一行与下一行之间移动。</p>
 <p>侧边栏窄于 340px 时，折叠后的第一行只在标题旁留时间，状态由圆点表示。</p>
 <p>Tab 键展开或收起左侧边栏（<code translate="no">app.toggleSidebar</code>，可以在设置里换成别的键）。在消息输入框以外的输入框里、菜单或对话框里、输入框有建议可以采用时，以及用键盘逐个走控件时（Shift+Tab 开始），Tab 仍做原来的事。</p>
-<p>运行中的会话每 2 秒更新一次详情，数据来自 <code translate="no">get_session_glance</code>（<code translate="no">sidebar/sessions/session-detail.tsx</code>）。</p>
+<p>详情来自 <code translate="no">get_session_glance</code>：一轮开始、结束或提问时读取，运行期间每 5 秒再读一次。页面已持有其回复的运行中会话，正在做什么直接取自这条回复，实时更新，读取间隔为 10 秒（<code translate="no">sidebar/sessions/session-detail.tsx</code>）。</p>
 <p>会话详情使用共享时钟。空闲会话按最近活动时间计算，运行中的会话按开始时间计算。时钟仅在显示的时间文字改变时触发重绘。时间无效时不订阅时钟。切换会话或窗口恢复可见时立即显示当前值。</p>
 
 <h2 id="what-stays-moves">一直在的东西移动过去</h2>

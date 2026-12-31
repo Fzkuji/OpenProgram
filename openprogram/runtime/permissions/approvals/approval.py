@@ -194,7 +194,6 @@ def wrap_with_approval(
         "SANDBOX_ESCALATION",
         "RULE_OUTBOUND_HOLD",
         "HOOK_ASK",
-        "ABAC_APPROVAL",
         "TAINT_FIREWALL_ASK",
         "TAINT_ESCALATION",
         "AUTO_REFUSAL_FALLBACK",

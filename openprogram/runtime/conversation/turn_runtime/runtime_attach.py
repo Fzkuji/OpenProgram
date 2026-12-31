@@ -224,13 +224,12 @@ def _wrap_agentic_runtime_block(
                 owner_generation = owner.owner_lease.get("generation") if owner else None
 
                 from openprogram.runtime.conversation import turn_runtime as dispatcher
-                profile = (req.profile_snapshot if req.profile_snapshot is not None
-                           else dispatcher._load_agent_profile(req.agent_id))
+                profile = dispatcher.turn_profile(req)
                 from openprogram.models.providers.failures.errors import LLMError
                 selected_model = None
                 model_setup_error = None
                 try:
-                    selected_model = dispatcher._resolve_model(profile, req.model_override)
+                    selected_model = dispatcher.turn_model(req, profile, req.model_override)
                 except LLMError as error:
                     # Model-free Programs still execute; the child retains
                     # this terminal selection failure for actual model calls.

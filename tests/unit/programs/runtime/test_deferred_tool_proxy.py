@@ -1499,11 +1499,11 @@ def test_read_only_envelope_blocks_two_hop_mutating_wrapper_chaining_to_read():
             tool_profiles._profiles[wrapper_name] = old_profile
 
 
-def test_card_text_and_escalation_preserve_untruncated_preview_page_script_and_target_tool(monkeypatch):
-    """Proxied ``self_update`` retry previews, ``page_script``, ``exit_plan_mode``, screen rules,
-    and escalation routing use the proxied target tool rather than ``tool_search``."""
+def test_card_text_preserves_untruncated_preview_page_script_and_target_tool():
+    """Proxied ``self_update`` retry previews, ``page_script``, ``exit_plan_mode`` and
+    screen rules use the proxied target tool rather than ``tool_search``."""
     from types import SimpleNamespace
-    from openprogram.runtime.permissions.approvals import card_text, escalation
+    from openprogram.runtime.permissions.approvals import card_text
 
     # 1. Proxied self_update retry with large (>2000 char) candidate preview is NOT truncated
     big_diff = "x" * 4000
@@ -1564,22 +1564,3 @@ def test_card_text_and_escalation_preserve_untruncated_preview_page_script_and_t
     assert fields["prompt"] == "Approve this plan?"
     assert fields["detail"] == "1. Do X\n2. Do Y"
     assert fields["shown_args"] == {}
-
-    # 4. Escalation wait hook attributes the proxied target tool name (runs) instead of tool_search
-    registered: list[dict] = []
-
-    class _FakeRouter:
-        def register_wait(self, wait_id, **kwargs):
-            registered.append({"wait_id": wait_id, **kwargs})
-
-    monkeypatch.setattr(escalation, "get_approval_escalation_router", lambda: _FakeRouter())
-    rec = SimpleNamespace(
-        wait_id="w-esc-1",
-        execution_id="exec-esc-1",
-        attempt_id="att-1",
-        generation=1,
-        request={"tool": "tool_search", "runs": "self_update", "risk_level": "high"},
-    )
-    escalation._on_approval_wait_opened(rec, session_id="s-esc")
-    assert len(registered) == 1
-    assert registered[0]["tool"] == "self_update"

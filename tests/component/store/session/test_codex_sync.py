@@ -411,3 +411,38 @@ def test_codex_is_pinned_syncs_at_rest_with_anti_clobber(codex, store, tmp_path)
         connection.execute("UPDATE threads SET is_pinned = 0 WHERE id = 'pin-1'")
     _sync(codex, store, tmp_path)
     assert store.get_session(sid)["pinned"] is False
+
+
+def test_what_is_archived_in_codex_shows_here_as_soon_as_its_list_moved(codex, store, tmp_path, monkeypatch):
+    from openprogram.state.store.session.external_import import live, service
+    from tests.support.sources import entry_of
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    monkeypatch.setattr(live, "LIST_SPACING_SECONDS", 0.0)
+    monkeypatch.setattr(live, "REST", 0.0)
+    codex.thread("a", [_turn("t", "first", "A", 1)])
+    codex.thread("b", [_turn("u", "second", "B", 2)])
+    follower = live.Follower(claude_homes=[], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+                             codex_home=codex.home, antigravity_homes=[], cursor_homes=[], hermes_homes=[], store=store)
+    follower.wake(everything=True)
+    sid = entry_of(store, "codex", "a")["session_id"]
+    for archived in (1, 0):
+        with sqlite3.connect(codex.db) as connection:
+            connection.execute("UPDATE threads SET archived=? WHERE id='a'", (archived,))
+        follower.wake(paths={str(codex.db)})
+        assert bool(store.get_session(sid).get("archived")) == bool(archived)
+        assert not store.get_session(entry_of(store, "codex", "b")["session_id"]).get("archived")
+
+
+def test_a_list_that_cannot_be_read_now_archives_nothing(tmp_path):
+    from openprogram.state.store.session.external_import import deepseek_harness
+
+    log = tmp_path / "sessions" / "p" / "one" / deepseek_harness.LOG_NAME
+    listed = tmp_path / "storages" / "workspace.json"
+    for path in (log, listed):
+        path.parent.mkdir(parents=True)
+    log.write_bytes(b"")
+    listed.write_text(json.dumps({"tables": {"workspaces": {"w": {"path": "/r", "sessionIds": ["one"]}}}}))
+    assert [one.id for one in deepseek_harness.conversations(tmp_path)] == ["one"]
+    listed.write_text('{"tables"')
+    assert [one.id for one in deepseek_harness.conversations(tmp_path)] == ["one"]

@@ -45,7 +45,6 @@ EXPECTED_CONSUMERS = {
     "updater.github",
     "harness.codex.release",
     "office.assets",
-    "self_update.electron",
     "provider.fixed_api",
     "provider.configured_api",
     "provider.native_api",
@@ -69,10 +68,8 @@ EXPECTED_CONSUMERS = {
     "mcp.oauth.refresh",
     "mcp.oauth.sign_in",
     "mcp.oauth21.cimd",
-    "runtime.webhooks.outbound",
     "runtime.event_source.page",
     "runtime.event_source.repository",
-    "forge.api",
     "forge.gitlab.owner",
 }
 
@@ -135,9 +132,6 @@ EXPECTED_FIXED_ORIGINS = {
         {"https://raw.githubusercontent.com", "https://registry.npmjs.org", "https://releases.openai.com"}
     ),
     "office.assets": frozenset({"https://github.com", "https://release-assets.githubusercontent.com"}),
-    "self_update.electron": frozenset(
-        {"https://github.com", "https://release-assets.githubusercontent.com"}
-    ),
     "provider.fixed_api": frozenset(
         {
             "https://ai-gateway.vercel.sh",
@@ -215,9 +209,6 @@ def test_every_consumer_declares_finite_limits_and_mime_policy():
         if key == "office.assets":
             # The pinned optional archive streams to disk, not an in-memory API body.
             assert spec.max_decoded_body_bytes == OFFICE_DOWNLOAD_BYTES
-        elif key == "self_update.electron":
-            # So does the pinned Electron archive a complete self-update build needs.
-            assert spec.max_decoded_body_bytes == 512 * 1024 * 1024
         else:
             assert 0 < spec.max_decoded_body_bytes <= 128 * 1024 * 1024
         assert spec.accepted_mime_prefixes

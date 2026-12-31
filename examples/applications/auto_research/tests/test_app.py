@@ -200,3 +200,78 @@ def test_the_page_tells_a_git_timeout_from_an_online_only_repository(paper, monk
     assert "Git did not answer" in shown(lambda: repository.output(paper, "status"))
     monkeypatch.setattr(backend, "cloud_only", lambda git_dir: "index")
     assert shown(lambda: backend.project(Context(paper))).endswith("is in a cloud drive")
+
+
+def test_init_repo_creates_git_repo_and_initial_commit_without_touching_existing_files(tmp_path):
+    folder = tmp_path / "LLM Agent Memory"
+    folder.mkdir()
+    notes = folder / "notes.md"
+    notes.write_text("# Notes\n", encoding="utf-8")
+
+    created = backend.init_repo({"path": str(folder)}, Context(""))
+    assert created["project"] == str(folder.resolve())
+    assert created["already_repo"] is False
+    assert created["created_gitignore"] is True
+    assert created["head"]
+    assert (folder / ".git").is_dir()
+    assert (folder / ".gitignore").is_file()
+    # Existing files stay untouched in working tree, not silently committed.
+    assert notes.read_text(encoding="utf-8") == "# Notes\n"
+    tracked = subprocess.run(["git", "-C", str(folder), "ls-files"], capture_output=True, text=True, check=True)
+    assert tracked.stdout.splitlines() == [".gitignore"]
+    assert backend.project(Context(""), {"project": str(folder)}) == folder.resolve()
+
+    # Calling init_repo again is idempotent and preserves existing files/gitignore.
+    (folder / ".gitignore").write_text("custom\n", encoding="utf-8")
+    again = backend.init_repo({"path": str(folder)}, Context(""))
+    assert again["already_repo"] is True
+    assert again["created_gitignore"] is False
+    assert (folder / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+
+
+def test_init_repo_preserves_preexisting_gitignore_with_empty_root_commit(tmp_path):
+    folder = tmp_path / "Paper Draft"
+    folder.mkdir()
+    (folder / ".gitignore").write_text("keep-me\n", encoding="utf-8")
+
+    created = backend.init_repo({"path": str(folder)}, Context(""))
+    assert created["created_gitignore"] is False
+    assert created["head"]
+    assert (folder / ".gitignore").read_text(encoding="utf-8") == "keep-me\n"
+    tracked = subprocess.run(["git", "-C", str(folder), "ls-files"], capture_output=True, text=True, check=True)
+    assert tracked.stdout.strip() == ""
+
+
+def test_init_repo_refuses_protected_nested_and_parent_of_repos(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    downloads = fake_home / "Downloads"
+    downloads.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    with pytest.raises(ValueError, match="protected folder"):
+        backend.init_repo({"path": str(fake_home)}, Context(""))
+    with pytest.raises(ValueError, match="protected folder"):
+        backend.init_repo({"path": str(downloads)}, Context(""))
+
+    outer = tmp_path / "outer-repo"
+    inner = outer / "sub"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+    with pytest.raises(ValueError, match="inside an existing Git repository"):
+        backend.init_repo({"path": str(inner)}, Context(""))
+
+    collection = tmp_path / "workspace"
+    child_repo = collection / "proj-a"
+    child_repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(child_repo)], check=True)
+    with pytest.raises(ValueError, match="contains existing Git repositories"):
+        backend.init_repo({"path": str(collection)}, Context(""))
+
+
+def test_explain_preserves_spaces_and_translates_init_repo_guards():
+    app = (Path(backend.__file__).parent / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert r"(.+?) is not a Git repository" in app
+    assert r"is a protected folder and cannot be initialized as a Git repository" in app
+    assert r"is inside an existing Git repository" in app
+    assert r"contains existing Git repositories" in app
+

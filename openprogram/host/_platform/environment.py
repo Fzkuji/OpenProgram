@@ -624,16 +624,6 @@ def _linux_systemd_user_reason() -> str | None:
     return detail
 
 
-def conversational_update_backend() -> str | None:
-    """Installed source-update controller adapter, not the release updater.
-
-    A worker service adapter alone is insufficient: packaging, activation,
-    recovery and native verification must all implement the same transaction.
-    Only the macOS controller currently supplies that complete adapter.
-    """
-    return "launchd" if _sys.platform == "darwin" else None
-
-
 def worker_service_backend() -> str | None:
     """Name of the per-user worker service adapter for this host."""
 

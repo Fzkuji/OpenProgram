@@ -246,7 +246,7 @@ export function harnessName(state: HarnessState): string {
 
 /** OpenProgram and each outside agent: the Harness chip's menu and the phone's Harness row. */
 /** Switch the conversation to OpenProgram or an outside agent; the rows
- *  below and the phone app's iOS menu pick through it. */
+ *  below and the phone's settings popup pick through it. */
 export function useHarnessPick(state: HarnessState, onPicked: () => void) {
   const { text } = useTranslation();
   const { sessionId, chatKey } = useBoundChat();
@@ -396,7 +396,7 @@ function agentRowLabel(a: { id: string; label: string }, text: (en: string, zh: 
 
 /** A harness's agent choices, grouped by kind: the Agent chip's menu and the phone's Agent row. */
 /** A harness's agent choices in their groups, and the pick: the rows
- *  below and the phone app's iOS menu. */
+ *  below and the phone's settings popup. */
 export function useHarnessAgents(state: HarnessState, onPicked: () => void) {
   const { text } = useTranslation();
   const { sessionId, chatKey } = useBoundChat();

@@ -1,6 +1,6 @@
 /**
- * Rows a reload restored wait for their session's run state: until then an
- * interrupted turn may still be continued, which a sent message would replace.
+ * Rows a reload restored go once the page knows its Worker, each to its own
+ * branch; one that names no branch waits for the person.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -19,11 +19,12 @@ Object.defineProperty(navigator, "locks", { configurable: true, value: {
   query: async () => ({ held: [] }),
 } });
 
-const { useSendQueue, registerChatSender, reconcileAfterSessionLoad } = await import("../../../lib/chat/send/send-queue.ts");
+const { useSendQueue, registerChatSender } = await import("../../../lib/chat/send/send-queue.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+const { noteWorkerCapabilities } = await import("../../../lib/net/ws/worker-capabilities.ts");
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test("a restored row is sent once its session is known to be idle and decided", async () => {
+test("a restored row is sent once the Worker is known", async () => {
   const sent = [];
   registerChatSender((args) => { sent.push(args); return true; });
   useSessionStore.getState().setComposerSettings({ active_branch_id: "first" }, "A");
@@ -31,12 +32,10 @@ test("a restored row is sent once its session is known to be idle and decided", 
   // What reading its files back does when they arrive.
   useSendQueue.getState().drain("A");
   assert.deepEqual(sent, []);
-  reconcileAfterSessionLoad("A", false, null, true, true);
-  await settle();
-  assert.deepEqual(sent, []);
-  reconcileAfterSessionLoad("A", false, null);
+  noteWorkerCapabilities({ capabilities: ["waiting_messages", "repeat_send"] });
   await settle();
   assert.deepEqual(sent.map((send) => send.text), ["typed before the reload"]);
-  assert.deepEqual(sent.map((send) => [send.branchId, send.request.requestId]), [["first", "saved-id"]]);
-  assert.deepEqual(useSendQueue.getState().queues.A.map((row) => [row.id, row.branchId]), [["unowned", undefined]]);
+  assert.deepEqual(sent.map((send) => [send.branchId, send.requestId]), [["first", "saved-id"]]);
+  assert.deepEqual(useSendQueue.getState().queues.A.map((row) => [row.id, row.branchId, Boolean(row.sending)]),
+    [["unowned", undefined, false], ["q1", "first", true]]);
 });

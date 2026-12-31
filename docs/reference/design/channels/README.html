@@ -1,7 +1,8 @@
 <title>Channels</title>
 <meta name="description" content="How messages travel between chat platforms and agents, and where each channel design lives.">
 <h1>Channels</h1>
-<p>A message to the bot on Telegram, Discord, Slack or personal WeChat starts a turn for the bound agent; the reply returns to the same chat. Channels run inside the background worker. No public webhook: every adapter connects outward (Telegram long-poll, Discord Gateway, Slack Socket Mode, WeChat iLink long-poll).</p>
+<p>A message to the bot on Telegram, Discord, Slack, personal WeChat, Feishu / Lark or DingTalk starts a turn for the bound agent; the reply returns to the same chat. Channels run inside the background worker. No public webhook: every adapter connects outward (Telegram long-poll, Discord Gateway, Slack Socket Mode, WeChat iLink long-poll, Feishu long connection, DingTalk Stream mode).</p>
+<p>A reply that finds the platform unreachable is kept and sent when it is back (<a href="design.html#outbox">Messages that wait</a>).</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Does</th></tr></thead>
 <tbody>

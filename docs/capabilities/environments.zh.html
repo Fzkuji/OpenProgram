@@ -14,8 +14,8 @@
 <p class="note"><a href="../integrations/channels.zh.html">渠道</a>只决定消息镜像到哪里，绑定渠道不会改变工具运行的位置。</p>
 <h2 id="pick-an-environment-for-a-new-chat">在机器上打开项目</h2>
 <ol class="flow fig-narrow">
-<li>在新对话里打开顶栏的项目菜单，选<strong>在…上打开文件夹</strong>；或在项目页选<strong>添加项目文件夹…</strong>。</li>
-<li>选机器。未连接的机器显示为灰色；<strong>添加设备…</strong>打开设置 → 设备。</li>
+<li>在新对话里，先在消息框上方的设备胶囊里选机器（未连接的机器显示为灰色；<strong>添加设备…</strong>打开设置 → 设备），或在项目页选<strong>添加项目文件夹…</strong>。</li>
+<li>如果那台机器还没有项目，会直接打开它的文件夹选择器；否则打开旁边的项目菜单，选择它已有的项目或直接点<strong>打开文件夹…</strong>。</li>
 <li>选文件夹。这台电脑和 Docker 机器用平常的文件夹选择器。SSH 主机和 WSL 发行版打开它的文件夹浏览框，从远程文件夹或 home 开始；可以输入路径或点进子文件夹。</li>
 </ol>
 <p id="wsl">在 Windows 上，机器列表还列出每个已安装的 WSL 发行版，例如 <strong>Ubuntu（WSL）</strong>。选中后打开它的文件夹，并以它自己的名称加入设备。</p>
@@ -24,7 +24,7 @@
 <li><strong>终端</strong>页在项目的 Linux 文件夹里打开 Shell；其中的 <strong>Claude Code</strong> 启动发行版里安装的 <code translate="no">claude</code>。</li>
 <li>文件夹浏览框也接受 Windows 写法，如 <code translate="no">\\wsl.localhost\Ubuntu\home\me</code> 或 <code translate="no">C:\work</code>；后者打开为 <code translate="no">/mnt/c/work</code>，Linux 工具在那里比在 Linux 文件夹里慢。</li>
 </ul>
-<p>项目菜单按机器分组列出项目，这台电脑在最前。主项目总在这台电脑上。消息框上方的机器按钮显示项目的机器，在那里不能切换，因为由项目决定。要在另一台机器上运行，就在那台机器上打开项目。</p>
+<p>在新对话里，消息框上方的设备胶囊先选机器，旁边的项目菜单列出该机器的项目并提供直接的<strong>打开文件夹…</strong>按钮。主项目总在这台电脑上。对话开始后，项目和机器固定。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">机器图标旁的点</th><th scope="col">含义</th></tr></thead>
 <tbody>

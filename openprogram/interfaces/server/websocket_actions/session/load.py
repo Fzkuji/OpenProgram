@@ -465,6 +465,7 @@ def _assemble_frame(_s, cmd, conv, session_id, transcript, head, spawned_branch,
     except Exception as _e:
         _s._log(f"[load_session] branches snapshot skipped {session_id}: {_e}")
     from openprogram.programs.tools.planning.goal.presentation import history_projection
+    from openprogram.interfaces.server.websocket_actions.chat import waiting
     from .listing import build_session_row
     tree_data = {}  # tree Context retired — execution trace lives in SessionDB DAG nodes
     data = {
@@ -507,6 +508,8 @@ def _assemble_frame(_s, cmd, conv, session_id, transcript, head, spawned_branch,
         # hydrate from these; live changes ride todos_update frames.
         "todos": _session_todos(session_id) if reads("todos") else [],
         "todo_plans": _session_todo_plans(session_id) if reads("todo_plans") else [],
+        # A person's messages that wait for their turn; live changes ride waiting_messages frames.
+        "waiting_messages": waiting.listed(session_id) if reads("waiting_messages") else None,
         "settings": {
             "tools_override": run_cfg.tools_override,
             "web_search": run_cfg.web_search,

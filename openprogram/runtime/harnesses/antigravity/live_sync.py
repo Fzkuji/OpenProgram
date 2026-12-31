@@ -7,8 +7,8 @@ already running (never launches a closed app):
    so permission-mode changes made in Antigravity (e.g. ``Turbo`` <-> ``Auto``) broadcast
    ``agent_settings_changed`` to OpenProgram live.
 2. ``ConversationService/ListConversations`` via :func:`client.list_annotations` so
-   ``pinned`` toggles made in Antigravity App sync inbound into OpenProgram with
-   ``synced_pinned`` anti-clobber protection.
+   ``pinned`` and ``title`` annotation changes made in Antigravity App sync inbound
+   into OpenProgram with anti-clobber protection (``synced_pinned`` and ``_user_titled``).
 """
 from __future__ import annotations
 
@@ -17,8 +17,9 @@ from typing import Any, Callable, Optional
 
 from openprogram.runtime.harnesses.antigravity import client
 from openprogram.state.store.session.external_import import bring, live
-from openprogram.state.store.session.external_import.followed import SPACE, Followed, key as source_key
+from openprogram.state.store.session.external_import.followed import Followed
 from openprogram.state.store.session.external_import.model import ANTIGRAVITY
+from openprogram.state.store.session.external_import.sanitize import remove_secret_values
 
 _log = logging.getLogger(__name__)
 
@@ -70,36 +71,25 @@ def sync_once(
         session_id = str(entry.get("session_id") or "")
         if not session_id or entry.get("gone") or entry.get("deleted"):
             continue
-        ext_pinned = bool(ann.get("pinned"))
-        if "synced_pinned" in entry and bool(entry.get("synced_pinned")) == ext_pinned:
+        title, pinned = remove_secret_values(str(ann.get("title") or "")).strip(), bool(ann.get("pinned"))
+        if entry.get("synced_pinned") is pinned and title in ("", str(entry.get("title") or "").strip()):
+            continue    # as it was: the conversation is not opened for it
+        item = bring.Item(ANTIGRAVITY, cid, title, None, 0.0, pinned=pinned)
+        try:
+            taken, now = bring.take_shown(store, session_id, item, entry)
+        except Exception:  # noqa: BLE001
+            _log.debug("Antigravity live annotation sync skipped for %s (%s)", session_id, cid, exc_info=True)
+            continue
+        if now is entry:
             continue
         pair = store._open(session_id)
-        if pair is None:
-            continue
-        conv_rec = pair[0]
-        updated = False
-        try:
-            with store._head_file_lock(conv_rec), conv_rec.writing() as w:
-                row = store.get_session_meta(session_id)
-                if row is None:
-                    continue
-                now_entry = w.get(SPACE, source_key(ANTIGRAVITY, cid)) or {}
-                before_entry = dict(now_entry)
-                updated = bring.sync_external_pinned(
-                    store, session_id, row, ANTIGRAVITY, cid, ext_pinned, now_entry,
-                )
-                if now_entry != before_entry:
-                    w.put(SPACE, source_key(ANTIGRAVITY, cid), now_entry)
-            if updated:
-                followed.catalog.update(conv_rec.record)
-                changed_sessions.add(session_id)
-                if on_session_updated is not None:
-                    try:
-                        on_session_updated(session_id, {"pinned": ext_pinned})
-                    except Exception:  # noqa: BLE001
-                        _log.debug("on_session_updated failed for %s", session_id, exc_info=True)
-            elif entry.get("synced_pinned") != ext_pinned:
-                followed.catalog.update(conv_rec.record)
-        except Exception:  # noqa: BLE001
-            _log.debug("Antigravity pin sync skipped for %s (%s)", session_id, cid, exc_info=True)
+        if pair is not None:
+            followed.catalog.update(pair[0].record)
+        if taken:
+            changed_sessions.add(session_id)
+            if on_session_updated is not None:
+                try:
+                    on_session_updated(session_id, taken)
+                except Exception:  # noqa: BLE001
+                    _log.debug("on_session_updated failed for %s", session_id, exc_info=True)
     return changed_sessions

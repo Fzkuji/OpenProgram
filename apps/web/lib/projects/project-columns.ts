@@ -42,10 +42,52 @@ export class ProjectColumns {
       heights[column] += height;
       this.changed = true;
     }
-    const out: string[][] = Array.from({ length: columns }, () => []);
+    let out: string[][] = Array.from({ length: columns }, () => []);
     for (const { id } of cards) out[places.get(id)!].push(id);
+    out = this.compact(places, columns, cards, out);
     this.drawn.set(layout, out);
     return out;
+  }
+
+  /** Never leave a leading/interior blank column (e.g. ``[[], [a], []]`` after unpinning
+   *  sibling cards or loose pinned chats) or an empty column while another stacks 2+ cards. */
+  private compact(places: Places, columns: number, cards: readonly Card[], out: string[][]): string[][] {
+    const nonEmpty = out.filter((col) => col.length > 0);
+    const target = Math.min(columns, cards.length);
+    if (target === 0) return out;
+    const hasGap = out.slice(0, nonEmpty.length).some((col) => col.length === 0);
+    const underfilled = nonEmpty.length < target;
+    if (!hasGap && !underfilled) return out;
+
+    if (underfilled) {
+      const fresh: Places = new Map();
+      const heights = Array.from({ length: columns }, () => 0);
+      for (const { id, height, column } of cards) {
+        if (column !== undefined && column >= 0 && column < columns) {
+          fresh.set(id, column);
+          heights[column] += height;
+        }
+      }
+      for (const { id, height } of cards) {
+        if (fresh.has(id)) continue;
+        const column = heights.indexOf(Math.min(...heights));
+        fresh.set(id, column);
+        heights[column] += height;
+      }
+      for (const [id, col] of fresh) places.set(id, col);
+      this.changed = true;
+      const rebuilt: string[][] = Array.from({ length: columns }, () => []);
+      for (const { id } of cards) rebuilt[fresh.get(id)!].push(id);
+      return rebuilt;
+    }
+
+    const shifted: string[][] = Array.from({ length: columns }, () => []);
+    nonEmpty.forEach((colIds, nextCol) => {
+      shifted[nextCol] = colIds;
+      for (const id of colIds) places.set(id, nextCol);
+    });
+    this.changed = true;
+    return shifted;
   }
 
   private places(layout: string, columns: number, cards: readonly Card[]): Places {

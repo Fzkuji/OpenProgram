@@ -60,7 +60,6 @@ def test_all_builtin_tools_have_no_list_typed_or_untyped_enums_on_anthropic() ->
         ("memory_search", "space"),
         ("memory_update", "space"),
         ("memory_update", "layer"),
-        ("cron", "type"),
         ("scheduler", "type"),
         ("web_fetch", "format"),
         ("web_search", "provider"),
@@ -69,7 +68,7 @@ def test_all_builtin_tools_have_no_list_typed_or_untyped_enums_on_anthropic() ->
     ):
         entry = by_name[name]
         # The event of a scheduled task has open fields, which strict would narrow.
-        assert entry.get("strict") is (None if name in ("cron", "scheduler") else True)
+        assert entry.get("strict") is (None if name == "scheduler" else True)
         prop_schema = entry["input_schema"]["properties"][prop]
         assert "anyOf" in prop_schema
         assert {"type": "null"} in prop_schema["anyOf"]

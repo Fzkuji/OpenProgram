@@ -110,10 +110,10 @@ function respond(data) {
 }
 /** The composer's send, as far as the client state goes. */
 function send(sid, text) {
-  pending.setPendingUserText(sid, text, Date.now(), { messageId: `pending_${sid}` });
+  pending.setPendingUserText(sid, text, Date.now(), { messageId: `pending_${sid}`, requestId: `r_${sid}` });
   if (sid.startsWith("local_")) pending.setPendingFirstAck(sid);
   appendLocalUserTurn(sid, `pending_${sid}`, text, undefined, Date.now(), "pending");
-  useSessionStore.getState().setRunningTaskFor(sid, { session_id: sid, msg_id: "", started_at: Date.now() / 1000 });
+  useSessionStore.getState().setRunningTaskFor(sid, { session_id: sid, msg_id: "", client_request_id: `r_${sid}`, started_at: Date.now() / 1000 });
 }
 
 test("an ack from a channel conversation never takes over the open tab", () => {
@@ -157,8 +157,10 @@ test("New chat does not reuse a draft whose first message is on its way", () => 
 test("/goal status during a run leaves the run going", () => {
   const sid = "goal-session";
   useSessionStore.getState().setRunningTaskFor(sid, { session_id: sid, msg_id: "turn1", execution_id: "exec1", started_at: 1 });
-  pending.setPendingUserText(sid, "/goal", Date.now(), { messageId: "pending_goal" });
+  pending.setPendingUserText(sid, "/goal", Date.now(), { messageId: "pending_goal", requestId: "r-goal" });
   respond({ type: "local_command", session_id: sid, command: "goal", content: "Goal: running" });
+  assert.equal(pending.hasPendingUserText(sid), true, "a notice about the goal answers no send");
+  respond({ type: "local_command", session_id: sid, command: "goal", content: "Goal: running", client_request_id: "r-goal" });
   assert.equal(useSessionStore.getState().runningTasks[sid]?.execution_id, "exec1");
   assert.equal(pending.hasPendingUserText(sid), false);
 
@@ -166,12 +168,12 @@ test("/goal status during a run leaves the run going", () => {
   // bubble drawn for it goes: it was no message, only its reply line stays.
   const idle = "goal-idle";
   send(idle, "/goal");
-  respond({ type: "local_command", session_id: idle, command: "goal", content: "No goal" });
+  respond({ type: "local_command", session_id: idle, command: "goal", content: "No goal", client_request_id: `r_${idle}` });
   assert.equal(useSessionStore.getState().runningTasks[idle], undefined);
   assert.equal(selectRow(idle, `pending_${idle}`)(useSessionStore.getState()), undefined);
 });
 
-test("an error without msg_id shows a toast and settles the rejected first send", () => {
+test("an error without msg_id settles the rejected first send, whose row in the queue says why", () => {
   resetTabs();
   const toasts = [];
   const onToast = (event) => toasts.push(event.detail.message);
@@ -180,10 +182,10 @@ test("an error without msg_id shows a toast and settles the rejected first send"
   send(draft, "/goal x");
   respond({ type: "error", session_id: draft, code: "page_context_stale", content: "The submitted Page context is stale." });
   window.removeEventListener("op:toast", onToast);
-  assert.deepEqual(toasts, ["The submitted Page context is stale."]);
+  assert.deepEqual(toasts, []);
   assert.equal(pending.hasPendingFirstAck(draft), false);
   assert.equal(useSessionStore.getState().runningTasks[draft], undefined);
-  assert.equal(selectRow(draft, `pending_${draft}`)(useSessionStore.getState()).status, "error");
+  assert.equal(selectRow(draft, `pending_${draft}`)(useSessionStore.getState()), undefined);
   assert.equal(sessionWasSent(draft), false);
 });
 
@@ -200,7 +202,7 @@ test("a reply not delivered to the bound channel shows a toast and leaves the ru
   window.removeEventListener("op:toast", onToast);
   assert.equal(toasts.length, 1);
   assert.match(toasts[0].message, /WeChat/);
-  assert.match(toasts[0].message, /auth/);
+  assert.match(toasts[0].message, /sign-in/);
   assert.equal(toasts[0].tone, "error");
   assert.equal(useSessionStore.getState().runningTasks.bound?.execution_id, "e2");
 });
@@ -345,7 +347,6 @@ test("New chat reusing a draft leaves the old session at once; Stop then cancels
   const { setNavigate } = await import("../../../lib/nav/navigate.ts");
   const { stopSession } = await import("../../../components/chat/composer/submit/use-chat-submit.ts");
   const { resolveFnFormSessionId } = await import("../../../components/chat/composer/modes/fn-form/session-target.ts");
-  const { releaseStopHold } = await import("../../../lib/chat/send/send-queue.ts");
   const routed = [];
   setNavigate((path) => routed.push(path));
   try {
@@ -377,8 +378,6 @@ test("New chat reusing a draft leaves the old session at once; Stop then cancels
     const cancel = sent.find((frame) => frame.action === "execution.cancel");
     assert.ok(cancel, "Stop sends execution.cancel");
     assert.equal(cancel.execution_id, "exec-new");
-    // Ends the 35 s hold the stop put on the queue: its timer keeps the process alive.
-    releaseStopHold(target, false);
   } finally {
     setNavigate(null);
   }

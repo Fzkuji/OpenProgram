@@ -169,7 +169,27 @@ export function useListWindow(on: boolean): ListWindow {
     if (!on || !scroller) return;
     const moved = () => list.settle("scroll");
     scroller.addEventListener("scroll", moved, { passive: true });
-    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => list.settle("resize"));
+    const heights = new WeakMap<Element, number>();
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+      // Width-only resizes (dragging a narrow sidebar) keep row, header,
+      // footer, and scroller heights unchanged; skip forced getBoundingClientRect
+      // reads and flushSync when no observed box changed height.
+      let heightChanged = !entries || entries.length === 0;
+      for (const entry of entries ?? []) {
+        const h = entry.contentRect?.height;
+        if (typeof h !== "number") {
+          heightChanged = true;
+          continue;
+        }
+        const prev = heights.get(entry.target);
+        if (prev === undefined || Math.abs(h - prev) > 0.5) {
+          heights.set(entry.target, h);
+          heightChanged = true;
+        }
+      }
+      if (!heightChanged) return;
+      list.settle("resize");
+    });
     resize?.observe(scroller);
     if (content) resize?.observe(content);
     return () => {

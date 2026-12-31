@@ -324,7 +324,6 @@ export interface DesktopAttentionApi {
   sounds?(): Promise<string[]>;
   previewSound?(sound: string): Promise<boolean>;
   onPrefs(cb: (prefs: DesktopAttentionPrefs) => void): () => void;
-  notify(request: { key: string; title: string; body: string; sessionId: string; urgent?: boolean }): void;
   reportBusy(busy: boolean): void;
   /** How many chats wait for the user, for the Windows taskbar button. Older shells lack it. */
   reportWaiting?(count: number): void;

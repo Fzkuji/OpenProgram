@@ -267,7 +267,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
         ("Maintenance", "维护", [
             "install/upgrade.html", "install/conversational-self-update.html",
             "install/self-update-verification.html", "install/self-update-rollback.html",
-            "install/development-checkout.html", "install/profiles.html"]),
+            "install/profiles.html"]),
     ],
     "capabilities": [
         ("Overview", "概览", ["capabilities/README.html", "capabilities/applications.html", "capabilities/framework-control.html"]),
@@ -626,6 +626,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/ui/keybindings.html",
             "reference/design/ui/interface-view.html",
             "reference/design/ui/reader-language.html",
+            "reference/design/ui/voice-system.html",
         ]),
         ('UI · Workspace and sidebar', '界面 · 工作区与侧栏', [
             "reference/design/ui/workspace/integrated-terminal.html",
@@ -758,7 +759,6 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
         ('Distribution', '安装与分发', [
             "reference/design/distribution/installation-packaging.html",
             "reference/design/distribution/automatic-updates.html",
-            "reference/design/distribution/dev-instance.html",
             "reference/design/distribution/github-publishing.html",
             "reference/design/distribution/developer-id.html",
             "reference/design/distribution/mobile-app.html",
@@ -863,7 +863,6 @@ PAGE_ORDER: dict[str, int] = {
     "install/conversational-self-update.html": 3,
     "install/self-update-verification.html": 4,
     "install/self-update-rollback.html": 5,
-    "install/development-checkout.html": 6,
     "install/profiles.html": 7,
     "capabilities/README.html": 0,
     "capabilities/applications.html": 1,
@@ -1028,7 +1027,6 @@ PAGE_ORDER: dict[str, int] = {
     # implementation ledger.
     "reference/design/distribution/installation-packaging.html": 1035,
     "reference/design/distribution/automatic-updates.html": 1036,
-    "reference/design/distribution/dev-instance.html": 1036.5,
     "reference/design/distribution/github-publishing.html": 1036.7,
     "reference/design/distribution/implementation-plan.html": 1037,
     "reference/design/distribution/windows-support.html": 1038,

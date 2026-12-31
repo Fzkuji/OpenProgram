@@ -55,12 +55,71 @@ export interface RecentEvent {
   when: string | null;
 }
 
+export interface CoreBlockInfo {
+  memory_id: string;
+  headings: string[];
+  preview: string;
+  tokens: number;
+  kept: boolean;
+  pinned: boolean;
+}
+
+export interface RecallHit {
+  event_id?: string;
+  path?: string;
+  line?: number;
+  headings?: string[];
+  content?: string;
+  refs?: string[];
+  origin?: string;
+  matched_by?: string[];
+  lexical_score?: number;
+  bm25_score?: number;
+  coverage?: number;
+  similarity?: number;
+  score?: number;
+  final_score?: number;
+  passed_recall?: boolean;
+  filter_reason?: string;
+}
+
+export interface RecallResponse {
+  query: string;
+  method: string;
+  resolved_method: string;
+  embedding_model?: string;
+  multilingual?: boolean;
+  cjk_bypassed?: boolean;
+  results: RecallHit[];
+  filtered_out: RecallHit[];
+  error?: string;
+}
+
+export interface MemorySpaceItem {
+  id: string;
+  kind: "personal" | "project" | "agent";
+  name: string;
+  path?: string;
+  has_memory: boolean;
+  topic_files: number;
+  blocks: number;
+  core_exists: boolean;
+  last_outcome: string | null;
+  last_failure_code: string | null;
+}
+
+export interface MemorySpacesResponse {
+  personal: MemorySpaceItem;
+  projects: MemorySpaceItem[];
+  agents: MemorySpaceItem[];
+}
+
 /**
- * The four things memory holds. `topics` is what the model edits;
- * `timeline` and `recent` are derived from it; `core` is the block on
- * every system prompt.
+ * The five surfaces of the Memory page: `topics` is editable semantic memory;
+ * `timeline` and `recent` are derived views; `core` is the system-prompt block;
+ * `recall` tests live retrieval and scoring.
  */
-export type Tab = "topics" | "timeline" | "recent" | "core";
+export type Tab = "topics" | "timeline" | "recent" | "core" | "recall";
 
 export interface EditorState {
   content: string;

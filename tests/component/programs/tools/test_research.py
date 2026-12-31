@@ -96,7 +96,7 @@ def chat(tmp_path, monkeypatch):
             text = outcome.send_text
         number = next(turns)
         request = TurnRequest(session_id="s", user_text=text, agent_id="main", source="web", permission_mode="bypass", **authority,
-                              tools_override=["web_search", "web_fetch", "pdf", "read", "research_plan", "research_sources",
+                              tools_override=["web_search", "web_fetch", "read", "research_plan", "research_sources",
                                               "research_report"])
         admission = adapter.admit(request, trusted_actor=authority, user_message_id=f"u{number}",
                                   assistant_message_id=f"u{number}_reply", config_snapshot_ref="session:s")

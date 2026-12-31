@@ -1,6 +1,7 @@
 Telegram's newer screen of the chat list, with what ChatListUI.patch changes:
 the Contacts tab is the chat list of the agents, no contacts stand below the
-projects, nothing opens New Message, and the folder tabs are the computers,
+projects, the button of New Message begins a project (OpenProgramMenus) and
+nothing else opens New Message, and the folder tabs are the computers,
 which are chosen and not edited. Edit offers Read alone for projects and
 agents, and a project pinned in a tab is pinned in the list. The title over a
 project's chats counts the chats.
@@ -177,18 +178,17 @@ project's chats counts the chats.
                  if case .chatList(.root) = location {
                      let leftAction: ToolbarAction
                      switch options.read {
-@@ -353,26 +356,9 @@
-                         leftAction = ToolbarAction(title: presentationData.strings.ChatList_ReadAll, isEnabled: enabled)
+@@ -354,25 +357,8 @@
                      case let .selective(enabled):
                          leftAction = ToolbarAction(title: presentationData.strings.ChatList_Read, isEnabled: enabled)
--                    }
+                     }
 -                    var archiveEnabled = options.delete
 -                    var displayArchive = true
 -                    if let filter = pageHost.chatListFilter, case let .filter(_, _, _, data) = filter {
 -                        if !data.excludeArchived {
 -                            displayArchive = false
 -                        }
-                     }
+-                    }
 -                    if archiveEnabled {
 -                        for peerId in peerIds {
 -                            if peerId == EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(777000)) {
@@ -260,17 +260,24 @@ project's chats counts the chats.
                  isRoot = true
                  
                  if isReorderingTabs {
-@@ -708,13 +694,7 @@
+@@ -707,14 +693,17 @@
+                             self?.screen?.editPressed()
                          }
                      )
-                 } else {
+-                } else {
 -                    self.rightButton = NavigationBarComponent.Button(id: "compose",
--                        content: .icon(imageName: "Chat List/ComposeIcon"),
--                        tint: .accent,
++                } else if case .chatList(.root) = self.location {
++                    // Telegram's button of a new message begins a project here.
++                    self.rightButton = NavigationBarComponent.Button(id: "newProject",
+                         content: .icon(imageName: "Chat List/ComposeIcon"),
+                         tint: .accent,
 -                        action: { [weak self] _ in
 -                            self?.screen?.composePressed()
--                        }
--                    )
++                        action: { _ in
++                            OpenProgramMenus.newProject?()
+                         }
+                     )
++                } else {
 +                    self.rightButton = nil
                  }
                  

@@ -204,7 +204,7 @@ def test_the_undo_says_that_code_ran_on_the_machine(box):
 def test_every_machine_that_keeps_its_files_is_named_by_the_undo():
     from openprogram.host.backend import SHELLS, keeps_own_files
 
-    assert {name for name in SHELLS if keeps_own_files(SimpleNamespace(backend_id=name))} == {"ssh", "wsl", "remote_sandbox", "mesh"}
+    assert {name for name in SHELLS if keeps_own_files(SimpleNamespace(backend_id=name))} == {"ssh", "wsl"}
 
 
 def test_undo_and_redo_leave_a_file_changed_since(box):

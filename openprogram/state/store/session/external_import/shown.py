@@ -220,6 +220,8 @@ class News:
     continuation: bool = False
     #: The thinking/reasoning effort the source last used, where recorded.
     thinking_effort: str = ""
+    #: True when ``title`` came from a first-message fallback instead of an explicit source title.
+    title_is_fallback: bool = False
 
     @property
     def started_at(self) -> Optional[float]:
@@ -296,16 +298,24 @@ def _news(session: ExternalSession, first: int, turns: list[NewTurn], *, whole: 
                      "blocks": len(last.blocks), "waiting": sorted(last.waiting), "digest": last.digest()}
         if session.agent == CODEX:
             position["message_id"] = session.turns[-1].message_id
-    return News(session.agent, session.source_id, str(session.path), session.cwd, _title(session), session.model,
+    title, title_is_fallback = _title_info(session)
+    return News(session.agent, session.source_id, str(session.path), session.cwd, title, session.model,
                 session.model_provider, session.rolled_back, first, turns, position, whole, session.more, waiting,
-                session.continuation, thinking_effort=session.thinking_effort)
+                session.continuation, thinking_effort=session.thinking_effort,
+                title_is_fallback=title_is_fallback)
+
+
+def _title_info(session: ExternalSession) -> tuple[str, bool]:
+    title = session.title or ""
+    fallback = bool(session.title_is_fallback)
+    if title.lstrip().startswith(ENVELOPE_TITLE) and session.turns:
+        title = fallback_title(unwrap_owner_input(session.turns[0].user_text))      # named after an envelope
+        fallback = True
+    return remove_secret_values(title), fallback
 
 
 def _title(session: ExternalSession) -> str:
-    title = session.title or ""
-    if title.lstrip().startswith(ENVELOPE_TITLE) and session.turns:
-        title = fallback_title(unwrap_owner_input(session.turns[0].user_text))      # named after an envelope
-    return remove_secret_values(title)
+    return _title_info(session)[0]
 
 
 def in_parts(session: ExternalSession, characters: int) -> Iterator[ExternalSession]:

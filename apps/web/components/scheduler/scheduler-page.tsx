@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import { Bell, CalendarClock, Clock3, Eye, FolderInput, KeyRound, Link2, Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { Bell, CalendarClock, CirclePlay, Clock3, Eye, FolderInput, KeyRound, Link2, Pause, Pencil, Play, Trash2 } from "lucide-react";
 
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,7 @@ import { cn } from "@/lib/utils";
 import { MEMORY_REFS_KEY, readMemoryRefs, readTasks, TASKS_KEY } from "./scheduler-reads";
 import { EventAccountsDialog } from "./event-accounts-dialog";
 import { EventTaskActivity } from "./event-task-activity";
-import { readSources, refusalText } from "./event-task-api";
+import { readSources, refusalText, runNow } from "./event-task-api";
 import { EventTaskFields } from "./event-task-fields";
 import { eventMissing, eventWords, newEvent, type EventSources, type EventState, type TaskEvent } from "./event-task-model";
 import styles from "./scheduler-page.module.css";
@@ -151,6 +151,9 @@ export function ScheduledTasks({ header, onCountChange }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [pageError, setPageError] = useState("");
+  // A run started by hand: the task being started, then what came of it.
+  const [starting, setStarting] = useState<string | null>(null);
+  const [started, setStarted] = useState<{ id: string; text: string; failed: boolean } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [view, setView] = useState<SchedulerView>("list");
   const [calendarTruncated, setCalendarTruncated] = useState(false);
@@ -312,6 +315,22 @@ export function ScheduledTasks({ header, onCountChange }: {
     }
   }
 
+  async function run(task: Task) {
+    setStarting(task.id);
+    setStarted(null);
+    try {
+      await runNow(task.id, locale === "zh");
+      setStarted({ id: task.id, failed: false, text: text(`“${task.title}” is running.`, `“${task.title}”已开始运行。`) });
+    } catch (reason) {
+      setStarted({ id: task.id, failed: true, text: `${task.title}: ${reason instanceof Error ? reason.message : String(reason)}` });
+    } finally {
+      setStarting(null);
+    }
+  }
+  const startedNote = started && (
+    <p className={started.failed ? styles.error : styles.calendarNote} role={started.failed ? "alert" : "status"}>{started.text}</p>
+  );
+
   async function remove(task: Task): Promise<boolean> {
     setPageError("");
     try {
@@ -400,6 +419,7 @@ export function ScheduledTasks({ header, onCountChange }: {
           )}
         />
         {pageError && <div className={shared.errorBar} role="alert">{pageError}</div>}
+        {!detailOpen && startedNote}
         <main className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
           <div
             id="scheduler-panel"
@@ -499,6 +519,16 @@ export function ScheduledTasks({ header, onCountChange }: {
                       )}
                       actions={(
                         <>
+                          {task.event?.kind !== "chat" && (
+                            <ManageIconButton
+                              disabled={rowsBusy || starting !== null}
+                              onClick={() => void run(task)}
+                              label={actionAccessibleName(text("Run now", "立即运行"), task.title)}
+                              tooltip={text("Run now", "立即运行")}
+                            >
+                              <CirclePlay />
+                            </ManageIconButton>
+                          )}
                           {!task.once_result && (
                             <ManageIconButton
                               disabled={rowsBusy}
@@ -568,6 +598,7 @@ export function ScheduledTasks({ header, onCountChange }: {
               {detailTask.type === "event" && (
                 <EventTaskActivity key={`${detailTask.id} ${locale}`} taskId={detailTask.id} enabled={detailTask.enabled} checked={detailTask.event?.kind !== "chat"} />
               )}
+              {started?.id === detailTask.id && startedNote}
               <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:justify-end">
                 <Button
                   variant="destructive"
@@ -577,6 +608,11 @@ export function ScheduledTasks({ header, onCountChange }: {
                 >
                   <Trash2 aria-hidden />{text("Delete", "删除")}
                 </Button>
+                {detailTask.type !== "event" && (
+                  <Button variant="elevated" disabled={rowsBusy || starting !== null} onClick={() => void run(detailTask)}>
+                    <CirclePlay aria-hidden />{starting === detailTask.id ? text("Starting…", "启动中…") : text("Run now", "立即运行")}
+                  </Button>
+                )}
                 <Button variant="elevated" disabled={rowsBusy} onClick={() => beginEdit(detailTask)}>
                   <Pencil aria-hidden />{text("Edit", "编辑")}
                 </Button>

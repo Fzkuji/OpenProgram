@@ -8,11 +8,12 @@
 import { useEffect, useRef } from 'react';
 import { REPLY_INTERRUPTED, isCutOff, replyIdOf } from './shownTurn.js';
 import {
-  FAILED_UNANSWERED, HOLD_ASK_MS, HOLD_LIMIT_MS, MAY_HAVE_ARRIVED, NOT_ANSWERED, NOT_RECEIVED,
-  REPEAT_SEND, SEND_ATTEMPTS, UNANSWERED_NOTICE_MS, refused, runningActivity, waitingActivity, type QueueHold,
+  FAILED_UNANSWERED, MAY_HAVE_ARRIVED, NOT_ANSWERED, NOT_RECEIVED, READ_LIMIT_MS,
+  REPEAT_SEND, SEND_ATTEMPTS, UNANSWERED_NOTICE_MS, refused, runningActivity, waitingActivity, WAIT_CHECK_MS,
 } from './sentMessage.js';
 import { terminalStatus, type TurnLifecycle } from './turnLifecycle.js';
-import { handleAdmission, handleCommandSnapshot, handleRunningTaskEnvelope } from './turnEvents.js';
+import { handleAdmission, handleCommandSnapshot, handleQueuedSend, handleRunningTaskEnvelope } from './turnEvents.js';
+import type { useTurnQueue } from './useTurnQueue.js';
 import {
   BackendClient,
   ChatResponseData,
@@ -38,6 +39,7 @@ import type {
   Activity,
   AgentInfo,
   ChannelAccountRow,
+  ChannelForms,
   ChannelActivity,
   PendingAttach,
   PermissionMode,
@@ -84,6 +86,7 @@ export interface WsEventsCtx {
   setJobsList: React.Dispatch<React.SetStateAction<JobRow[]>>;
   setSelectedJob: React.Dispatch<React.SetStateAction<JobRow | null>>;
   setChannelAccounts: React.Dispatch<React.SetStateAction<ChannelAccountRow[]>>;
+  setChannelForms: React.Dispatch<React.SetStateAction<ChannelForms>>;
   /** The /resume list is open: its frames are taken in only then, and opening it asks for all of it. */
   listOpen: boolean;
   setConversations: React.Dispatch<React.SetStateAction<ConversationList>>;
@@ -123,8 +126,7 @@ export interface WsEventsCtx {
   isElsewhere: (sessionId: string) => boolean;
   isDraft: (sessionId: string) => boolean;
   stored: (sessionId: string) => void;
-  holdRef: React.MutableRefObject<QueueHold | null>;
-  setHold: (hold: QueueHold | null) => void;
+  inFlight: ReturnType<typeof useTurnQueue>['inFlight'];
   identifyAdmittedBranch: (sid: string, branch?: string) => void;
   selectQueueBranch: (sid: string, branch: unknown, source: 'read' | 'checkout') => void;
 }
@@ -136,7 +138,6 @@ interface LoadedSession extends TranscriptPage {
   run_seq?: number;
   run_active?: boolean;
   /** A restarted Worker has not decided whether an interrupted turn goes on. */
-  restart_undecided?: boolean;
   title?: string;
   provider_info?: { model?: string };
   /** Its row as in the list of conversations. */
@@ -153,6 +154,8 @@ interface LoadedSession extends TranscriptPage {
 interface RunCheck {
   sessionId: string;
   requestId: string;
+  /** Without an answer until then it is asked again. */
+  until: number;
   mode: 'open' | 'recover' | 'refresh';
   retries: number;
   resume?: string;
@@ -289,7 +292,10 @@ export function useWsEvents(ctx: WsEventsCtx) {
   ctxRef.current = ctx;
   const reads = useRef({
     /** Read the conversation again. `notice` is a line shown already, which the read would take away. */
-    reload: (_notice?: string) => {}, retire: () => {}, cancelRefresh: () => {},
+    reload: (_notice?: string) => {}, retire: () => {},
+    /** A message goes out: a transcript read for its end alone does not matter. */
+    cancelRefresh: () => {},
+    isAsked: (): boolean => false,
     /** Read the turns before those held; false when there are none, or the read failed. */
     older: async (): Promise<boolean> => false,
   });
@@ -305,10 +311,6 @@ export function useWsEvents(ctx: WsEventsCtx) {
     // A restart decision can arrive before the older read it supersedes.
     let decidedSeq = 0;
 
-    const hold = (c: WsEventsCtx, sessionId: string, waitsFor: QueueHold['waitsFor']) => {
-      c.setHold({ sessionId, waitsFor, until: Date.now() + HOLD_LIMIT_MS });
-    };
-
     const retire = () => {
       clearTimeout(loadRetry);
       check = undefined;
@@ -318,7 +320,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       mode: RunCheck['mode'] = 'recover', retries = 0, isBack = false,
     ) => {
       if (c.turn.checkingOut || sessionId !== c.conversationId) return;
-      if (mode === 'refresh' && (c.turn.waitingForView || c.holdRef.current)) mode = 'recover';
+      if (mode === 'refresh' && (c.turn.waitingForView || (check && check.mode !== 'refresh'))) mode = 'recover';
       // The read this one replaces has not said it yet.
       notice ??= check?.sessionId === sessionId ? check.notice : undefined;
       retire();
@@ -326,15 +328,14 @@ export function useWsEvents(ctx: WsEventsCtx) {
       // After a lost connection only what changed meanwhile is read.
       const since = isBack ? c.transcript.position : undefined;
       if (isBack) c.transcript.loseTouch();
-      check = { sessionId, requestId, notice, mode, retries, isSince: !!since,
+      check = { sessionId, requestId, until: Date.now() + READ_LIMIT_MS, notice, mode, retries, isSince: !!since,
         resume: ended?.sessionId === sessionId ? ended.executionId : undefined };
       // An initial view has no branch yet. Explicit checkout is still
-      // allowed, but no queued message can run before this read returns.
+      // allowed, but no message goes out before this read returns.
       // A confirmed terminal receipt needs only a transcript refresh.
       if (mode === 'recover') c.turn.waitForView();
-      if (mode !== 'refresh') hold(c, sessionId, 'load');
-      else {
-        loadRetry = setTimeout(retire, HOLD_LIMIT_MS);
+      if (mode === 'refresh') {
+        loadRetry = setTimeout(retire, READ_LIMIT_MS);
         loadRetry.unref?.();
       }
       client.send({ action: 'load_session', session_id: sessionId, request_id: requestId, history_version: 3, ...(since ? { since } : {}) });
@@ -446,27 +447,23 @@ export function useWsEvents(ctx: WsEventsCtx) {
     reads.current.cancelRefresh = () => {
       if (check?.mode === 'refresh') retire();
     };
+    reads.current.isAsked = () => !!check;
 
     const releaseCheck = (c: WsEventsCtx) => {
       retire();
       c.turn.viewed();
-      c.setHold(null);
     };
 
-    /** No wait lasts without an end: a held queue asks again, and a message
-     *  without an answer comes back. */
+    /** No wait lasts without an end: a read without an answer is asked again, and a
+     *  message without one goes again or comes back. */
     const poll = setInterval(() => {
       const c = ctxRef.current;
       const connected = client.getState() === 'connected';
-      const held = c.holdRef?.current;
-      if (held && held.sessionId === c.conversationId && connected && !c.turn.checkingOut) {
-        if (Date.now() >= held.until) {
-          // An unanswered read does not establish an idle branch. Ask for a
-          // fresh view instead of sending queued messages into an unknown run.
-          checkRun(c, held.sessionId, check?.notice, check?.mode);
-        } else if (held.waitsFor === 'restart') {
-          client.send({ action: 'get_run_state', session_id: held.sessionId });
-        }
+      if (check && check.mode !== 'refresh' && connected && !c.turn.checkingOut && Date.now() >= check.until) {
+        checkRun(c, check.sessionId, check.notice, check.mode);
+      }
+      if (c.inFlight?.size && connected && client.checkConnection()) {
+        for (const { send } of c.inFlight.overdue()) c.inFlight.again(send.requestId, { delivery: 'unconfirmed' });
       }
       const message = c.turn?.unanswered;
       const sessionId = c.turn?.pending?.sessionId;
@@ -481,7 +478,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       } else if (connected && Date.now() - message.waitingSince >= UNANSWERED_NOTICE_MS) {
         c.setActivity(a => waitingActivity(a, message));
       }
-    }, HOLD_ASK_MS);
+    }, WAIT_CHECK_MS);
     poll.unref?.();
 
     const retryRead = (asked: RunCheck) => {
@@ -532,10 +529,8 @@ export function useWsEvents(ctx: WsEventsCtx) {
       // A read that preceded a repeat cannot say whether it arrived.
       if (c.turn.pending) return true;
       // A permanent refusal needs a new selection or explicit reload.
-      // No timeout is allowed to send drafts to a missing conversation.
       retire();
       c.turn.waitForView();
-      c.setHold(null);
       return false;
     };
 
@@ -543,17 +538,10 @@ export function useWsEvents(ctx: WsEventsCtx) {
      * A solicited snapshot is consumed by TurnLifecycle instead. */
     const restartDecision = (c: WsEventsCtx, d: Extract<WsEnvelope, { type: 'run_state' }>['data']) => {
       if (d.session_id !== c.conversationId || offSelectedBranch(d.branch_id, c.conversationId) || c.turn.pending) return;
-      if (!check && !c.holdRef.current && !c.turn.hydrated && !ended) return;
       if (!d.restart_undecided) decidedSeq = Math.max(decidedSeq, d.run_seq ?? 0);
       if (check || !c.turn.ordered(d.run_seq)) return;
-      const held = c.holdRef.current?.sessionId === d.session_id && c.holdRef.current.waitsFor === 'restart';
-      if (c.turn.hydrated && d.run_task?.execution_id !== c.turn.executionId) {
-        checkRun(c, d.session_id);
-      } else if (held && d.restart_undecided) {
-        hold(c, d.session_id, 'restart');
-      } else if (!d.restart_undecided && !c.turn.busy && (held || (d.run_task && ended?.sessionId === d.session_id))) {
-        checkRun(c, d.session_id);
-      }
+      if (c.turn.hydrated ? d.run_task?.execution_id !== c.turn.executionId
+        : !d.restart_undecided && !c.turn.busy && d.run_task) checkRun(c, d.session_id);
     };
 
     /** Show what a read says, and which turn it says is running. */
@@ -588,7 +576,6 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (task || data.run_active === true) {
           // Rewind and compaction operations do not have an execution to stop.
           operationId = task?.op_id || task?.msg_id;
-          hold(c, sessionId, 'load');
         }
       } else {
         transcript.leave();
@@ -649,8 +636,17 @@ export function useWsEvents(ctx: WsEventsCtx) {
           || (c.turn.hydrated && c.turn.clears(ev.data) && c.transcript.streaming))) {
         checkRun(c, ev.data.session_id);
         return;
+      } else if (ev.type === 'chat_waiting' || (ev.type === 'chat_response' && ev.data.type === 'error' && ev.data.code === 'request_withdrawn')) {
+        // The Worker keeps the message until its branch is free, or it was withdrawn: it is no turn of this terminal.
+        const message = c.turn.unanswered;
+        if (handleQueuedSend(ev, c) || !message || !c.turn.matchesRequest(ev.data)) return;
+        const { sessionId } = c.turn.pending!;
+        c.stored(sessionId);
+        c.transcript.withdraw(message.rowId);
+        c.finishTurn();
+        checkRun(c, sessionId);
       } else if (isChatError(ev)) {
-        if (c.turn.controlRefused(ev, c.pushSystem)) return;
+        if (c.turn.controlRefused(ev, c.pushSystem) || handleQueuedSend(ev, c)) return;
         const sid = c.turn.pending?.sessionId;
         const answer = c.turn.answer(ev);
         if (!sid || !answer) return;
@@ -672,6 +668,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       } else if (ev.type === 'chat_ack') {
         // Named one by one, so that a field renamed in the wire definition breaks the typecheck.
         const { session_id, client_request_id, msg_id, reply_id, execution_id, status_version, branch_id } = ev.data;
+        if (handleQueuedSend(ev, c)) return;
         if (offSelectedBranch(branch_id, c.conversationId) || !c.turn.acknowledge({
           session_id, client_request_id, msg_id, reply_id, execution_id, status_version,
         })) return;
@@ -693,6 +690,13 @@ export function useWsEvents(ctx: WsEventsCtx) {
           data.client_request_id, offSelectedBranch(data.branch_id, c.conversationId) ? undefined : data.session_id,
           data.content, c.pushSystem,
         )) return;
+        if (handleQueuedSend(ev, c)) return;
+        if (data.type === 'local_command' && data.client_request_id && data.session_id === c.conversationId
+          && !c.turn.matchesRequest(data) && !offSelectedBranch(data.branch_id, c.conversationId)) {
+          // A command that waited in the Worker has run, whoever sent it.
+          if (data.content) c.pushSystem(tr(data.content, data.content_zh || data.content));
+          return;
+        }
         if (handleAdmission(data, c, (sid, notice, refresh) => {
           if (data.type === 'error' && data.code === 'request_admitted') c.stored(sid);
           checkRun(c, sid, notice, refresh ? 'refresh' : 'recover');
@@ -755,6 +759,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           : tr('unattended — questions are withheld', '无人值守 — 不会提问')}`);
       } else if (ev.type === 'channel_accounts') {
         c.setChannelAccounts((ev.data ?? []) as ChannelAccountRow[]);
+        if (ev.forms) c.setChannelForms(ev.forms as ChannelForms);
       } else if (ev.type === 'channel_account_added') {
         const data = (ev as { data: { ok?: boolean; channel?: string; account_id?: string; error?: string } }).data;
         if (data?.ok) {
@@ -932,7 +937,6 @@ export function useWsEvents(ctx: WsEventsCtx) {
         selectBranch(data.id, data.active_branch_id);
         c.selectQueueBranch(data.id, data.active_branch_id, 'read');
         c.restorePermission(ev.data);
-        if (data.restart_undecided) hold(c, data.id, 'restart');
         if (data.title) c.setConversationTitle(data.title);
         if (data.id) {
           c.setSessionLiveByConv((m) => ({ ...m, [data.id!]: false }));
@@ -998,6 +1002,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
       current.setConnState(state);
       if (state === 'disconnected' && current.turn) {
         reads.current.retire();
+        current.inFlight?.lost();
         current.turn.disconnected(current.conversationId);
       }
       if (state === 'connected' && current.listOpen) refreshConversations(client);
@@ -1026,7 +1031,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
   // Selection changes are committed before a synchronous Worker reply can
   // be observed. A locally minted chat has no read to wait for.
   useEffect(() => {
-    if (ctx.conversationId && ctx.turn.waitingForView && !ctx.holdRef.current) {
+    if (ctx.conversationId && ctx.turn.waitingForView && !reads.current.isAsked()) {
       const notice = ctx.pendingLoadNoticeRef?.current;
       if (ctx.pendingLoadNoticeRef) ctx.pendingLoadNoticeRef.current = undefined;
       reads.current.reload(notice);

@@ -262,44 +262,31 @@ def _trim_end(lines: list[str]) -> list[str]:
     return lines
 
 
-def _set_blocks(lines: list[str], key: str, value: list[Any], ours: Callable[[Any], bool] | None,
-                newline: str) -> tuple[list[str], list[Any]]:
-    """``lines`` with OpenProgram's ``[[key]]`` entries (those ``ours`` says
-    are; every one without it) replaced by the entries of ``value`` that are,
-    where the first of them was, else at the end. The user's entries and the
-    comments and blank lines between and after entries stay as written
-    (magpie ``SetTOMLArrayTables``). Also what ``key`` then reads as."""
+def _set_blocks(lines: list[str], key: str, value: list[Any], newline: str) -> list[str]:
+    """``lines`` with the ``[[key]]`` entries replaced by those of ``value``,
+    where the first of them was, else at the end. The comments and blank
+    lines between and after entries stay as written (magpie ``SetTOMLArrayTables``)."""
     entries = _entries(lines, key)
     found = _complex_value(lines, _section(lines, None) or (0, 0), key)
     if found is not None:
         # a top-level ``key = [...]`` is replaced by blocks
         del lines[found[0]:found[1] + 1]
-        entries, ours = _entries(lines, key), None
-    mine = (lambda item: True) if ours is None else ours
-    theirs = [entry for _spans, entry in entries if not mine(entry)]
-    new_ours = [item for item in value if mine(item)]
-    if [item for item in value if not mine(item)] != theirs:
-        # the user's entries change too: every entry is written again
-        mine, theirs, new_ours = (lambda item: True), [], list(value)
-    matched = [(spans, entry) for spans, entry in entries if mine(entry)]
-    before = sum(1 for spans, entry in entries
-                 if not mine(entry) and (not matched or spans[0][0] < matched[0][0][0][0]))
-    result = [*theirs[:before], *new_ours, *theirs[before:]]
+        entries = _entries(lines, key)
     replacement: list[str] = []
-    for item in new_ours:
+    for item in value:
         if replacement:
             replacement.append(newline)
         replacement.append(f"[[{_key_literal(key)}]]{newline}")
         replacement.extend(f"{_key_literal(str(k))} = {toml_value(v)}{newline}" for k, v in item.items())
-    spans = sorted(span for spans_, _entry in matched for span in spans_)
+    spans = sorted(span for spans_, _entry in entries for span in spans_)
     if not spans:
         if not replacement:
-            return lines, result
+            return lines
         out = _trim_end(list(lines))
         _ensure_newline(out, newline)
         if out:
             out.append(newline)
-        return out + replacement, result
+        return out + replacement
     out = []
     at = 0
     for n, (first, last) in enumerate(spans):
@@ -319,16 +306,15 @@ def _set_blocks(lines: list[str], key: str, value: list[Any], ours: Callable[[An
     if rest and out and not out[-1].endswith(("\n", "\r")):
         out[-1] += newline
     out.extend(rest)
-    return out, result
+    return out
 
 
 def toml_edit(text: str, *, sets: dict[str, Any] | None = None, deletes: list[str] | None = None,
               table: str | None = None, table_values: dict[str, Any] | None = None,
-              where: str = "config", members: dict[str, Callable[[Any], bool]] | None = None) -> str:
+              where: str = "config") -> str:
     """``text`` with ``sets``/``deletes`` (dotted: ``table.key``; bare: top level)
     and ``table_values`` set in ``[table]``. A top-level list of tables is
-    written as ``[[key]]`` blocks; with ``members[key]``, only the entries it
-    says are OpenProgram's are replaced, the user's left as written."""
+    written as ``[[key]]`` blocks."""
     sets, deletes = dict(sets or {}), list(deletes or [])
     for key, value in (table_values or {}).items():
         sets[f"{table}.{key.replace('.', chr(92) + '.')}"] = value
@@ -339,19 +325,13 @@ def toml_edit(text: str, *, sets: dict[str, Any] | None = None, deletes: list[st
     from .text import delete_path, get_path, set_path
     # an array of tables at the top level ([[providers]], [[models]]) is
     # written whole, as its blocks (magpie SetTOMLArrayTables)
-    members = members or {}
-    tables = {key: value for key, value in sets.items() if "." not in key and (
-        _array_of_tables(key, value) or key in members and isinstance(value, list)
-        and all(isinstance(item, dict) for item in value))}
+    tables = {key: value for key, value in sets.items() if "." not in key and _array_of_tables(key, value)}
     for key in (k for k in deletes if "." not in k):
-        lines, _result = _set_blocks(lines, key, [], None, newline)
+        lines = _set_blocks(lines, key, [], newline)
     for key, value in tables.items():
         sets.pop(key)
-        lines, result = _set_blocks(lines, key, value, members.get(key), newline)
-        if result:
-            expected[key] = copy.deepcopy(result)
-        else:
-            expected.pop(key, None)
+        lines = _set_blocks(lines, key, value, newline)
+        expected[key] = copy.deepcopy(value)
     for dotted in deletes:
         owner, key, parts = _split(dotted)
         # headers name their tables unescaped (a quoted "b.1" reads b.1)

@@ -620,7 +620,7 @@ class LiveControlSession:
                     self._error = None
                 if self.state not in ("paused", "stopped"):
                     self.state = "working"
-            skip_picture = data.get("verb") in ("show", "open", "app_action", "annotate", "overlay", "window_steps", "computer_status", "page_read", "type", "page_type")
+            skip_picture = data.get("verb") in ("show", "open", "app_action", "annotate", "overlay", "window", "computer_status", "page_read", "type", "page_type")
             shown = None if skip_picture else (
                 self.ring.at(data["picture_seq"]) if "picture_seq" in data else self.ring.newest())
             self.talk.step(str(data.get("command") or ""), ok=ok, result=error or str(data.get("result") or ""),
@@ -1048,7 +1048,7 @@ class LiveControlSession:
         """What the voice model passes on, in the user's own words where they are written down."""
         active = [job for job in self._tasks() if not job._stopping]
         if len(active) > 1 or any(job.direct for job in active):
-            return "refused", "Choose a task with manage_tasks update, or use start for a new task."
+            return "refused", "Name the task to change, or start a new one with a label."
         words = self._realtime.request_words() or prompt
         note = codex_voice.delegation(prompt, self._realtime.take_transcript())
         self.talk.take_request()

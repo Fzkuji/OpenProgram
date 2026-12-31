@@ -134,16 +134,22 @@ def test_competing_children_of_independent_roots_share_target_quota(tmp_path, li
             assert governor.release_provider_request(winner.reservation_id)
 
 
-def test_unavailable_child_cost_is_not_free_to_another_job_in_that_session(tmp_path):
-    governor = _governor(tmp_path, {"B": ResourceLimits(max_cost_usd="1")})
+def test_a_cost_limit_counts_only_what_was_charged(tmp_path):
+    limits = ResourceLimits(max_cost_usd="0.000020")
+    governor = _governor(tmp_path, {"B": limits})
     root = _admit(governor, "root", "A")
     child = _admit(governor, "child", "B", parent=root.id)
     peer = _admit(governor, "peer", "B")
-    assert _reserve(governor, child, priced=False).reason_code == "quota.cost_unavailable"
-    plan = _reserve(governor, child)
-    governor.start_provider_request(plan.reservation_id)
-    governor.settle_provider_request(plan.reservation_id, _actual("unknown", "B", cost=None))
-    assert _reserve(governor, peer).reason_code == "quota.cost_unavailable"
+    for event in (_actual("unknown", "B", cost=None),
+                  _actual("plan", "B", cost=5.0).model_copy(update={"provider": "openai-codex"})):
+        plan = _reserve(governor, child, priced=False)
+        governor.start_provider_request(plan.reservation_id)
+        governor.settle_provider_request(plan.reservation_id, event)
+    view = build_job_resource_view(child, ledger=governor.ledger, resolved=resolve_resource_limits(limits))
+    # Only the call without a price is unknown; the plan's call cost nothing.
+    assert view.budget["cost_usd"]["known"] is False and view.budget["cost_usd"]["unknown_events"] == 1
+    assert _reserve(governor, peer).allowed and _reserve(governor, peer).allowed
+    assert _reserve(governor, peer).reason_code == "quota.cost_exhausted"
 
 
 def test_prepared_operation_cannot_start_after_stop_or_release(tmp_path):
@@ -223,8 +229,6 @@ def test_explicit_subagent_envelope_caps_real_provider_reservations_after_restar
     with bind_subagent_envelope(tracker):
         child = _admit(governor, "child", "A")
     _reload(governor)
-    denied = _reserve(governor, child, priced=False)
-    assert denied.reason_code == "quota.cost_unavailable"
     assert _reserve(governor, child).output_token_cap == 2
 
 
@@ -375,19 +379,6 @@ def test_fractional_charges_accumulate_before_rounding_and_constrain_next_reques
     assert view.budget["shared_remaining"]["cost_usd"] == "0.000009"
     assert _reserve(governor, job).reason_code == "quota.cost_exhausted"
     assert _reserve(governor, job, inputs=5, outputs=4).allowed
-
-
-def test_new_cost_ceiling_cannot_ignore_unpriced_inflight_work(tmp_path):
-    settings = {}
-    governor = _governor(tmp_path, settings)
-    root = _admit(governor, "root", "A")
-    child = _admit(governor, "child", "B", parent=root.id)
-    pending = _reserve(governor, child, priced=False)
-    governor.start_provider_request(pending.reservation_id)
-    settings["A"] = ResourceLimits(max_cost_usd="0.000020")
-    assert _reserve(governor, root).reason_code == "quota.cost_unavailable"
-    governor.settle_provider_request(pending.reservation_id, _actual("known", "B"))
-    assert _reserve(governor, root).allowed
 
 
 def test_rows_without_a_generation_keeps_started_exposure(tmp_path):

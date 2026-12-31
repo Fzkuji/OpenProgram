@@ -229,15 +229,10 @@ test('FirstRunPermissions renders null and PermissionsSettings handles redirect 
   assert.match(serialized, /Requested/);
 
   const layoutSrc = readFileSync(
-    new URL('../../components/settings/settings-tabs-layout.tsx', import.meta.url),
+    new URL('../../components/settings/settings-tabs.ts', import.meta.url),
     'utf8',
   );
-  assert.match(layoutSrc, /href:\s*"\/settings\/permissions"/);
-  const paletteSrc = readFileSync(
-    new URL('../../components/command-palette.tsx', import.meta.url),
-    'utf8',
-  );
-  assert.match(paletteSrc, /path:\s*"\/settings\/permissions"/);
+  assert.match(layoutSrc, /id: "permissions"/);
   const machinesSrc = readFileSync(
     new URL('../../components/settings/machines-settings.tsx', import.meta.url),
     'utf8',

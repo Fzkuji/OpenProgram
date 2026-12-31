@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">list</code></th><td>List directory contents</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>Find files by name pattern: <code translate="no">**</code>, <code translate="no">*</code>, <code translate="no">?</code>, <code translate="no">[ab]</code> and <code translate="no">{a,b}</code>. A pattern without <code translate="no">/</code> matches names at any depth</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td>Content search with ripgrep: the computer's own <code translate="no">rg</code>, else the bundled one. Text in an encoding other than UTF-8 is found where <code translate="no">read</code> knows the encoding. Where ripgrep cannot run, such as in a Windows folder whose path has more than 260 characters, a slower Python search reads the same files and names the text files over 2 MB it did not search</td></tr>
-<tr><th scope="row"><code translate="no">semble_search</code>, <code translate="no">semble_find_related</code></th><td>Semantic and lexical code search returning ranked blocks. The first search downloads semble and its code model (about 85 MB), as Settings &gt; Features does; source developers install the <code translate="no">search</code> extra through the locked environment.</td></tr>
+<tr><th scope="row"><code translate="no">semble_search</code>, <code translate="no">semble_find_related</code></th><td>Semantic and lexical code search returning ranked blocks. The first search downloads semble and its code model (about 85 MB), as Settings &gt; Features does; source developers install the <code translate="no">search</code> extra through the locked environment. The first search of a folder builds its index; later ones read the files that changed since.</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>, <code translate="no">lsp_references</code>, <code translate="no">lsp_definition</code></th><td>Type-checker errors, real call sites, true definitions: <a href="lsp.html">language server tools</a>. Needs <code translate="no">pyright</code> (Python) or <code translate="no">typescript-language-server</code> (TypeScript); the tools name the install command when missing.</td></tr>
 </tbody></table>
 <h3 id="document-versions">Files, previews and versions</h3>
@@ -52,7 +52,7 @@
 <summary>Publish a generated document from the model</summary>
 <ul>
 <li><code translate="no">write(file_path="/absolute/final.docx", source_path="/absolute/staged.docx")</code> publishes a separate temporary result, for Word, PowerPoint, PDF, images and other binaries. <code translate="no">source_path</code> and <code translate="no">content</code> are mutually exclusive; the source is a regular local file of at most 64 MiB. Existing targets must be read first; reading a binary file sets the same freshness check.</li>
-<li>Records complete before/after bytes in the turn's file history, surviving reopen and restart. Undo and reapply refuse to overwrite conflicting later changes. New files can be undone. No Git repository needed. Local generators use this same interface.</li>
+<li>Records complete before/after bytes in the turn's file history, surviving reopen and restart. Undo and reapply refuse to overwrite conflicting later changes. New files can be undone, and one file alone at its last diff. Local generators use this too, without Git.</li>
 <li>A failed later history commit keeps the previously published version. An interrupted write is reported as unconfirmed and blocks exact recovery. Corrupt history blocks further recorded writes rather than being replaced. After a failed first attempt, reread before retrying. Versions follow the turn's retention.</li>
 <li>Binary versions keep formatting and media; Review does not compare layout or show Word tracked changes.</li>
 <li>In a project, the version a shell command overwrites is kept in a <a href="../server/configuration.html">project snapshot</a>, files up to 10 MB, for 30 days; <strong>Settings → Backup</strong> shows their size. Elsewhere it is recorded only up to 512 KB, and a version that is not recorded cannot be rebuilt from a card or output: write a separate result and publish it.</li>
@@ -95,14 +95,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">bash</code></th><td>Run a shell command; returns output and exit code. Still running after its wait: keeps running as a session.</td></tr>
+<tr><th scope="row"><code translate="no">bash</code></th><td>Run a shell command; returns output and exit code. Still running after its wait: keeps running as a session. Runs on <a href="../interfaces/your-computers.html#agent">another of your computers</a> when you name it.</td></tr>
 <tr><th scope="row"><code translate="no">write_stdin</code></th><td>Wait for more output from that session, interrupt it, or type into it</td></tr>
-<tr><th scope="row"><code translate="no">execute_code</code></th><td>Python snippet in a fresh isolated subprocess. Returns stdout, stderr, exit code. Success needs exit 0; nonzero or timeout is an error with partial output kept.</td></tr>
+<tr><th scope="row"><code translate="no">execute_code</code></th><td>Python snippet in a fresh isolated subprocess, by default with OpenProgram's own Python: the standard library, pypdf and Pillow. <code translate="no">python</code> names another interpreter, such as one with numpy and pandas. Returns stdout, stderr, exit code. Success needs exit 0; nonzero or timeout is an error with partial output kept.</td></tr>
 <tr><th scope="row"><code translate="no">ptc_execute</code></th><td>Python snippet that calls other tools, for many reads or searches in one step; only its output comes back. A call in it that needs your approval is refused, and the Agent has to make that one directly. At most 100 calls and 300 seconds (default 30). The executing computer can use a system sandbox or a configured Docker container. If it runs directly on the host, the card warns that it has the account’s permissions.</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">Commands that keep running</h3>
 <p><code translate="no">bash</code> waits up to <code translate="no">yield_time_ms</code> (250 minimum, 30000 default and maximum), then returns either <code translate="no">Process exited with code N</code> or <code translate="no">Process running with session ID &lt;id&gt;</code> with the output so far. No separate start step.</p>
-<p>A paired mesh computer and a remote sandbox keep no session: the command runs to its end within the call, for at most 120 seconds on a mesh computer and 10 minutes in a remote sandbox.</p>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">write_stdin</code> <code translate="no">chars</code></th><th scope="col">Effect</th><th scope="col"><code translate="no">yield_time_ms</code></th></tr></thead>
 <tbody>
@@ -129,7 +128,7 @@
 <li>Relative paths resolve from the bound worktree, or the host process directory when none. Absolute paths work. Literal: no <code translate="no">~</code>, variables or expressions. Omit it for the existing default.</li>
 <li>Missing, non-directory or denied directories fail without running; none is created and nothing falls back.</li>
 <li>Selecting a directory grants nothing. Under a local sandbox policy it must satisfy the workspace's policy, including symlinks and extra authorized roots, and execution stays in that boundary. An unavailable configured sandbox is not bypassed.</li>
-<li>SSH, Docker and paired mesh computers read it as a POSIX path on the backend. Relative remote paths need an absolute POSIX worktree binding. A guarded change prevents the command list from running if the directory is unavailable; Docker does not create it via <code translate="no">-w</code>. With a host sandbox policy, explicit remote workdirs are refused until backend-native authorization exists.</li>
+<li>SSH and Docker machines read it as a POSIX path on the backend. Relative remote paths need an absolute POSIX worktree binding. A guarded change prevents the command list from running if the directory is unavailable; Docker does not create it via <code translate="no">-w</code>. With a host sandbox policy, explicit remote workdirs are refused until backend-native authorization exists.</li>
 <li>Results include the local starting <code translate="no">cwd</code>, or <code translate="no">requested_cwd</code> for remote paths. Not an ending directory or persistent state.</li>
 <li>Tool-call notation; the Python export is an AgentTool, not a shell function.</li>
 </ul>
@@ -139,7 +138,7 @@
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">web_search</code></th><td>Keywords to relevant URLs, multiple backends. Searches and fetches asked for in one message run together, up to four at a time.</td></tr>
-<tr><th scope="row"><code translate="no">web_fetch</code></th><td>URL to readable text; <code translate="no">trafilatura</code> gives cleaner extraction</td></tr>
+<tr><th scope="row"><code translate="no">web_fetch</code></th><td>A web page as Markdown, with headings, lists, links and code and without navigation; pages in GBK, Big5 and other encodings are read also when they do not name it. A PDF comes page by page, <code translate="no">offset</code> being the first page. Up to 5 MB of a page, 32 MB for a PDF</td></tr>
 <tr><th scope="row"><code translate="no">research_plan</code>, <code translate="no">research_sources</code>, <code translate="no">research_report</code></th><td>Hand in the plan and the report of a <a href="research.html"><code translate="no">/research</code></a>, and give back the text of a source</td></tr>
 </tbody></table>
 <table class="stack fixed">
@@ -192,7 +191,6 @@
 <tr><th scope="row"><code translate="no">image_generate</code></th><td>Prompt to a saved image. One of OpenAI (<code translate="no">OPENAI_API_KEY</code>), Gemini (<code translate="no">GEMINI_API_KEY</code> or <code translate="no">GOOGLE_API_KEY</code>), fal (<code translate="no">FAL_KEY</code>), or an image model of any provider connected with an API key. With <code translate="no">image_paths</code> it edits: attach an image, or open one and choose <strong>Edit by description</strong>, and say what to change. The original stays; the result is a new file. Editing needs an API key of a provider whose image model takes images, such as <code translate="no">gpt-image-1</code> or a Gemini image model.</td></tr>
 <tr><th scope="row"><code translate="no">image_analyze</code></th><td>Describe or answer about an image, local path or URL. Any configured OpenAI, Anthropic or Gemini vision key.</td></tr>
 <tr><th scope="row"><code translate="no">translate_document</code></th><td>A whole .docx, .pptx, .xlsx or .pdf in another language, as a new file with the same layout. In parts, with your glossary; a stopped call goes on where it was. <a href="documents.html#translate">Translate a document</a></td></tr>
-<tr><th scope="row"><code translate="no">pdf</code></th><td>Extract text, with offset and limit paging. <code translate="no">pypdf</code>, bundled with the complete release.</td></tr>
 </tbody></table>
 <p class="note">Image tools return an error when the provider is unavailable, its request fails, or an image cannot be saved.</p>
 <p class="note">A file protected by a password is named as such. Formats older than Office 97 and .xlsb workbooks are read when LibreOffice or Microsoft Office (Windows) is installed; otherwise the answer says what to install. To make Office files, the agent uses the built-in <a href="skills.html#built-in-skills"><code translate="no">office-files</code> skill</a>. To have one place of a file changed, <a href="documents.html#change">point at it in the viewer</a>.</p>
@@ -225,7 +223,6 @@
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">program</code></th><td>Run a registered <a href="installing-programs.html">Program</a> by name, as a direct call of it would, or list them with what each one takes</td></tr>
-<tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>Ask N models in parallel, then synthesize; defaults take one per provider from the model registry, at least 2 needed. Error for unknown references, all references failing, or failed synthesis; success stands if some fail or its text says Error.</td></tr>
 <tr><th scope="row"><code translate="no">ask_user_question</code></th><td>Ask 1–N questions with options. Needs an interactive frontend; missing input infrastructure, invalid arrays and non-interactive contexts return tool errors.</td></tr>
 <tr><th scope="row"><code translate="no">request_secure_input</code></th><td>Have the person type a password, PIN or one-time code straight into a page of the built-in browser (<code translate="no">fields</code>, by their refs) or a command started with <code translate="no">tty=true</code> (<code translate="no">session_id</code>). Returns that it was filled in, never the value. <a href="protected-input.html">Sign-ins and passwords</a></td></tr>
 <tr><th scope="row"><code translate="no">chat_send</code></th><td>Post into the originating chat channel; hidden elsewhere. In an <a href="../integrations/channels.html#group-behavior">ambient group</a> the only way to speak; elsewhere a short note before long work. At most 5 per turn.</td></tr>
@@ -236,7 +233,7 @@
 <tr><th scope="row"><code translate="no">search_knowledge</code></th><td>Search the <a href="knowledge.html">knowledge collections</a> of the conversation, or list their documents; each passage has its page, sheet or line. Listed while there is a collection.</td></tr>
 <tr><th scope="row"><code translate="no">worktree_create</code>, <code translate="no">worktree_merge</code>, <code translate="no">worktree_discard</code>, <code translate="no">worktree_list</code>, <code translate="no">worktree_keep</code></th><td>Git worktrees. <code translate="no">worktree_create</code> also opens a PR: <code translate="no">pr="123"</code>, <code translate="no">"#123"</code> or a URL, via <code translate="no">gh</code>. Needs git.</td></tr>
 <tr><th scope="row"><code translate="no">remind</code></th><td>Notify at a time or wake the agent: <a href="reminders.html">reminders</a></td></tr>
-<tr><th scope="row"><code translate="no">scheduler</code> (alias <code translate="no">cron</code>)</th><td>Register, list and delete recurring agent tasks</td></tr>
+<tr><th scope="row"><code translate="no">scheduler</code></th><td>Register, list and delete recurring agent tasks</td></tr>
 <tr><th scope="row"><code translate="no">save_routine</code></th><td>Save this work as a skill: <a href="routines.html">routines</a></td></tr>
 <tr><th scope="row"><code translate="no">skill</code></th><td>Load a skill's instructions into this turn: <a href="skills.html">skills</a></td></tr>
 <tr><th scope="row"><code translate="no">plugin</code></th><td>Guide, install and reload a plugin: <a href="plugins.html">plugins</a></td></tr>
@@ -245,7 +242,7 @@
 <tr><th scope="row"><code translate="no">list_mcp_resources</code>, <code translate="no">read_mcp_resource</code>, <code translate="no">list_mcp_prompts</code>, <code translate="no">get_mcp_prompt</code></th><td>MCP resources and prompts (the <code translate="no">mcp_meta</code> directory). Needs a configured <a href="mcp.html">MCP</a> server.</td></tr>
 <tr><th scope="row"><code translate="no">tool_search</code></th><td>Load a deferred tool; its schema joins the next request</td></tr>
 <tr><th scope="row"><code translate="no">help</code></th><td>A tool guide by name (<code translate="no">help("self_update.prepare")</code>), or a tool's overview</td></tr>
-<tr><th scope="row"><code translate="no">self_update</code></th><td>Change OpenProgram from an isolated worktree through build, trial, switch, rollback and repair. <code translate="no">status</code> (default), <code translate="no">begin</code>, <code translate="no">prepare</code>, <code translate="no">retry</code>, <code translate="no">cancel</code>, <code translate="no">versions</code>, <code translate="no">undo</code>; each follows the permission mode. Needs an installation from sealed versions, or the development instance of a source checkout. <a href="self-update.html">Self-update</a></td></tr>
+<tr><th scope="row"><code translate="no">self_update</code></th><td>Change OpenProgram from an isolated worktree through build, trial, switch, rollback and repair. <code translate="no">status</code> (default), <code translate="no">begin</code>, <code translate="no">prepare</code>, <code translate="no">retry</code>, <code translate="no">cancel</code>, <code translate="no">versions</code>, <code translate="no">undo</code>; each follows the permission mode. Needs an installation from sealed versions. <a href="self-update.html">Self-update</a></td></tr>
 </tbody></table>
 <details>
 <summary>Tool guides</summary>

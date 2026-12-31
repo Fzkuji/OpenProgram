@@ -7,10 +7,9 @@ from openprogram.state.backend_adapter import reset_state_backend_adapter
 
 
 @contextmanager
-def isolated_state_backend(monkeypatch):
+def isolated_state_backend():
     # The adapter is process-wide. Earlier tests may have left it pointing at
     # an expired tmp_path. Allocate lazily once the test has chosen its home.
-    monkeypatch.setenv("OPENPROGRAM_STATE_BACKEND", "sqlite")
     reset_state_backend_adapter()
     try:
         yield
@@ -19,6 +18,6 @@ def isolated_state_backend(monkeypatch):
 
 
 @pytest.fixture
-def own_state_backend(monkeypatch):
-    with isolated_state_backend(monkeypatch):
+def own_state_backend():
+    with isolated_state_backend():
         yield

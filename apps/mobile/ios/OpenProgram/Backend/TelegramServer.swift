@@ -60,6 +60,7 @@ final class TelegramServer {
         self.registerChats()
         self.registerMessages()
         self.registerLive()
+        self.registerWaiting()
         self.registerArrangement()
         self.registerSearch()
         self.registerMedia()

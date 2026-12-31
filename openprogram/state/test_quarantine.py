@@ -12,7 +12,6 @@ from typing import Any
 from openprogram.state.relational import (
     RelationalStore,
     SchemaMigration,
-    configured_relational_dialect,
     open_relational_store,
 )
 
@@ -76,7 +75,6 @@ class FlakyTestQuarantineStore:
         store: RelationalStore | None = None,
     ) -> None:
         self._lock = threading.RLock()
-        self.dialect = configured_relational_dialect() if store is None else store.dialect
         if store is not None:
             self._store = store
             self.db_path = db_path or self._default_path()
@@ -141,12 +139,8 @@ class FlakyTestQuarantineStore:
 
         with self._lock:
             with self._store.transaction():
-                select_sql = (
-                    "SELECT * FROM test_quarantine WHERE workspace_id = ? AND test_id = ? FOR UPDATE"
-                    if self._store.dialect == "postgres"
-                    else "SELECT * FROM test_quarantine WHERE workspace_id = ? AND test_id = ?"
-                )
-                row = self._store.fetchone(select_sql, (ws, tid))
+                row = self._store.fetchone(
+                    "SELECT * FROM test_quarantine WHERE workspace_id = ? AND test_id = ?", (ws, tid))
                 if row is None:
                     p_cnt = 1 if bool(passed) else 0
                     f_cnt = 0 if bool(passed) else 1

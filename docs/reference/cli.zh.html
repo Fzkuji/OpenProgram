@@ -240,8 +240,6 @@ openprogram mcp serve</code></pre>
 <tr><th scope="row"><code translate="no">diagnostics</code></th><td>脱敏的支持 zip。<code translate="no">--output PATH</code>，默认 <code translate="no">./openprogram-diagnostics-&lt;date&gt;.zip</code>。见<a href="diagnostics.zh.html">诊断包</a>。</td></tr>
 <tr><th scope="row"><code translate="no">performance</code></th><td><code translate="no">report</code> 汇总 <code translate="no">logs/performance.jsonl</code> 中的长帧、Worker 事件循环延迟、慢回复、对话各阶段耗时和 Worker 自行做的工作。默认统计最近七天，可用 <code translate="no">--days N</code> 和 <code translate="no">--top N</code> 调整。<code translate="no">--execution ID</code> 仅显示与执行 ID 或其本地摘要匹配的对话耗时。</td></tr>
 <tr><th scope="row"><code translate="no">logs</code></th><td><code translate="no">list</code>；<code translate="no">tail [name]</code> 带 <code translate="no">-n</code>、<code translate="no">-f</code>；<code translate="no">path [name]</code>。名称：worker（默认）、runtime、ink。</td></tr>
-<tr><th scope="row"><code translate="no">self-update</code></th><td><code translate="no">status</code>、<code translate="no">repair</code>：查看或恢复对话内 App 更新。见<a href="../install/upgrade.zh.html#conversational-self-update">升级</a>。</td></tr>
-<tr><th scope="row"><code translate="no">dev</code></th><td><code translate="no">status</code>、<code translate="no">deploy</code>、<code translate="no">open</code>、<code translate="no">copy-models</code>、<code translate="no">auth-url</code>。见<a href="../install/upgrade.zh.html#development-checkout">升级</a>。</td></tr>
 <tr><th scope="row"><code translate="no">update</code></th><td>遗留命令，目前抛 <code translate="no">ImportError</code>。请用 <code translate="no">upgrade</code>。</td></tr>
 </tbody>
 </table>

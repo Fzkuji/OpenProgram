@@ -8,12 +8,10 @@ const { createAppLanguage } = require("../../main/app-language");
 const webPort = require("../../main/worker/web-port");
 const themeChrome = require("../../main/windows/theme-chrome");
 
-const stable = { development: false, port: 18100 };
-const development = { development: true, port: 18200 };
 const state = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-web-port-"));
 
 async function main() {
-  const files = { env: {}, instance: stable, stateDir: state };
+  const files = { env: {}, stateDir: state };
   // Before any worker has started: 18100, which the worker may still move.
   assert.deepEqual(webPort.resolveWebPort(files), { port: 18100, source: "default" });
   assert.deepEqual(webPort.workerPortEnv(webPort.resolveWebPort(files)), {});
@@ -47,12 +45,10 @@ async function main() {
   fs.writeFileSync(path.join(state, webPort.RECORD_FILE), "18102\n");
   assert.equal(webPort.movedWebPort(configured, files), null);
 
-  // The environment and the development instance are passed to the worker.
+  // A port of the environment is passed to the worker.
   const fromEnv = webPort.resolveWebPort({ ...files, env: { OPENPROGRAM_WEB_PORT: "18777" } });
   assert.deepEqual(fromEnv, { port: 18777, source: "env" });
   assert.deepEqual(webPort.workerPortEnv(fromEnv), { OPENPROGRAM_WEB_PORT: "18777" });
-  const dev = webPort.resolveWebPort({ ...files, instance: development });
-  assert.deepEqual(webPort.workerPortEnv(dev), { OPENPROGRAM_WEB_PORT: "18200" });
 
   // A junk record is ignored rather than trusted.
   fs.rmSync(path.join(state, "config.json"));
@@ -90,19 +86,12 @@ async function main() {
   // The relaunch onto the moved port keeps an AppImage on its own file.
   const follow = main.slice(main.indexOf("function followMovedWebPort"));
   assert.match(follow.slice(0, follow.indexOf("\n}\n")), /app\.relaunch\(shellContext\?\.relaunchOptions\?\.\(\)\)/);
-  // Self-update reopens and verifies the App on whatever port this profile
-  // chose (18101 when another account holds 18100), never on the development
-  // instance's 18200.
+  // A profile may choose another port (18101 when another account holds 18100).
   assert.equal(webPort.isChosenWebPort("18100"), true);
   assert.equal(webPort.isChosenWebPort("18101"), true);
   assert.equal(webPort.isChosenWebPort(18199), true);
   assert.equal(webPort.isChosenWebPort("18200"), false);
   assert.equal(webPort.isChosenWebPort(""), false);
-  for (const name of ["self-update-ui.js", "self-update-reopen.js"]) {
-    const source = fs.readFileSync(path.join(__dirname, "..", "..", "main", "self-update", name), "utf8");
-    assert.doesNotMatch(source, /"18100"/, `${name} pins the port`);
-    assert.match(source, /isChosenWebPort\(/);
-  }
   console.log("web port check passed");
 }
 

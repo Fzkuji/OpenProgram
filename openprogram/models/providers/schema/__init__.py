@@ -39,8 +39,11 @@ Public surface:
 
 from __future__ import annotations
 
+import functools
 import os
 from typing import Any, Literal
+
+from openprogram.host._platform import json_codec
 
 from . import dialects
 from .strict import requires_tool_passthrough
@@ -144,13 +147,42 @@ def dialect_for(api: str | None, model_id: str | None = None) -> DialectName:
     return "passthrough"
 
 
+@functools.lru_cache(maxsize=512)
+def _cached_requires_passthrough(raw: bytes) -> bool:
+    return requires_tool_passthrough(json_codec.loads(raw))
+
+
+@functools.lru_cache(maxsize=512)
+def _cached_normalize_bytes(dialect: DialectName, raw: bytes) -> bytes:
+    fn = _DIALECTS.get(dialect)
+    if fn is None:
+        raise SchemaNormalizationError(f"unknown dialect {dialect!r}")
+    return json_codec.dumps(fn(json_codec.loads(raw)))
+
+
+def _schema_cache_key(schema: Any) -> bytes | None:
+    if not isinstance(schema, dict):
+        return None
+    try:
+        return json_codec.dumps(schema)
+    except (TypeError, ValueError):
+        return None
+
+
+def _requires_passthrough_cached(schema: Any) -> bool:
+    raw = _schema_cache_key(schema)
+    if raw is not None:
+        return _cached_requires_passthrough(raw)
+    return requires_tool_passthrough(schema)
+
+
 def wants_strict_flag(api: str | None, model_id: str | None = None, schema: Any = None) -> bool:
     """Use strict when the API/model supports it and all tool values can be constrained.
 
     Omitting schema retains the existing API/model capability query used by
     structured response negotiation.
     """
-    return dialect_for(api, model_id) == "openai_strict" and not requires_tool_passthrough(schema)
+    return dialect_for(api, model_id) == "openai_strict" and not _requires_passthrough_cached(schema)
 
 
 def normalize(schema: Any, dialect: DialectName) -> Any:
@@ -165,7 +197,12 @@ def normalize(schema: Any, dialect: DialectName) -> Any:
     if fn is None:
         raise SchemaNormalizationError(f"unknown dialect {dialect!r}")
     try:
+        raw = _schema_cache_key(schema)
+        if raw is not None:
+            return json_codec.loads(_cached_normalize_bytes(dialect, raw))
         return fn(schema)
+    except SchemaNormalizationError:
+        raise
     except Exception as e:  # pragma: no cover — defensive
         raise SchemaNormalizationError(
             f"dialect {dialect!r} failed: {type(e).__name__}: {e}"
@@ -175,7 +212,7 @@ def normalize(schema: Any, dialect: DialectName) -> Any:
 def normalize_for(api: str | None, schema: Any, model_id: str | None = None) -> Any:
     """Normalize a tool schema without narrowing dynamic keys or arbitrary JSON values."""
     dialect = dialect_for(api, model_id)
-    if dialect == "openai_strict" and requires_tool_passthrough(schema):
+    if dialect == "openai_strict" and _requires_passthrough_cached(schema):
         dialect = "passthrough"
     return normalize(schema, dialect)
 

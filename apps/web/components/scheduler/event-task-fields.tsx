@@ -153,7 +153,7 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
 
     {event.kind === "chat" && ((sources?.channels ?? []).length === 0 && sources ? (
       <div className="flex flex-col items-start gap-[6px]">
-        <p className={styles.calendarNote}>{text("Telegram, WeChat, Discord and Slack are connected in the settings.", "可在设置中连接 Telegram、微信、Discord 和 Slack。")}</p>
+        <p className={styles.calendarNote}>{text("Telegram, WeChat, Discord, Slack, Feishu and DingTalk are connected in the settings.", "可在设置中连接 Telegram、微信、Discord、Slack、飞书和钉钉。")}</p>
         <Button type="button" variant="elevated" size="sm" onClick={() => navigate("/settings/channels")}>{text("Open channel settings", "打开渠道设置")}</Button>
       </div>
     ) : (

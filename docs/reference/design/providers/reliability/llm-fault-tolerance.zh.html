@@ -130,7 +130,7 @@
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">已实现</th><td>分类器、重试和退避、超时、共享客户端、keepalive、IPv4 开关、限流头解析、可选故障转移，Codex、OpenAI Responses 和 completions 的内容前重试。各 SDK 自己的重试关闭（<code translate="no">max_retries=0</code>），由凭据层重试和换 key。部分恢复：仅 Codex。</td></tr>
-<tr><th scope="row">凭据</th><td>每个请求都经过 <code translate="no">streaming/credential_failover.py</code>：被限流或被拒的凭据暂停，换下一个。只有一个凭据时也照样冷却；请求带提示最多等 60 秒，否则报错并说明何时恢复。</td></tr>
+<tr><th scope="row">凭据</th><td>每个请求都经过 <code translate="no">streaming/credential_failover.py</code>：被拒的凭据暂停；被限流的只暂停这个模型，限额属于整个账号时才暂停整个凭据；然后换下一个。只有一个凭据时也照样暂停；请求带提示最多等 60 秒，否则报错并说明何时恢复。</td></tr>
 <tr><th scope="row">被拒的强度、被指定的 Agent</th><td>登录账号以 400 拒绝推理强度不算故障：换下一个可能接受的凭据，都不接受时报错并列出它接受的强度。被指定到某个凭据的 Agent 不会换到该服务商的其他密钥（<a href="../auth/unified-account-management.zh.html">Provider 的 key 与故障切换</a>）。</td></tr>
 <tr><th scope="row">未实现</th><td>按请求的 OAuth 钩子：Codex 已按调用解析并刷新 bearer。</td></tr>
 </tbody>

@@ -17,8 +17,7 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Box, Text } from '../../../runtime/index';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { MultiSelect } from '../../../ui/MultiSelect.js';
-import { messageAgain, type PendingAttachment } from '../../../utils/attachments.js';
-import { backendBase, backendFetch } from '../../../utils/backend.js';
+import { keptImage, messageAgain, type PendingAttachment } from '../../../utils/attachments.js';
 import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { errorText, plainText, useLoaded, workerJson, WorkerRequestError } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
@@ -30,21 +29,9 @@ const LONG_MS = 20 * 60_000;
 /** The first look at a file, written for the model alone. */
 const PREVIEW_BLOCK = /<attachment-preview[^>]*>[\s\S]*?<\/attachment-preview>/g;
 const LISTED_FILES = 4;
-const IMAGE_READ_MS = 20_000;
 
 const post = <T,>(action: string, body: object, signal?: AbortSignal) =>
   workerJson<T>(`/api/chat/${action}`, { method: 'POST', body, timeoutMs: LONG_MS, signal });
-
-/** The bytes of an image the conversation keeps, or null when they cannot be read. */
-async function keptImage(path: string, sessionId: string): Promise<Buffer | null> {
-  try {
-    const query = new URLSearchParams({ path, session_id: sessionId });
-    const answer = await backendFetch(`${backendBase()}/api/file-raw?${query}`, { signal: AbortSignal.timeout(IMAGE_READ_MS) });
-    return answer.ok ? Buffer.from(await answer.arrayBuffer()) : null;
-  } catch {
-    return null;
-  }
-}
 
 function pointLabel(point: RewindPoint): string {
   const { mentions, text } = extractAttachmentMentions((point.user_text || point.summary || '').replace(PREVIEW_BLOCK, ''));

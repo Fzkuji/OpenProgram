@@ -6,19 +6,17 @@ import re
 from typing import Any
 
 TOOL = {
-    "type": "function", "name": "manage_tasks",
+    "type": "function", "name": "task",
     "description": (
-        "Start independent, longer tasks together or alongside existing work. Give each a short unique label, "
-        "its own complete instruction including relevant constraints and the app if known. Returns IDs immediately. "
-        "List for progress. Pause/resume/cancel/update one exact task by ID or label. Never guess the target. "
-        "Use update with prompt for corrections. A pause stops at the next action boundary."
+        "Longer work, or work outside the other tools. It runs while you go on, and its result arrives later. "
+        "start: prompt in the user's own words with their constraints; with a label it is independent of other tasks, one "
+        "call for each. change: a correction in prompt. pause, resume, stop, list. Name the task by ID or label when "
+        "several run."
     ),
     "parameters": {"type": "object", "required": ["action"], "properties": {
-        "action": {"type": "string", "enum": ["start", "list", "pause", "resume", "cancel", "update"]},
-        "tasks": {"type": "array", "items": {"type": "object", "required": ["label", "prompt"], "properties": {
-            "label": {"type": "string"}, "prompt": {"type": "string"}, "app": {"type": "string"},
-        }}},
-        "task": {"type": "string"}, "prompt": {"type": "string"},
+        "action": {"type": "string", "enum": ["start", "change", "pause", "resume", "stop", "list"]},
+        "prompt": {"type": "string"}, "label": {"type": "string"}, "app": {"type": "string"},
+        "task": {"type": "string"},
     }},
 }
 
@@ -62,6 +60,8 @@ def batch(items: Any, active: list) -> list[Instruction]:
 
 
 def select(active: list, target: Any):
+    if not target and len(active) == 1:
+        return active[0]
     name = _text(target, 150).casefold()
     for job in active:
         if name == job.id:
@@ -77,17 +77,17 @@ def control(active: list, args: dict[str, Any]):
     action = args.get("action")
     if job._stopping:
         raise ValueError("task is stopping")
-    if action == "update":
+    if action == "change":
         if job.direct:
             raise ValueError("a single direct call cannot be edited. Check the outcome before another call.")
         if not job.steer(_text(args.get("prompt"), 4000)):
             raise ValueError("task already finished")
         job.release(steered=True)
-    elif action == "cancel":
+    elif action == "stop":
         job.stop()
     elif action in ("pause", "resume"):
         if job.direct:
-            raise ValueError("a single tool call has no further steps to pause. Check its outcome or request cancellation.")
+            raise ValueError("a single tool call has no further steps to pause. Check its outcome or stop it.")
         job.set_paused(action == "pause")
     else:
         raise ValueError("unknown task action")
@@ -97,8 +97,8 @@ def control(active: list, args: dict[str, Any]):
 # Typed input and the speech-to-text fallback have no realtime tools. Only explicit
 # controls and parallel requests are intercepted. Corrections otherwise keep their
 # normal conversational meaning.
-_COMMANDS = {"暂停": "pause", "继续": "resume", "恢复": "resume", "取消": "cancel", "停止": "cancel",
-             "pause": "pause", "resume": "resume", "cancel": "cancel", "stop": "cancel"}
+_COMMANDS = {"暂停": "pause", "继续": "resume", "恢复": "resume", "取消": "stop", "停止": "stop",
+             "pause": "pause", "resume": "resume", "cancel": "stop", "stop": "stop"}
 
 
 def explicit(text: str, active: list) -> dict | None:
@@ -114,7 +114,7 @@ def explicit(text: str, active: list) -> dict | None:
                 return None
         return {"action": _COMMANDS[verb.casefold()], "task": target.removesuffix("任务").strip()}
     if change := re.fullmatch(r"(?:修改任务|update task\s+)([^，,:：]+)[，,:：]\s*(.+)", words, re.I):
-        return {"action": "update", "task": change[1], "prompt": change[2]}
+        return {"action": "change", "task": change[1], "prompt": change[2]}
     return None
 
 

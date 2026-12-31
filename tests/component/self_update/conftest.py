@@ -1,14 +1,7 @@
-"""Never publish fixture login entries into the actual user's LaunchAgents, and
-leave out how full this machine's disk is."""
+"""Leave out how full this machine's disk is."""
 import shutil
 
 import pytest
-
-
-@pytest.fixture(autouse=True)
-def fixture_recovery_agents(tmp_path, monkeypatch):
-    from openprogram.operations.self_update.delivery import bootstrap
-    monkeypatch.setattr(bootstrap, "_agents_directory", lambda: tmp_path / "Library/LaunchAgents")
 
 
 @pytest.fixture(autouse=True)

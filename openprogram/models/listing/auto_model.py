@@ -1,11 +1,9 @@
 """Auto: the model one message is answered by, chosen from the enabled ones.
 
-The choice is the routing layer's (``providers.streaming.bandit_router``):
-a complexity estimate of the message, each model's price and quality class,
-and what earlier choices led to. This module gives it the models that can
-answer now, with the class (``fast``, ``balanced``, ``frontier``) read from
-the price in the model catalogue, or from the model's name when no price is
-known, and turns the decision back into a ``Model``.
+The choice weighs an estimate of how difficult the message is against each
+model's price and class (:func:`_score`). The class (``fast``, ``balanced``,
+``frontier``) is read from the price in the model catalogue, or from the
+model's name when no price is known.
 
 A turn keeps one model: tool rounds, compaction and nested calls run on the
 model its message was given. Between turns a branch stays on its last model
@@ -19,21 +17,13 @@ enabled later may be used until it is left out too.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field
 import logging
+import math
 import re
-import threading
 from typing import Any, Optional
 
 _log = logging.getLogger(__name__)
-
-WORKSPACE = "default"
-
-#: The decision of each branch's running turn (:func:`_lane`), until the turn ends.
-_awaiting: OrderedDict[str, Any] = OrderedDict()
-_awaiting_lock = threading.Lock()
-_MOST_AWAITING = 512
 
 #: Dollars per million tokens (three parts input, one part output) up to
 #: which a model is in the class.
@@ -41,9 +31,9 @@ _FAST_UP_TO = 2.0
 _BALANCED_UP_TO = 8.0
 
 #: Per class: price per 1k tokens when none is known, quality prior, and the
-#: highest complexity the class is meant for (``state.bandit_routing``). An
-#: ordinary message goes to a balanced model and a hard one to a frontier
-#: model; a fast one answers when it is what is enabled, or has done well.
+#: highest difficulty the class is meant for. An ordinary message goes to a
+#: balanced model and a hard one to a frontier model; a fast one answers when
+#: it is what is enabled.
 _CLASS = {"fast": (0.0008, 0.68, 0.20), "balanced": (0.004, 0.82, 0.45), "frontier": (0.015, 0.94, 1.0)}
 
 _FAST_WORDS = frozenset({"mini", "nano", "flash", "haiku", "lite", "small", "fast", "instant", "air", "turbo",
@@ -58,6 +48,11 @@ MAX_BACKUPS = 3
 
 #: The output an answer is counted with when two models' costs are compared.
 _REPLY_TOKENS = 1_000
+
+#: How much of a model's quality its price takes away, and the price per 1k
+#: tokens from which it takes all of that.
+_PRICE_WEIGHT = 0.35
+_FULL_PRICE = 0.015
 
 EXCLUDE_SETTING = "auto_model.exclude"
 
@@ -166,9 +161,10 @@ def overview() -> list[dict[str, Any]]:
 def candidates(*, images: bool = False, context_tokens: int = 0) -> list[Any]:
     """The enabled chat models a message can go to now: allowed to Auto, of a
     provider that is signed in and within its limits, reading images when there
-    are any, with a window the conversation fits. A provider at a limit, and a
-    model that failed several times just before, count only when no other can
-    answer."""
+    are any, with a window the conversation fits. A provider at a limit, a
+    model held on every key of its provider and one that failed several times
+    just before count only when no other can answer."""
+    from openprogram.models.auth.selection import can_answer
     from openprogram.models.listing.provider_views import picker_states
     from openprogram.models.providers.catalog.models import get_model
     from openprogram.models.providers.failures.circuit_breaker import get_circuit_breaker
@@ -183,7 +179,8 @@ def candidates(*, images: bool = False, context_tokens: int = 0) -> list[Any]:
     fitting = [row for row in ready
                if not context_tokens or not row["context_window"] or row["context_window"] > context_tokens * 1.1]
     breaker = get_circuit_breaker()
-    working = [row for row in fitting or ready if breaker.is_available(row["provider"], row["id"])]
+    working = [row for row in fitting or ready if breaker.is_available(row["provider"], row["id"])
+               and can_answer(row["provider"], row["id"])]
     found = (get_model(row["provider"], row["id"]) for row in working or fitting or ready)
     return [model for model in found if model is not None]
 
@@ -192,41 +189,67 @@ def _ref(model: Any) -> str:
     return f"{model.provider}/{model.id}"
 
 
-def _decide(models: dict[str, Any], prompt: str, *, before: Optional[str], context_tokens: int, attachments: int,
-            tools: int, turns: int, record: bool):
-    from dataclasses import replace
+#: How much of a message is read to estimate its difficulty, in characters.
+_READ_UP_TO = 32_768
 
-    from openprogram.models.providers.streaming.bandit_router import get_bandit_model_router, make_policy_override
-    from openprogram.state.bandit_routing import CascadeTierArm
+_REASONING = re.compile(
+    r"(?:\b(?:prove|proof|theorem|lemma|architect\w*|design|diagnos\w*|debug|refactor\w*|"
+    r"optimi[sz]\w*|trade-?off\w*|audit|security|exploit|concurren\w*|deadlock|race condition|"
+    r"distributed|consensus|step[- ]by[- ]step|reason\w*|analy[sz]\w*|compar\w*|synthesi[sz]\w*|"
+    r"derive|derivation|verify|formal)\b|推导|证明|架构|分析|对比|优化|并发|死锁|安全|审计|逐步)",
+    re.IGNORECASE,
+)
 
-    arms = []
-    for ref, model in models.items():
-        tier, price = model_class(model)
-        arms.append(CascadeTierArm(
-            arm_id="auto:" + re.sub(r"[^A-Za-z0-9_.:/@-]", "-", ref)[:180], model=ref, tier=tier,
-            unit_cost_per_1k=price, quality_prior=_CLASS[tier][1], max_complexity=_CLASS[tier][2],
-            provider=model.provider,
-        ))
-    router = get_bandit_model_router()
-    fields = dict(workspace_id=WORKSPACE, prompt_text=prompt, requested_model="auto", endpoint="native.auto",
-                  tools_count=tools, attachments_count=attachments, conversation_turns=turns,
-                  available_models=list(models), dry_run=not record)
-    # The tiers the owner set for routing come first, where they name enabled models.
-    saved = router.store().get_policy(WORKSPACE, fallback_global=True)
-    decision = None
-    if saved is not None and saved.enabled and saved.tiers:
-        decision = router.select_route(**fields)
-        if decision is not None and decision.selected_arm.model not in models:
-            decision = None
-        if decision is not None:
-            arms = list(saved.tiers)
-    if decision is None:
-        # Thompson sampling keeps the whole penalty for a message above a
-        # model's class however often the model has answered.
-        policy = replace(make_policy_override(WORKSPACE, {"prefer_mesh_gpu": False, "algorithm": "thompson"}),
-                         tiers=arms)
-        decision = router.select_route(**fields, policy_override=policy)
-    return None if decision is None else _stay(decision, models, arms, before, context_tokens)
+_CODE = re.compile(
+    r"(?:```|\b(?:def|class|async def|function|interface|struct|impl|SELECT|CREATE TABLE|"
+    r"INSERT INTO|pytest|traceback|Exception|TypeError|asyncio|docker|kubernetes|terraform|"
+    r"import|export|const|let|return|lambda|match|enum)\b|=>|->|::)",
+    re.IGNORECASE,
+)
+
+_SPECIALIST = re.compile(
+    r"(?:\b(?:cryptograph\w*|hkdf|x25519|aes-gcm|hmac|oauth|saml|oidc|abac|rbac|"
+    r"postgres\w*|sqlite|mvcc|wal|linucb|thompson|bandit|bayes\w*|gradient|transformer|"
+    r"attention|compiler|ast|bytecode|ebpf|seccomp|firecracker|virtio|criu|consensus|raft|"
+    r"paxos|crdt|merkle|b-tree|lsm)\b)",
+    re.IGNORECASE,
+)
+
+
+def _difficulty(prompt: str, attachments: int) -> float:
+    """How demanding a message looks, from 0 to 1: its length, the code, reasoning and
+    specialist words in it, and its attachments."""
+    text = str(prompt or "")[:_READ_UP_TO]
+    length = min(1.0, math.log1p(len(text)) / math.log1p(16_384))
+    code = min(1.0, len(_CODE.findall(text)) / 8 + 0.25 * (text.count("```") // 2))
+    questions = min(0.25, (text.count("?") + text.count("？")) * 0.08)
+    parts = 0.15 if "1." in text and "2." in text else 0.0
+    reasoning = min(1.0, len(_REASONING.findall(text)) / 4.5 + questions + parts)
+    specialist = min(1.0, len(_SPECIALIST.findall(text)) / 4)
+    return round(min(1.0, 0.16 * length + 0.24 * code + 0.25 * reasoning + 0.18 * specialist
+                     + 0.06 * min(1.0, attachments / 3)), 4)
+
+
+def _score(model: Any, difficulty: float) -> float:
+    """How well a model suits a message: the quality of its class, less its price
+    and what the message asks beyond the class."""
+    tier, price = model_class(model)
+    _, quality, up_to = _CLASS[tier]
+    beyond = max(0.0, difficulty - up_to)
+    return quality - _PRICE_WEIGHT * min(1.0, price / _FULL_PRICE) - 1.65 * beyond - (0.25 if beyond > 0.20 else 0.0)
+
+
+def _decide(models: dict[str, Any], difficulty: float, *, before: Optional[str], context_tokens: int) -> str:
+    """The name in ``models`` of the one that answers. A model at a rate limit counts only when all are."""
+    from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+    router = get_adaptive_model_router()
+    free = [ref for ref, model in models.items() if router.rate_limit_remaining_s(model.provider, model.id) <= 0]
+    scores = {ref: _score(models[ref], difficulty) for ref in free or models}
+    # Of two that suit it equally the cheaper one.
+    chosen = max(scores, key=lambda ref: (scores[ref], -model_class(models[ref])[1]))
+    stays = before in scores and before != chosen and _stays(
+        before, chosen, models, scores, difficulty=difficulty, context_tokens=context_tokens)
+    return before if stays else chosen
 
 
 def _input_price(model: Any) -> float:
@@ -244,36 +267,26 @@ def _next_cost(model: Any, context_tokens: int, *, cached: bool) -> float:
     return (context_tokens * read + _REPLY_TOKENS * write) / 1000
 
 
-def _stay(decision: Any, models: dict[str, Any], arms: list[Any], before: Optional[str], context_tokens: int) -> Any:
-    """``decision`` moved to the model ``before``, whose prompt cache holds the conversation.
+def _stays(before: str, chosen: str, models: dict[str, Any], scores: dict[str, float], *, difficulty: float,
+           context_tokens: int) -> bool:
+    """Whether the message goes to ``before``, whose prompt cache holds the conversation, and not to ``chosen``.
 
-    Among models of one class it always moves there. To a stronger model it
-    does when the next message costs no more there, with the conversation read
-    from the cache, than on the chosen model, which reads it anew; while the
+    Among models of one class it always does. To a stronger model it does when
+    the next message costs no more there, with the conversation read from the
+    cache, than on the chosen model, which reads it anew; while the
     conversation's size is not known, when the scores are close. To a weaker
     one only when the message is not too demanding for it and the scores are
-    close. A model at its limit has no score here and is not kept.
+    close.
     """
-    from dataclasses import replace
-
-    from openprogram.state.bandit_routing import TIER_RANK
-    if before not in models or decision.selected_arm.model == before:
-        return decision
-    scored = next((row for row in decision.scored_candidates if row["model"] == before), None)
-    arm = next((arm for arm in arms if scored and arm.arm_id == scored["arm_id"]), None)
-    if arm is None:
-        return decision
-    stronger = TIER_RANK.get(arm.tier, 1) - TIER_RANK.get(decision.selected_arm.tier, 1)
-    close = decision.score - scored["score"] <= abs(decision.score) * 0.10 + 0.05
+    tier = model_class(models[before])[0]
+    stronger = CLASSES.index(tier) - CLASSES.index(model_class(models[chosen])[0])
+    close = scores[chosen] - scores[before] <= abs(scores[chosen]) * 0.10 + 0.05
     if stronger < 0:
-        stays = close and decision.complexity.score <= arm.max_complexity + 0.05
-    elif stronger > 0:
-        chosen = models[decision.selected_arm.model]
-        stays = close if not context_tokens else (
-            _next_cost(models[before], context_tokens, cached=True) <= _next_cost(chosen, context_tokens, cached=False))
-    else:
-        stays = True
-    return replace(decision, selected_arm=replace(arm, model=before), score=scored["score"]) if stays else decision
+        return close and difficulty <= _CLASS[tier][2] + 0.05
+    if stronger > 0 and context_tokens:
+        return (_next_cost(models[before], context_tokens, cached=True)
+                <= _next_cost(models[chosen], context_tokens, cached=False))
+    return close if stronger else True
 
 
 def _lane(session_id: str, branch_id: Optional[str]) -> str:
@@ -329,7 +342,7 @@ def cache_read(session_id: str, branch_id: Optional[str], model: Any) -> None:
         _cache_written(session_id, branch_id, model.provider, model.id)
 
 
-def _why(picked: Any, decision: Any, models: dict[str, Any], *, images: bool, context_tokens: int,
+def _why(picked: Any, difficulty: float, models: dict[str, Any], *, images: bool, context_tokens: int,
          before: Optional[str]) -> str:
     if len(models) == 1:
         if images and len(candidates(context_tokens=context_tokens)) > 1:
@@ -339,10 +352,7 @@ def _why(picked: Any, decision: Any, models: dict[str, Any], *, images: bool, co
         return "only"
     if before == _ref(picked):
         return "kept"
-    score = decision.complexity.score if decision is not None else None
-    if score is None:
-        return "ordinary"
-    return "easy" if score <= _CLASS["fast"][2] else "ordinary" if score <= _CLASS["balanced"][2] else "hard"
+    return "easy" if difficulty <= _CLASS["fast"][2] else "ordinary" if difficulty <= _CLASS["balanced"][2] else "hard"
 
 
 def _backups(picked: Any, models: dict[str, Any]) -> list[Any]:
@@ -366,13 +376,12 @@ def choose(prompt: str = "", **options: Any) -> Any:
 
 
 def choice_for(prompt: str = "", *, session_id: Optional[str] = None, branch_id: Optional[str] = None,
-               images: bool = False, attachments: int = 0, tools: int = 0, turns: int = 1, context_tokens: int = 0,
-               record: bool = True) -> Choice:
+               images: bool = False, attachments: int = 0, context_tokens: int = 0, record: bool = True) -> Choice:
     """The model that answers ``prompt``, why, and its backups.
 
-    ``record`` keeps the decision, so the turn's outcome teaches the next
-    choice; without it nothing is stored (a title, a check). Raises
-    ``LLMError`` when no enabled model can answer.
+    ``record`` keeps the choice, so the branch's next message can stay on its
+    model; without it nothing is kept (a title, a check). Raises ``LLMError``
+    when no enabled model can answer.
     """
     models = {_ref(model): model for model in candidates(images=images, context_tokens=context_tokens)}
     if not models:
@@ -380,21 +389,12 @@ def choice_for(prompt: str = "", *, session_id: Optional[str] = None, branch_id:
         refusal = NO_IMAGE_MODEL if images and candidates() else NO_ALLOWED_MODEL if excluded() else NO_MODEL
         raise LLMError(**refusal, reason=ErrorReason.INVALID_REQUEST, retryable=False)
     before = _last_model(session_id, branch_id)
-    decision = None
-    try:
-        decision = _decide(models, prompt, before=before, context_tokens=context_tokens, attachments=attachments,
-                           tools=tools, turns=turns, record=record)
-    except Exception:  # noqa: BLE001 - an unreadable routing store must not stop the message
-        _log.warning("automatic model choice failed; using the first balanced model", exc_info=True)
-    picked = models.get(decision.selected_arm.model) if decision is not None else None
-    if picked is None:
-        picked = next((model for model in models.values() if model_class(model)[0] == "balanced"),
-                      next(iter(models.values())))
-        decision = None
+    difficulty = _difficulty(prompt, attachments)
+    picked = models[_decide(models, difficulty, before=before, context_tokens=context_tokens)]
     if record:
-        _remember(picked, decision, session_id, branch_id, before)
+        _remember(picked, session_id, branch_id, before)
     return Choice(picked, model_class(picked)[0],
-                  _why(picked, decision, models, images=images, context_tokens=context_tokens, before=before),
+                  _why(picked, difficulty, models, images=images, context_tokens=context_tokens, before=before),
                   _backups(picked, models))
 
 
@@ -420,9 +420,8 @@ def answered_choice(choice: dict, answered: Optional[str]) -> dict:
     return {"tier": choice.get("tier"), "why": choice.get("why")}
 
 
-def _remember(picked: Any, decision: Any, session_id: Optional[str], branch_id: Optional[str],
-              before: Optional[str]) -> None:
-    """Keep the choice for the turn's feedback and the next turn's choice."""
+def _remember(picked: Any, session_id: Optional[str], branch_id: Optional[str], before: Optional[str]) -> None:
+    """Keep the choice for the next turn's."""
     try:
         from openprogram.models.providers.catalog.last_used import record_auto_choice
 
@@ -434,53 +433,33 @@ def _remember(picked: Any, decision: Any, session_id: Optional[str], branch_id: 
             from openprogram.models.usage.prefix_fingerprint import expect_break
             expect_break(session_id, "model_switch")
         _cache_written(session_id, branch_id, picked.provider, picked.id)
-        lane = _lane(session_id, branch_id)
-        with _awaiting_lock:
-            _awaiting.pop(lane, None)
-            if decision is not None:
-                _awaiting[lane] = decision
-                while len(_awaiting) > _MOST_AWAITING:
-                    _awaiting.popitem(last=False)
     except Exception:  # noqa: BLE001 - the choice stands without its record
         _log.debug("automatic model choice not recorded", exc_info=True)
 
 
-def learn(session_id: Optional[str], *, answered: Optional[bool], model: Optional[str] = None,
-          by: Optional[str] = None, branch_id: Optional[str] = None) -> None:
-    """Tell the router how the turn whose model it chose ended. Nothing for
-    a turn on a model picked by name.
+def turn_ended(session_id: Optional[str], *, answered: Optional[bool], model: Optional[str] = None,
+               by: Optional[str] = None, branch_id: Optional[str] = None) -> None:
+    """The next choice of the branch follows how its turn ended.
 
-    ``answered`` is None for a turn the person stopped, which says nothing
-    about the model. ``model`` is the ``provider/model`` that was chosen and
-    ``by`` the one that answered in its place, which counts as a failure of
-    the choice. The branch stays on the model whose cache the turn wrote, and
-    that cache's lifetime runs from the turn's end; after a turn that failed
-    it stays on none."""
-    with _awaiting_lock:
-        decision = _awaiting.pop(_lane(session_id, branch_id), None) if session_id else None
-    if session_id and (by or model):
-        try:
-            if answered is False:
-                _let_go(session_id, branch_id, {ref for ref in (by, model) if ref})
-            else:
-                provider, _, model_id = (by or model).partition("/")
-                if by:
-                    from openprogram.models.providers.catalog.last_used import record_auto_choice
-                    record_auto_choice(provider, model_id)
-                _cache_written(session_id, branch_id, provider, model_id)
-        except Exception:  # noqa: BLE001 - the next choice is made without it
-            _log.debug("the model that answered was not recorded", exc_info=True)
-    if by and answered:
-        answered = False
-    if decision is None or answered is None:
+    ``answered`` is None for a turn the person stopped. ``model`` is the
+    ``provider/model`` that was chosen, None for a turn on a model picked by
+    name, and ``by`` the one that answered in its place. The branch stays on
+    the model whose cache the turn wrote, and that cache's lifetime runs from
+    the turn's end; after a turn that failed it stays on none."""
+    if not session_id or not (by or model):
         return
     try:
-        from openprogram.models.providers.streaming.bandit_router import get_bandit_model_router
-        cost = decision.est_tokens / 1000 * decision.selected_arm.unit_cost_per_1k
-        get_bandit_model_router().record_outcome(decision, actual_cost_usd=cost, quality_score=0.9 if answered else 0.1)
-    except Exception:  # noqa: BLE001 - the next choice is made without this outcome
-        _log.debug("automatic model choice got no outcome", exc_info=True)
+        if answered is False:
+            _let_go(session_id, branch_id, {ref for ref in (by, model) if ref})
+            return
+        provider, _, model_id = (by or model).partition("/")
+        if by:
+            from openprogram.models.providers.catalog.last_used import record_auto_choice
+            record_auto_choice(provider, model_id)
+        _cache_written(session_id, branch_id, provider, model_id)
+    except Exception:  # noqa: BLE001 - the next choice is made without it
+        _log.debug("the model that answered was not recorded", exc_info=True)
 
 
-__all__ = ["CLASSES", "Choice", "answered_choice", "cache_read", "candidates", "choice_for", "choice_of", "choose", "excluded", "learn",
-           "model_class", "overview", "set_allowed"]
+__all__ = ["CLASSES", "Choice", "answered_choice", "cache_read", "candidates", "choice_for", "choice_of", "choose", "excluded",
+           "model_class", "overview", "set_allowed", "turn_ended"]

@@ -47,7 +47,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'rename', get description() { return tr('Rename the active conversation', '重命名当前对话'); } },
   { name: 'delete', get description() { return tr('Delete the active (or named) conversation', '删除当前（或指定的）对话'); } },
   { name: 'jobs', get description() { return tr('Show canonical resource state for background jobs', '显示后台任务的资源状态'); } },
-  { name: 'scheduler', get description() { return tr('List, enable, or disable scheduled tasks; /scheduler events|check|run <id> for one that starts when something happens', '列出、启用或停用定时任务；/scheduler events|check|run <id> 用于由事件启动的任务'); } },
+  { name: 'scheduler', get description() { return tr('List, enable, or disable scheduled tasks; /scheduler run <id> runs one now; /scheduler events|check <id> for one that starts when something happens', '列出、启用或停用定时任务；/scheduler run <id> 立即运行一个；/scheduler events|check <id> 用于由事件启动的任务'); } },
   { name: 'gateway', get description() { return tr('Inspect model gateway statusline and quotas', '查看模型网关的状态和额度'); } },
   { name: 'remote-access', get description() { return tr('Inspect or toggle LAN and Anywhere remote access', '查看或切换局域网和 Anywhere 远程访问'); } },
   { name: 'redaction', get description() { return tr('Show the secrets hidden from the model provider; show ID once|project|always, hide ID', '显示对模型服务商隐藏的机密；show ID once|project|always，hide ID'); } },

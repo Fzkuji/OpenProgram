@@ -1,17 +1,9 @@
-"""Unit tests for Wave 7A: in-process Prometheus bus collector, traceparent HTTP/WS hooks, and quota env config."""
+"""Unit tests for Wave 7A: in-process Prometheus bus collector and traceparent HTTP/WS hooks."""
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
 
-from openprogram.interfaces.server.rate_limit import (
-    TenantQuotaPolicy,
-    forward_usage_to_default_limiter,
-    get_default_rate_limiter,
-    rate_limiter_from_env,
-    reset_default_rate_limiter,
-    trust_tenant_header_from_env,
-)
 from openprogram.interfaces.server.server_runtime.slow_replies import (
     SlowReplyMiddleware,
     note_ws_action,
@@ -133,29 +125,3 @@ def test_slow_reply_middleware_records_traceparent_http_and_ws_metrics():
     for i in range(40):
         capped.inc("capped_counter", 1.0, labels={"id": str(i)})
     assert len(capped._counters) <= 16
-
-
-def test_rate_limiter_env_config_and_usage_forwarding(monkeypatch):
-    reset_default_rate_limiter()
-    try:
-        monkeypatch.setenv("OPENPROGRAM_RATE_LIMIT_RPM", "120")
-        monkeypatch.setenv("OPENPROGRAM_RATE_LIMIT_BURST", "3")
-        monkeypatch.setenv("OPENPROGRAM_RATE_LIMIT_MAX_CONCURRENT", "4")
-        monkeypatch.setenv("OPENPROGRAM_RATE_LIMIT_TPM", "100")
-        monkeypatch.setenv("OPENPROGRAM_TRUST_TENANT_HEADER", "true")
-
-        assert trust_tenant_header_from_env() is True
-        limiter = get_default_rate_limiter()
-        assert limiter._default_policy == TenantQuotaPolicy(rpm=120, burst=3, max_concurrent=4, tpm=100)
-
-        forward_usage_to_default_limiter(
-            SimpleNamespace(input_tokens=40, output_tokens=20, principal_id="tenant-a")
-        )
-        assert limiter.snapshot("tenant-a")["tpm_used"] == 60
-        r_over = limiter.consume_tokens("tenant-a", 50)
-        assert not r_over.allowed and r_over.reason == "tpm_exceeded"
-
-        env_built = rate_limiter_from_env()
-        assert env_built._default_policy.tpm == 100
-    finally:
-        reset_default_rate_limiter()

@@ -51,6 +51,11 @@
 </tbody>
 </table>
 
+<h2 id="into-the-app">把提交安装到 App</h2>
+<p>App 从封存版本安装时（<code translate="no">~/.openprogram/runtime/versions</code>），macOS 或 Linux 上的 checkout 可以把自己的提交安装进去。它使用 App 自己的数据；App 会重启 Worker，不能正常服务的版本会自动回退。</p>
+<pre translate="no"><code>scripts/local-instances/update-stable.py [ref]</code></pre>
+<p>下一个发布版会替换这个提交，或把它带过去。细节见<a href="../reference/design/repository/integration.zh.html#delivery">交付</a>。</p>
+
 <details>
 <summary>输出示例</summary>
 <pre translate="no"><code>$ openprogram upgrade status

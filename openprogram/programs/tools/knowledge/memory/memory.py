@@ -20,6 +20,7 @@ workspace and the personal one, and paths name their layer
 from __future__ import annotations
 
 import json
+import re
 from contextlib import closing, contextmanager
 from typing import Any
 
@@ -74,10 +75,8 @@ def _turn() -> tuple[str, str]:
 # -- search ----------------------------------------------------------------
 
 SEARCH_DESC = (
-    "Search memory and return the matching paragraphs with their file "
-    "paths, stable anchors and the chat messages they cite. By default it "
-    "ranks by meaning; set `exact` to find a literal name, ID or phrase "
-    "line by line."
+    "Search memory paragraphs with file paths, anchors, and cited chat messages. "
+    "Set `exact` for literal line match; optionally filter by `layer` or `path_prefix`."
 )
 SEARCH_SPEC: dict[str, Any] = {
     "name": SEARCH_NAME,
@@ -85,15 +84,20 @@ SEARCH_SPEC: dict[str, Any] = {
     "parameters": {
         "type": "object",
         "properties": {
-            "query": {"type": "string", "description": "what to look for"},
+            "query": {"type": "string", "description": "Search query"},
             "exact": {
                 "type": "boolean",
-                "description": "match the literal string instead of ranking",
+                "description": "Literal match instead of ranking",
             },
-            "top_k": {"type": "integer", "description": "results, max 10"},
+            "top_k": {"type": "integer", "description": "Max results (<=10)"},
             "path_prefix": {
                 "type": "string",
-                "description": "restrict to a subtree, e.g. topics/people/",
+                "description": "Subtree prefix, e.g. topics/people/",
+            },
+            "layer": {
+                "type": "string",
+                "enum": ["project", "personal"],
+                "description": "Optional layer filter",
             },
         },
         "required": ["query"],
@@ -109,23 +113,46 @@ SOURCE_LINES = {
 }
 
 
+def _qualify_prefix(memory: Any, prefix: str | None, layer: str | None) -> tuple[str | None, str | None]:
+    """Combine optional ``layer`` and ``path_prefix``; return ``(effective_prefix, notice)``."""
+    raw_layer = (layer or "").strip().lower()
+    raw_prefix = (prefix or "").strip()
+    if not raw_layer:
+        return raw_prefix or None, None
+    if raw_layer not in ("project", "personal"):
+        raise TransactionError("INVALID_ARGUMENT", f"layer must be 'project' or 'personal', got {raw_layer!r}")
+    if memory.single:
+        if raw_layer == "project" and getattr(memory.default, "name", "") != "project":
+            return None, "No project memory exists for this conversation yet."
+        return raw_prefix or None, None
+    # Strip any duplicate prefix before applying the requested layer.
+    if raw_prefix.startswith(("project:", "personal:")):
+        raw_prefix = raw_prefix.split(":", 1)[1]
+    return f"{raw_layer}:{raw_prefix}", None
+
+
 def memory_search(
     query: str | None = None,
     exact: bool = False,
     top_k: int = MAX_SNIPPETS,
     path_prefix: str | None = None,
+    layer: str | None = None,
     **_: Any,
 ) -> str:
     if not (query or "").strip():
         return "memory_search needs a query."
     try:
         config = load_memory_config()
+        memory = _memory()
+        effective_prefix, notice = _qualify_prefix(memory, path_prefix, layer)
+        if notice is not None:
+            return notice
         # Agent recall mode runs no ranking; the literal match still works.
         if exact or config.retrieval_method == "agent":
-            return _grep(query, path_prefix or "")
-        found = _memory().search(
+            return _grep(query, effective_prefix or "", memory=memory)
+        found = memory.search(
             query, top_k=int(top_k or MAX_SNIPPETS),
-            path_prefix=path_prefix or None,
+            path_prefix=effective_prefix or None,
             method=config.retrieval_method,
         )
     except TransactionError as exc:
@@ -151,8 +178,8 @@ def memory_search(
     return "\n\n".join(lines)
 
 
-def _grep(query: str, prefix: str) -> str:
-    found = _memory().grep(query, prefix=prefix)
+def _grep(query: str, prefix: str, *, memory: Any = None) -> str:
+    found = (memory or _memory()).grep(query, prefix=prefix)
     matches = found.get("matches", [])
     if not matches:
         return f"No line in memory contains {query!r}."
@@ -169,11 +196,9 @@ def _grep(query: str, prefix: str) -> str:
 # -- read ------------------------------------------------------------------
 
 GET_DESC = (
-    "Read memory. Without `path` it lists the files memory holds and the "
-    "writer's health. With a file path, pass `heading` for one section or "
-    "`block_id` for one paragraph with the footnotes it cites. With a "
-    "citation such as `/s/<session>#<message>`, it reads that chat message "
-    "and the turns around it, to check what was actually said."
+    "Read memory: omit `path` for workspace overview & writer health; pass a "
+    "Topic `path` (+ optional `heading` or `block_id`) to read notes; pass "
+    "`/s/<session>#<message>` to read cited chat turns."
 )
 GET_SPEC: dict[str, Any] = {
     "name": GET_NAME,
@@ -183,17 +208,48 @@ GET_SPEC: dict[str, Any] = {
         "properties": {
             "path": {
                 "type": "string",
-                "description": (
-                    "e.g. topics/people/dave.md, a recalled Source such as "
-                    "project:topics/api.md#^<id>, or a citation /s/<session>#<message>"
-                ),
+                "description": "topics/<path>, [layer:]topics/<path>#^<id>, or /s/<session>#<message>",
             },
             "heading": {"type": "string"},
-            "block_id": {"type": "string", "description": "without the ^"},
+            "block_id": {"type": "string", "description": "Block ID without ^"},
         },
         "required": [],
     },
 }
+
+
+_BLOCK_ANCHOR_RE = re.compile(r"\s\^([A-Za-z0-9~_-]+)\s*$", re.MULTILINE)
+_OVERVIEW_MAX_FILES = 30
+_MAX_RECORDED_CITATIONS = 20
+
+
+def _record_explicit_read(memory: Any, target: str, block_id: str | None, content: str) -> None:
+    """Wire explicit ``memory_get`` Topic reads into ``recall_usage.record_citations``."""
+    try:
+        from openprogram.state.memory.runtime import recall_usage
+
+        layer, within = memory.split(target)
+        clean_within = within.lstrip("/")
+        if not clean_within.startswith("topics/"):
+            return
+        ids: list[str] = []
+        if block_id:
+            ids.append(block_id.lstrip("^"))
+        else:
+            for match in _BLOCK_ANCHOR_RE.finditer(content or ""):
+                bid = match.group(1)
+                if bid and bid not in ids:
+                    ids.append(bid)
+                if len(ids) >= _MAX_RECORDED_CITATIONS:
+                    break
+        if ids:
+            recall_usage.record_citations(
+                layer.root,
+                ids,
+                topic_by_block={bid: clean_within for bid in ids},
+            )
+    except Exception:  # noqa: BLE001 - telemetry never fails memory_get
+        return
 
 
 def memory_get(
@@ -216,12 +272,15 @@ def memory_get(
         if "#^" in target and not (heading or block_id):
             # A recall label or Topic link: ``[layer:]topics/<path>#^<id>``.
             target, _, block_id = target.partition("#^")
-        found = _memory().read_file(
+        memory = _memory()
+        found = memory.read_file(
             target, heading=heading or None, block_id=(block_id or None),
         )
     except TransactionError as exc:
         return _fail(exc)
-    return sanitize_context(found.get("content", "")) or "(empty)"
+    content = found.get("content", "")
+    _record_explicit_read(memory, target, block_id, content)
+    return sanitize_context(content) or "(empty)"
 
 
 def _derived_path(block_id: str) -> str | None:
@@ -253,48 +312,93 @@ def _cited_chat(ref: str) -> str:
 
 def _overview() -> str:
     memory = _memory()
-    listing = memory.list_files(prefix="")
+    listing = memory.list_files(prefix="topics/", include_derived=False, limit=_OVERVIEW_MAX_FILES)
     files = listing.get("files", [])
+    total_topics = int(listing.get("total", len(files)) or 0)
     try:
         status = memory.status()
     except Exception:  # noqa: BLE001 - the listing is still worth returning
         status = {}
     lines = []
-    if status.get("layers"):
+    if isinstance(status.get("layers"), dict):
         lines.append(
             "layers: " + ", ".join(status["layers"])
-            + f"; writes go to {status.get('default_layer')} unless `layer` is given"
+            + f"; writes go to {status.get('default_layer')}"
         )
-    writer = status.get("writer") or {}
-    if writer:
-        lines.append("writer: " + json.dumps(writer, ensure_ascii=False))
-    if not files:
+        layer_parts = [
+            f"{lname} ({ldata.get('topic_files', 0)} topics, {ldata.get('blocks', 0)} blocks)"
+            for lname, ldata in status["layers"].items()
+            if isinstance(ldata, dict) and "topic_files" in ldata
+        ]
+        if layer_parts:
+            lines.append("summary: " + ", ".join(layer_parts))
+        for lname, ldata in status["layers"].items():
+            w = (ldata or {}).get("writer") if isinstance(ldata, dict) else None
+            if w and (w.get("last_outcome") == "failure" or w.get("paused")):
+                lines.append(f"writer[{lname}]: " + json.dumps(w, ensure_ascii=False))
+    else:
+        if "topic_files" in status:
+            lines.append(
+                f"summary: {status.get('topic_files', 0)} topic file(s), "
+                f"{status.get('blocks', 0)} block(s), "
+                f"core={'yes' if status.get('core_exists') else 'no'}"
+            )
+        writer = status.get("writer") or {}
+        if writer:
+            lines.append("writer: " + json.dumps(writer, ensure_ascii=False))
+
+    if not files and total_topics == 0:
         lines.append(
             "Memory is empty. It fills in on its own as you talk — "
-            "there is nothing to do about this."
+            "or use `memory_update(remember=...)` when the user asks you to remember something now."
         )
         return "\n".join(lines)
-    lines += [f"{len(files)} file(s):", ""]
-    lines += [
-        f"  {f.get('path')}"
-        + (f"  ({f.get('blocks')} blocks)" if f.get("blocks") else "")
-        for f in files
-    ]
-    if listing.get("truncated"):
-        lines.append("  … truncated.")
+
+    # Summarize folders when there are many files so the overview stays compact.
+    folder_counts: dict[str, int] = {}
+    for entry in files:
+        raw_path = str(entry.get("path") or "")
+        bare = raw_path.split(":", 1)[1] if raw_path.startswith(("project:", "personal:")) else raw_path
+        rel = bare.removeprefix("topics/")
+        group = rel.split("/", 1)[0] if "/" in rel else "(root)"
+        folder_counts[group] = folder_counts.get(group, 0) + 1
+
+    if total_topics > len(files):
+        lines.append(f"{total_topics} topic file(s) total (showing first {len(files)}):")
+    else:
+        lines.append(f"{len(files)} topic file(s):")
+    if len(folder_counts) > 1:
+        groups = ", ".join(f"{name}/ ({cnt})" if name != "(root)" else f"root ({cnt})"
+                           for name, cnt in sorted(folder_counts.items())[:12])
+        lines.append(f"folders: {groups}")
+    lines.append("")
+    lines += [f"  {f.get('path')}" for f in files]
+    if listing.get("truncated") or total_topics > len(files):
+        lines.append(
+            f"  … {total_topics - len(files)} more topic file(s) omitted; "
+            "use `memory_search(query=..., path_prefix=...)` to locate specific notes."
+        )
     return "\n".join(lines)
 
 
 # -- update ----------------------------------------------------------------
 
+_KIND_TOPICS = {
+    "core": "topics/core.md",
+    "profile": "topics/profile.md",
+    "preference": "topics/preferences.md",
+    "rule": "topics/rules.md",
+    "reference": "topics/references.md",
+    "fact": "topics/facts.md",
+    "procedure": "topics/procedures.md",
+    "episode": "topics/episodes.md",
+}
+
 UPDATE_DESC = (
-    "Correct or add something in memory. Conversation is written up in the "
-    "background, so use this only for what the user asked you to remember "
-    "right now, or to fix something you can see is wrong. Each change is "
-    "one record: create, update, delete or move a paragraph by its "
-    "memory_id. A record cites the chat messages it rests on; leave "
-    "`sources` out to cite the user message that asked for this edit. The "
-    "Runtime assigns IDs, checks every record and rebuilds derived views."
+    "Save, edit, or delete memory records when asked now (otherwise written in background). "
+    "Quick save: `remember` (+ optional `kind`/`topic_path`, `layer`, `time`). "
+    "Quick delete: `forget_id`. Batch edits: `memory_changes`. "
+    "Omit `sources` to cite the current message."
 )
 UPDATE_SPEC: dict[str, Any] = {
     "name": UPDATE_NAME,
@@ -302,9 +406,39 @@ UPDATE_SPEC: dict[str, Any] = {
     "parameters": {
         "type": "object",
         "properties": {
+            "remember": {
+                "type": "string",
+                "description": "Concise paragraph to remember now (shorthand).",
+            },
+            "content": {
+                "type": "string",
+                "description": "Alias for `remember`.",
+            },
+            "kind": {
+                "type": "string",
+                "enum": list(_KIND_TOPICS),
+                "description": "Category for shorthand `remember`.",
+            },
+            "topic_path": {
+                "type": "string",
+                "description": "Target file, e.g. topics/preferences.md or topics/core.md.",
+            },
+            "headings": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Heading chain for shorthand `remember`.",
+            },
+            "time": {
+                "type": "string",
+                "description": "YYYY, YYYY-MM, YYYY-MM-DD, or undated.",
+            },
+            "forget_id": {
+                "type": "string",
+                "description": "Delete one record by memory_id or [layer:]topics/<path>#^<id>.",
+            },
             "memory_changes": {
                 "type": "array",
-                "description": "record changes applied together or not at all",
+                "description": "Atomic batch of record changes.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -346,26 +480,20 @@ UPDATE_SPEC: dict[str, Any] = {
                         },
                         "sources": {
                             "type": "array",
-                            "description": (
-                                "the chat messages this record rests on; omit "
-                                "to cite the current user message"
-                            ),
+                            "description": "Cited chat messages; omit to cite current user message.",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "source": {
                                         "type": "string",
-                                        "description": (
-                                            "A chat message link /s/<session>#<message>, "
-                                            "or current for the message that asked for this edit."
-                                        ),
+                                        "description": "/s/<session>#<message>, or current.",
                                     },
                                     "label": {
                                         "type": "string",
                                         "description": (
                                             "Context-specific plain keyword: Chinese at most "
-                                            "8 visible characters or English at most 6 words. "
-                                            "Do not use an ID, speaker, date, URL or Markdown."
+                                            "8 visible characters or English at most 6 words; "
+                                            "no ID, speaker, date, URL, or Markdown."
                                         ),
                                     },
                                 },
@@ -382,29 +510,147 @@ UPDATE_SPEC: dict[str, Any] = {
             "layer": {
                 "type": "string",
                 "enum": ["project", "personal"],
-                "description": (
-                    "Only when memory_get lists layers: project for what "
-                    "belongs to this project, personal for what holds "
-                    "everywhere. Omit for the default layer it names."
-                ),
+                "description": "Target layer ('personal' or 'project'; omit for default).",
+            },
+            "scope": {
+                "type": "string",
+                "enum": ["project", "personal"],
+                "description": "Alias for `layer`.",
             },
         },
-        "required": ["memory_changes"],
+        "required": [],
     },
 }
+
+
+def _normalize_topic_path(raw: str | None, kind: str | None) -> str:
+    cleaned = (raw or "").strip().lstrip("/")
+    if cleaned.startswith(("project:", "personal:")):
+        cleaned = cleaned.split(":", 1)[1].lstrip("/")
+    if not cleaned:
+        k = (kind or "").strip().lower()
+        if k and k not in _KIND_TOPICS:
+            raise TransactionError(
+                "INVALID_ARGUMENT",
+                f"kind must be one of {', '.join(_KIND_TOPICS)}, got {kind!r}",
+            )
+        return _KIND_TOPICS.get(k, "topics/notes.md")
+    if not cleaned.startswith("topics/"):
+        cleaned = f"topics/{cleaned}"
+    if not cleaned.endswith(".md"):
+        cleaned = f"{cleaned}.md"
+    return cleaned
+
+
+def _normalize_memory_changes(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fill safe ergonomic defaults (`time`, `destination.headings/position`, `topics/` prefix)."""
+    out: list[dict[str, Any]] = []
+    for raw in changes:
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
+        item = dict(raw)
+        op = item.get("op")
+        if op in ("create_record", "create", "update_record", "update") and "time" not in item:
+            item["time"] = "undated"
+        if op == "create_record" and isinstance(item.get("destination"), dict):
+            dest = dict(item["destination"])
+            if isinstance(dest.get("topic_path"), str) and dest["topic_path"].strip():
+                dest["topic_path"] = _normalize_topic_path(dest["topic_path"], None)
+            dest.setdefault("headings", [])
+            dest.setdefault("position", "end")
+            item["destination"] = dest
+        out.append(item)
+    return out
+
+
+def _coerce_shorthand_changes(
+    *,
+    memory_changes: list[dict[str, Any]] | None,
+    remember: str | None,
+    content: str | None,
+    kind: str | None,
+    topic_path: str | None,
+    headings: list[str] | None,
+    time: str | None,
+    forget_id: str | None,
+    layer: str | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Translate shorthand ``remember``/``content``/``forget_id`` into ``memory_changes``."""
+    if memory_changes:
+        return _normalize_memory_changes(memory_changes), layer
+    text = (remember if remember is not None else content)
+    if forget_id and str(forget_id).strip():
+        raw_id = str(forget_id).strip()
+        inferred_layer = layer
+        if raw_id.startswith("project:"):
+            inferred_layer = inferred_layer or "project"
+            raw_id = raw_id[len("project:"):]
+        elif raw_id.startswith("personal:"):
+            inferred_layer = inferred_layer or "personal"
+            raw_id = raw_id[len("personal:"):]
+        if "#^" in raw_id:
+            raw_id = raw_id.rpartition("#^")[2]
+        raw_id = raw_id.lstrip("^").strip()
+        if not raw_id:
+            raise TransactionError("INVALID_ARGUMENT", "forget_id is empty")
+        return [{"op": "delete_record", "memory_id": raw_id}], inferred_layer
+    if text is not None and str(text).strip():
+        # Infer layer prefix if topic_path explicitly included one.
+        inferred_layer = layer
+        raw_tp = (topic_path or "").strip()
+        if raw_tp.startswith("project:"):
+            inferred_layer = inferred_layer or "project"
+        elif raw_tp.startswith("personal:"):
+            inferred_layer = inferred_layer or "personal"
+        # Personal-oriented kinds default to personal unless caller explicitly asked for project.
+        if not inferred_layer and (kind or "").strip().lower() in ("profile", "preference"):
+            inferred_layer = "personal"
+        dest_path = _normalize_topic_path(raw_tp or None, kind)
+        clean_headings = [str(h).strip() for h in (headings or []) if str(h).strip()]
+        return [{
+            "op": "create_record",
+            "content": " ".join(str(text).split()),
+            "time": (time or "undated").strip() or "undated",
+            "destination": {
+                "topic_path": dest_path,
+                "headings": clean_headings,
+                "position": "end",
+            },
+        }], inferred_layer
+    raise TransactionError(
+        "INVALID_ARGUMENT",
+        "pass `remember` (shorthand), `forget_id`, or `memory_changes`",
+    )
 
 
 def memory_update(
     memory_changes: list[dict[str, Any]] | None = None,
     commit_message: str | None = None,
     layer: str | None = None,
+    remember: str | None = None,
+    content: str | None = None,
+    kind: str | None = None,
+    topic_path: str | None = None,
+    headings: list[str] | None = None,
+    time: str | None = None,
+    forget_id: str | None = None,
+    scope: str | None = None,
     **_: Any,
 ) -> str:
-    if not memory_changes:
-        return _fail(TransactionError(
-            "INVALID_ARGUMENT", "memory_changes is required"
-        ))
     try:
+        effective_layer = (layer or scope or "").strip().lower() or None
+        changes, effective_layer = _coerce_shorthand_changes(
+            memory_changes=memory_changes,
+            remember=remember,
+            content=content,
+            kind=kind,
+            topic_path=topic_path,
+            headings=headings,
+            time=time,
+            forget_id=forget_id,
+            layer=effective_layer,
+        )
         session_id, turn_id = _turn()
         authority = normalize_authority(authority_from_message(
             session_id, turn_id,
@@ -414,27 +660,37 @@ def memory_update(
             chat_references.ref(session_id, turn_id) if session_id and turn_id else None
         )
         from openprogram.state.memory.project_layer import (
-            PROJECT, first_write_root,
+            PERSONAL, PROJECT, first_write_root, project_root,
         )
         from openprogram.state.memory.retrieval.layers import Layer
 
         memory = _memory()
-        try:
-            target = memory.resolve(layer) if layer else memory.default
-        except ValueError as exc:
-            raise TransactionError("INVALID_ARGUMENT", str(exc)) from exc
-        if memory.single and layer == PROJECT:
-            raise TransactionError(
-                "INVALID_ARGUMENT",
-                "this conversation has no project memory",
-            )
-        # A project whose memory is still empty is not read yet, but a new
-        # record goes there, as the background writer's do. Edits of what
-        # exists stay with the personal memory that holds it.
-        if memory.single and not layer and _creates_only(memory_changes):
-            first = first_write_root(session_id or None)
-            if first is not None:
-                target = Layer(PROJECT, first)
+        if effective_layer == PERSONAL:
+            # Explicit personal layer ALWAYS targets personal memory, even if project memory is empty.
+            target = memory.resolve(PERSONAL) if not memory.single else memory.default
+        elif effective_layer == PROJECT:
+            if not memory.single:
+                target = memory.resolve(PROJECT)
+            else:
+                # Project may be registered and empty (not yet in read_layers): allow its first write.
+                proot = first_write_root(session_id or None) or project_root(session_id or None)
+                if proot is None:
+                    raise TransactionError(
+                        "INVALID_ARGUMENT",
+                        "this conversation has no project memory",
+                    )
+                target = Layer(PROJECT, proot)
+        elif effective_layer is not None:
+            raise TransactionError("INVALID_ARGUMENT", f"no such layer: {effective_layer}")
+        else:
+            target = memory.default
+            # A project whose memory is still empty is not read yet, but an
+            # unqualified new record goes there, as the background writer's do.
+            # Edits of what exists stay with the personal memory that holds it.
+            if memory.single and _creates_only(changes):
+                first = first_write_root(session_id or None)
+                if first is not None:
+                    target = Layer(PROJECT, first)
         # The workspace stages a copy of memory under the temp directory;
         # dropped without closing, one copy is left behind per call.
         with (
@@ -444,7 +700,7 @@ def memory_update(
             target.root, config=load_memory_config(),
         )) as space:
             result = space.update(
-                memory_changes=memory_changes,
+                memory_changes=changes,
                 # History names the conversation the edit came from.
                 commit_message=(
                     f"memory: {(commit_message or 'update').strip()}"
@@ -463,7 +719,7 @@ def memory_update(
     return _dump({
         "ok": True,
         **(
-            {} if memory.single and target.name != PROJECT
+            {} if memory.single and target.name != PROJECT and effective_layer != PERSONAL
             else {"layer": target.name}
         ),
         "revision": result.revision,
@@ -530,6 +786,6 @@ for _memory_name, _memory_spec, _memory_write in (
 ):
     _memory_spec['parameters']['properties']['space'] = {
         'type': 'string', 'enum': ['self', 'global'],
-        'description': 'Omit to use this execution\'s memory. Pass a space only when the user names one; an unauthorized space is denied.',
+        'description': 'Omit for default space; pass only when the user names one.',
     }
     globals()[_memory_name] = _guard_memory_tool(globals()[_memory_name], write=_memory_write)

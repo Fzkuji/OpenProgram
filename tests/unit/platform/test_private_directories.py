@@ -150,24 +150,22 @@ def test_the_access_of_files_past_the_path_limit_is_reset(shared):
 
 @windows
 def test_a_replaced_file_keeps_the_access_set_on_it_and_no_other(shared):
-    from openprogram.models.gateway.agents.fasttools.edits import write_file
     from openprogram.models.gateway.edit import write_atomic
 
     _, file = _ordinary(shared)
-    for write in (write_atomic, lambda path, text: write_file(str(path), text, 0o600)):
-        narrowed, widened, plain = (shared / name for name in ("narrowed.json", "widened.json", "plain.json"))
-        for path in (narrowed, widened, plain):
-            path.write_text("old")
-        set_access_list(narrowed, "D:P(A;;FA;;;OW)(A;;FA;;;SY)")
-        set_access_list(widened, "D:(A;;FR;;;AU)" + access_list(widened).removeprefix("D:").removeprefix("AI"))
-        before = {path: access_list(path) for path in (narrowed, widened)}
-        assert before[narrowed].startswith("D:P") and ";AU)" in before[widened]
-        for path in (narrowed, widened, plain):
-            write(path, "new")
-            assert path.read_text() == "new"
-        assert trustees(access_list(narrowed)) == {"OW", "SY"} and access_list(narrowed).startswith("D:P")
-        assert trustees(access_list(widened)) == trustees(before[widened])
-        assert access_list(plain) == file
+    narrowed, widened, plain = (shared / name for name in ("narrowed.json", "widened.json", "plain.json"))
+    for path in (narrowed, widened, plain):
+        path.write_text("old")
+    set_access_list(narrowed, "D:P(A;;FA;;;OW)(A;;FA;;;SY)")
+    set_access_list(widened, "D:(A;;FR;;;AU)" + access_list(widened).removeprefix("D:").removeprefix("AI"))
+    before = {path: access_list(path) for path in (narrowed, widened)}
+    assert before[narrowed].startswith("D:P") and ";AU)" in before[widened]
+    for path in (narrowed, widened, plain):
+        write_atomic(path, "new")
+        assert path.read_text() == "new"
+    assert trustees(access_list(narrowed)) == {"OW", "SY"} and access_list(narrowed).startswith("D:P")
+    assert trustees(access_list(widened)) == trustees(before[widened])
+    assert access_list(plain) == file
 
 
 @windows

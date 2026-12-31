@@ -11,7 +11,6 @@ import asyncio
 import ipaddress
 import json
 import time
-from pathlib import Path
 
 import pytest
 
@@ -92,20 +91,15 @@ def test_adapters_and_the_addresses_a_via_is_looked_for_among(net) -> None:
 
 
 def test_a_bridged_distro_is_pointed_at_windows_on_the_bridge(net, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import claude_science_wsl, reasonix_wsl, wsl
+    from openprogram.models.gateway.agents import wsl
     monkeypatch.setattr(net, "nets", lambda: [WSL_NET, BRIDGE])
     probe = "home:/home/me\nroute:default via 192.168.9.1 dev eth0\nnet:bridged\n"
     distro = wsl.parse_probe("Ubuntu", probe)
     assert distro.gateway == "192.168.9.23"
     assert distro.base("http://127.0.0.1:18100/gateway/anthropic", "") == "http://192.168.9.23:18100/gateway/anthropic"
-    assert claude_science_wsl.parse_probe("Ubuntu", probe).gateway == "192.168.9.23"
-    found = reasonix_wsl.parse_probe("Ubuntu", probe)
-    assert found.gateway == "192.168.9.23"
-    assert reasonix_wsl._v1_at(found, "http://127.0.0.1:18100/gateway/openai/v1", "") == \
-        "http://192.168.9.23:18100/gateway/openai/v1"
     # consomme's default route is Windows' next hop, never Windows
-    assert reasonix_wsl.parse_probe("U", "home:/root\nroute:default via 198.18.0.2 dev eth0\nnet:consomme\n").gateway == ""
-    assert claude_science_wsl.parse_probe("U", "home:/root\nns:nameserver 172.17.32.1\n").gateway == "172.17.32.1"
+    assert wsl.parse_probe("U", "home:/root\nroute:default via 198.18.0.2 dev eth0\nnet:consomme\n").gateway == ""
+    assert wsl.parse_probe("U", "home:/root\nns:nameserver 172.17.32.1\n").gateway == "172.17.32.1"
 
 
 # The WSL via (wslrun.Via, gateway.WSLVia, distro.host)
@@ -247,59 +241,6 @@ def test_agents_are_moved_to_the_via_found(claude_in_wsl, monkeypatch) -> None:
                      _asker({"http://172.17.32.1:18100": True}, []))
     assert json.loads(settings.read_text())["env"]["ANTHROPIC_BASE_URL"].startswith("http://172.17.32.1:18100/")
     engine.disconnect(row)
-
-
-# Claude Science: its folder through a link, its relay to the via
-
-def test_claude_sciences_folder_is_opened_where_its_link_leads(net, tmp_path) -> None:
-    from openprogram.models.gateway.agents import claude_science_wsl as w
-    out = ("home:/home/me\nbin:claude-science /home/me/.local/bin/claude-science\n"
-           "link:.claude-science /data/science/\nlink:.claude-science/skills\nlink:.other /x\n"
-           "win:/mnt/c C:\nnet:nat\nroute:default via 172.17.32.1 dev eth0\n")
-    found = w.parse_probe("Ubuntu", out)
-    assert found.links == {".claude-science": "/data/science", ".claude-science/skills": ""}
-    assert found.drives == {"/mnt/c": "C:"}
-    found.root = str(tmp_path / "distro")
-    home = found.local("/home/me")
-    assert w._dir(found) == found.local("/data/science")
-    assert found.open(home / ".claude-science" / "state.json") == found.local("/data/science") / "state.json"
-    with pytest.raises(ValueError, match="couldn't follow"):
-        found.open(home / ".claude-science" / "skills" / "a")
-    assert found.open(home / ".claude-science-x") == home / ".claude-science-x"
-    found.links = {".claude-science": "/mnt/c/Users/me/.claude-science"}
-    assert str(w._dir(found)).replace("\\", "/") == "C:/Users/me/.claude-science"
-    found.links = {".claude-science": ""}
-    assert w._dir(found) == home / ".claude-science"  # where it leads isn't guessed
-    # kept and read back with its links, for a stopped distro's row
-    import dataclasses
-    w.seen_path().parent.mkdir(parents=True, exist_ok=True)
-    found.links = {".claude-science": "/data/science"}
-    w.seen_path().write_text(json.dumps([dataclasses.asdict(found)]))
-    assert w.seen()["Ubuntu"].links == {".claude-science": "/data/science"}
-    assert "readlink -f" in w.PROBE_SCRIPT and "link:$r" in w.PROBE_SCRIPT
-
-
-def test_claude_sciences_relay_leads_to_the_via(net, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import claude_science_wsl as w
-    relays, started = [], []
-    monkeypatch.setattr(w, "science_wsl_run", lambda name, timeout, script, *args: relays.append(args) or b"")
-    monkeypatch.setattr(w, "_keepers", {})
-    found = w.Distro(name="Ubuntu", home="/home/me", root="/r", bin="claude-science", net="nat", gateway="172.17.32.1")
-    net.set_via(["192.168.1.20"], [])
-    host = w.host(found, "")
-    host.ready()
-    assert relays == [("18100", "192.168.1.20:18100")]
-    # a relay found shut from the distro starts the search
-    monkeypatch.setattr(net, "find_via_later", lambda *a: started.append(a[:3]))
-    monkeypatch.setattr(w, "reach", lambda name, base: (False, True))
-    monkeypatch.setattr(w, "_reached", {})
-    monkeypatch.setattr(host, "check", lambda: "")
-    monkeypatch.setattr(host, "wired", lambda: True)
-    monkeypatch.setattr(host, "gateway_url", lambda: "http://127.0.0.1:18100/gateway/anthropic")
-    monkeypatch.setattr(w, "host", lambda distro, cfg=None: host)
-    row = w.agent_in(found, True, "")
-    assert "New-NetFirewallRule" in row.check()
-    assert started == [("Ubuntu", "172.17.32.1", "http://192.168.1.20:18100")]
 
 
 # The Worker listens at the vias (gateway/wsl.go serveWSL, viaListener)

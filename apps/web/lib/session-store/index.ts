@@ -298,13 +298,10 @@ interface ConvState {
     messageIds?: Iterable<unknown>,
   ) => boolean;
   /** Set / clear the running task for a specific session. Pass null
-   *  to clear. `always` drains the send queue even if the session
-   *  already looked idle (stop at 0ms, or a server clear after stop).
-   *  `never` is for updates that must not drain. */
+   *  to clear. */
   setRunningTaskFor: (
     sessionId: string,
     t: RunningTask | null,
-    drain?: "transition" | "always" | "never",
   ) => void;
   setPaused: (p: boolean) => void;
   setProviderInfo: (p: ConvState["providerInfo"]) => void;
@@ -1144,7 +1141,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
   },
 
 
-  setRunningTaskFor: (sessionId, t, drain = "transition") =>
+  setRunningTaskFor: (sessionId, t) =>
     set((s) => {
       // An execution this client already saw end can't run again. The
       // server releases the session a moment after the terminal frame, so
@@ -1165,12 +1162,10 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       // from) in step — this setter is the entry point for WS frames and
       // legacy bridges, which have no React context to write through.
       pushToSessionStore(sessionId, { running: t });
-      // Turn finished → hand the client-side send queue its chance to
-      // ship the next parked message. Stop and the server clear both
-      // use `always` so a queued message goes out once, at 0ms, and
-      // the later clear does not send it again. Deferred a tick so
-      // drain writes cannot re-enter this `set`.
-      if (!t && drain !== "never" && (wasRunning || drain === "always")) {
+      // A message that a computer with an earlier version refused during
+      // the turn goes when it has ended. Deferred a tick so drain writes
+      // cannot re-enter this `set`.
+      if (!t && wasRunning) {
         queueMicrotask(() => {
           void import("@/lib/chat/send/send-queue").then((m) =>
             m.useSendQueue.getState().drain(sessionId),

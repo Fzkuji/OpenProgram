@@ -19,6 +19,7 @@ Turns an engine here ran in the source (``own_turns`` of its record in
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
@@ -28,19 +29,22 @@ from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.host._platform import stopping
+from openprogram.state.authority import unwrap_owner_input
 from openprogram.state.store.catalog import removal
 from openprogram.state.store.record import old_form, old_imports, removal as record_removal
 from openprogram.state.store.record.reading import json_cell
 from openprogram.state.store.session.record_nodes import milliseconds
 
 from . import codex_threads, engine_turns
+from .app_removals import untold
 from .followed import SPACE, Followed, is_deleted, key as source_key, new_id, session_id_for
 from .model import (
     AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession)
 from .placing import external_project_key, place_once, project_of
 from .reading import Reading, Wanted, entry_state, timed
-from .sanitize import remove_secret_values
+from .sanitize import clean_user_text, is_scaffolding_title, remove_secret_values
 from .shown import News, NewTurn, everything, in_parts, let_go, since
+from .timeparse import fallback_title, strip_title_file_scaffolding
 from .writer import ROOT, TurnWriter, reply_id
 
 _log = logging.getLogger(__name__)
@@ -107,6 +111,8 @@ class Item:
     thinking_effort: str = ""
     #: Whether the source app pins this conversation, when the app exposes pin state.
     pinned: Optional[bool] = None
+    #: True when ``title`` was synthesized from a preview/snippet rather than an explicit title.
+    title_is_fallback: bool = False
 
     def parts(self, characters: Optional[int]) -> Iterator[ExternalSession]:
         """What ``read`` gives, up to where each ``characters`` or so end, at last whole."""
@@ -209,7 +215,8 @@ def read_parts(item: Item, entry_of: Callable[[], dict[str, Any]], *, live: bool
     if item.running():
         yield reading
         return
-    position = entry if not whole and "digest" in entry and entry.get("session_id") and not entry.get("gone") else {}
+    existing = bool(entry.get("session_id") and not entry.get("gone"))
+    position = entry if not whole and existing and "digest" in entry else {}
     # A last message with no answer and no id yet is read once it has one; one left like that is a message
     # stopped before any answer, written as such.
     waits = not live and item.agent != CODEX and time.time() - item.updated_at < UNANSWERED_SECONDS
@@ -230,8 +237,8 @@ def read_parts(item: Item, entry_of: Callable[[], dict[str, Any]], *, live: bool
             if news is None:
                 if session.first:
                     return      # it changed while it was read
-                if session.more and (position or not any(turn.blocks for turn in session.turns)):
-                    continue    # a source that took another path is told from the whole of it
+                if session.more and (existing or not any(turn.blocks for turn in session.turns)):
+                    continue    # an existing conversation without a matching position is aligned from the whole of it
                 news = everything(session, waiting=waiting)
             if item.agent == CODEX and _replaced(reading.stamp, item.stamp(live)):
                 yield reading
@@ -269,7 +276,13 @@ def _answered(session: ExternalSession, position: dict[str, Any]) -> tuple[Exter
 
 def _titled(item: Item, news: News) -> News:
     # The app's own title may not be in its transcript.
-    news.title = remove_secret_values(item.title) or news.title
+    explicit = remove_secret_values(item.title) if item.title else ""
+    if explicit and not item.title_is_fallback:
+        news.title = explicit
+        news.title_is_fallback = False
+    elif explicit and not news.title:
+        news.title = explicit
+        news.title_is_fallback = True
     news.cwd = news.cwd or item.cwd
     return news
 
@@ -409,43 +422,38 @@ def _is_primary_source(row: dict[str, Any], item: Item, entry: Optional[dict[str
     return True
 
 
-def _sync_external_model(
-    store: Any,
-    session_id: str,
-    row: dict[str, Any],
-    item: Item,
-    news: Optional[News],
-    entry: dict[str, Any],
-    *,
-    branch_id: Optional[str] = None,
-) -> bool:
+def _moved_model(item: Item, news: Optional[News], entry: dict[str, Any]) -> Optional[tuple[Optional[str], Optional[str], str, str]]:
+    """The model and effort the app goes on with, and both as they are to be remembered in ``entry``
+    (``synced_model``, ``synced_effort``); None while it goes on with those it had."""
+    if not item.provider or item.agent not in ENGINES:
+        return None
+    ext_model, ext_effort = _model_and_effort(item, news)
+    if not ext_model and not ext_effort:
+        return None
+    had = str(entry.get("synced_model") or ""), str(entry.get("synced_effort") or "")
+    model = ext_model or had[0]
+    effort = ext_effort or ("" if model.startswith("gemini-pro-orchestrator") and ext_model else had[1])
+    if (model, effort) == had and ("synced_model" in entry or "synced_effort" in entry):
+        return None
+    return ext_model, ext_effort, model, effort
+
+
+def _sync_external_model(store: Any, session_id: str, row: dict[str, Any], item: Item, news: Optional[News],
+                         entry: dict[str, Any]) -> bool:
     """Sync model and thinking effort changes from an external app onto the session branch.
 
     Tracks the last observed external ``(synced_model, synced_effort)`` in ``entry`` so that
     local picks made in OpenProgram are never overwritten until the external app itself moves
     to a different model or effort.
     """
-    if not item.provider or item.agent not in ENGINES:
+    if (moved := _moved_model(item, news, entry)) is None or not _is_primary_source(row, item, entry):
         return False
-    if not _is_primary_source(row, item, entry):
-        return False
-    ext_model, ext_effort = _model_and_effort(item, news)
-    if not ext_model and not ext_effort:
-        return False
-
+    ext_model, ext_effort, model, effort = moved
     provider, harness = ENGINES[item.agent]
     from openprogram.state.store.session.branch_config import config_for_branch
-    target_branch = branch_id or row.get("active_branch_id")
+    target_branch = row.get("active_branch_id")
     current = config_for_branch(row, target_branch)
     if current.get("harness") != harness and current.get("provider_override") != provider:
-        return False
-
-    has_prior = "synced_model" in entry or "synced_effort" in entry
-    prev_model = str(entry.get("synced_model") or "")
-    prev_effort = str(entry.get("synced_effort") or "")
-    next_model = ext_model or prev_model
-    next_effort = ext_effort or ("" if (ext_model or "").startswith("gemini-pro-orchestrator") else prev_effort)
-    if has_prior and next_model == prev_model and next_effort == prev_effort:
         return False
 
     updates: dict[str, Any] = {}
@@ -456,8 +464,8 @@ def _sync_external_model(
     elif ext_model and ext_model.startswith("gemini-pro-orchestrator") and current.get("thinking_effort") is not None:
         updates["thinking_effort"] = None
 
-    entry["synced_model"] = next_model
-    entry["synced_effort"] = next_effort
+    entry["synced_model"] = model
+    entry["synced_effort"] = effort
     if not updates:
         return False
     store.update_branch_config(session_id, target_branch, updates)
@@ -465,7 +473,7 @@ def _sync_external_model(
     return True
 
 
-def sync_external_pinned(
+def _sync_external_pinned(
     store: Any,
     session_id: str,
     row: dict[str, Any],
@@ -865,22 +873,10 @@ def append(store: Any, item: Item, news: News, entry: dict[str, Any], reading: R
         return _grow(store, item, news, reading, session_id)
 
     def into(bringing: _Bringing) -> None:
-        row = store.get_session_meta(session_id) or {}
-        bringing.changed |= _retitle(
-            store, session_id, row, news.title,
-            agent=item.agent, source_id=item.id, entry=bringing.entry,
-        )
-        if item.pinned is not None:
-            bringing.changed |= sync_external_pinned(
-                store, session_id, row, item.agent, item.id, item.pinned, bringing.entry,
-            )
-        bringing.append(row)
-        if bringing.shown:
-            latest_row = store.get_session_meta(session_id) or row
-            bringing.changed |= _sync_external_model(
-                store, session_id, latest_row, item, news, bringing.entry,
-                branch_id=latest_row.get("active_branch_id"),
-            )
+        bringing.append(store.get_session_meta(session_id) or {})
+        bringing.changed |= bool(_take_shown(
+            store, session_id, store.get_session_meta(session_id) or {}, item, news, bringing.entry,
+            news.title, news.title_is_fallback, model=bringing.shown))
         if bringing.added or bringing.changed:
             store.update_session(session_id, updated_at=item.updated_at or time.time())
     return _write(store, item, news, reading, open_now=open_now, into=into, session_id=session_id)
@@ -897,20 +893,99 @@ def _only_grows(news: News, entry: dict[str, Any], open_now: bool) -> bool:
             and news.turns[0].skip == entry["blocks"] and news.turns[0].skip > 0 and news.title == entry.get("title"))
 
 
-def _retitle(
-    store: Any,
-    session_id: str,
-    row: dict[str, Any],
-    title: str,
-    *,
-    agent: str = "",
-    source_id: str = "",
-    entry: Optional[dict[str, Any]] = None,
-) -> bool:
-    """Adopt the source app's newer title unless manually renamed here.
+_ATTACHMENT_PREVIEW_RE = re.compile(r"<attachment-preview[^>]*>.*?</attachment-preview>", re.DOTALL)
+_FILE_TAG_RE = re.compile(r"<file [^>]*>.*?</file>", re.DOTALL)
+_ATTACHMENT_BRACKET_RE = re.compile(r"\[attach(?:ed(?:\s+file)?|ment):[^\]]*\]", re.IGNORECASE)
+_MEDIA_PLACEHOLDER_RE = re.compile(
+    r"\[(?:image(?:\s*#\d+)?|pdf|video|audio|file|document(?::[^\]]*)?)\]",
+    re.IGNORECASE,
+)
 
-    Also repairs conversations whose external title was overwritten by OpenProgram's
-    automatic background titler (``_auto_titled`` without ``_user_titled``).
+
+def _strip_attachment_placeholders(text: str) -> str:
+    """Remove attachment markers and media placeholders so attachment-only turns are skipped."""
+    from openprogram.state.messages import attachment_markers
+
+    cleaned = _ATTACHMENT_PREVIEW_RE.sub("", text or "")
+    cleaned = attachment_markers.strip_markers(cleaned)
+    cleaned = _ATTACHMENT_BRACKET_RE.sub("", cleaned)
+    cleaned = _FILE_TAG_RE.sub("", cleaned)
+    cleaned = _MEDIA_PLACEHOLDER_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _stored_title_candidate(raw: Any) -> str:
+    """Extract a clean non-scaffolding fallback title from one stored user message, or ``""``."""
+    text = remove_secret_values(unwrap_owner_input(str(raw or "")))
+    text = _strip_attachment_placeholders(text)
+    text = strip_title_file_scaffolding(text)
+    text = clean_user_text(text)
+    text = strip_title_file_scaffolding(text)
+    if not text:
+        return ""
+    candidate = fallback_title(text)
+    if not candidate or is_scaffolding_title(candidate):
+        return ""
+    return candidate
+
+
+def _needs_scaffolding_repair(row: dict[str, Any], item: Item, entry: dict[str, Any]) -> bool:
+    """True when an imported session's stored title is scaffolding and has not yet been checked."""
+    imported = row.get("imported_from")
+    if not isinstance(imported, dict):
+        return False
+    if not _is_primary_source(row, item, entry):
+        return False
+    if (row.get("extra_meta") or {}).get("_user_titled"):
+        return False
+    current = str(row.get("title") or "").strip()
+    if not current or not is_scaffolding_title(current):
+        return False
+    return entry.get("scaffolding_checked") != [current, entry.get("turns")]
+
+
+def _fallback_title_from_conversation(
+    conv_rec: Any,
+    w: Any,
+    row: dict[str, Any],
+    entry: dict[str, Any],
+) -> str:
+    """Derive a clean fallback title from the conversation's stored user messages."""
+    tip = row.get("head_id") or entry.get("last_node_id")
+    tip_n = w.find(tip) if tip else None
+    if tip_n is not None:
+        user_rows = w.sql(
+            "WITH RECURSIVE up(n, id, role, attrs, before) AS ("
+            "SELECT n, id, role, attrs, predecessor FROM node WHERE n=? "
+            "UNION ALL "
+            "SELECT node.n, node.id, node.role, node.attrs, node.predecessor FROM up "
+            "JOIN node ON node.n=up.before"
+            ") SELECT id, attrs FROM up WHERE role='user'",
+            (tip_n,),
+        ).fetchall()[::-1]
+    else:
+        user_rows = w.sql(
+            "SELECT id, attrs FROM node WHERE role='user' ORDER BY n LIMIT 32"
+        ).fetchall()
+    for node_id, attrs in user_rows:
+        facts = json_cell(attrs) or {}
+        if facts.get("display") == "root":
+            continue
+        node = conv_rec.get(node_id)
+        if node is None:
+            continue
+        candidate = _stored_title_candidate(node.output)
+        if candidate:
+            return candidate
+    return ""
+
+
+def _title_from_app(row: dict[str, Any], item: Item, title: str, entry: dict[str, Any],
+                    fallback: bool) -> dict[str, Any]:
+    """The fields that give the conversation its app's title; none where it keeps its own.
+
+    One renamed here keeps that name. One whose external title was overwritten by OpenProgram's
+    automatic background titler (``_auto_titled`` without ``_user_titled``) gets it back.
 
     When a session follows multiple external threads (e.g. a split-off ``engine`` thread alongside
     the primary imported thread), only the primary ``imported_from`` source may retitle the session.
@@ -918,39 +993,100 @@ def _retitle(
     imported = row.get("imported_from")
     clean = (title or "").strip()
     if not isinstance(imported, dict) or not clean:
-        return False
-    primary_id = str(imported.get("source_id") or "")
-    primary_agent = str(imported.get("agent") or "")
-    if source_id and primary_id and source_id != primary_id:
-        return False
-    if agent and primary_agent and agent != primary_agent:
-        return False
-    if isinstance(entry, dict) and entry.get("engine") and not primary_id:
-        return False
+        return {}
+    if not _is_primary_source(row, item, entry) or (entry.get("engine") and not imported.get("source_id")):
+        return {}
     extra = row.get("extra_meta") or {}
-    if extra.get("_user_titled"):
-        return False
+    if extra.get("_user_titled") or "title" in untold(row):
+        return {}
     current = str(row.get("title") or "").strip()
     known = imported.get("title")
     auto_titled = bool(extra.get("_auto_titled"))
     if current == clean:
-        if known != clean:
-            store.update_session(session_id, imported_from={**imported, "title": clean})
-        return False
+        return {"imported_from": {**imported, "title": clean}} if known != clean else {}
     agent_label = AGENT_LABELS.get(str(imported.get("agent") or ""), "")
+    # Never overwrite an existing real session title with a turn-0 fallback snippet when
+    # the source app temporarily or permanently cleared its summary title (still allowing
+    # repair of older envelope- or scaffolding-prefixed titles).
+    if (
+        fallback
+        and current
+        and (not agent_label or current != agent_label)
+        and not is_scaffolding_title(current)
+    ):
+        return {}
     can_replace = (
         (known is not None and current == known)
         or auto_titled
         or not current
         or (bool(agent_label) and current == agent_label)
+        or is_scaffolding_title(current)
     )
     if not can_replace:
-        return False
+        return {}
     fields: dict[str, Any] = {"title": clean, "imported_from": {**imported, "title": clean}}
     if auto_titled:
         fields["_auto_titled"] = False
-    store.update_session(session_id, **fields)
-    return True
+    return fields
+
+
+def _take_shown(store: Any, session_id: str, row: dict[str, Any], item: Item, news: Optional[News],
+                entry: dict[str, Any], title: str, fallback: bool, *, model: bool = True) -> dict[str, Any]:
+    """Take over what its app changed on a conversation beside its messages: title, pin, model and
+    effort. In a write of the conversation, whose ``entry`` keeps what the app has now. The changes."""
+    taken: dict[str, Any] = {}
+    fields = _title_from_app(row, item, title, entry, fallback)
+    if fields:
+        store.update_session(session_id, **fields)
+        if "title" in fields:
+            taken["title"] = fields["title"]
+    # A pin set here that its app does not have yet stands.
+    if "pinned" not in untold(row) and _sync_external_pinned(
+            store, session_id, row, item.agent, item.id, item.pinned, entry):
+        taken["pinned"] = bool(item.pinned)
+    if model and _sync_external_model(store, session_id, store.get_session_meta(session_id) or row, item, news, entry):
+        taken["model"] = entry["synced_model"]
+    return taken
+
+
+def take_shown(store: Any, session_id: str, item: Item, entry: dict[str, Any],
+               row: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """:func:`_take_shown` for a conversation whose messages stand; written only where something moved.
+    Its title is made from what is here where the app has none and it is a file's name. The changes,
+    and the conversation's entry."""
+    title = remove_secret_values(item.title or "").strip()
+    if item.title_is_fallback and is_scaffolding_title(title):
+        title = ""
+    row = row or store.get_session_meta(session_id)
+    if row is None:
+        return {}, entry
+    if not (_title_from_app(row, item, title, entry, item.title_is_fallback)
+            or (title and title != str(entry.get("title") or "").strip())
+            or (not title and _needs_scaffolding_repair(row, item, entry))
+            or (item.pinned is not None and entry.get("synced_pinned") is not bool(item.pinned))
+            or _moved_model(item, None, entry) is not None):
+        return {}, entry
+    pair = store._open(session_id)
+    if pair is None:
+        return {}, entry
+    record, key = pair[0], source_key(item.agent, item.id)
+    with store._head_file_lock(record), record.writing() as w:
+        now = w.get(SPACE, key) or {}
+        before = dict(now)
+        row = store.get_session_meta(session_id) or row
+        fallback = item.title_is_fallback
+        if title:
+            now["title"] = title
+        elif _needs_scaffolding_repair(row, item, now):
+            title, fallback = _fallback_title_from_conversation(record, w, row, now), True
+            now["scaffolding_checked"] = [str(row.get("title") or "").strip(), now.get("turns")]
+        taken = _take_shown(store, session_id, row, item, None, now, title, fallback)
+        if fallback and "title" in taken:
+            now["title"] = title
+            now.pop("scaffolding_checked", None)
+        if now != before:
+            w.put(SPACE, key, now)
+    return taken, {**now, "session_id": session_id}
 
 
 def sync(found: list[Item], *, store: Any = None, agent_id: Optional[str] = None, settle: float = 0.0,
@@ -1040,70 +1176,15 @@ class _One:
             item.take_written()
         stamp = item.stamp(open_now) if reading is None else reading.stamp
         if not asked and not whole and at_rest(item, entry, stamp, open_now):
-            retitled = False
-            model_synced = False
-            pinned_synced = False
-            raw_title = getattr(item, "title", "")
-            clean_title = remove_secret_values(raw_title).strip() if raw_title else ""
-            if session_id and clean_title:
-                if row is None:
-                    row = store.get_session_meta(session_id)
-                if row is not None:
-                    imported = row.get("imported_from")
-                    if isinstance(imported, dict) and (
-                        str(row.get("title") or "").strip() != clean_title or imported.get("title") != clean_title
-                    ):
-                        # Re-read in case place_once updated imported_from without moving the session.
-                        fresh = store.get_session_meta(session_id)
-                        if fresh is not None:
-                            retitled = _retitle(
-                                store, session_id, fresh, clean_title,
-                                agent=item.agent, source_id=item.id, entry=entry,
-                            )
-            need_model_sync = False
-            if session_id and item.provider and (item.model or item.thinking_effort):
-                ext_model, ext_effort = _model_and_effort(item, None)
-                has_prior = "synced_model" in entry or "synced_effort" in entry
-                prev_model = str(entry.get("synced_model") or "")
-                prev_effort = str(entry.get("synced_effort") or "")
-                next_model = ext_model or prev_model
-                next_effort = ext_effort or prev_effort
-                need_model_sync = not has_prior or next_model != prev_model or next_effort != prev_effort
-            need_pin_sync = (
-                bool(session_id)
-                and item.pinned is not None
-                and ("synced_pinned" not in entry or bool(entry.get("synced_pinned")) != bool(item.pinned))
-            )
-            if session_id and (need_model_sync or need_pin_sync):
-                fresh = store.get_session_meta(session_id)
-                if fresh is not None:
-                    pair = store._open(session_id)
-                    if pair is not None:
-                        conv_rec = pair[0]
-                        with store._head_file_lock(conv_rec), conv_rec.writing() as w:
-                            now_entry = w.get(SPACE, source_key(item.agent, item.id)) or {}
-                            before_entry = dict(now_entry)
-                            if need_model_sync:
-                                model_synced = _sync_external_model(
-                                    store, session_id, fresh, item, None, now_entry,
-                                    branch_id=fresh.get("active_branch_id"),
-                                )
-                            if need_pin_sync:
-                                pinned_synced = sync_external_pinned(
-                                    store, session_id, fresh, item.agent, item.id, item.pinned, now_entry,
-                                )
-                            if now_entry != before_entry:
-                                w.put(SPACE, source_key(item.agent, item.id), now_entry)
-                                entry = {**now_entry, "session_id": session_id}
+            taken: dict[str, Any] = {}
+            if session_id:
+                taken, entry = take_shown(store, session_id, item, entry, row)
             if session_id:
                 self._stands(item, entry)
-            if placed or retitled or model_synced or pinned_synced:
-                return {
-                    "status": "unchanged", "turns_added": 0, "session_id": session_id,
-                    **({"refreshed": True, "title": clean_title} if retitled else {}),
-                    **({"refreshed": True} if (model_synced or pinned_synced) else {}),
-                    **placed,
-                }
+            if placed or taken:
+                return {"status": "unchanged", "turns_added": 0, "session_id": session_id,
+                        **({"refreshed": True} if taken else {}),
+                        **({"title": taken["title"]} if "title" in taken else {}), **placed}
             return None
         if item.running():
             return {"status": "deferred"}       # read once the turn an engine here is writing ends

@@ -66,6 +66,14 @@ def resolve(text: str, session_id: str, *, project: Any = None):
     return resolved if resolved.kind == "untrusted" and not _taken_by_the_surface(text) else None
 
 
+def starts_turn(resolved) -> bool:
+    """Whether the command goes on as a model turn, so that it waits like a message while the branch is
+    busy. Its handler says so in ``starts_turn``: True, or a function of the typed arguments. One that
+    acts at once (``/goal pause``, ``/usage``) says nothing."""
+    says = getattr(resolved.local_handler, "starts_turn", False)
+    return bool(says(resolved.raw_args) if callable(says) else says)
+
+
 def run(resolved, session_id: str, *, branch_id: str | None = None, scoped: bool = False) -> LocalOutcome:
     """Run a command :func:`resolve` found; a failing command answers with
     its error instead of raising. ``branch_id`` names the branch the command
@@ -139,4 +147,4 @@ def slash_fields(parsed: Mapping[str, Any]) -> dict:
     }
 
 
-__all__ = ["LocalOutcome", "compact", "compact_args", "resolve", "run", "slash_fields"]
+__all__ = ["LocalOutcome", "compact", "compact_args", "resolve", "run", "slash_fields", "starts_turn"]

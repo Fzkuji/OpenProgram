@@ -38,10 +38,10 @@ MAX_TEXT = 200_000
 _ADDRESS = re.compile(r"https?://[^\s<>\"'`|\\^{}\[\]]+")
 _TRACKING = re.compile(r"utm_\w+|gclid|fbclid|mc_[ce]id|ref_src|igshid", re.IGNORECASE)
 _RESULT = re.compile(r"^\s*(?:\d+\.\s+\*\*(?P<bold>.+?)\*\*|(?P<plain>.+?)) — (?P<url>https?://\S+)\s*$", re.MULTILINE)
-_PAGE_HEAD = re.compile(r"^# (?P<url>https?://\S+)\n\(content-type: [^)\n]*\)\n+", re.MULTILINE)
+_PAGE_HEAD = re.compile(r"^# (?P<url>https?://\S+)\n\(content-type: [^)\n]*\)\n(?:Title: (?P<title>[^\n]*)\n)?\n*", re.MULTILINE)
 _HEADING = re.compile(r"^#{1,3}\s+(?P<text>\S.*?)\s*#*$", re.MULTILINE)
 _LINE_NUMBER = re.compile(r"^ *\d+\t", re.MULTILINE)
-_NOT_A_PAGE = re.compile(r"unsupported Content-Type '(?:application/pdf|application/octet-stream)")
+_NOT_A_PAGE = re.compile(r"unsupported Content-Type 'application/octet-stream|the PDF at \S+ is larger than|this PDF has no text layer")
 
 
 @dataclass
@@ -241,7 +241,7 @@ def seen(tool: str, arguments: Any, text: str, *, is_error: bool = False, outsid
         if not address:
             return None
         body = text[head.end():] if head else text
-        return Seen(reads=[Read(address, "page", _heading(body), body[:MAX_TEXT])] if body.strip() else [],
+        return Seen(reads=[Read(address, "page", (head and head["title"]) or _heading(body), body[:MAX_TEXT])] if body.strip() else [],
                     failed="" if body.strip() else address)
     if failed or not target:
         return Seen(failed=target) if target else None

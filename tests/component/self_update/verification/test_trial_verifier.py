@@ -181,7 +181,7 @@ def test_a_trial_refuses_a_ui_interaction(store):
     update_id = _in_trial(store)
     grant = _publish(store, update_id)
     with pytest.raises(ValueError, match="page only"):
-        ui_checks._observe_trial_page(store, store.load(update_id), {"id": "c", "timeout_seconds": 5, "interaction": {"kind": "scroll"}}, grant)
+        ui_checks.observe_ui(store.load(update_id), {"id": "c", "timeout_seconds": 5, "interaction": {"kind": "scroll"}}, grant)
 
 
 def test_the_browser_process_of_a_check_can_open_a_socket(tmp_path):

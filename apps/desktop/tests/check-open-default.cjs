@@ -56,3 +56,5 @@ test("the handler answers only the window's own page", async () => {
   assert.equal(await open({ sender: page }, "/work/run.sh"), false);
   assert.deepEqual(opened, ["/work/plan.pptx"]);
 });
+
+require("./check-pick-folder.cjs");

@@ -24,7 +24,20 @@ CANDIDATE_MULTIPLIER = 5
 # fused score; other files gain in proportion to their own matches.
 FILE_BOOST_SHARE = 0.2
 
+# Minimum CJK character share in a query at which an English-only encoder is
+# bypassed in hybrid search (all-MiniLM maps >50% of CJK to [UNK], causing
+# unrelated Chinese queries to collide in cosine similarity).
+CJK_BYPASS_RATIO = 0.20
+
 _CJK_CHAR = re.compile(f"[{CJK}]")
+
+
+def cjk_ratio(text: str) -> float:
+    """Share of non-whitespace characters in ``text`` that are CJK."""
+    visible = [ch for ch in str(text or "") if not ch.isspace()]
+    if not visible:
+        return 0.0
+    return len(_CJK_CHAR.findall(text)) / len(visible)
 # A date, a quoted phrase (including CJK quotes and book-title marks), a code
 # or product identifier (camelCase / PascalCase / uppercase acronym / filename
 # even when embedded inside CJK text), or a capitalised name after a lowercase

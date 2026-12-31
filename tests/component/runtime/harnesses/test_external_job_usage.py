@@ -118,7 +118,23 @@ def test_external_work_cannot_be_priced_from_the_hosts_own_requests(tmp_path, mo
         assert subtree_usage([job], governor.ledger)["tokens"] is None
 
 
-@pytest.mark.parametrize("limit, value", [("max_cost_usd", "0.04"), ("max_total_tokens", 400)])
+def test_a_cost_limit_never_keeps_an_outside_agent_from_running(tmp_path, dispatched):
+    """What an outside agent spends is unknown, and an unknown cost blocks nothing."""
+    settings = {"A": ResourceLimits(max_cost_usd="0.04")}
+    governor = _governor(tmp_path, settings)
+    parent = _admit(governor, "parent", "A")
+    helper = _admit(governor, "helper", "B", parent=parent.id)
+    with _claimed(governor, helper) as request:
+        assert _run(request)[0] == "answer"
+        assert _release(governor, helper)
+    assert len(dispatched) == 1
+    _reload(governor)
+    sibling = _admit(governor, "peer", "A")
+    assert _reserve(governor, sibling).allowed
+    assert _view(governor, sibling)["shared_remaining"]["cost_unknown_events"] == 1
+
+
+@pytest.mark.parametrize("limit, value", [("max_total_tokens", 400)])
 def test_new_limit_on_ancestor_after_claim_cannot_be_bypassed(tmp_path, dispatched, limit, value):
     settings = {}
     governor = _governor(tmp_path, settings)
@@ -147,11 +163,8 @@ def test_old_or_stopped_driver_cannot_start_an_external_request(tmp_path, dispat
     assert not dispatched and _view(governor, job)["cost_usd"]["known"] is True
 
 
-@pytest.mark.parametrize(
-    "limit, value, reason",
-    [("max_cost_usd", "0.04", "quota.cost_unavailable"), ("max_total_tokens", 400, "quota.accounting_unavailable")],
-)
-def test_later_limit_cannot_treat_unmetered_work_as_zero_across_sessions(tmp_path, dispatched, limit, value, reason):
+def test_later_limit_cannot_treat_unmetered_work_as_zero_across_sessions(tmp_path, dispatched):
+    limit, value, reason = "max_total_tokens", 400, "quota.accounting_unavailable"
     settings = {}
     governor = _governor(tmp_path, settings)
     parent = _admit(governor, "root", "A")
@@ -168,10 +181,7 @@ def test_later_limit_cannot_treat_unmetered_work_as_zero_across_sessions(tmp_pat
         remaining = _view(governor, sibling)["shared_remaining"]
         assert remaining["tokens"] is None and remaining["cost_usd"] is None
         assert remaining["cost_unknown_events"] == 1
-        if limit == "max_total_tokens":
-            assert governor.reserve_tokens(sibling.id, 1).reason_code == reason
-        else:
-            assert governor.reserve_cost(sibling.id, 1, price_known=True).reason_code == reason
+        assert governor.reserve_tokens(sibling.id, 1).reason_code == reason
         summary = governor.admit_job(sibling, persist=lambda _: None).usage
         assert summary["tokens"]["actual"] is None and summary["cost_usd"]["known"] is False
     assert subtree_usage([parent, helper], governor.ledger)["cost_usd"] is None
@@ -211,11 +221,8 @@ def test_unrestricted_subagent_context_still_allows_external_work(tmp_path, disp
     assert len(dispatched) == 1
 
 
-@pytest.mark.parametrize(
-    "limit,value,reason",
-    [("max_tokens", 400, "quota.accounting_unavailable"), ("max_cost_usd", 0.1, "quota.cost_unavailable")],
-)
-def test_later_goal_limit_needs_the_entire_usage_history(runtime, dispatched, transport, limit, value, reason):
+def test_later_goal_token_limit_needs_the_entire_usage_history(runtime, dispatched, transport):
+    limit, value, reason = "max_tokens", 400, "quota.accounting_unavailable"
     goals, chat, _, goal = runtime
     provider, calls, _ = transport
     with bound(chat, goal):
@@ -303,7 +310,7 @@ def test_runner_propagates_the_bound_lease_into_the_canonical_job_result(
 
     monkeypatch.setattr("openprogram.runtime.conversation.turn_runtime.process_user_turn", process)
     monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
-    settings = {"p1": ResourceLimits(max_cost_usd="0.01")} if limited else {}
+    settings = {"p1": ResourceLimits(max_total_tokens=100)} if limited else {}
     runner = JobRunner(max_workers=1, governor=_governor(tmp_path, settings))
     try:
         job_id = runner.spawn_job(
@@ -313,7 +320,7 @@ def test_runner_propagates_the_bound_lease_into_the_canonical_job_result(
         assert finished.status.value == ("failed" if limited else "completed")
         assert len(dispatched) == (0 if limited else 1)
         if limited:
-            assert len(refusals) == 1 and "max_cost_usd" in refusals[0]
+            assert len(refusals) == 1 and "max_total_tokens" in refusals[0]
         usage = runner.get_job_resource_view(job_id).resource["usage"]
         assert usage["tokens"]["actual"] == (0 if limited else None)
         assert usage["cost_usd"]["known"] is limited
@@ -349,7 +356,7 @@ def test_branch_cost_retains_unknown_after_a_metered_sibling_finishes(tmp_path, 
 
 
 @pytest.mark.parametrize("limit,value", [
-    ("max_runtime_seconds", 100), ("idle_timeout_seconds", 100), ("max_total_tokens", 100), ("max_cost_usd", "0.01"),
+    ("max_runtime_seconds", 100), ("idle_timeout_seconds", 100), ("max_total_tokens", 100),
 ])
 def test_new_job_uses_current_session_limits_after_an_earlier_job_was_released(tmp_path, dispatched, limit, value):
     settings = {"A": ResourceLimits(**{limit: value})}
@@ -381,11 +388,9 @@ def test_removing_a_session_timeout_preserves_the_existing_parent_jobs_timeout(t
     assert not dispatched
 
 
-@pytest.mark.parametrize("limit,value", [("max_cost_usd", "0.01"), ("max_total_tokens", 100)])
 @pytest.mark.parametrize("initially_limited", [True, False])
-def test_external_child_uses_current_ancestor_session_limit_at_dispatch(
-    tmp_path, dispatched, limit, value, initially_limited,
-):
+def test_external_child_uses_current_ancestor_session_limit_at_dispatch(tmp_path, dispatched, initially_limited):
+    limit, value = "max_total_tokens", 100
     limits = ResourceLimits(**{limit: value})
     settings = {"A": limits} if initially_limited else {}
     governor = _governor(tmp_path, settings)
@@ -394,7 +399,7 @@ def test_external_child_uses_current_ancestor_session_limit_at_dispatch(
     child = _admit(governor, "child", "B", parent=parent.id)
     with _claimed(governor, child) as request:
         # The other session's old limit is still in the claim snapshot.
-        key = "max_cost_microusd" if limit == "max_cost_usd" else limit
+        key = limit
         captured = dict(_current_job_governance.get().effective_limits)
         assert (captured[key] is not None) is initially_limited
         if initially_limited:
@@ -406,9 +411,9 @@ def test_external_child_uses_current_ancestor_session_limit_at_dispatch(
     assert len(dispatched) == int(initially_limited)
 
 
-@pytest.mark.parametrize("limit,value", [("max_cost_usd", "0.01"), ("max_total_tokens", 100)])
 @pytest.mark.parametrize("owner", ["parent", "child"])
-def test_external_child_cannot_spend_a_fixed_job_allowance(tmp_path, dispatched, limit, value, owner):
+def test_external_child_cannot_spend_a_fixed_job_allowance(tmp_path, dispatched, owner):
+    limit, value = "max_total_tokens", 100
     from openprogram.models.usage.ledger import UsageLedger
     from openprogram.runtime.jobs.resource_governance import ResourceGovernor
 

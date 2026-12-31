@@ -193,6 +193,7 @@ class LayeredMemory:
         *,
         top_k: int = 8,
         path_prefix: str | None = None,
+        filter_relevant: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Rank across layers.
@@ -201,18 +202,28 @@ class LayeredMemory:
         are not comparable between layers. Interleaving by rank keeps a
         small layer from being buried by a large one, which straight
         score-sorting would do. The first layer's hit comes first at every
-        rank.
+        rank. When ``filter_relevant=True``, each layer's hits are filtered
+        through ``relevant()`` *before* interleaving and ``top_k`` slicing so
+        noise in one layer cannot evict valid hits from another.
         """
         if self.single:
             if path_prefix is not None:
                 kwargs["path_prefix"] = path_prefix
-            return inspect.search(self.default.root, query, top_k=top_k, **kwargs)
+            data = inspect.search(self.default.root, query, top_k=top_k, **kwargs)
+            if filter_relevant and not kwargs.get("explain"):
+                from ..local_backend import relevant
+
+                data = {**data, "results": relevant(data.get("results", []))}
+            return data
         targets, within = self._targets(path_prefix or "")
         per_layer: list[list[dict[str, Any]]] = []
+        filtered_out_layers: list[list[dict[str, Any]]] = []
         # ``wait`` is for the whole search, not for each layer.
         wait = kwargs.pop("wait", None)
         until = None if wait is None else time.monotonic() + wait
         method = kwargs.get("method", "bm25")
+        explain = bool(kwargs.get("explain"))
+        meta: dict[str, Any] = {}
         error: Exception | None = None
         for layer in targets:
             try:
@@ -228,14 +239,32 @@ class LayeredMemory:
                 error = exc
                 continue
             method = data.get("method", method)
-            per_layer.append([
+            if explain and not meta:
+                for key in ("resolved_method", "embedding_model", "multilingual", "cjk_bypassed"):
+                    if key in data:
+                        meta[key] = data[key]
+            layer_hits = [
                 {
                     **hit,
                     "path": self.qualify(layer, hit["path"]),
                     "layer": layer.name,
                 }
                 for hit in data.get("results", [])
-            ])
+            ]
+            if filter_relevant and not explain:
+                from ..local_backend import relevant
+
+                layer_hits = relevant(layer_hits)
+            per_layer.append(layer_hits)
+            if explain:
+                filtered_out_layers.append([
+                    {
+                        **hit,
+                        "path": self.qualify(layer, hit["path"]),
+                        "layer": layer.name,
+                    }
+                    for hit in data.get("filtered_out", [])
+                ])
         if not per_layer and error is not None:
             raise error
         interleaved: list[dict[str, Any]] = []
@@ -243,7 +272,16 @@ class LayeredMemory:
             for results in per_layer:
                 if rank < len(results):
                     interleaved.append(results[rank])
-        return {"method": method, "results": interleaved[: max(1, int(top_k))]}
+        out: dict[str, Any] = {"method": method, "results": interleaved[: max(1, int(top_k))]}
+        if explain:
+            interleaved_filtered: list[dict[str, Any]] = []
+            for rank in range(max((len(r) for r in filtered_out_layers), default=0)):
+                for rows in filtered_out_layers:
+                    if rank < len(rows):
+                        interleaved_filtered.append(rows[rank])
+            out.update(meta)
+            out["filtered_out"] = interleaved_filtered
+        return out
 
     def _targets(self, prefix: str) -> tuple[list[Layer], str]:
         """A qualified prefix narrows to one layer; a bare one spans all."""

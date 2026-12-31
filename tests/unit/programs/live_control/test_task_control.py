@@ -17,11 +17,11 @@ def test_an_ambiguous_label_never_selects_a_different_task():
     second = _job("two", "calendar", "one")
     active = [first, second]
     with pytest.raises(ValueError, match="ambiguous"):
-        task_control.control(active, {"task": "calendar", "action": "cancel"})
+        task_control.control(active, {"task": "calendar", "action": "stop"})
     assert not first._stopping and not second._stopping
     task_control.control(active, {"task": "one", "action": "pause"})
     assert first.paused and not second.paused
-    task_control.control(active, {"task": "one", "action": "update", "prompt": "only last week"})
+    task_control.control(active, {"task": "one", "action": "change", "prompt": "only last week"})
     assert first.paused and not second._words
     first.stop()
     assert first._may_step() == jobs.STOPPED

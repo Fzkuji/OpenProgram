@@ -72,7 +72,7 @@ from openprogram.state.store.appended_lines import FileMark, read_new
 from . import antigravity_db
 from .followed_files import FollowedFiles
 from .model import ANTIGRAVITY, Activity, ExternalSession, ToolBlock, Turn
-from .timeparse import parse_timestamp
+from .timeparse import fallback_title, parse_timestamp, strip_title_file_scaffolding
 
 _log = logging.getLogger(__name__)
 
@@ -134,6 +134,8 @@ class Conversation:
     subagents: list["Conversation"] = field(default_factory=list)
     #: A subagent's name (``agent_name``).
     agent_name: str = ""
+    #: True when ``title`` came from ``preview`` or was absent in ``conversation_summaries.db``.
+    title_is_fallback: bool = False
 
     @property
     def row_only(self) -> bool:
@@ -151,8 +153,19 @@ class Conversation:
 def _summaries(home: Path) -> dict[str, dict[str, Any]]:
     found = {}
     for cid, row in antigravity_db.summaries(home).items():
-        found[cid] = {**row, "title": row["title"] or row["preview"],
-                      "updated_at": parse_timestamp(row["modified"]) or 0.0}
+        explicit = bool(row["title"].strip())
+        if explicit:
+            title = row["title"]
+        else:
+            cleaned_preview = strip_title_file_scaffolding(row["preview"])
+            title = fallback_title(cleaned_preview) if cleaned_preview else ""
+        found[cid] = {
+            **row,
+            "title": title,
+            "raw_preview": row["preview"],
+            "title_is_fallback": not explicit,
+            "updated_at": parse_timestamp(row["modified"]) or 0.0,
+        }
     return found
 
 
@@ -188,15 +201,18 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
                 continue
             here[folder.name] = Conversation(folder.name, path, row.get("cwd"), row.get("title") or "",
                                              max(mtime, float(row.get("updated_at") or 0)),
-                                             agent_name=row.get("agent") or "")
+                                             agent_name=row.get("agent") or "",
+                                             title_is_fallback=bool(row.get("title_is_fallback", True)))
         # A conversation with a row and its database but no transcript, the person's own
         # (a subagent's is part of its parent's): listed from its row alone (magpie agyFilesIn).
         for cid, row in rows.items():
             db = home / "conversations" / f"{cid}.db"
             if cid in here or row.get("parent") or not _SAFE_ID.fullmatch(cid) or not db.is_file():
                 continue
-            here[cid] = Conversation(cid, db, row.get("cwd"), row.get("title") or "",
-                                     float(row.get("updated_at") or 0) or _mtime(db))
+            row_title = row.get("title") or fallback_title(row.get("raw_preview") or "")
+            here[cid] = Conversation(cid, db, row.get("cwd"), row_title,
+                                     float(row.get("updated_at") or 0) or _mtime(db),
+                                     title_is_fallback=bool(row.get("title_is_fallback", True)))
         tops: dict[str, Conversation] = {}
         for cid, conversation in here.items():
             root = antigravity_db.root(cid, rows, here)
@@ -559,8 +575,14 @@ def _artifacts(folder: Path, turns: list[Turn]) -> None:
 
 
 def parse(conversation: Conversation) -> ExternalSession:
-    session = ExternalSession(agent=ANTIGRAVITY, source_id=conversation.id, path=conversation.path,
-                              cwd=conversation.cwd, title=conversation.title)
+    session = ExternalSession(
+        agent=ANTIGRAVITY,
+        source_id=conversation.id,
+        path=conversation.path,
+        cwd=conversation.cwd,
+        title=conversation.title,
+        title_is_fallback=conversation.title_is_fallback,
+    )
     if conversation.row_only:
         return session
     selection: list[tuple[str, str]] = []
@@ -575,8 +597,9 @@ def parse(conversation: Conversation) -> ExternalSession:
         session.model, session.thinking_effort = selection[-1]
     if not session.model:
         session.model = next((t.model for t in reversed(session.turns) if t.model), "")
-    if not session.title and session.turns:
-        session.title = session.turns[0].user_text.strip().splitlines()[0][:80]
+    if session.turns and (not session.title or session.title_is_fallback):
+        session.title = fallback_title(session.turns[0].user_text) or session.title
+        session.title_is_fallback = True
     return session
 
 

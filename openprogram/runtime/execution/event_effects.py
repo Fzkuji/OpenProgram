@@ -422,6 +422,8 @@ class EndingProjection:
         # Written with the ending: the text is known to the process that did it. A live turn has told of it.
         written = _errors_written.pop(execution.execution_id, None)
         error_text = error_text or (None if closed_live else written)
+        if status in ("interrupted", "cancelled", "failed", "reconciliation_required"):
+            self._reconcile_interrupted_audio(execution, status=status, notify_clients=notify_clients)
         if status == "failed":
             self._mark_session_failed(execution, closed_now=error_text is not None)
         self._settle_session_status(execution)
@@ -429,6 +431,43 @@ class EndingProjection:
             self._send_error_frame(execution, error_text)
         if waiting is not None:
             raise waiting
+
+    def _reconcile_interrupted_audio(
+        self, execution: ExecutionRecord, *, status: str, notify_clients: bool,
+    ) -> None:
+        """Settle any orphaned ``pending`` / ``transcribing`` audio attachments on
+        the execution's user node when an execution ends abnormally or restarts."""
+        try:
+            source = self.store.get_execution_input(execution.execution_id)
+            user_msg_id = getattr(source, "user_message_id", None)
+            session_id = execution.session_id
+            if not session_id or not user_msg_id:
+                return
+            from openprogram.runtime.context.session_database import default_db
+            from openprogram.state.audio_attachments import reconcile_interrupted_audio
+
+            db = default_db()
+            if status == "cancelled":
+                reason = "cancelled"
+            elif status == "failed" and execution.reason_code not in (
+                "owner_lost",
+                "owner_lost_before_activation",
+                "owner_lost_before_checkpoint",
+                "owner_lost_after_checkpoint",
+                "restart_pending",
+                "restart_recoverable",
+            ):
+                reason = "execution_failed"
+            else:
+                reason = "worker_restarted"
+            on_event = None
+            if notify_clients:
+                from openprogram.runtime.events import emit_ws_frame
+
+                on_event = emit_ws_frame
+            reconcile_interrupted_audio(db, session_id, str(user_msg_id), reason_code=reason, on_event=on_event)
+        except Exception:  # noqa: BLE001 - best-effort cleanup must never block ending projection
+            _log.debug("interrupted audio reconciliation skipped for %s", execution.execution_id, exc_info=True)
 
     # The reply row
 
@@ -924,6 +963,17 @@ class ExecutionEventEffects(EndingProjection):
         else:
             if execution.status.value == "paused" and execution.reason_code == "continuation_contract_mismatch":
                 self._project_failed_assistant(execution)
+            if (
+                execution.status.value == "paused"
+                and execution.current_attempt_id is None
+                and execution.reason_code in (
+                    "restart_pending",
+                    "restart_recoverable",
+                    "owner_lost_after_checkpoint",
+                    "owner_lost_before_activation",
+                )
+            ):
+                self._reconcile_interrupted_audio(execution, status="paused", notify_clients=notify_clients)
             if execution.status.value == "running":
                 self._project_recovered_assistant(execution)
             self._project_row_status(execution)

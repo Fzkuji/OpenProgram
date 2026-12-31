@@ -1,6 +1,6 @@
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { hasPendingFirstAck, hasPendingUserText } from "@/lib/chat/send/pending-user-text";
-import { hasUnansweredSend } from "@/lib/chat/send/returned-sends";
+import { hasUnansweredSend } from "@/lib/chat/send/send-queue";
 import { confirmSessionDeletion } from "@/lib/chat/session-deletion";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -202,30 +202,28 @@ function reconcileSessionStatusWithRunningTask(
   }
 }
 
-/** What became of an archive change in the app the conversation belongs to. */
+/** An archive or unarchive that the app the conversation belongs to does not have yet, or did not take. */
 export function handleArchiveSyncState(
-  data: { session_id?: string; desired?: boolean; status?: string } | null,
+  data: { session_id?: string; desired?: boolean; status?: string; until?: string; app?: string } | null,
 ): void {
   const sid = data?.session_id;
-  if (!sid) return;
-  if (data.status === "deferred") {
-    const msg = data.desired === false
-      ? translateText(
-          "Unarchived locally; will sync once the external app is idle or running.",
-          "已在本地取消归档，外部应用空闲或启动后将自动同步。",
-        )
-      : translateText(
-          "Archived locally; will sync once the external app is idle or running.",
-          "已在本地归档，外部应用空闲或启动后将自动同步。",
-        );
-    showToast(msg, { tone: "info", sessionId: sid, key: `archive-sync:${sid}` });
-  } else if (data.status === "failed") {
+  const app = data?.app;
+  if (!sid || !app) return;
+  const [did, zhDid] = data.desired === false ? ["Unarchived", "已取消归档"] : ["Archived", "已归档"];
+  // One toast for all that wait for the same app: a whole selection is archived at once.
+  const key = `archive-sync:${app}`;
+  if (data.status === "failed") {
     showToast(
-      translateText(
-        "Updated locally, but syncing archive state to the external app failed.",
-        "已在本地更新，但同步外部应用归档状态失败。",
-      ),
-      { tone: "warn", sessionId: sid, key: `archive-sync:${sid}` },
+      translateText(`${did} here, but ${app} did not take the change.`, `${zhDid}，但没能同步到 ${app}。`),
+      { tone: "warn", sessionId: sid, key },
+    );
+  } else if (data.status === "waiting") {
+    const [when, zhWhen] = data.until === "app_closed" ? [`once ${app} is closed`, `${app} 关闭后`]
+      : data.until === "app_open" ? [`once ${app} is open`, `${app} 打开后`]
+        : [`once ${app} is done with this conversation`, `${app} 用完这个对话后`];
+    showToast(
+      translateText(`${did} here. ${app} follows ${when}.`, `${zhDid}。${zhWhen}，那边会自动同步。`),
+      { tone: "info", sessionId: sid, key },
     );
   }
 }

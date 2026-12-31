@@ -31,10 +31,9 @@ class Field:
     set (Claude Code's per-tier models follow its model). A field with
     ``options`` (``() -> [(value, label)]``) is a choice, not a model: it is
     picked from those, and a model leaving the catalog never moves it
-    (magpie ``Field.Options`` of a non-model field: Codex's "applies to",
-    Kiro Crew's harness). An option may carry a note as a third item,
-    ``(value, label, note)``, shown with the choice before it is made
-    (magpie ``Option.Note``: what turning Avibe on does)."""
+    (magpie ``Field.Options`` of a non-model field: Codex's "applies to").
+    An option may carry a note as a third item, ``(value, label, note)``,
+    shown with the choice before it is made (magpie ``Option.Note``)."""
 
     key: str
     label: str
@@ -43,78 +42,29 @@ class Field:
     options: Optional[Callable[[], list[tuple[str, ...]]]] = None
     kept: bool = False
     """A choice that is the user's own setting, not wiring (magpie
-    ``Field.Own``: agy's effort and fast tools): kept by agent outside the
+    ``Field.Own``: Claude Code's effort): kept by agent outside the
     stash (``kept_picks.py``), so it outlives disconnecting and comes back
     with the next connect. It is set connected or not (:func:`engine.set_kept`)."""
     multi: bool = False
     """A choice of several of its options at once, one per line (magpie's
-    multi-pick: Kimi Code's subagent pool); the Models card shows it as a
+    multi-pick: Codex's Accounts in Turn); the Models card shows it as a
     menu of checks."""
     with_catalog: bool = False
     """The model field's ``options`` are the agent's own models offered beside
     OpenProgram's, not in their place (magpie's ``Direct`` options: DeepSeek
     Harness's DeepSeek models): its pick is either, and a reseat moves only a
     pick of OpenProgram's."""
-    keychain: bool = False
-    """A kept choice that is the person's permission to use macOS' keychain for
-    this agent (``host/_platform/keychain.py``): there it is turned on only by
-    an act of theirs, and the row says what the keychain is used for."""
-
-
-#: The ``Write.members`` key of a file that is itself one JSON list.
-ROOT = "$"
-
-
-@dataclass(frozen=True)
-class Members:
-    """The entries OpenProgram owns in a list it shares with the user's own
-    entries (magpie's ``qwenCustoms`` ``ours``, ``copilotFile``, Droid's
-    ``customModels``): an entry is OpenProgram's when every field of
-    ``match`` holds (a value, or ``{"prefix": p}`` for a string beginning
-    with ``p``; field ``""`` is the entry itself). Connecting writes the
-    user's entries as they are, in their order, and ``items`` after them
-    (before them with ``first``, or where OpenProgram's were with
-    ``keep_place``, as magpie's Copilot and WorkBuddy lists do); disconnecting
-    takes out the entries that match and leaves the user's, the key going
-    with the last of them. ``{"in": [...]}`` matches any of the values (the
-    ids of OpenProgram's models in Copilot for Obsidian's enabled lists).
-
-    ``loose`` are fields of an entry the agent's own settings change (a
-    timeout, an on/off, a key it encrypts): they are written, but a changed
-    one is neither drift nor a sign another OpenProgram took the file over.
-    A list that is not ``checked`` is never drift (one the user curates).
-
-    ``kept`` are fields the user's value of wins (magpie ``droidKept``): an
-    entry is paired with OpenProgram's earlier one by ``key``, and a kept
-    field whose value in the file is not what OpenProgram last wrote there
-    (recorded in the stash) is the user's and stays, taken out included;
-    fields OpenProgram doesn't write stay too, except ``drop``. ``derive``
-    then works out fields that follow a kept one (Droid's ``baseUrl`` from
-    its ``provider``). Kept fields are loose."""
-
-    match: dict[str, Any]
-    items: list[Any]
-    first: bool = False
-    keep_place: bool = False
-    loose: tuple[str, ...] = ()
-    checked: bool = True
-    key: str = ""
-    kept: tuple[str, ...] = ()
-    drop: tuple[str, ...] = ()
-    derive: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None
 
 
 @dataclass(frozen=True)
 class Pick:
-    """Keys of a pick the agent's own picker rewrites as one (Pi's
-    ``defaultProvider`` and ``defaultModel`` from its /model, Aside's
-    ``defaultModel`` object, an omp role): written, but a change there is
-    neither drift nor a sign another OpenProgram took the file over.
-    Disconnecting puts back every one of them while the key ``on`` still
-    says OpenProgram's (``want``: a value, or ``{"prefix": p}`` /
-    ``{"in": [...]}`` as in :class:`Members`), and leaves them all once it
-    names the user's own, so a pair never comes back half (magpie's
-    Disconnect resetting a field still on magpie, as a pair)."""
+    """Keys of a pick the agent's own picker rewrites as one: written, but a
+    change there is neither drift nor a sign another OpenProgram took the
+    file over. Disconnecting puts back every one of them while the key ``on``
+    still says OpenProgram's (``want``: a value, or ``{"prefix": p}`` for a
+    string beginning with ``p``), and leaves them all once it names the
+    user's own, so a pair never comes back half (magpie's Disconnect
+    resetting a field still on magpie, as a pair)."""
 
     keys: tuple[str, ...]
     on: str
@@ -131,9 +81,7 @@ class Write:
     their originals are stashed and put back. ``keep`` are dotted keys
     written but never restored (Codex's provider table, which threads started
     on it still name). ``listing`` marks the agent's copy of the model list,
-    rewritten alone when the catalog changes (magpie ``Sync``). ``members``
-    are lists, by dotted key (:data:`ROOT` for a file that is one JSON list),
-    holding OpenProgram's entries beside the user's (:class:`Members`).
+    rewritten alone when the catalog changes (magpie ``Sync``).
 
     ``owns`` are keys of ``sets`` holding an object that is OpenProgram's
     whole (its provider entry, magpie ``DelJSON`` of its own entry): what the
@@ -141,10 +89,7 @@ class Write:
     drift, and disconnecting takes the whole object out (or puts back the
     user's own of that name), edited or not. ``loose`` are dotted keys (in
     ``sets``, ``keep`` or inside an owned object) written but not checked:
-    the agent rewrites them itself (QwenPaw encrypts its key). A file with
-    :data:`ROOT` in ``owns`` is OpenProgram's whole: it goes on disconnect
-    (or its copy from before comes back) even when edited since (Snow's
-    profile of OpenProgram's, QwenPaw's provider file)."""
+    the agent rewrites them itself."""
 
     path: Path
     format: str
@@ -153,18 +98,12 @@ class Write:
     keep: dict[str, Any] = field(default_factory=dict)
     content: Optional[str] = None
     listing: bool = False
-    members: dict[str, Members] = field(default_factory=dict)
     owns: tuple[str, ...] = ()
     loose: tuple[str, ...] = ()
     picks: tuple[Pick, ...] = ()
-    base: Optional[str] = None
-    """The text a file that isn't there is taken to hold, as the agent itself
-    would have made it (omp's models.yml from an older models.json): not
-    OpenProgram's, so nothing of it is recorded as written or taken out
-    again."""
     shared: bool = False
-    """A file several agents write alike (the provider file every QwenPaw
-    agent names): the first to connect stashes what was there before, the
+    """A file several agents write alike (one Claude Code folder reached from
+    two rows): the first to connect stashes what was there before, the
     others take that record, and it is put back only when the last agent
     whose stash names the file disconnects."""
     wired: bool = False
@@ -190,24 +129,12 @@ class Wiring:
     """A sync of the model list (magpie ``Sync``), not a connect."""
     record: dict[str, Any] = field(default_factory=dict)
     """Facts of the agent's own :attr:`Agent.wire` keeps in its stash record
-    after a connect (Kiro Crew's harness it connected along with it), and
-    after a sync of its model list (what Pi's ``enabledModels`` lost to a
-    model no longer given, read back from :attr:`previous`)."""
+    after a connect and after a sync of its model list."""
 
     def base(self, protocol: str) -> str:
         """The gateway's base URL for ``protocol`` as this agent is given it."""
         from ..address import PROTOCOL_PATHS
-        root = self.worker + "/gateway"
-        if self.agent.path_keyed:
-            # the agent's own key in the path: an agent that sends a bearer
-            # of its own it can't be told to change (Claude Science's
-            # Claude sign-in) is let in by its address (magpie's WSL relay
-            # carries its key the same way, claudescience_wsl.go)
-            from ..keys import path_key
-            root += f"/agent/{path_key(self.key)}"
-        elif self.agent.path_named or self.agent.keyless:
-            root += f"/agent/{self.agent.id}"
-        return root + PROTOCOL_PATHS[protocol]
+        return self.worker + "/gateway" + PROTOCOL_PATHS[protocol]
 
     @property
     def model(self) -> str:
@@ -267,45 +194,6 @@ class App:
             KNOWN_BUNDLE_IDS.add(self.bundle_id)
 
 
-class AppGone(Exception):
-    """Raised by :attr:`Live.disconnect` when the app is uninstalled and so
-    can't be reached: its data is kept, which only the app itself changes.
-    The engine turns the agent off and keeps ``kept`` in the stash, and once
-    the app is installed and answers again the hook runs again to take
-    OpenProgram out (magpie's ``alma.takeout`` and ``shelley.takeout``)."""
-
-
-@dataclass
-class Live:
-    """The wiring of an agent whose settings OpenProgram cannot write as a
-    file edit: a running app's own local API (Alma, Kun, Shelley …), a
-    database its daemon owns (Dim), the user's environment (Cursor Private
-    Inference) or a credential store (Zed's key). After magpie's per-field
-    ``Set``/``Get`` with ``Unwire``: each hook is given what it kept the
-    last time (``kept``, ``{}`` before the first connect) and returns what
-    to keep now, which the engine stores in the agent's stash record and
-    hands back to :attr:`disconnect`. ``kept`` is OpenProgram's only memory
-    of what the agent had before, so a hook keeps there whatever it must put
-    back. A hook that cannot do its part raises ``engine.AgentConfigError``;
-    the engine then writes no file and records nothing new.
-
-    ``connect`` runs before the agent's file writes (if any) on every
-    connect and re-apply (a moved port, a reseat), so it must leave alone
-    what it already holds: a non-empty ``kept`` means the agent is already
-    OpenProgram's. ``sync`` brings a list of models the agent keeps up to the
-    catalog (magpie ``Sync``); ``check`` names what of the wiring is gone
-    (magpie ``Check``), shown as drift."""
-
-    connect: Callable[["Wiring", dict[str, Any]], dict[str, Any]]
-    disconnect: Callable[[dict[str, Any]], None]
-    sync: Optional[Callable[["Wiring", dict[str, Any]], dict[str, Any]]] = None
-    check: Optional[Callable[["Wiring", dict[str, Any]], list[str]]] = None
-    start: Optional[Callable[["Wiring", dict[str, Any]], None]] = None
-    """Run as the Worker starts while the agent is connected: what the
-    system forgets at a restart is set again (launchd's variables, magpie
-    ``KeepCursorLocalEnv``)."""
-
-
 @dataclass
 class Agent:
     """One outside agent (magpie ``Agent``)."""
@@ -325,15 +213,8 @@ class Agent:
     harness: bool = False                        # OpenProgram also runs it in its own chats
     named_key: bool = True                       # given token_for(id); every agent is (engine.agent_key)
     key_of: str = ""
-    """The agent whose key this one is given, where both write one provider
-    in one shared file (OpenChamber names OpenCode's): one key there."""
-    path_named: bool = False                     # given /gateway/agent/<id>/… (magpie AgentPath)
-    path_keyed: bool = False                     # given /gateway/agent/<id>.<mac>/…: its key in the path
-    keyless: bool = False
-    """Given ``/gateway/agent/<id>/…`` and let in there with no key, from
-    this computer only and while it is connected (magpie's gateway takes
-    OpenBot by its ``AgentPath`` alone: OpenBot seals the key of an endpoint
-    it lists, and the OpenCode it runs sends none of its own)."""
+    """The agent whose key this one is given, where both are one program
+    (Claude Code in a WSL distro): one key there."""
     before_copy: bool = False                    # copy its files whole before the first write
     notice: Optional[Callable[[], str]] = None   # advice after a change
     start_notice: Optional[Callable[[], str]] = None
@@ -341,38 +222,20 @@ class Agent:
     ``""`` where it does; its row shows this for as long as it is connected."""
     notice_off: Optional[Callable[[], str]] = None
     """Advice right after a disconnect, shown until the next change (magpie's
-    notice after any pick, Disconnect too: "restart Pencil", "quit and reopen
+    notice after any pick, Disconnect too: "quit and reopen
     Claude Desktop to sign in with Anthropic again")."""
-    on: Optional[Callable[[], bool]] = None
-    """Whether it is on OpenProgram, where that is not its own record's
-    being there (magpie ``Wired`` of a runner: Orca is on exactly while every
-    installed agent it runs is, ``along.py``); its row's ``applied``."""
     wired: Optional[Callable[[], bool]] = None
-    """On OpenProgram with no record of OpenProgram's: a source the user added
-    by hand (Avibe's, magpie ``Wired``), or a connection whose record is gone
-    (Claude Desktop's profile). Its row is connected, and a Disconnect takes
-    it out: with ``live.disconnect({})``, else by what the files hold."""
+    """On OpenProgram with no record of OpenProgram's: a connection whose
+    record is gone (Claude Desktop's profile, magpie ``Wired``). Its row is
+    connected, and a Disconnect takes it out by what the files hold."""
     sign_in: str = ""
     """The account whose sign-in its connection replaces ("Anthropic"). Its
     row and ``openprogram gateway connect`` say so before it is connected; it
     counts as connected while its file holds this gateway's address or key,
     recorded or not (unless :attr:`wired` tells)."""
-    through_app: Optional[Callable[[], str]] = None
-    """On OpenProgram through another app while not connected on its own
-    row: the words its row shows then, ``""`` when it isn't (agy through
-    the Antigravity app's gateway, magpie ``ThroughApp``)."""
     read_back: Optional[Callable[[], dict[str, str]]] = None
     """What its picks are as the agent itself has them now, laid over the
-    picks its row shows: Alma's current default model, Shelley's default
-    profile's model, Reasonix's own planner while none is picked (magpie
-    ``Field.Get``)."""
-    after_quit: Optional[Callable[[], None]] = None
-    """Run once its app has quit for a restart and before it opens again
-    (magpie ``appQuitDone``): OpenMausBot's bots moved to the engine as it is
-    now, the Codex app's projects carried to its other accounts."""
-    pick_own: Optional[Callable[[str], bool]] = None
-    """A pick of the agent's own model: the agent disconnects OpenProgram and
-    sets it itself; returns True when it handled the pick (``own_pick.py``)."""
+    picks its row shows (magpie ``Field.Get``)."""
     app: Optional[App] = None
     """Its desktop app that reads its config only as it starts: a sign it is
     here, and, for the apps ``running.RESTART_APPS`` names (magpie
@@ -390,84 +253,29 @@ class Agent:
     keep: Optional[Callable[[], None]] = None    # run every few seconds while connected (magpie's keepers)
     unwire: Optional[Callable[[dict[str, Any]], None]] = None
     """Run first on disconnect with the stash record: takes the agent's own
-    entries out of a list its app may have rewritten since (magpie
-    ``Unwire``: NewMax's provider, Paseo's models), before the stashed values
+    entries out of what its app may have rewritten since (magpie
+    ``Unwire``), before the stashed values
     go back where they still read as written. Raises ``ConfigUnreadable``
     for a file it cannot change."""
     detect_only: bool = False
     """:attr:`detect` is the whole answer, in place of its file, folder,
-    command and app (magpie's ``detect`` does replace them): a folder shared
-    with another program (every Copilot's, Qoder's plugin and app), or an
-    agent that is only a plugin."""
+    command and app (magpie's ``detect`` does replace them)."""
     sign: Optional[Callable[[], bool]] = None
     """Something besides its command that says it is installed (magpie
-    ``sign``: Qoder's app status, CodeBuddy's IDE); it is then never "CLI gone"."""
-    bin_not: Optional[Callable[[str], bool]] = None
-    """Whether a command found for ``bin`` is another program's (magpie
-    ``binNot``: VS Code's ``copilot`` launcher, another ``ocr``)."""
-    shared_used: Optional[Callable[[Path], bool]] = None
-    """Whether one of the agent's own still uses a shared file (``Write.shared``)
-    that no connected agent's stash names any more (magpie
-    ``qwenpawNamesMagpie``: a QwenPaw agent switched to OpenProgram's provider
-    in QwenPaw itself): the last disconnect then leaves the file."""
-    unwired: Optional[Callable[[dict[str, Any]], None]] = None
-    """Run on disconnect once the stashed values are back: what the agent's own
-    lists still name of OpenProgram's goes (magpie ``piScopeWithout``: Pi's
-    ``enabledModels`` entries on a provider no longer there)."""
+    ``sign``); it is then never "CLI gone"."""
     on_route: Optional[Callable[[Path, bool, dict[str, Any]], None]] = None
     """Run after the agent is connected (True) or disconnected (False): the
     Codex app's thread move and app-server restart."""
     after: Optional[Callable[[bool, dict[str, Any]], None]] = None
     """Run after every change to its files: written (True, by a connect or a
     sync that changed them, or a connect that changed its picks) or put back
-    (False), with its stash record: a running app given the change live
-    (Aside's ``aside repl``), agy's fast-tools plugin."""
+    (False), with its stash record."""
     apply_kept: Optional[Callable[[dict[str, str]], None]] = None
     """Carry out the agent's kept choices (``Field.kept``), as they are now,
-    whether it is connected or not (magpie ``Field.Own``'s ``Set``: agy's
-    fast-tools plugin written or taken out)."""
-    launch: Optional[Callable[["Wiring"], str]] = None
-    """The command that starts it on the gateway, for an agent that takes
-    the gateway only from how it is started (magpie ``Agent.Launch``: agy)."""
-    root_paths: tuple[str, ...] = ()
-    """Paths it asks for at the root of its endpoint's host, where the key in
-    its address can't reach (Muse Code's ``/muse-code/models``, magpie
-    ``museModels``): served as its own path, and let in with no key only
-    from this computer, from no web page, while it is connected
-    (owner_auth ``_rooted_agent``)."""
-
-    @property
-    def gateway(self) -> bool:
-        """False for an agent with only models of its own (magpie's own-models
-        rows: Cursor CLI, Devin): its model field is a choice among them, its
-        picks never the gateway's, and nothing keeps them in step with
-        OpenProgram's models."""
-        model = self.field("model")
-        return model is None or model.options is None or model.with_catalog
-    live: Optional[Live] = None                  # wiring that is not a file edit (above)
-    link: Optional[Callable[["Wiring"], str]] = None
-    """For an app that takes the gateway only through an import link of its
-    own, which the user confirms in the app (Cindy, AionUi, Cherry Studio,
-    Lody): that link. Such an agent has no fields; its row offers the link
-    (magpie ``Import``)."""
-    added: Optional[Callable[["Wiring"], tuple[bool, bool]]] = None
-    """Whether the app has the gateway already, read and never written:
-    ``(added, known)``, ``known`` False when that could not be read (magpie
-    ``Added``). ``None`` for an app that shows no way to tell."""
-    open_link: Optional[Callable[[str, Callable[[str], None]], None]] = None
-    """How the link is handed over when the system's opener is not the way
-    (Lody on Linux, run with the link as its desktop entry says): given the
-    link and the checked opener (``applink.open_app_link``) to fall back on."""
+    whether it is connected or not (magpie ``Field.Own``'s ``Set``)."""
 
     def config_dir(self) -> Optional[Path]:
         return self.dir() if self.dir else None
-
-    @property
-    def switch(self) -> bool:
-        """It is turned on and off, with no model of its own to pick: no
-        ``model`` field (Cursor Private Inference lists the gateway's models
-        itself), and no import link."""
-        return self.link is None and self.field("model") is None
 
     def field(self, key: str) -> Optional[Field]:
         lowered = key.lower()
@@ -476,8 +284,7 @@ class Agent:
     # Detection (magpie Detected, agentDir, binAt; gone.go)
 
     def bin_path(self) -> str:
-        found = find_tool(self.bin) if self.bin else ""
-        return "" if found and self.bin_not is not None and self.bin_not(found) else found
+        return find_tool(self.bin) if self.bin else ""
 
     def installed(self) -> bool:
         """The agent seems to be here: its config file, its folder, or its command."""
@@ -583,7 +390,7 @@ def worded(choices: Iterable[tuple[str, ...]], chinese: Mapping[str, tuple[str, 
 
 def picked(agent_id: str) -> dict[str, str]:
     """A connected agent's picks, ``{}`` while it is off: what a choice's
-    options that depend on them read (Devin's effort, on its model)."""
+    options that depend on them read."""
     from .. import stash
     try:
         return dict((stash.entry(agent_id) or {}).get("values") or {})
@@ -637,24 +444,3 @@ def app_bundles(app: App) -> list[Path]:
         if info is not None and info.get("id") == app.bundle_id and info.get("exe"):
             found.append(bundle)
     return found
-
-
-def mac_app_removed(*apps: App) -> bool:
-    """The desktop app is gone from this Mac: no bundle of any of its builds
-    in the app folders or where Spotlight has one (magpie ``macAppRemoved``).
-    An app found by its data folder alone leaves the folder behind when it
-    is uninstalled. Never said elsewhere: where such apps install on Windows
-    and Linux is not checked."""
-    return sys.platform == "darwin" and not any(app_bundles(app) for app in apps)
-
-
-def user_config_dir() -> Path:
-    """The OS's folder for apps' settings (Go's ``os.UserConfigDir``):
-    ~/Library/Application Support, %APPDATA%, $XDG_CONFIG_HOME or ~/.config."""
-    home = Path.home()
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support"
-    if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    return Path(xdg) if xdg and os.path.isabs(xdg) else home / ".config"

@@ -44,6 +44,7 @@ import time
 from typing import Optional
 
 from openprogram.host._platform.language import Both, said, tr
+from openprogram.interfaces.channels import _heartbeats
 from openprogram.interfaces.channels.base import Channel
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 from openprogram.host._platform.terminal import print_qr
@@ -54,6 +55,8 @@ _log = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com"
 LONG_POLL_TIMEOUT = 40
 SEND_TIMEOUT = 15
+#: Polls refused with HTTP 401 or 403 in a row before the account shows as signed out.
+LOGIN_REFUSALS = 3
 
 
 def _wechat_client(base_url: str):
@@ -93,7 +96,7 @@ class WechatChannel(Channel):
               f"{creds.get('ilink_user_id','?')} — ctrl+c to stop")
 
         cursor = _load_cursor_for_account(self.account_id)
-        consecutive_errors = 0
+        consecutive_errors = refused = poll_errors = 0
         backoff = 3
         client = None
 
@@ -124,13 +127,21 @@ class WechatChannel(Channel):
                             client.close()
                         client = None
                     consecutive_errors += 1
+                    status = getattr(getattr(e, "response", None), "status_code", 0)
+                    refused = refused + 1 if status in (401, 403) else 0
+                    if refused >= LOGIN_REFUSALS:
+                        # A proxy's sign-in page answers the same way, so the
+                        # poll goes on; an answer clears the mark.
+                        _heartbeats.record_stop("wechat", self.account_id, _heartbeats.STOP_SIGNED_OUT)
+                    elif consecutive_errors >= self.FAILED_POLLS_SHOWN:
+                        self.disconnected()
                     wait = min(60, backoff * (2 ** min(consecutive_errors - 1, 4)))
                     _log.info("[wechat:%s] poll failed (%s); retry in %ss",
                               self.account_id, type(e).__name__, wait)
                     stop.wait(wait)
                     continue
 
-                consecutive_errors = 0
+                consecutive_errors = refused = 0
                 errcode = data.get("errcode", 0)
                 if errcode == -14:
                     if cursor:
@@ -144,8 +155,13 @@ class WechatChannel(Channel):
                 if data.get("ret", 0) != 0 and errcode != 0:
                     _log.warning("[wechat:%s] poll error ret=%s errcode=%s",
                                  self.account_id, data.get("ret"), errcode)
+                    poll_errors += 1
+                    if poll_errors >= self.FAILED_POLLS_SHOWN:
+                        self.disconnected()
                     stop.wait(3)
                     continue
+                poll_errors = 0
+                self.connected()
 
                 for msg in data.get("msgs", []) or []:
                     # parse 在 loop 里 (纯 dict 访问); dispatch 的

@@ -343,10 +343,12 @@ def _reservation(store, record, records, manifest, result, *, automatic, assista
 def submit(update_id, candidate_sha, *, req=None, assistant_id=None, _resume=False):
     """Trusted automatic call or the body of the owner's retry tool call."""
     from ..candidate_source import require_local_owner
-    from ..delivery.launcher import launch_supervisor
+    from ..control.switch import launch, owns
     store = SelfUpdateStore()
     with store._locked():
         record = store._load_unlocked(_validate_update_id(update_id))
+        if not owns(record):
+            raise ValueError("this update was made by the previous update system; prepare the change again")
         reservation = _optional(_path(store, record, "next"))
         if _resume and reservation is None:
             raise ValueError("cannot resume without original reservation")
@@ -393,23 +395,19 @@ def submit(update_id, candidate_sha, *, req=None, assistant_id=None, _resume=Fal
                 detail={"iteration_release": True, "parent_id": update_id, "reservation_sha256": _digest(reservation)})
         _status(store, record, "submitting", "original child reserved", child.update_id)
     try:
-        if child.controller_version:
-            from ..control.switch import launch
-            launch(child.update_id, store=store)
-        else:
-            launch_supervisor(child.update_id, resume=(store.root / child.update_id / "supervisor.sh").exists())
+        launch(child.update_id, store=store)
     except Exception as exc:
         with store._locked():
             current = store._load_unlocked(child.update_id)
             if current.state.phase in {UpdatePhase.PREPARING, UpdatePhase.BUILDING, UpdatePhase.TRIAL,
                                        UpdatePhase.READY, UpdatePhase.QUIESCING}:
                 store._transition_unlocked(child.update_id, UpdatePhase.ABORTED, expected_phase=current.state.phase,
-                    detail={**current.state.detail, "reason": "supervisor launch failed: " + str(exc)[:1000]})
-            _status(store, record, "stopped", "supervisor launch failed: " + str(exc), child.update_id)
+                    detail={**current.state.detail, "reason": "controller launch failed: " + str(exc)[:1000]})
+            _status(store, record, "stopped", "controller launch failed: " + str(exc), child.update_id)
             _remove_pointer(store, update_id)
         raise
     with store._locked():
-        _status(store, record, "submitted", "child handed to external supervisor", child.update_id)
+        _status(store, record, "submitted", "child handed to its controller", child.update_id)
         _remove_pointer(store, update_id)
         final_status = status(store, record)["status"]
     return dict(update_id=update_id, child_id=child.update_id, candidate_sha=candidate_sha,

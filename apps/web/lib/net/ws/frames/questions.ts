@@ -1,7 +1,5 @@
 import { forgetSystemAccessWait, rememberSystemAccessWait } from "@/lib/access/system-access-wait-state";
 import { pendingExecutionReplayRequests } from "@/lib/net/execution/execution-message-recovery";
-import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
-import { translateText } from "@/lib/i18n";
 import { useSessionStore, type PendingDecision } from "@/lib/session-store";
 import { sameFor, type FrameConnection, type FrameHandlers } from "./frame";
 
@@ -87,13 +85,6 @@ export const questionFrames: FrameHandlers = {
       // session_loaded/reconnect replay is a status restoration and
       // must remain passive until the owner explicitly acts.
       rememberSystemAccessWait(d, d.live === true);
-      if (d.live === true && typeof d.wait_id === "string" && typeof d.session_id === "string") {
-        const waitId = d.wait_id;
-        const waitSessionId = d.session_id;
-        void import("@/lib/desktop/attention").then(({ reportAttention }) => reportAttention({
-          kind: "system_access", sessionId: waitSessionId, key: `system-access:${waitId}`,
-        }));
-      }
       replayExecutions([d], connection);
     } else if (msg.type === "system_access.resolved" && d) {
       forgetSystemAccessWait(d);
@@ -102,12 +93,8 @@ export const questionFrames: FrameHandlers = {
   }),
   "question.asked": ({ data: d }, connection) => {
     if (!d?.id) return;
-    const asked = decision(d, "");
-    void import("@/lib/desktop/attention").then(({ reportAttention }) => reportAttention({
-      kind: "needs_input", sessionId: asked.sessionId, key: `question:${asked.id}`, detail: inReadersLanguage(asked, translateText).prompt,
-    }));
     replayExecutions([d], connection);
-    show(asked);
+    show(decision(d, ""));
   },
   // Sent once for every wait that ends, however it ends (runtime/execution/waits.py `_end`).
   ...sameFor(["question.replied", "question.rejected"], ({ data: d }) => {

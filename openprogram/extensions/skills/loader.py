@@ -54,7 +54,7 @@ from openprogram.state.files.text_encoding import read_text, text_or_none, text_
 
 _log = logging.getLogger(__name__)
 
-SOURCES = ("playbook", "builtin", "remote-cache", "plugin", "user", "project")
+SOURCES = ("builtin", "remote-cache", "plugin", "user", "project")
 
 # Discovery listings quote at most this much of a description. Long
 # SKILL.md descriptions run to several hundred words; the listing only
@@ -244,7 +244,7 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
 
 #: Directories that hold no skill of their own: a project's ``skills`` folder
 #: can carry installed packages, and each directory costs a ``stat`` per listing.
-_SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", ".drafts", ".archived"})
+_SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
 
 
 def walk_skill_files(root: str | os.PathLike) -> Iterable[tuple[str, bool]]:
@@ -357,53 +357,12 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
                       triggers=dict(skill.triggers), aliases=list(skill.aliases))
 
 
-def _iter_distilled_playbook_skills(workspace_id: str = "default") -> Iterable[Skill]:
-    """Yield promoted distilled playbooks as lowest-precedence skills without touching uninitialized DBs."""
-    from openprogram.state.playbook_store import (
-        get_playbook_store,
-        has_initialized_playbook_store,
-        render_skill_markdown,
-    )
-
-    if not has_initialized_playbook_store():
-        return
-    try:
-        rows = get_playbook_store().list_playbooks(
-            workspace_id=workspace_id, status="promoted", limit=100
-        )
-    except Exception:
-        return
-    for pb in rows:
-        slug = str(pb.get("slug") or pb.get("playbook_id") or "").strip()
-        if not slug:
-            continue
-        desc = str(pb.get("description") or pb.get("title") or "").strip()
-        yield Skill(
-            name=f"playbook/{slug}",
-            description=desc,
-            category="playbook",
-            optional=False,
-            allowed_tools=list(pb.get("allowed_tools") or ()),
-            triggers={"keywords": list(pb.get("trigger_keywords") or ())},
-            version=str(pb.get("version") or "1"),
-            source="playbook",
-            path=f"playbook://{workspace_id}/{pb['playbook_id']}",
-            body=render_skill_markdown(pb),
-            aliases=[slug],
-        )
-
-
-def all_skills(
-    project: str | os.PathLike | None = None,
-    *,
-    workspace_id: str | None = None,
-) -> list[Skill]:
+def all_skills(project: str | os.PathLike | None = None) -> list[Skill]:
     """Every skill of every source, lowest precedence first, with
     ``trusted`` telling which of them may be opened."""
     from .trust import may_open
 
-    eff_ws = str(workspace_id or "default").strip() or "default"
-    found = list(_iter_distilled_playbook_skills(workspace_id=eff_ws))
+    found: list[Skill] = []
     for source, root in _source_dirs(project):
         for skill in _iter_source_skills(source, root):
             skill.trusted = may_open(skill)
@@ -418,29 +377,21 @@ def merged(skills: Iterable[Skill]) -> list[Skill]:
     return sorted(by_name.values(), key=lambda s: (s.category or "~", s.name))
 
 
-def list_skills(
-    project: str | os.PathLike | None = None,
-    *,
-    workspace_id: str | None = None,
-) -> list[Skill]:
+def list_skills(project: str | os.PathLike | None = None) -> list[Skill]:
     """The skills that may be opened, merged from all sources; with
     ``project`` (a folder) that project's too.
 
     Later sources override earlier ones on name conflict. A skill that may
     not be opened takes no part: it hides no other of its name.
     """
-    return merged(s for s in all_skills(project, workspace_id=workspace_id) if s.trusted)
+    return merged(s for s in all_skills(project) if s.trusted)
 
 
-def offered_skills(
-    project: str | os.PathLike | None = None,
-    *,
-    workspace_id: str | None = None,
-) -> list[Skill]:
+def offered_skills(project: str | os.PathLike | None = None) -> list[Skill]:
     """:func:`list_skills` without the ones switched off on the Skills page:
     what a prompt, the ``skill`` tool and the slash commands offer."""
     disabled = disabled_names()
-    return [s for s in list_skills(project, workspace_id=workspace_id) if s.name not in disabled]
+    return [s for s in list_skills(project) if s.name not in disabled]
 
 
 def _switches_path() -> Path:

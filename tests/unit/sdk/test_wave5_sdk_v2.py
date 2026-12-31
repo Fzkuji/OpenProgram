@@ -268,8 +268,6 @@ def test_turn_and_session_lifecycle_helpers(monkeypatch):
         monkeypatch.setattr(client, "_connected", lambda: asyncio.sleep(0, result=conn))
 
         assert (await client.health())["version"] == "1.6.1"
-        replay = await client.executions.list_events("exec-1", after_sequence=4)
-        assert replay["execution_id"] == "exec-1"
 
         session = client.session("s1")
         await session.archive()
@@ -319,7 +317,7 @@ def test_sync_client_exposes_sdk_v2_methods():
         sess = client.session("s-sync")
         for method_name in ("archive", "unarchive", "delete", "fork_at", "retry_turn"):
             assert callable(getattr(sess, method_name))
-        for method_name in ("health", "replay_execution", "attach_turn"):
+        for method_name in ("health", "attach_turn"):
             assert callable(getattr(client, method_name))
     finally:
         client._loop.stop()

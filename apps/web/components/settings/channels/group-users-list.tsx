@@ -221,8 +221,8 @@ function AddGroupUserDialog({
               <Input value={userId} onChange={(e) => setUserId(e.target.value)} />
               <span className={styles.formHint}>
                 {text(
-                  "The platform's user id, not a username: a number on Telegram and Discord, U... on Slack. Usernames can change, so they do not work here.",
-                  "填平台的用户 id，不是用户名：Telegram 和 Discord 是数字，Slack 以 U 开头。用户名可以改，这里不能用。",
+                  "The platform's user id, not a username: a number on Telegram and Discord, U... on Slack, ou_... on Feishu, the staff id on DingTalk. Usernames can change, so they do not work here.",
+                  "填平台的用户 id，不是用户名：Telegram 和 Discord 是数字，Slack 以 U 开头，飞书以 ou_ 开头，钉钉是员工 id。用户名可以改，这里不能用。",
                 )}
               </span>
             </label>

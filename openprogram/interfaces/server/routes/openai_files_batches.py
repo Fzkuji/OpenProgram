@@ -69,7 +69,6 @@ def _make_default_batch_executor(authority: dict[str, Any] | None):
     from openprogram.interfaces.server.routes.anthropic_compatible import anthropic_turn_parts
     from openprogram.interfaces.server.routes.openai_compatible import (
         TurnRun,
-        _enforce_v1_model_policy,
         _new_conversation,
         _start,
         apply_v1_dlp_async,
@@ -94,10 +93,6 @@ def _make_default_batch_executor(authority: dict[str, Any] | None):
         url = str(item["url"])
         body = dict(item["body"])
         if url == "/v1/embeddings":
-            try:
-                _enforce_v1_model_policy(body.get("model"), eff_auth)
-            except OpenAIError as err:
-                return err.status, err.body()
             clean_inp, dlp_err = await sanitize_v1_embeddings_input_async(
                 body.get("input"), authority=eff_auth
             )

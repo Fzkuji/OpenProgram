@@ -132,7 +132,23 @@ def test_kinds_come_from_the_names(state):
     assert sorted(row["kind"] for row in requests.list_backups()) == ["auto", "manual", "with-keys"]
 
 
-def test_automatic_backups_follow_the_setting_and_keep_five(state, monkeypatch):
+def test_an_automatic_backup_waits_a_day_for_running_tasks_to_end(state, monkeypatch):
+    from openprogram.state.settings import setting_value
+
+    assert setting_value(requests.SCHEDULE_SETTING) == "weekly", "without being asked for"
+    working = {"value": True}
+    monkeypatch.setattr(requests, "_is_working", lambda: working["value"])
+    now = time.time()
+    monkeypatch.setattr(requests, "_loaded_at", now)
+    assert requests.take_due_backup(now) is None
+
+    assert requests.take_due_backup(now + requests.WAIT_FOR_IDLE_SECONDS)["kind"] == "auto"
+    working["value"] = False
+    assert requests.take_due_backup(now + 6 * 86_400) is None
+    assert requests.take_due_backup(now + 8 * 86_400)["kind"] == "auto"
+
+
+def test_automatic_backups_follow_the_setting_and_keep_two(state, monkeypatch):
     schedule = {"value": "off"}
     monkeypatch.setattr("openprogram.state.settings.setting_value", lambda _key: schedule["value"])
     mine = requests.create()
@@ -151,7 +167,7 @@ def test_automatic_backups_follow_the_setting_and_keep_five(state, monkeypatch):
     earlier = state / "backups" / "default-auto-20260107-000000.tar.gz"
     (state / "backups" / first["name"]).rename(earlier)
     _age(state, earlier.name, 7 * 86_400)
-    # The newest automatic one is a day old: another is due, and only five stay.
+    # The newest automatic one is a day old: another is due, and only two stay.
     assert requests.take_due_backup()["kind"] == "auto"
     kinds = [row["kind"] for row in requests.list_backups()]
     assert kinds.count("auto") == requests.AUTOMATIC_KEPT
@@ -300,7 +316,7 @@ def test_routes_make_list_save_and_delete(client, state):
     made = client.post("/api/backups", json={}).json()
     listed = client.get("/api/backups").json()
     assert [row["name"] for row in listed["backups"]] == [made["name"]]
-    assert listed["automatic"] == "off" and listed["pending_restore"] is None
+    assert listed["automatic"] == "weekly" and listed["pending_restore"] is None
     saved = client.get(f"/api/backups/{made['name']}/download")
     assert saved.content == (state / "backups" / made["name"]).read_bytes()
     assert client.delete(f"/api/backups/{made['name']}").json() == {"ok": True}

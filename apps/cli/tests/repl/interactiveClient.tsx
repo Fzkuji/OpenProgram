@@ -77,6 +77,15 @@ export function interactive(session: string | null = 'selected', { loaded = true
   const ack = (id: unknown, execution: string, version = 3) => emit({ type: 'chat_ack', data: {
     session_id: session, client_request_id: id, execution_id: execution, msg_id: 'user-' + execution, status_version: version,
   } });
+  /** Type a message while a turn runs that this Worker does not keep, so that it goes out once the turn
+   *  has ended. The attempt before that is not counted. */
+  const sendAfterTurn = async (text: string) => {
+    await sendText(text);
+    const last = frames.at(-1);
+    if (last?.action !== 'chat' || last.text !== text) return;
+    frames.pop();
+    reply({ type: 'error', code: 'run_active', client_request_id: last.client_request_id, msg_id: 'refused', content: 'busy' });
+  };
   const connection = (value: ConnectionState) => {
     state = value;
     for (const listener of states) listener(value);
@@ -85,7 +94,7 @@ export function interactive(session: string | null = 'selected', { loaded = true
   if (loaded && session) emit({ type: 'session_loaded', data: {
     id: session, active_branch_id: null, messages: [], run_active: false, run_seq: 0,
   } });
-  return { view, frames, messages, chats, sendText, ack, reply, emit, connection };
+  return { view, frames, messages, chats, sendText, sendAfterTurn, ack, reply, emit, connection };
 }
 
 type View = ReturnType<typeof renderWithKeys>;

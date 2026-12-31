@@ -14,7 +14,6 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from openprogram.host import machines
-from openprogram.host._platform import keychain
 from openprogram.host.machines import here, peer, proof, status
 from openprogram.interfaces.server import handshake
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
@@ -70,7 +69,6 @@ def test_making_it_starts_no_process_and_asks_no_keychain(monkeypatch):
         raise AssertionError("the identity must be read without this")
 
     monkeypatch.setattr(subprocess, "Popen", refused)
-    monkeypatch.setattr(keychain, "_take", refused)
     here.hardware_id.cache_clear()
     authority._owner_cache.clear()
     try:

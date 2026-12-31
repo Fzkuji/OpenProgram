@@ -70,17 +70,6 @@ def fingerprint(certificate: bytes) -> str:
 
 
 STABLE_IDENTIFIER = "ai.openprogram.desktop"
-# The development App (scripts/local-instances/install-dev-app.sh) shares the identity but
-# carries no runtime: its worker runs from ~/.openprogram-dev/runtime. Only
-# the command line opts into it; the updater signs stable Apps alone.
-DEVELOPMENT_IDENTIFIER = "ai.openprogram.desktop.dev"
-RUNTIME_DEVELOPMENT_IDENTIFIER = "ai.openprogram.runtime.dev"
-
-_EXPECTED_EXECUTABLE = {
-    STABLE_IDENTIFIER: "OpenProgram",
-    DEVELOPMENT_IDENTIFIER: "OpenProgram",
-    RUNTIME_DEVELOPMENT_IDENTIFIER: "OpenProgram Dev",
-}
 
 
 def check_app(app: Path, certificate: str | None, identifier=STABLE_IDENTIFIER) -> None:
@@ -90,11 +79,10 @@ def check_app(app: Path, certificate: str | None, identifier=STABLE_IDENTIFIER) 
         return
     if app.is_symlink():
         raise RuntimeError("invalid application path")
-    expected_exe = _EXPECTED_EXECUTABLE.get(identifier, "OpenProgram")
     # The trusted updater signs an untrusted build artifact. Do not let its
     # signature targets redirect writes to another bundle or hard-linked file.
     for relative in ("Contents", "Contents/Info.plist", "Contents/MacOS",
-                     f"Contents/MacOS/{expected_exe}", "Contents/_CodeSignature",
+                     "Contents/MacOS/OpenProgram", "Contents/_CodeSignature",
                      "Contents/_CodeSignature/CodeResources"):
         target = app / relative
         if target.is_symlink():
@@ -105,7 +93,7 @@ def check_app(app: Path, certificate: str | None, identifier=STABLE_IDENTIFIER) 
         metadata = plistlib.load(stream)
         if metadata.get("CFBundleIdentifier") != identifier:
             raise RuntimeError("local signing requires an OpenProgram application")
-        if metadata.get("CFBundleExecutable") != expected_exe:
+        if metadata.get("CFBundleExecutable") != "OpenProgram":
             raise RuntimeError("invalid managed application executable")
     result = subprocess.run(["/usr/bin/codesign", "--display", "--verbose=4", str(app)],
                             capture_output=True, text=True, timeout=60)
@@ -205,17 +193,17 @@ def verify_signer(state: Path, identity: dict) -> None:
         run("/usr/bin/codesign", "--verify", "--strict", str(probe))
 
 
-def sign(app: Path, state: Path, identity: dict, identifier=STABLE_IDENTIFIER) -> None:
+def sign(app: Path, state: Path, identity: dict) -> None:
     for relative in ("Contents", "Contents/Resources", "Contents/Resources/runtime"):
         if (app / relative).is_symlink():
             raise RuntimeError("symlink in runtime signing target")
     helper = app / "Contents/Resources/runtime/OpenProgram.app"
-    bundles = (app,) if identifier in (DEVELOPMENT_IDENTIFIER, RUNTIME_DEVELOPMENT_IDENTIFIER) else (helper, app)
+    bundles = (helper, app)
     for bundle in bundles:
         if not bundle.is_dir():
             raise RuntimeError("managed application or runtime is missing")
         check_app(bundle, identity["certificate"],
-                  "ai.openprogram.runtime" if bundle == helper else identifier)
+                  "ai.openprogram.runtime" if bundle == helper else STABLE_IDENTIFIER)
     with ready(state):
         for bundle in bundles:
             with (bundle / "Contents/Info.plist").open("rb") as stream:
@@ -233,8 +221,7 @@ def state_directory() -> Path:
     return Path.home() / "Library/Application Support/OpenProgram/local-signing"
 
 
-def operate(action: str, app: Path, state: Path | None = None,
-            identifier: str = STABLE_IDENTIFIER) -> None:
+def operate(action: str, app: Path, state: Path | None = None) -> None:
     if sys.platform != "darwin":
         raise RuntimeError("local macOS signing requires macOS")
     state = state if state is not None else state_directory()
@@ -244,22 +231,14 @@ def operate(action: str, app: Path, state: Path | None = None,
     state = state.resolve()
     with signing_keychain.ended_by_signals(), locked(state):
         identity = load(state)
-        check_app(app, identity["certificate"] if identity else None, identifier)
+        check_app(app, identity["certificate"] if identity else None)
         if action == "prepare":
             identity = identity or create(state)
             verify_signer(state, identity)
         elif identity:
-            sign(app, state, identity, identifier)
+            sign(app, state, identity)
         else:
             raise RuntimeError("local signing identity is missing; run prepare first")
-
-
-def prepare_app(app: Path) -> None:
-    operate("prepare", app)
-
-
-def sign_app(app: Path) -> None:
-    operate("sign", app)
 
 
 def main() -> None:
@@ -268,18 +247,13 @@ def main() -> None:
                         help="clear: take what a killed signing left off the keychain search list")
     parser.add_argument("--app", type=Path, help="required for prepare and sign")
     parser.add_argument("--state-dir", type=Path, default=state_directory())
-    parser.add_argument("--development", action="store_true",
-                        help="the App is the development App (no bundled runtime)")
-    parser.add_argument("--identifier", choices=(STABLE_IDENTIFIER, DEVELOPMENT_IDENTIFIER, RUNTIME_DEVELOPMENT_IDENTIFIER),
-                        help="override the expected CFBundleIdentifier for local signing")
     args = parser.parse_args()
     if args.action == "clear":
         signing_keychain.clear()
         return
     if args.app is None:
         parser.error("--app is required")
-    target_identifier = args.identifier or (DEVELOPMENT_IDENTIFIER if args.development else STABLE_IDENTIFIER)
-    operate(args.action, args.app, args.state_dir, target_identifier)
+    operate(args.action, args.app, args.state_dir)
     print("Local signing identity ready" if args.action == "prepare" else "Local application signature verified")
 
 

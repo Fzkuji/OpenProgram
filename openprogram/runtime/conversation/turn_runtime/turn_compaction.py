@@ -184,10 +184,7 @@ def _message_text(msg: Any) -> str:
 
 
 def _is_synthetic_user(msg: Any) -> bool:
-    return getattr(msg, "role", None) == "user" and (
-        bool(getattr(msg, "synthetic_note", False))
-        or type(msg).__name__ == "RuntimeNote"
-    )
+    return getattr(msg, "role", None) == "user" and bool(getattr(msg, "synthetic_note", False))
 
 
 def _is_intra_turn_epoch_msg(msg: Any) -> bool:
@@ -931,9 +928,10 @@ class TurnCompaction:
                 cancel_event=self.cancel_event,
                 db=self.db,
             )
-        except Exception:  # noqa: BLE001 - a failed automatic compaction is silent
+        except Exception as error:  # noqa: BLE001 - the turn goes on without it
             _log.warning("intra-turn %s compaction failed for session %s",
                          trigger, self.req.session_id, exc_info=True)
+            self._report_failed(error, trigger)
             return None
 
         summary_id = getattr(result, "summary_id", None)
@@ -948,6 +946,15 @@ class TurnCompaction:
         self._last_intra_turn_epoch_id = summary_id
         self._reset_epoch_tracking()
         return [*prefix, *opening, epoch_msg, *kept_messages, *trailing]
+
+    def _report_failed(self, error: Exception, trigger: str) -> None:
+        """End the "compacting" state that ``compaction_started`` began."""
+        if self.on_event is not None:
+            self.on_event({"type": "chat_response", "data": {
+                "type": "compaction_failed", "session_id": self.req.session_id,
+                "user_initiated": False, "trigger": trigger,
+                "error": f"{type(error).__name__}: {error}",
+            }})
 
     async def __call__(self, messages: list, trigger: str) -> Optional[list]:
         if trigger == "mid_turn":
@@ -997,9 +1004,10 @@ class TurnCompaction:
                     cancel_event=self.cancel_event,
                     trigger=trigger,
                 )
-            except Exception:  # noqa: BLE001 - a failed automatic compaction is silent
+            except Exception as error:  # noqa: BLE001 - the turn goes on without it
                 _log.warning("%s compaction failed for session %s", trigger,
                              self.req.session_id, exc_info=True)
+                self._report_failed(error, trigger)
                 return None
             if getattr(result, "summary_id", None):
                 from openprogram.runtime.context.compaction.persistence import rendered_history

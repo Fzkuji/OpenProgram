@@ -7,7 +7,10 @@ The existing event bus supplies timestamps, best-effort delivery and retention.
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from pathlib import Path
+
+from openprogram.host._platform.filesystem import filesystem_path, remove_file, replace_file
 
 _SECURITY_AUDIT_TYPES = frozenset({
     "security.permission_denied",
@@ -158,6 +161,17 @@ def _sanitized_audit_record(record: dict) -> dict | None:
     return out
 
 
+def _security_event(line: str) -> dict | None:
+    """What may be shown of a line of an event log; None when it is no security event."""
+    if '"security.' not in line and '"sandbox.violation"' not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return None
+    return _sanitized_audit_record(record) if isinstance(record, dict) else None
+
+
 def read_security_audit_events(
     *,
     limit: int = 50,
@@ -193,15 +207,7 @@ def read_security_audit_events(
             with open(path, encoding="utf-8", errors="replace") as handle:
                 # Line by line: an event log holds up to five megabytes.
                 for line in handle:
-                    if '"security.' not in line and '"sandbox.violation"' not in line:
-                        continue
-                    try:
-                        raw = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(raw, dict):
-                        continue
-                    cleaned = _sanitized_audit_record(raw)
+                    cleaned = _security_event(line)
                     if cleaned is None:
                         continue
                     if session_id and cleaned.get("session_id") != session_id:
@@ -213,6 +219,37 @@ def read_security_audit_events(
 
     entries.sort(key=lambda item: float(item.get("ts") or 0.0), reverse=True)
     return entries[:cap]
+
+
+def forget_event_text(folder: str | Path) -> None:
+    """Leave of a conversation's event log only what :func:`read_security_audit_events` shows.
+
+    A line of it can hold a message, the arguments of a call or its result, and
+    none says of which message it is, so after a purge all of them go.
+    """
+    log = Path(folder) / "events.jsonl"
+    aside = log.with_name("events.jsonl.purged")
+
+    def shorten(path: Path) -> None:
+        try:
+            with open(filesystem_path(path), encoding="utf-8", errors="replace") as handle:
+                kept = [event for line in handle if (event := _security_event(line)) is not None]
+        except FileNotFoundError:
+            return
+        if kept:
+            with open(filesystem_path(log), "a", encoding="utf-8") as handle:
+                handle.write("".join(json.dumps(
+                    {"ts": event.pop("ts"), "type": event.pop("type"), "payload": event}, ensure_ascii=False) + "\n"
+                    for event in kept))
+        remove_file(path)
+
+    shorten(aside)      # of a purge that was cut off
+    # Whoever writes an event opens the file by its name, so what is written meanwhile goes into a new one. That one is
+    # short, so nothing is moved to ``.1`` after it was read.
+    with suppress(FileNotFoundError):
+        replace_file(log, aside)
+    shorten(log.with_name("events.jsonl.1"))
+    shorten(aside)
 
 
 def security_posture_summary() -> dict:

@@ -52,6 +52,8 @@ author: ...
 <tr><th scope="row">在这里编辑</th><td>已信任的技能在它的页面上编辑后仍受信任；编辑不会让未信任的技能变为受信任</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE</code></th><td>对远程缓存和远程技能库默认 <code translate="no">warn</code>（不匹配时记录警告并放行）；设为 <code translate="no">strict</code> 时拒绝不匹配的文本。开启文件夹审查后不适用于项目的技能</td></tr>
 <tr><th scope="row">远程缓存</th><td>安装、更新或第一次打开时固定。文件被改过后默认记录警告，在 <code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=strict</code> 下需要用户重新信任</td></tr>
+<tr><th scope="row">安装时的检查</th><td>远程技能或远程技能库的技能在安装或更新时，<code translate="no">state/safeguards/skill_scanner.py</code> 对它带来的文件检查一次：是否发送密钥或私人文件、自动启动、获取管理员权限、运行下载来的或经过编码的代码，或要求模型忽略指令、绕过批准</td></tr>
+<tr><th scope="row">检查的结果</th><td>结果与固定记录一起保存（<code translate="no">held</code>）；技能在它的页面上等待信任，页面逐条列出文件和行号。文件没变就不再检查。列出技能、组织一轮对话和 <code translate="no">/</code> 菜单都不为此读取文件。用户自己的技能和项目的技能从不检查。<code translate="no">skills.install_scan_policy</code>：<code translate="no">block</code>（默认）、<code translate="no">warn</code>（仅记录）、<code translate="no">off</code></td></tr>
 </tbody>
 </table>
 <p>同一个函数 <code translate="no">extension_link.offered_skills</code> 把列表交给提示、程序、<code translate="no">skill</code> 工具和上下文统计：受信任的技能，减去技能页上关闭的（<code translate="no">skills.json</code>）和 Agent 的 <code translate="no">skills</code> 字段拒绝的（<a href="../../extension-gating/README.zh.html">扩展门控</a>）。工具能打开的，就是提示里列出的。</p>
@@ -112,8 +114,8 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">信任</th><th scope="col">加载</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">verified</code>、<code translate="no">community</code>（默认）</th><td>挂载内容。钩子和 MCP 服务端作为独立进程运行。未列入的已安装插件默认 <code translate="no">community</code>；本地修改已固定插件时默认记录警告（<code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code>），设为 <code translate="no">strict</code> 时拒绝</td></tr>
-<tr><th scope="row"><code translate="no">untrusted</code></th><td>仅限显式降级；不启用。存于 <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
+<tr><th scope="row"><code translate="no">verified</code>、<code translate="no">community</code>（默认）</th><td>挂载内容。钩子和 MCP 服务端作为独立进程运行。未列入的已安装插件默认 <code translate="no">community</code>；本地修改已固定插件时，默认记录一次警告、检查一次，并按现状重新固定（<code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code>），设为 <code translate="no">strict</code> 时拒绝</td></tr>
+<tr><th scope="row"><code translate="no">untrusted</code></th><td>不启用。由显式降级设置，或在检查 npm、git 安装的插件时发现问题后设置（与<a href="#project-skills">远程技能</a>的检查相同）；此时启用插件会显示原因并询问一次。从文件夹链接的插件不检查。存于 <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
 </tbody>
 </table>
 <p class="note">清单指向代码时被拒绝；添加工具或 UI 的代码是<a href="../../function/program-model.zh.html#4-plugins">应用</a>。worker 里没有插件代码，所以没有进程内或 RPC 模式。</p>
@@ -143,7 +145,7 @@ author: ...
 <tr><th scope="row">POST、PUT</th><td><code translate="no">/api/skills</code>、<code translate="no">/api/skills/{name}</code></td><td>在用户自己的技能里创建；编辑</td></tr>
 <tr><th scope="row">DELETE</th><td><code translate="no">/api/skills/{name}</code></td><td>只限项目、用户或远程缓存</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/toggle</code></td><td>启用或禁用</td></tr>
-<tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/trust</code></td><td><code translate="no">{project_id, source, sha256}</code> 信任所显示的文本；<code translate="no">trusted: false</code> 撤回对项目技能的信任</td></tr>
+<tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/trust</code></td><td><code translate="no">{project_id, source, sha256}</code> 信任所显示的文本，适用于任何来源；<code translate="no">trusted: false</code> 撤回对项目技能的信任</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/invoke-trace</code></td><td>最近一次调用的注入记录</td></tr>
 <tr><th scope="row">GET、POST</th><td><code translate="no">/api/skills/discovery/sources</code></td><td>列出或添加远程索引</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/discovery/pull</code></td><td>把一个技能拉入缓存</td></tr>

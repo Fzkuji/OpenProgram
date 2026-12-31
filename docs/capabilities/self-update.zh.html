@@ -89,7 +89,7 @@ openprogram versions use &lt;id&gt;</code></pre>
 <tbody>
 <tr><th scope="row">回退</th><td>只改代码，对话、设置和文件不变。</td></tr>
 <tr><th scope="row">数据结构和配置</th><td>只能增量，旧版本才能读你的数据，试运行会强制检查。</td></tr>
-<tr><th scope="row">破坏性迁移</th><td>必须在提交里声明。切换时备份数据库、对话、记忆和 <code translate="no">config.json</code>，结果里写明备份位置：</td></tr>
+<tr><th scope="row">破坏性迁移</th><td>必须在提交里声明。切换时备份数据库、对话、记忆和 <code translate="no">config.json</code>，结果里写明备份位置。<strong>设置 → 存储</strong>会列出它；最新的一份会保留，新版本运行满两天后删除更早的：</td></tr>
 </tbody>
 </table>
 <pre translate="no"><code>openprogram versions restore-data &lt;backup&gt;</code></pre>

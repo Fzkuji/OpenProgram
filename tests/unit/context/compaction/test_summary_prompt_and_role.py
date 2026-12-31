@@ -149,19 +149,24 @@ def test_a_failed_summary_writes_nothing_and_counts_toward_the_hold(tmp_path, mo
     store.close()
 
 
-@pytest.mark.parametrize("window,cap", [(200_000, 20_000), (32_000, 8_000)])
-def test_the_summary_output_cap(window, cap, monkeypatch):
+@pytest.mark.parametrize("window,reasoning,cap", [
+    (200_000, False, 20_000), (32_000, False, 8_000),
+    # Reasoning counts towards the output cap, so the summary keeps its own share.
+    (200_000, True, 36_000), (32_000, True, 8_000),
+])
+def test_the_summary_output_cap(window, reasoning, cap, monkeypatch):
     from openprogram.runtime.context.compaction.bounded_summary import summarize_text
     from openprogram.models.providers.types import SimpleStreamOptions
 
     seen = []
 
-    async def reply(_model, _context, options):
+    async def reply(_model, context, options):
         seen.append(options.max_tokens)
+        assert f"under {min(cap, 20_000)} tokens" in context.system_prompt
         return AssistantMessage(content=[TextContent(text="ok")], api=MODEL.api, provider=MODEL.provider,
                                 model=MODEL.id, timestamp=0)
 
     install_summary_reply(monkeypatch, reply)
-    model = MODEL.model_copy(update={"context_window": window})
+    model = MODEL.model_copy(update={"context_window": window, "reasoning": reasoning})
     asyncio.run(summarize_text("source", model, SimpleStreamOptions(), instruction="i", max_tokens=20_000))
     assert seen == [cap]

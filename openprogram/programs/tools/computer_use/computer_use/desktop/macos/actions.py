@@ -7,7 +7,7 @@ from typing import Any
 from ..cross_platform import keys as keymap
 from ..cross_platform.base import (HOVER_SECONDS, MAX_TEXT_CHARS, BadArgument, ComputerUseError,
     NotDispatched, Report, check_cancelled as _check_cancelled, click_args, click_words as _click_words, find_text,
-    scroll_args, seconds_arg as _seconds)
+    scroll_args, seconds_arg as _seconds, waited)
 from .skylight import SUBTYPE_TOUCH
 from ..cross_platform.tree import role_name
 from .frameworks import _NOT_TEXT_ROLES, _ROW_DEPTH, _TEXT_ROLES, UNANSWERED_ACT_MAX, _unlocked
@@ -20,26 +20,39 @@ class Actions:
 
     # Actions that need no earlier state of the window, and actions that need
     # it only to resolve an element (otherwise they act on the focus).
-    STATELESS = frozenset({"menu", "show_window", "wait", "open_file"})
+    STATELESS = frozenset({"menu", "show_window", "open_file"})
     AT_FOCUS = frozenset({"copy", "press_key", "type_text", "paste"})
     POINTER_ACTIONS = frozenset({"click", "drag", "hover", "scroll"})
+    # A step that only waits for the app to open a document leaves the lock to the input of others.
+    UNLOCKED = frozenset({"open_file"})
 
     def act(self, session: str, action: str, args: dict[str, Any]) -> str:
         """Run one action and return a short description of what happened."""
         _unlocked()
         handler = getattr(self, f"_do_{action}", None)
-        if handler is None:
+        if handler is None and action != "wait":
             raise NotDispatched(f"unknown action {action!r}")
         app = self.resolve_app(args.get("app") or "", launch=action == "open_file")
+        if action == "wait":
+            return waited(args)
         stateless = action in self.STATELESS or (action in self.AT_FOCUS and args.get("element") is None)
         if not stateless:
             # A window the model has not read fails here, before anything is waited for.
             self._state_for(session, args.get("app") or "", app)
-        if action != "wait":
-            # A step sent to a busy app would run whenever it comes back, on whatever it shows then.
-            self._await_answer(app, seconds=UNANSWERED_ACT_MAX)
+        # A step sent to a busy app would run whenever it comes back, on whatever it shows then.
+        self._await_answer(app, seconds=UNANSWERED_ACT_MAX)
+        app_pid = int(app.processIdentifier())
+        if action in self.UNLOCKED:
+            return handler(app, app_pid, None, args)
+        said = self._act_locked(session, action, args, app, app_pid, handler, stateless)
+        if action == "hover":
+            # The pointer rests there without the lock.
+            self._pass_time(_seconds(args.get("seconds")) or HOVER_SECONDS)
+        return said
+
+    def _act_locked(self, session: str, action: str, args: dict[str, Any], app, app_pid: int, handler,
+                    stateless: bool) -> str:
         with self._lock:
-            app_pid = int(app.processIdentifier())
             if stateless:
                 state = self._states.get((session, app_pid))
                 target_pid = (state.pid if (state is not None and state.pid and action in self.AT_FOCUS) else app_pid)
@@ -140,7 +153,7 @@ class Actions:
         return self._attr(row, "AXSelected") is True or self._set(row, "AXSelected", True) == 0
 
     def _do_hover(self, app, pid, state, args) -> str:
-        """Move the pointer over an element or point, in the app only, and rest there."""
+        """Move the pointer over an element or point, in the app only; ``act`` lets it rest there."""
         index = args.get("element")
         if index is not None:
             point, what = self._reachable_center(state, self._element(state, index)), self._node_at(state, index).body()
@@ -157,17 +170,14 @@ class Actions:
             self._post_mouse(sky, cg, state, pid, move, at, click_state=0, button=0, subtype=SUBTYPE_TOUCH,
                              group=group)
             time.sleep(0.03)
-        time.sleep(rest)
         return f"hovered over {what} for {rest:g}s"
 
-    def _do_wait(self, app, pid, state, args) -> str:
-        """Let time pass, then report what changed (a download, an animation, a reply)."""
-        rest = _seconds(args.get("seconds")) or 1.0
-        deadline = time.monotonic() + rest
+    @staticmethod
+    def _pass_time(seconds: float) -> None:
+        deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             _check_cancelled()
             time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
-        return f"waited {rest:g}s"
 
     def _do_drag(self, app, pid, state, args) -> str:
         start, source = self._drag_end(state, args, "element", "x", "y")

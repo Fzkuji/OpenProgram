@@ -19,24 +19,10 @@ import time
 from typing import Any, Literal, Optional, TypedDict
 
 from openprogram.host._platform.language import read
+from openprogram.models.providers.charges import is_subscription
 from openprogram.models.usage.quota import STALE_AFTER_S, QuotaReport, default_store, report_kind
 
 DAYS = 30
-
-#: Providers billed by a plan, not per token: their spend reads as included.
-SUBSCRIPTION_PROVIDERS = frozenset({
-    "openai-codex", "xai-subscription", "opencode-go", "kimi-coding", "github-copilot",
-    "gemini-subscription", "google-gemini-cli", "alibaba-token-plan-cn",
-})
-
-#: Plan names that bill by plan, not per token, in a provider id.
-_PLAN_MARKERS = ("coding-plan", "token-plan", "-coding")
-
-
-def is_subscription(provider_id: str) -> bool:
-    """A provider billed by a plan: its calls are included, not charged per token."""
-    return provider_id in SUBSCRIPTION_PROVIDERS or any(m in provider_id for m in _PLAN_MARKERS)
-
 
 HealthState = Literal[
     "ready", "rate_limited", "signed_out", "no_credit", "invalid_key", "unknown",
@@ -455,6 +441,9 @@ def plan_of(provider: str, keys: list[KeyHealth]) -> Optional[str]:
     return plan.strip().lower() if isinstance(plan, str) and plan.strip() else None
 
 
+#: The longest Refresh waits for a provider before it answers with what it has.
+REFRESH_WAIT_S = 8.0
+
 #: When Refresh last read each provider again, in this process.
 _checked: dict[str, float] = {}
 
@@ -463,11 +452,16 @@ def refresh_providers(ids: list[str], *, now: Optional[float] = None) -> None:
     """Read these providers again, as Refresh does: each one's login where
     it lives (``ProviderAuthConfig.reread_login``: refresh what is about to
     expire, mark what needs sign-in, take back what was signed in again),
-    then every quota endpoint that is sent. Health follows from both when
-    the status is built next."""
+    then its quota endpoint. Health follows from both when the status is
+    built next. The providers are read at the same time; one that takes
+    longer than :data:`REFRESH_WAIT_S` goes on in the background and its
+    quota arrives as a ``provider_quota`` frame."""
     now = time.time() if now is None else now
     from openprogram.models.auth.credential_provider import get_provider_config
-    for pid in ids:
+    from openprogram.models.usage.quota import forget_accounts
+    from openprogram.models.usage.quota_fetchers import at_once, refresh as read_quota
+
+    def read(pid: str) -> None:
         try:
             reread = get_provider_config(pid).reread_login
             if reread is not None:
@@ -476,10 +470,10 @@ def refresh_providers(ids: list[str], *, now: Optional[float] = None) -> None:
             import logging
             logging.getLogger(__name__).warning("login of %s was not re-read", pid, exc_info=True)
         _checked[pid] = now
-    from openprogram.models.usage.quota import forget_accounts
-    from openprogram.models.usage.quota_fetchers import refresh as read_quota
-    forget_accounts()
-    read_quota(ids, reason="manual")
+        forget_accounts()
+        read_quota([pid], reason="manual")
+
+    at_once(read, ids, wait_s=REFRESH_WAIT_S)
 
 
 # Providers
@@ -674,7 +668,6 @@ __all__ = [
     "ProviderStatusPayload",
     "QuotaLimitWire",
     "QuotaWire",
-    "SUBSCRIPTION_PROVIDERS",
     "SpendDay",
     "SpendWire",
     "WayLabel",

@@ -27,20 +27,22 @@ def mac(tmp_path) -> Mac:
 
 
 class Signing:
-    """One App and one signing identity, as one profile's deploy has them."""
+    """One App and one signing identity, as one account has them."""
 
     def __init__(self, mac: Mac, name: str = "one") -> None:
         self.mac, self.state = mac, mac.home / name / "local-signing"
         self.keychain = str(self.state / "signing.keychain-db")
-        self.app = mac.home / name / "OpenProgram Dev.app"
-        (self.app / "Contents/MacOS").mkdir(parents=True)
-        (self.app / "Contents/MacOS/OpenProgram").write_text("program")
-        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": "ai.openprogram.desktop.dev", "CFBundleExecutable": "OpenProgram"}))
-        assert mac.tool("codesign", "--sign", "-", self.app).returncode == 0
+        self.app = mac.home / name / "OpenProgram.app"
+        for bundle, identifier in ((self.app / "Contents/Resources/runtime/OpenProgram.app", "ai.openprogram.runtime"),
+                                   (self.app, "ai.openprogram.desktop")):
+            (bundle / "Contents/MacOS").mkdir(parents=True)
+            (bundle / "Contents/MacOS/OpenProgram").write_text("program")
+            (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": identifier, "CFBundleExecutable": "OpenProgram"}))
+            assert mac.tool("codesign", "--sign", "-", bundle).returncode == 0
 
     def arguments(self, action: str) -> tuple:
-        return SIGNER, action, "--development", "--app", self.app, "--state-dir", self.state
+        return SIGNER, action, "--app", self.app, "--state-dir", self.state
 
     def run(self, action: str, **options):
         return self.mac.run(*self.arguments(action), **options)

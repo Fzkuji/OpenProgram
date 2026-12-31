@@ -83,8 +83,10 @@ def test_settings_only_key_constructs_the_runtime(monkeypatch, provider, namespa
 
 
 @pytest.mark.parametrize("provider,namespace", _HTTP_PROVIDERS)
-def test_no_store_key_raises_with_guidance(monkeypatch, provider, namespace):
+def test_no_store_key_raises_with_guidance(tmp_path, monkeypatch, provider, namespace):
     """No key anywhere → a clear error pointing at Settings / the CLI."""
+    from openprogram.models.auth import store
+    monkeypatch.setattr(store, "_store", store.AuthStore(root=tmp_path))
     _store_returns(monkeypatch, None)
     with pytest.raises(ValueError, match="Settings"):
         create_runtime(provider=provider)

@@ -46,8 +46,9 @@ def test_a_drawing_and_a_question_about_an_image(monkeypatch, tmp_path) -> None:
 
 
 def test_a_spoken_text(monkeypatch) -> None:
-    from openprogram.interfaces.speech import text_to_speech
+    from openprogram.interfaces.speech import speech_to_text, text_to_speech
     said = []
+    monkeypatch.setattr(speech_to_text, "read_cloud_policy", lambda **_: ("cloud_allowed", frozenset()))
     monkeypatch.setattr(text_to_speech, "_openai_tts", lambda text, cfg: said.append(text) or "x.mp3")
     text_to_speech._make("openai", f"The key is {KEY}.", {})
     assert len(said) == 1 and KEY not in said[0] and said[0].startswith("The key is")

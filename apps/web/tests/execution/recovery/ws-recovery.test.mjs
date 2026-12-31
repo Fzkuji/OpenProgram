@@ -18,7 +18,6 @@ for (const match of source.matchAll(/import\s+(?!type\b)\{([^}]+)\}\s+from\s+["'
 }
 exportsByModule.set('@/lib/chat/send/send-queue', ['useSendQueue', ...(exportsByModule.get('@/lib/chat/send/send-queue')??[])]);
 // Lazily imported by frame handlers; stubbed like the static imports.
-exportsByModule.set('@/lib/desktop/attention', ['reportExecutionStatus','reportAttention','reportNotifiesDesktop']);
 exportsByModule.set('@/lib/chat/conversation-work', ['notifyConversationWorkChanged']);
 exportsByModule.set('@/lib/chat/transcript/task-blocks', ['useTaskStore']);
 const real = new Set(['@/lib/net/loopback-host','@/lib/runtime-bridge/session/session-load','@/lib/net/execution/execution-recovery','@/lib/net/ws/history-fragments','@/lib/net/execution/execution-message-recovery','@/lib/net/execution/execution-cursor']);
@@ -52,17 +51,15 @@ const store={currentSessionId:'s',executionUpdateOrders:{},conversations:{},head
   acceptExecutionUpdate(id,seq,status,sid,ids){const d=decideExecutionUpdateOrder(orders[id],seq,status,sid,ids);if(d.next)orders[id]=d.next;return d.accepted;},
   setRunningTaskFor(sid,task){store.runningTasks[sid]=task;},setAdditionalWorkingDirs(){},setComposerSettings(){},dequeueDecision(){},enqueueDecision(){},
 };
-let localeChanged=null;let mobile=null;let held=null;let cleanup;const loaded=[];const connections=[];
-const attentionRequests=[];let inDesktopApp=false;
+let localeChanged=null;let held=null;let cleanup;const loaded=[];const connections=[];
 globalThis.__wsFixture={exports:{
   pageLocale:()=> 'zh', onLocaleChange:listener=>{localeChanged=listener;return ()=>{localeChanged=null;};},
   useEffect:fn=>{cleanup=fn();}, setSocket:s=>{held=s;}, getSocket:()=>held,
   useSessionStore:{getState:()=>store}, asOneWrite:work=>work(), useSendQueue:{getState:()=>({queues:{}})},
   waitForOwnerAuthBootstrap:async()=>{},loadProgramsMeta:async()=>{},
-  restoreCachedSessionList:async()=>null,mobileBridge:()=>mobile,
+  restoreCachedSessionList:async()=>null,
   loadSessionData:d=>loaded.push(d.id), getQueryClient:()=>null,
   consumeCommandErrorFrame:()=>false,interfaceWindowId:()=> 'test-window',
-  reportAttention:event=>{attentionRequests.push(event);return inDesktopApp;},reportNotifiesDesktop:frame=>frame.notify_desktop,
 }};
 const values=new Map([['openprogram.runtime.execution-cursors.v1',JSON.stringify(Array.from({length:20},(_,i)=>({execution_id:`old-${i}`,next_sequence:2,snapshot_status_version:1})))]]);
 globalThis.window=new EventTarget();window.location={pathname:'/s/s'};window.sessionStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
@@ -86,16 +83,16 @@ const tick=async(delay=0)=>{for(const[id,job]of [...jobs])if(job.delay===delay){
 const replay=(id,status='completed',sequence=2)=>({type:'execution.replay',execution_id:id,data:{snapshot:{execution_id:id,session_id:'s',status,event_sequence:sequence},event_cursor:{execution_id:id,next_sequence:sequence+1,snapshot_status_version:sequence}}});
 
 /** Bring the page back to the front of `hostname`; returns its connection. */
-async function returnToPage(hostname,bridge=null){
+async function returnToPage(hostname){
   globalThis.setTimeout=(callback,delay)=>{jobs.set(++timerId,{callback,delay});return timerId;};
   globalThis.clearTimeout=id=>jobs.delete(id);
-  location.hostname=hostname;mobile=bridge;
+  location.hostname=hostname;
   useWS();await flush();const connection=connections.at(-1);connection.onopen();await flush();
   window.dispatchEvent(new Event('online'));
   return connection;
 }
 function leavePage(){
-  cleanup();jobs.clear();mobile=null;Date.now=realNow;delete location.hostname;
+  cleanup();jobs.clear();Date.now=realNow;delete location.hostname;
   globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;
 }
 
@@ -146,40 +143,16 @@ test('returning again before the deadline does not postpone the replacement of a
   }finally{leavePage();}
 });
 
-test('a phone or a remote page replaces a silent connection after two seconds',async()=>{
-  for(const [hostname,bridge] of [['app',{socket:{url:'ws://computer/ws',protocols:[]}}],['computer.lan',null]]){
-    const connection=await returnToPage(hostname,bridge);
-    let closes=0;connection.addEventListener('close',()=>{closes+=1;});
-    try{
-      connection.url=bridge?.socket.url;
-      await tick(2000);
-      assert.equal(closes,1,'requests waiting on it end at once');
-      assert.equal(connection.readyState,3);
-      await tick(0);
-      assert.notEqual(connections.at(-1),connection,'the next connection opens at once');
-    }finally{leavePage();}
-  }
-});
-
-// First: the lazily imported stubs resolve only while the hooks are registered.
-test('the desktop App answers a report it took; a browser or a muted report does not',async()=>{
-  useWS();await flush();const socket=connections.at(-1);
-  const report=(id,notify_desktop)=>({type:'always_on_report',data:{session_id:'s',agent_name:'Scout',kind:'finding',notify_desktop,report:{id,session_id:'s',title:'Found'}}});
-  const answers=()=>socket.sent.filter(r=>r.action==='reminder_shown').map(r=>r.id);
-  try {
-    socket.receive(report('in-browser',true));await settle();
-    assert.deepEqual(answers(),[],'a browser has no notification to claim, so the worker must post it');
-    assert.equal(attentionRequests.at(-1).key,'always-on-report:in-browser');
-    inDesktopApp=true;
-    socket.receive(report('in-app',true));await settle();
-    assert.deepEqual(answers(),['in-app']);
-    const before=attentionRequests.length;
-    socket.receive(report('muted',false));await settle();
-    assert.equal(attentionRequests.length,before);
-    assert.deepEqual(answers(),['in-app']);
-  } finally {
-    cleanup();inDesktopApp=false;
-  }
+test('a remote page replaces a silent connection after two seconds',async()=>{
+  const connection=await returnToPage('computer.lan');
+  let closes=0;connection.addEventListener('close',()=>{closes+=1;});
+  try{
+    await tick(2000);
+    assert.equal(closes,1,'requests waiting on it end at once');
+    assert.equal(connection.readyState,3);
+    await tick(0);
+    assert.notEqual(connections.at(-1),connection,'the next connection opens at once');
+  }finally{leavePage();}
 });
 
 test('mounted socket prioritizes history, never reloads on a terminal replay, and releases connection work',async()=>{

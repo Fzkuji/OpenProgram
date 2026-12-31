@@ -85,6 +85,22 @@ def inherits(body: Mapping[str, Any]) -> bool:
     return any(prompt in text for text in _system_texts(body) for prompt in INHERIT_PROMPTS)
 
 
+#: The agents whose Claude Code has handling of its own at the gateway.
+CLAUDE_OWN = ("claude_code", "claude_desktop")
+
+
+def claude_code_inside(headers: Any, agent: str) -> bool:
+    """Whether a request is Claude Code's own (its User-Agent) sent under a
+    key or address naming another agent (magpie ``claudeCodeInside``): a
+    config folder of its own or a WSL distro's, whose rows are counted apart.
+    What the gateway does for Claude Code alone (its subagents' and tiers'
+    models) still applies to it."""
+    if not agent or agent in CLAUDE_OWN or agent in ("anthropic", "openai-chat", "openai-responses"):
+        return False
+    user_agent = str((headers.get("user-agent") if headers is not None else "") or "").strip().lower()
+    return user_agent.startswith(("claude-cli/", "claude-code/"))
+
+
 def move(body: Any, headers: Mapping[str, str]) -> Any:
     """``body`` with its model moved to the subagents' model, when it is an
     Explore or Plan turn and one is set that isn't the one asked (magpie

@@ -1,18 +1,25 @@
 // Desktop notifications and keep-awake while an agent works.
 //
-// Every app window runs its own renderer and hears the same worker events,
-// so the same "turn finished" or "needs your input" arrives once per window.
-// This service is the one place that decides: it shows each event key once,
-// only while no OpenProgram window has focus, and holds the system awake
-// while any window reports a running session. It also keeps how many chats
-// wait for the user, for the taskbar (main/windows/taskbar.js). An urgent request (a
-// reminder the user set) shows even while the App has focus. Electron objects are injected
-// so tests/windows/check-attention-service.js can drive it in plain Node.
+// The Worker decides what the user is told
+// (openprogram/interfaces/server/owner_notices.py). This service asks it for
+// one notice after the other, also with every window closed, shows it unless
+// an OpenProgram window has focus or the user switched notifications off, and
+// says what it did, so that the Worker tells the user elsewhere when nobody is
+// at this computer. An urgent notice (a reminder the user set) shows even
+// while the App has focus.
+//
+// It holds the system awake while any window reports a running session, and
+// keeps how many chats wait for the user, for the taskbar
+// (main/windows/taskbar.js). Electron objects are injected so
+// tests/windows/check-attention-service.js can drive it in plain Node.
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const DEDUPE_MS = 10 * 60 * 1000;
+/** Without input for this long, or with a locked screen, nobody is at the computer. */
+const AWAY_SECONDS = 120;
+/** Before it asks again a Worker that did not answer. */
+const RETRY_MS = 2000;
 const MAX_TITLE = 120;
 const MAX_BODY = 240;
 
@@ -62,21 +69,6 @@ function clip(value, limit) {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
-/** A renderer's request, reduced to the fields a notification may carry. */
-function normalizeRequest(request) {
-  if (!request || typeof request !== "object") return null;
-  const key = clip(request.key, 200);
-  const title = clip(request.title, MAX_TITLE);
-  if (!key || !title) return null;
-  return {
-    key,
-    title,
-    body: clip(request.body, MAX_BODY),
-    sessionId: clip(request.sessionId, 200),
-    urgent: request.urgent === true,
-  };
-}
-
 class DesktopAttentionService {
   constructor({
     statePath,
@@ -86,12 +78,13 @@ class DesktopAttentionService {
     listSystemSounds = () => [],
     playSound = () => {},
     isAppFocused,
+    secondsSinceInput = () => 0,
+    text = (english) => english,
     openSession,
     emit = () => {},
     onBusyChange = () => {},
     onWaitingChange = () => {},
     onAttention = () => {},
-    now = () => Date.now(),
   }) {
     this.statePath = statePath;
     this.createNotification = createNotification;
@@ -105,9 +98,9 @@ class DesktopAttentionService {
     this.onBusyChange = typeof onBusyChange === "function" ? onBusyChange : () => {};
     this.onWaitingChange = onWaitingChange;
     this.onAttention = onAttention;
-    this.now = now;
+    this.secondsSinceInput = secondsSinceInput;
+    this.text = text;
     this.prefs = readPrefs(statePath);
-    this.seen = new Map();
     this.busySenders = new Set();
     this.waitingBySender = new Map();
     this.blockerId = null;
@@ -155,31 +148,47 @@ class DesktopAttentionService {
     return prefs;
   }
 
-  /** Show one notification for `request` unless it is a repeat or the user is already here. */
-  notify(senderId, request) {
-    const normalized = normalizeRequest(request);
-    if (!normalized || !this.prefs.notifications) return false;
-    const now = this.now();
-    for (const [key, at] of this.seen) if (now - at > DEDUPE_MS) this.seen.delete(key);
-    if (this.seen.has(normalized.key)) return false;
-    this.seen.set(normalized.key, now);
+  /** Ask the Worker for one notice after the other until `signal` aborts. */
+  async watch(postJson, { signal, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+    let did = {};
+    while (!signal.aborted) {
+      const answer = await Promise.resolve(postJson(
+        "/api/desktop/notices/next", { ...did, notifications: this.prefs.notifications }, { signal },
+      )).catch(() => null);
+      did = {};
+      if (signal.aborted) return;
+      if (!answer) await pause(RETRY_MS);
+      else if (answer.notice) {
+        did = { id: answer.notice.id, result: "" };
+        // Without a word on one that could not be shown, the Worker posts it itself.
+        try { did.result = this.tell(answer.notice); } catch (_error) { /* the next one may show */ }
+      }
+    }
+  }
+
+  /** Show one notice of the Worker. What became of it: "shown" (also when an App window is in front),
+   *  "away" for one a phone can take while nobody is here, "off" with notifications off, "" when it cannot be shown. */
+  tell(notice) {
+    if (!this.prefs.notifications) return "off";
+    if (notice.phones && this.secondsSinceInput() >= AWAY_SECONDS) return "away";
     const focused = this.isAppFocused();
-    if (!focused) this.onAttention(senderId);
-    if ((!normalized.urgent && focused) || !this.notificationsSupported()) return false;
+    if (focused && !notice.urgent) return "shown";
+    if (!focused) this.onAttention();
+    if (!this.notificationsSupported()) return "";
     const notification = this.createNotification({
-      title: normalized.title,
-      body: normalized.body,
+      title: clip(this.text(notice.title.en, notice.title.zh), MAX_TITLE),
+      body: clip(this.text(notice.body.en, notice.body.zh), MAX_BODY),
       ...this.soundOptions(),
     });
     const release = () => this.live.delete(notification);
     this.live.add(notification);
     notification.on("click", () => {
       release();
-      this.openSession(senderId, normalized.sessionId);
+      this.openSession(notice.session_id);
     });
     notification.on("close", release);
     notification.show();
-    return true;
+    return "shown";
   }
 
   isBusy() {
@@ -237,6 +246,5 @@ class DesktopAttentionService {
 module.exports = {
   DesktopAttentionService,
   normalizePrefs,
-  normalizeRequest,
-  DEDUPE_MS,
+  AWAY_SECONDS,
 };

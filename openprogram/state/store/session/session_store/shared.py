@@ -68,6 +68,29 @@ def _default_root() -> Path:
     return projects_root()
 
 
+def remove_unread_copies(folder: Path, *, kept_days: int = 30) -> None:
+    """Delete what is in ``folder`` ``kept_days`` after its last write, and ``folder`` once it is empty.
+
+    An earlier version committed the files of every turn to repositories there; nothing reads them.
+    """
+    try:
+        for entry in list(folder.iterdir()):
+            # A commit replaces the index, which changes the time of the folder it is in.
+            written = max((path.stat().st_mtime for path in (entry, entry / ".git") if path.exists()), default=0.0)
+            if time.time() - written <= kept_days * 86400:
+                continue
+            if entry.is_dir():
+                remove_tree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        _log.warning("the unread file copies in %s were not all deleted", folder, exc_info=True)
+
+
 def _projects_default_id_safe() -> str:
     """The default project id, without touching git. Used as a last
     resort when project resolution failed but we still want the meta to

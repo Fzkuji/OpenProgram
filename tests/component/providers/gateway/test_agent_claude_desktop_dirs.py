@@ -8,7 +8,6 @@ import os
 import time
 from pathlib import Path
 
-import pytest
 
 from openprogram.models.gateway.agents import desktop_dirs
 
@@ -139,56 +138,6 @@ def test_desktop_on_windows_is_wired_into_both_sets(tmp_path, monkeypatch) -> No
 
 
 # Claude Code beside Cindy (magpie claudeOnlyCindys)
-
-@pytest.fixture
-def cindy_home(tmp_path, monkeypatch):
-    from openprogram.models.gateway.agents import claude_code, cindy
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    copy = tmp_path / "cindy" / "claude-code" / "2.1.0" / ("claude.exe" if os.name == "nt" else "claude")
-    copy.parent.mkdir(parents=True)
-    copy.write_text("")
-    monkeypatch.setattr(cindy, "dirs", lambda: [tmp_path / "cindy"])
-    monkeypatch.setattr(claude_code, "find_tool", lambda name: None)
-    monkeypatch.setattr("openprogram.models.gateway.agents.base.find_tool", lambda name: "")
-    monkeypatch.setattr(claude_code, "_desktop_here", lambda user_home: False)
-    (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude" / "settings.json").write_text("{}")
-    return tmp_path
-
-
-def test_claude_code_is_not_installed_for_cindys_copy_alone(cindy_home, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import claude_code
-    agent = claude_code.agent()
-    assert claude_code.only_cindys() and not agent.installed()
-    # the user's own Claude Code beside it
-    monkeypatch.setattr(claude_code, "find_tool", lambda name: "/usr/local/bin/claude")
-    monkeypatch.setattr("openprogram.models.gateway.agents.base.find_tool", lambda name: "/usr/local/bin/claude")
-    assert not claude_code.only_cindys() and agent.installed()
-
-
-@pytest.mark.parametrize("sign", ["local", "extension", "zed", "jetbrains"])
-def test_anything_else_that_is_claude_code_makes_it_installed(cindy_home, sign) -> None:
-    from openprogram.models.gateway.agents import claude_code
-    if sign == "local":
-        local = cindy_home / ".claude" / "local" / ("claude.exe" if os.name == "nt" else "claude")
-        local.parent.mkdir(parents=True)
-        local.write_text("")
-    elif sign == "extension":
-        (cindy_home / ".vscode" / "extensions" / "anthropic.claude-code-2.1.0").mkdir(parents=True)
-    else:
-        # where each editor keeps its files on this system
-        support = cindy_home / "Library" / "Application Support"
-        folders = {"darwin": {"zed": support / "Zed", "jetbrains": support / "JetBrains"},
-                   "win32": {"zed": cindy_home / "AppData" / "Local" / "Zed",
-                             "jetbrains": cindy_home / "AppData" / "Roaming" / "JetBrains"}}
-        folder = folders.get(claude_code.sys.platform, {"zed": cindy_home / ".local" / "share" / "zed",
-                                                        "jetbrains": cindy_home / ".config" / "JetBrains"})[sign]
-        (folder / "external_agents" if sign == "zed" else folder).mkdir(parents=True)
-    assert not claude_code.only_cindys() and claude_code.agent().installed()
 
 
 def test_windows_paths_reads_mcp_from_data_dir_not_mode_dir(tmp_path, monkeypatch) -> None:

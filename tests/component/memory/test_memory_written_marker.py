@@ -309,10 +309,11 @@ def test_shared_prefix_is_written_once_across_live_branches(
     ) is None
 
     sent = "\n".join(calls)
-    for node_id in ("shared-1", "shared-2", "shared-3"):
+    for node_id in ("shared-1", "shared-2", "shared-3", "head-0", "head-1"):
         assert sent.count(f"/s/shared#{node_id}") == 1
-    for node_id in ("head-0", "head-1", "sibling-0", "sibling-1", "sibling-2"):
-        assert sent.count(f"/s/shared#{node_id}") == 1
+    # Abandoned sibling forks are excluded from active-branch memory ingestion.
+    for node_id in ("sibling-0", "sibling-1", "sibling-2"):
+        assert sent.count(f"/s/shared#{node_id}") == 0
 
 
 def test_marks_leave_the_time_of_the_conversation_and_reach_another_store(environment):
@@ -467,7 +468,8 @@ def test_force_processes_head_first_and_skips_a_short_abandoned_branch(
 
     assert "/s/force#current" in calls[0]
     sent = "\n".join(calls)
-    assert "/s/force#long" in sent
+    # Active-branch-only ingestion ignores abandoned sibling forks regardless of length.
+    assert "/s/force#long" not in sent
     assert "/s/force#short" not in sent
     assert db.get_branch("force", long_abandoned)[-1]["id"] == "long"
     assert db.get_branch("force", short_abandoned)[-1]["id"] == "short"

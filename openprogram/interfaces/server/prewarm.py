@@ -127,8 +127,6 @@ _TURN_MODULES = (
     # The loop and its requests.
     "openprogram.runtime.agent.loop.driver",
     "openprogram.runtime.agent.loop.session",
-    "openprogram.runtime.agent.loop.bandit_hook",
-    "openprogram.runtime.agent.loop.memory_cache_hook",
     "openprogram.runtime.agent.loop.provider_lifecycle",
     "openprogram.runtime.agent.loop.tool_epoch",
     "openprogram.runtime.agent.runtime.execution_stream.adapter",
@@ -139,7 +137,6 @@ _TURN_MODULES = (
     "openprogram.runtime.agent.turns.api",
     "openprogram.models.auth.context",
     "openprogram.models.listing.auto_model",
-    "openprogram.models.auth.tenant_resolver",
     "openprogram.models.usage.request",
     "openprogram.models.providers.failures.failover",
     "openprogram.models.providers.http_transport.connections",

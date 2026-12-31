@@ -31,9 +31,6 @@ def _run(monkeypatch, caplog, threshold: float):
 
     monkeypatch.setitem(server.WS_ACTIONS, "probe_slow_action", slow)
     monkeypatch.setattr(websocket_dispatch, "SLOW_ACTION_SECONDS", threshold)
-    monkeypatch.setattr(
-        "openprogram.operations.self_update.verification.ui_checks.permits_ws_command",
-        lambda ws, cmd: True)
     with caplog.at_level(logging.WARNING, logger=websocket_dispatch.__name__):
         asyncio.run(server._handle_ws_command(
             _FakeWS(), {"action": "probe_slow_action", "session_id": "local_s"}))

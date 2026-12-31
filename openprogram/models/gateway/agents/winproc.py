@@ -8,7 +8,7 @@ Copyright (c) yetone). Processes are read from a Toolhelp snapshot
 start, command line (``NtQueryInformationProcess``'s
 ProcessCommandLineInformation) and, for a packaged app, its AppUserModelID.
 One whose image can't be read (another user's) is left out. ``running.py``,
-``agy_pick.py`` and ``codex/app.py`` call this, on Windows.
+``running.py`` and ``codex/app.py`` call this, on Windows.
 """
 from __future__ import annotations
 

@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import channel
-from .store import ACTIVE, ProcessStore, uses_postgres
+from .store import ACTIVE, ProcessStore
 
 #: How long a start waits for the supervisor to say its command runs.
 LAUNCH_SECONDS = 10
@@ -46,20 +46,18 @@ def _forks_supervisors(machine_id: str) -> bool:
     """Whether the command host may fork a command's supervisor. In the other
     cases the supervisor is started on its own: Windows has no fork; in a
     systemd service each command has a scope of its own, so that neither the
-    service's stop nor another command's end reaches it; a Postgres driver is
-    not among the host's modules; and a command on another machine is counted
-    there by its process handle."""
+    service's stop nor another command's end reaches it; and a command on
+    another machine is counted there by its process handle."""
     return (os.name == "posix" and not machine_id and not os.environ.get("PYTHONSAFEPATH")
-            and not uses_postgres() and not _in_systemd_service())
+            and not _in_systemd_service())
 
 
 def _supervisor_command(store, process_id, launch):
     # The supervisor needs the standard library and this package, which it finds
     # in its working folder (``start``): reading the environment's .pth files
-    # would cost more than the rest of its start. Only a Postgres store needs
-    # an installed driver, and PYTHONSAFEPATH keeps the working folder out.
-    options = ["-S"] if (os.name == "posix" and not uses_postgres()
-                         and not os.environ.get("PYTHONSAFEPATH")) else []
+    # would cost more than the rest of its start. PYTHONSAFEPATH keeps the
+    # working folder out.
+    options = ["-S"] if os.name == "posix" and not os.environ.get("PYTHONSAFEPATH") else []
     command = [sys.executable, *options, "-m", "openprogram.host.processes.supervisor", str(store.path), process_id]
     if not _in_systemd_service():
         return command

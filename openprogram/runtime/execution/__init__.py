@@ -69,14 +69,6 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "DurableWaitStore": ("waits", "DurableWaitStore"),
     "WaitRecord": ("waits", "WaitRecord"),
     "WaitStatus": ("waits", "WaitStatus"),
-    "WorkflowDLQRecord": ("workflow_engine", "WorkflowDLQRecord"),
-    "WorkflowDefinition": ("workflow_engine", "WorkflowDefinition"),
-    "WorkflowEngine": ("workflow_engine", "WorkflowEngine"),
-    "WorkflowRegistry": ("workflow_engine", "WorkflowRegistry"),
-    "WorkflowRunRecord": ("workflow_engine", "WorkflowRunRecord"),
-    "WorkflowStateStore": ("workflow_engine", "WorkflowStateStore"),
-    "get_workflow_engine": ("workflow_engine", "get_workflow_engine"),
-    "reset_workflow_engine": ("workflow_engine", "reset_workflow_engine"),
 }
 
 
@@ -153,12 +145,4 @@ __all__ = [
     "DurableWaitStore",
     "WaitRecord",
     "WaitStatus",
-    "WorkflowDLQRecord",
-    "WorkflowDefinition",
-    "WorkflowEngine",
-    "WorkflowRegistry",
-    "WorkflowRunRecord",
-    "WorkflowStateStore",
-    "get_workflow_engine",
-    "reset_workflow_engine",
 ]

@@ -527,6 +527,10 @@ def use_version(root: Path, version: str) -> int:
     return 0
 
 
+def _is_database(path: Path) -> bool:
+    return path.suffix in (".db", ".sqlite")
+
+
 def _sidecars(database: Path) -> list[Path]:
     """The files in which SQLite keeps what is not in the database file yet."""
     return [Path(f"{database}{suffix}") for suffix in ("-wal", "-shm")]
@@ -535,7 +539,7 @@ def _sidecars(database: Path) -> list[Path]:
 def _put(source: Path, target: Path) -> None:
     """Copy one file of a backup into the data; a database there is a whole file without sidecars."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.suffix == ".db":
+    if _is_database(target):
         for sidecar in _sidecars(target):
             _delete(sidecar)
     _copy(source, target)
@@ -546,7 +550,7 @@ def _keep(target: Path, kept: Path) -> bool:
     if not target.exists():
         return False
     kept.parent.mkdir(parents=True, exist_ok=True)
-    if target.suffix == ".db":  # What a worker that was killed had not moved into the database yet.
+    if _is_database(target):  # What a worker that was killed had not moved into the database yet.
         for sidecar, copy in zip(_sidecars(target), _sidecars(kept)):
             if sidecar.exists():
                 _copy(sidecar, copy)
@@ -561,16 +565,21 @@ def _put_back(replaced: list[tuple[Path, Path | None]]) -> None:
             _delete(target)
             continue
         _put(kept, target)
-        if target.suffix == ".db":
+        if _is_database(target):
             for copy, sidecar in zip(_sidecars(kept), _sidecars(target)):
                 if copy.exists():
                     _copy(copy, sidecar)
 
 
+#: Made from the records of the conversations. A list keeps the newer row of a conversation that went back, so the worker
+#: makes both again.
+_LISTS = ("catalog.sqlite", "search.sqlite")
+
+
 def restore_data(root: Path, backup: str) -> int:
     state = root.parent
-    if not backup.startswith("pre-switch-") or not _ID.fullmatch(backup):
-        raise VersionsError(f"not a pre-switch backup name: {backup!r}")
+    if not backup.startswith(("pre-switch-", "before-restore-")) or not _ID.fullmatch(backup):
+        raise VersionsError(f"not the name of a copy made before an update or a restore: {backup!r}")
     source = state / "backups" / backup
     if not source.is_dir():
         raise VersionsError(f"no such backup: {source}")
@@ -587,6 +596,9 @@ def restore_data(root: Path, backup: str) -> int:
             target, kept = _long(state) / relative, _long(safety) / relative
             restored.append((target, kept if _keep(target, kept) else None))
             _put(path, target)
+        for database in (state / name for name in _LISTS):
+            for path in (*_sidecars(database), database):
+                _delete(path)
     except OSError as failure:
         _record(root, f"restoring data from {backup} failed: {failure}")
         try:
@@ -617,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("list", help="List retained versions.")
     use = commands.add_parser("use", help="Stop the worker and switch to a retained version.")
     use.add_argument("version")
-    restore = commands.add_parser("restore-data", help="Restore a pre-switch data snapshot.")
+    restore = commands.add_parser("restore-data", help="Restore the data as it was before an update or a restore.")
     restore.add_argument("backup")
     commands.add_parser("rebuild-pointer", help="Rebuild a lost pointer.")
     arguments = parser.parse_args(argv)

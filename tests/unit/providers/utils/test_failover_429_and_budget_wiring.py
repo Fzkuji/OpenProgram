@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.models.auth.selection import mark as mark_credential
+from openprogram.models.auth.selection import clear as clear_credential, mark as mark_credential
 from openprogram.models.auth.store import AuthStore
 from openprogram.models.auth.types import Credential, CredentialPayload
 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
@@ -249,13 +249,37 @@ def test_short_cooldown_within_5s_still_waits_locally_even_with_fallback(tmp_pat
     assert events[-1].message.model == "model-short-a"
 
 
+def test_a_spent_model_falls_back_to_another_on_the_same_key(tmp_path, monkeypatch) -> None:
+    _install_temp_store(tmp_path, monkeypatch, ["prov-one"])
+    spent, spare = _make_model("prov-one", "model-pro"), _make_model("prov-one", "model-flash")
+    sent: list[str] = []
+
+    def _stream(model, _context, options):
+        async def _attempt(_opts):
+            sent.append(model.id)
+            if model is spent:
+                raise LLMError(message="HTTP 429: Quota exceeded for metric: requests, limit: 10, model: model-pro",
+                               http_status=429)
+            yield EventStart(partial=AssistantMessage.empty(model))
+            yield EventDone(reason="stop", message=_done_message(model))
+        return cf_mod.with_credential(model, options, _attempt)
+
+    async def run() -> list:
+        return [ev async for ev in stream_with_failover(
+            _stream, spent, Context(messages=[]), SimpleStreamOptions(), [spare])]
+
+    for _ in range(2):
+        assert asyncio.run(run())[-1].message.model == "model-flash"
+    assert sent == ["model-pro", "model-flash", "model-flash"], "the spent model is not asked again"
+
+
 def test_single_model_preserves_full_60s_recovery_wait(tmp_path, monkeypatch) -> None:
     _install_temp_store(tmp_path, monkeypatch, ["prov-solo"])
     sleeps: list[float] = []
 
     async def fake_sleep(seconds: float, _is_aborted=None) -> None:
         sleeps.append(seconds)
-        mark_credential("prov-solo", "prov-solo-key-1", "ready", until_ms=0)
+        clear_credential("prov-solo", "prov-solo-key-1")
 
     monkeypatch.setattr("openprogram.models.providers.streams.stream_retry._sleep_unless_aborted", fake_sleep)
 
@@ -726,7 +750,7 @@ def test_lazy_parser_matches_full_parser_help_and_args() -> None:
         ["chat", "-p", "hi"],
         ["programs", "list", "--json"],
         ["providers", "status", "--json"],
-        ["evals", "run", "suite-1", "--version", "2"],
+        ["gateway", "quotas", "--kept", "--json"],
         ["projects", "list", "--json"],
     ]
     for argv in sample_invocations:

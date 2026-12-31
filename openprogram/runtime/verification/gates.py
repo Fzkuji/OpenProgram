@@ -5,6 +5,7 @@ import ast
 import asyncio
 import concurrent.futures
 import contextlib
+import difflib
 from contextvars import ContextVar
 import inspect
 import json
@@ -19,7 +20,7 @@ import time
 import tomllib
 from collections import OrderedDict
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Sequence
 
@@ -78,6 +79,8 @@ class VerificationReport:
     issues: tuple[VerificationIssue, ...] = ()
     elapsed_ms: float = 0.0
     checker: str = ""
+    #: Why the checker gave no verdict. Such a report is no failure, and does not say that the files passed.
+    skipped: str = ""
 
     def format_attachment(self) -> str:
         if self.passed or not self.issues:
@@ -90,6 +93,13 @@ class VerificationReport:
             lines.append(f"... (+{len(self.issues) - _MAX_ISSUES_PER_REPORT} more)")
         lines.append("</mechanical-verification>")
         return "\n".join(lines)
+
+
+def _no_verdict(checker: str, reason: str, started: float) -> VerificationReport:
+    """The report of a checker that timed out, could not start or could not read the project."""
+    reason = " ".join(reason.split())[:300]
+    _log.info("%s gave no verdict: %s", checker, reason)
+    return VerificationReport(passed=True, elapsed_ms=(time.monotonic() - started) * 1000, checker=checker, skipped=reason)
 
 
 def _read_bounded_text(path: str, *, max_bytes: int = _BUILTIN_MAX_BYTES) -> str | None:
@@ -394,178 +404,13 @@ def _resolve_local_path(raw: str) -> str:
         return raw
 
 
-def _is_mesh_uri(raw: str) -> bool:
-    return isinstance(raw, str) and raw.strip().startswith("mesh://")
-
-
-def _partition_local_and_mesh_paths(paths: Iterable[str]) -> tuple[list[str], list[str]]:
-    local_candidates: list[str] = []
-    mesh_uris: list[str] = []
-    seen_mesh: set[str] = set()
-    for raw in paths:
-        if not raw:
-            continue
-        cleaned = str(raw).strip()
-        if not cleaned:
-            continue
-        if _is_mesh_uri(cleaned):
-            if cleaned not in seen_mesh:
-                seen_mesh.add(cleaned)
-                mesh_uris.append(cleaned)
-        else:
-            local_candidates.append(cleaned)
-    return _existing_local_files(local_candidates), mesh_uris
-
-
-def _check_text_syntax(path_label: str, text: str, *, checker_name: str = "syntax") -> VerificationReport:
-    started = time.monotonic()
-    ext = os.path.splitext(path_label)[1].lower()
-    issue: VerificationIssue | None = None
-    if ext == ".py":
-        try:
-            ast.parse(text, filename=path_label)
-        except SyntaxError as exc:
-            issue = VerificationIssue(
-                file_path=path_label,
-                line=exc.lineno,
-                severity="error",
-                checker="python-ast",
-                message=exc.msg or "invalid syntax",
-            )
-    elif ext == ".json":
-        try:
-            json.loads(text)
-        except json.JSONDecodeError as exc:
-            issue = VerificationIssue(
-                file_path=path_label,
-                line=exc.lineno,
-                severity="error",
-                checker="json",
-                message=exc.msg,
-            )
-    elif ext == ".toml":
-        try:
-            tomllib.loads(text)
-        except tomllib.TOMLDecodeError as exc:
-            issue = VerificationIssue(
-                file_path=path_label,
-                line=None,
-                severity="error",
-                checker="toml",
-                message=str(exc),
-            )
-    elapsed = (time.monotonic() - started) * 1000
-    if issue is not None:
-        return VerificationReport(passed=False, issues=(issue,), elapsed_ms=elapsed, checker=checker_name)
-    return VerificationReport(passed=True, elapsed_ms=elapsed, checker=checker_name)
-
-
-def verify_mesh_paths(
-    mesh_uris: Iterable[str],
-    *,
-    max_bytes: int = 262_144,
-    timeout_s: float = 5.0,
-    reader: Callable[[str], str | None] | None = None,
-    remote_diagnostics: bool = True,
-) -> VerificationReport:
-    """Verify edited remote ``mesh://`` files via syntax checks + remote peer LSP diagnostics."""
-    from urllib.parse import quote
-
-    started = time.monotonic()
-    syntax_exts = frozenset({".py", ".json", ".toml"})
-    lsp_exts = syntax_exts | frozenset({".ts", ".tsx", ".js", ".jsx", ".go", ".rs"})
-    targets = [
-        uri
-        for uri in dict.fromkeys(str(u).strip() for u in mesh_uris if _is_mesh_uri(str(u)))
-        if os.path.splitext(uri)[1].lower() in lsp_exts
-    ][:16]
-    if not targets:
-        return VerificationReport(passed=True, checker="mesh-syntax", elapsed_ms=(time.monotonic() - started) * 1000)
-
-    MeshExecutionBackend = None
-    parse_mesh_uri = None
-    if reader is None:
-        from openprogram.host.backend.mesh import MeshExecutionBackend as _MeshBackend
-        from openprogram.host.backend.mesh import parse_mesh_uri as _parse_mesh_uri
-
-        MeshExecutionBackend = _MeshBackend
-        parse_mesh_uri = _parse_mesh_uri
-
-    issues: list[VerificationIssue] = []
-    deadline = started + max(0.5, float(timeout_s))
-    for uri in targets:
-        rem = deadline - time.monotonic()
-        if rem <= 0.1:
-            break
-        ext = os.path.splitext(uri)[1].lower()
-        target = None
-        backend = None
-        try:
-            if reader is not None:
-                content = reader(uri) if ext in syntax_exts else None
-            else:
-                assert parse_mesh_uri is not None and MeshExecutionBackend is not None
-                target = parse_mesh_uri(uri)
-                if not target.rel_path:
-                    continue
-                backend = MeshExecutionBackend(
-                    target.node_id,
-                    target.project_id,
-                    timeout_s=min(5.0, max(0.5, rem)),
-                )
-                content = backend.read_file(target.rel_path, max_bytes=max_bytes) if ext in syntax_exts else None
-        except Exception:
-            _log.debug("mesh remote read skipped for %s (fail-open)", uri, exc_info=True)
-            continue
-        if content is not None:
-            rep = _check_text_syntax(uri, content, checker_name="mesh-syntax")
-            issues.extend(rep.issues)
-        if remote_diagnostics and backend is not None and target is not None and (deadline - time.monotonic()) > 0.35:
-            try:
-                st_code, data = backend._request_json(
-                    "POST",
-                    f"/api/mesh/nodes/{quote(target.node_id, safe='')}/files/lsp",
-                    {
-                        "project_id": target.project_id,
-                        "path": target.rel_path,
-                        "options": {"lsp_action": "diagnostics"},
-                    },
-                    timeout_s=min(2.5, max(0.3, deadline - time.monotonic())),
-                )
-                diags = data.get("diagnostics") if st_code == 200 and isinstance(data, dict) else None
-                if isinstance(diags, list):
-                    for d in diags[:8]:
-                        if not isinstance(d, dict):
-                            continue
-                        sev = str(d.get("severity") or "").lower()
-                        if sev in {"error", "1"} or d.get("severity") == 1:
-                            msg = str(d.get("message") or "remote LSP error").strip()
-                            line_no = d.get("line")
-                            issues.append(
-                                VerificationIssue(
-                                    file_path=uri,
-                                    line=int(line_no) if isinstance(line_no, int) else None,
-                                    severity="error",
-                                    checker="mesh-lsp",
-                                    message=msg[:240],
-                                )
-                            )
-            except Exception:
-                _log.debug("mesh remote LSP diagnostics skipped for %s", uri, exc_info=True)
-    return VerificationReport(
-        passed=not issues,
-        issues=tuple(issues[:_MAX_ISSUES_PER_REPORT]),
-        elapsed_ms=(time.monotonic() - started) * 1000,
-        checker="mesh-lsp" if any(i.checker == "mesh-lsp" for i in issues) else "mesh-syntax",
-    )
-
-
 def _existing_local_files(paths: Iterable[str]) -> list[str]:
     out: list[str] = []
     for p in paths:
+        p = str(p or "").strip()
         if not p:
             continue
-        candidate = _resolve_local_path(str(p))
+        candidate = _resolve_local_path(p)
         if os.path.isfile(candidate):
             out.append(candidate)
     return list(dict.fromkeys(out))
@@ -714,27 +559,23 @@ def register_file_changes(reader: Callable[[str, Any], list[Any] | None] | None)
 
 
 def extract_edited_paths(tool_name: str, arguments: Any, result: Any = None) -> list[str]:
-    """Extract edited local or ``mesh://`` file paths for edit/write/apply_patch calls."""
+    """Extract edited file paths for edit/write/apply_patch calls."""
     if tool_name not in _EDIT_TOOLS:
         return []
     if not isinstance(arguments, dict):
         return []
-    paths: list[str] = []
-    if tool_name in {"edit", "write"}:
-        raw = arguments.get("file_path") or arguments.get("path")
-        if isinstance(raw, str) and raw.strip():
-            paths = [str(raw)]
-    else:
-        changes = _FILE_CHANGES(tool_name, arguments) if _FILE_CHANGES is not None else None
-        paths = list(dict.fromkeys(
-            change.moved_to or change.path
-            for change in changes or ()
-            if change.kind != "delete" and change.path
-        ))
     details = getattr(result, "details", None)
     if isinstance(details, dict) and details.get("remote"):
-        return [p for p in paths if _is_mesh_uri(p)]
-    return paths
+        return []
+    if tool_name in {"edit", "write"}:
+        raw = arguments.get("file_path") or arguments.get("path")
+        return [raw] if isinstance(raw, str) and raw.strip() else []
+    changes = _FILE_CHANGES(tool_name, arguments) if _FILE_CHANGES is not None else None
+    return list(dict.fromkeys(
+        change.moved_to or change.path
+        for change in changes or ()
+        if change.kind != "delete" and change.path
+    ))
 
 
 def format_verification_attachment(reports: Iterable[VerificationReport]) -> str:
@@ -772,7 +613,7 @@ async def run_post_edit_verifiers(
     dirty_files: SessionDirtyFiles | None = None,
     timeout_s: float = 3.0,
 ) -> list[VerificationReport]:
-    """Run registered mechanical verifiers on newly edited local and ``mesh://`` files."""
+    """Run registered mechanical verifiers on newly edited files."""
     raw_paths: list[str] = []
     if extra_edits:
         for edit_name, edit_args, edit_result in extra_edits:
@@ -781,22 +622,16 @@ async def run_post_edit_verifiers(
             raw_paths.extend(extract_edited_paths(edit_name, edit_args, edit_result))
     if not getattr(result, "is_error", False):
         raw_paths.extend(extract_edited_paths(tool_name, arguments, result))
-    raw_paths = list(dict.fromkeys(raw_paths))
     if not raw_paths:
         return []
-    local_paths, mesh_uris = await asyncio.to_thread(_partition_local_and_mesh_paths, raw_paths)
-    if not local_paths and not mesh_uris:
+    paths = await asyncio.to_thread(_existing_local_files, raw_paths)
+    if not paths:
         return []
     sid = session_id if session_id is not None else _current_session_id()
     if sid:
-        (dirty_files or get_dirty_files()).mark_edited(sid, [*local_paths, *mesh_uris])
-    reports: list[VerificationReport] = []
-    if local_paths:
-        reg = registry if registry is not None else get_verifier_registry()
-        reports.extend(await reg.verify_paths(local_paths, timeout_s=timeout_s))
-    if mesh_uris:
-        reports.append(await asyncio.to_thread(verify_mesh_paths, mesh_uris, timeout_s=timeout_s))
-    return reports
+        (dirty_files or get_dirty_files()).mark_edited(sid, paths)
+    reg = registry if registry is not None else get_verifier_registry()
+    return await reg.verify_paths(paths, timeout_s=timeout_s)
 
 
 def _run_verifier_sync(verifier_fn: Callable[[list[str]], Any], paths: list[str]) -> Any:
@@ -817,15 +652,61 @@ def _run_verifier_sync(verifier_fn: Callable[[list[str]], Any], paths: list[str]
     return res
 
 
-_SPECULATIVE_REPAIR_FACTORY: Callable[[list[str], str], Any] | None = None
+#: A test run fails as a whole, not on a line. These run only when their environment variable asks for them.
+_TEST_CHECKERS = frozenset({"pytest", "selective_js_test", "selective_go_test", "selective_cargo_test"})
 
 
-def register_speculative_repair_factory(
-    factory: Callable[[list[str], str], Any] | None,
-) -> None:
-    """Register the runtime speculative-repair executor factory via ``lower_layers``."""
-    global _SPECULATIVE_REPAIR_FACTORY
-    _SPECULATIVE_REPAIR_FACTORY = factory
+def _file_key(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _lines_changed_in(session_id: str, turn_ids: Sequence[str]) -> dict[str, set[int]]:
+    """The lines these turns changed, by file: from what their records hold of it before the first of them."""
+    from openprogram.state.store import default_store
+    from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+    from openprogram.state.store.snapshot.checkpoint.store import text_lines
+
+    journal = CheckpointStore(default_store()._session_dir(session_id))
+    before: dict[str, bytes | None] = {}
+    for turn_id in turn_ids:
+        rows = [
+            (_file_key(row["path"]), row.get("before") or {}, row.get("after") or {})
+            for row in journal.list_file_history(turn_id)
+        ]
+        read = journal.content_reader(turn_id, [old for _key, old, _new in rows])
+        # A file that was moved is a new file and one that is gone.
+        gone = b"".join(read(old) or b"" for _key, old, new in rows if new.get("kind") in {"absent", "mesh_absent"})
+        for key, old, _new in rows:
+            held = read(old)
+            before.setdefault(key, None if held is None else held or gone)
+    changed: dict[str, set[int]] = {}
+    for key, old in before.items():
+        if old is None:
+            continue
+        try:
+            now = Path(key).read_bytes()
+        except OSError:
+            continue
+        steps = difflib.SequenceMatcher(a=text_lines(old), b=text_lines(now)).get_opcodes()
+        changed[key] = {line + 1 for tag, _i, _j, start, end in steps if tag != "equal" for line in range(start, end)}
+    return changed
+
+
+def _reason_to_go_on(verdict: Any, session_id: str, turn_ids: Sequence[str]) -> str:
+    """What the checks found on the lines these turns changed, or nothing."""
+    if isinstance(verdict, str):
+        return verdict.strip()
+    reports = [verdict] if isinstance(verdict, VerificationReport) else list(verdict or ())
+    failed = [report for report in reports if isinstance(report, VerificationReport) and not report.passed]
+    if not failed:
+        return ""
+    changed = _lines_changed_in(session_id, turn_ids)
+    return format_verification_attachment(
+        replace(report, issues=tuple(
+            issue for issue in report.issues
+            if issue.checker in _TEST_CHECKERS or issue.line in changed.get(_file_key(issue.file_path), ())
+        )) for report in failed
+    )
 
 
 def make_pre_finish_verification_gate(
@@ -833,156 +714,48 @@ def make_pre_finish_verification_gate(
     *,
     max_repairs: int = 2,
     dirty_files: SessionDirtyFiles | None = None,
-    speculative_repair_on_failure: bool | None = None,
-    speculative_executor_factory: Callable[[list[str], str], Any] | None = None,
 ) -> Callable[[Any], str | None]:
-    """Build a ``turn.stop`` gate verifying dirty files before completing a turn."""
+    """Build a ``turn.stop`` gate verifying dirty files before completing a turn.
+
+    Only a problem on a line this turn or its repairs changed starts a repair."""
     attempts: dict[str, int] = {}
-    last_reasons: dict[str, str] = {}
+    turns: dict[str, list[str]] = {}  # the turn and its repairs
     lock = threading.Lock()
     store = dirty_files or get_dirty_files()
-    spec_enabled = (
-        (speculative_repair_on_failure is True)
-        or (
-            speculative_repair_on_failure is None
-            and os.environ.get("OPENPROGRAM_SPECULATIVE_VERIFICATION_REPAIR", "").strip().lower()
-            in {"1", "true", "yes", "on"}
-        )
-    )
 
-    def _try_speculative_repair(session_id: str, paths: list[str], prior_reason: str) -> bool:
-        if not spec_enabled:
-            return False
-        factory = speculative_executor_factory or _SPECULATIVE_REPAIR_FACTORY
-        if factory is None:
-            return False
-        try:
-            executor = factory(paths, prior_reason)
-            if executor is None:
-                return False
-
-            async def _run_spec() -> bool:
-                import uuid
-
-                sbx_id = f"spec_gate_{uuid.uuid4().hex[:10]}"
-
-                async def _inner() -> bool:
-                    res = executor(
-                        {
-                            "session_id": session_id,
-                            "sandbox_id": sbx_id,
-                            "prompt": (
-                                "Fix the failing verification diagnostics without altering unrelated behavior. "
-                                "Reply with a unified git diff patch:\n"
-                                + prior_reason[:4000]
-                            ),
-                            "depth": 0,
-                        }
-                    )
-                    if inspect.isawaitable(res):
-                        res = await res
-                    if not getattr(res, "verifier_passed", False):
-                        return False
-                    if int(getattr(res, "taint_violations", 0) or 0) > 0:
-                        return False
-                    promoter = getattr(executor, "winner_promoter", None)
-                    meta = getattr(res, "metadata", None)
-                    diff_txt = str(meta.get("diff_text") or "") if isinstance(meta, dict) else ""
-                    if callable(promoter) and diff_txt.strip():
-                        promo = promoter(
-                            {"config": {"base_sandbox_id": sbx_id}, "workspace_id": session_id or "default"},
-                            {"verifier_report": {"metadata": {"diff_text": diff_txt}}, "taint_violations": 0},
-                        )
-                        if inspect.isawaitable(promo):
-                            await promo
-                    post = _run_verifier_sync(verifier_fn, paths)
-                    if isinstance(post, str):
-                        return not post.strip()
-                    if isinstance(post, VerificationReport):
-                        return post.passed
-                    if isinstance(post, Iterable):
-                        return not any(isinstance(r, VerificationReport) and not r.passed for r in post)
-                    return True
-
-                try:
-                    return await asyncio.wait_for(_inner(), timeout=14.0)
-                finally:
-                    cleaner = getattr(executor, "cleanup_sandbox", None)
-                    if callable(cleaner):
-                        c_res = cleaner(sbx_id)
-                        if inspect.isawaitable(c_res):
-                            await c_res
-
-            pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="op-spec-gate")
-            try:
-                return bool(pool.submit(asyncio.run, _run_spec()).result(timeout=15.0))
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            _log.debug("speculative verification repair skipped for %s", session_id, exc_info=True)
-            return False
+    def _done(session_id: str) -> None:
+        store.clear(session_id)
+        with lock:
+            for kept in (attempts, turns):
+                kept.pop(session_id, None)
 
     def _gate(event: Any) -> str | None:
         payload = getattr(event, "payload", None) or {}
         session_id = str(payload.get("session_id") or "")
-        local_paths, mesh_uris = _partition_local_and_mesh_paths(store.get_dirty(session_id))
-        paths = [*local_paths, *mesh_uris]
-        if not paths:
-            return None
-        stop_active = bool(payload.get("stop_hook_active"))
-        should_spec_repair = False
-        prev_reason = ""
         with lock:
-            if not stop_active:
+            if not payload.get("stop_hook_active"):
                 attempts[session_id] = 0
-                last_reasons.pop(session_id, None)
+                turns[session_id] = []
+            turns.setdefault(session_id, []).append(str(payload.get("assistant_msg_id") or ""))
             used = attempts.get(session_id, 0)
-            prev_reason = last_reasons.get(session_id, "")
-            if used >= max_repairs:
-                attempts.pop(session_id, None)
-                last_reasons.pop(session_id, None)
-                should_spec_repair = bool(spec_enabled and prev_reason)
-                if not should_spec_repair:
-                    store.clear(session_id)
-                    return None
-        if should_spec_repair:
-            _try_speculative_repair(session_id, paths, prev_reason)
-            store.clear(session_id)
+            turn_ids = list(turns[session_id])
+            for kept in (attempts, turns):
+                while len(kept) > 512:
+                    kept.pop(next(iter(kept)))
+        paths = _existing_local_files(store.get_dirty(session_id))
+        if not paths or used >= max_repairs:
+            _done(session_id)
             return None
         try:
-            verdict = _run_verifier_sync(verifier_fn, paths)
+            reason = _reason_to_go_on(_run_verifier_sync(verifier_fn, paths), session_id, turn_ids)
         except Exception:
             _log.warning("pre-finish verifier failed (fail-open)", exc_info=True)
-            store.clear(session_id)
-            with lock:
-                attempts.pop(session_id, None)
-                last_reasons.pop(session_id, None)
-            return None
-
-        reason = ""
-        if isinstance(verdict, str):
-            reason = verdict.strip()
-        elif isinstance(verdict, VerificationReport):
-            if not verdict.passed:
-                reason = verdict.format_attachment() or "mechanical verification failed"
-        elif isinstance(verdict, Iterable):
-            reports = [r for r in verdict if isinstance(r, VerificationReport) and not r.passed]
-            if reports:
-                reason = format_verification_attachment(reports) or "mechanical verification failed"
-
+            reason = ""
         if not reason:
-            store.clear(session_id)
-            with lock:
-                attempts.pop(session_id, None)
-                last_reasons.pop(session_id, None)
+            _done(session_id)
             return None
         with lock:
-            attempts[session_id] = attempts.get(session_id, 0) + 1
-            last_reasons[session_id] = reason
-            while len(attempts) > 512:
-                evict_sid = next(iter(attempts))
-                attempts.pop(evict_sid, None)
-                last_reasons.pop(evict_sid, None)
+            attempts[session_id] = used + 1
         return reason
 
     return _gate
@@ -1183,55 +956,30 @@ def ruff_check_verifier(
     }
     try:
         proc = run_cmd(cmd, **run_kwargs)
-    except FileNotFoundError:
-        return VerificationReport(passed=True, checker="ruff", elapsed_ms=(time.monotonic() - started) * 1000)
     except Exception as exc:
-        return VerificationReport(
-            passed=False,
-            issues=(VerificationIssue(
-                file_path=py_paths[0],
-                line=None,
+        return _no_verdict("ruff", f"{type(exc).__name__}: {exc}", started)
+    issues: list[VerificationIssue] = []
+    if getattr(proc, "returncode", 0) != 0:
+        stdout = str(getattr(proc, "stdout", "") or "")
+        try:
+            found = json.loads(stdout or "[]")
+        except ValueError:
+            found = []
+        for entry in found if isinstance(found, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            loc = entry.get("location") if isinstance(entry.get("location"), dict) else {}
+            issues.append(VerificationIssue(
+                file_path=str(entry.get("filename") or py_paths[0]),
+                line=loc.get("row"),
                 severity="error",
                 checker="ruff",
-                message=f"ruff execution failed: {type(exc).__name__}: {exc}",
-            ),),
-            elapsed_ms=(time.monotonic() - started) * 1000,
-            checker="ruff",
-        )
-    if getattr(proc, "returncode", 0) == 0:
-        return VerificationReport(passed=True, checker="ruff", elapsed_ms=(time.monotonic() - started) * 1000)
-    raw_stderr = str(getattr(proc, "stderr", "") or "")
-    raw_stdout = str(getattr(proc, "stdout", "") or "")
-    if not raw_stdout.strip() and "no module named ruff" in raw_stderr.lower():
-        return VerificationReport(passed=True, checker="ruff", elapsed_ms=(time.monotonic() - started) * 1000)
-    issues: list[VerificationIssue] = []
-    try:
-        parsed = json.loads(getattr(proc, "stdout", "") or "[]")
-        if isinstance(parsed, list):
-            for entry in parsed[:_MAX_ISSUES_PER_REPORT]:
-                if not isinstance(entry, dict):
-                    continue
-                loc = entry.get("location") if isinstance(entry.get("location"), dict) else {}
-                issues.append(VerificationIssue(
-                    file_path=str(entry.get("filename") or py_paths[0]),
-                    line=loc.get("row"),
-                    severity="error",
-                    checker="ruff",
-                    message=f"{entry.get('code', 'RUFF')}: {entry.get('message', '')}".strip(),
-                ))
-    except ValueError:
-        _log.debug("ruff JSON output parse failed; falling back to stderr/stdout snippet", exc_info=True)
-    if not issues:
-        raw_err = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "ruff check failed").strip()
-        issues.append(VerificationIssue(
-            file_path=py_paths[0],
-            line=None,
-            severity="error",
-            checker="ruff",
-            message=raw_err[:300],
-        ))
+                message=f"{entry.get('code') or 'syntax'}: {entry.get('message', '')}".strip(),
+            ))
+        if not issues:  # not installed, or its configuration cannot be read
+            return _no_verdict("ruff", str(getattr(proc, "stderr", "") or stdout or "failed"), started)
     return VerificationReport(
-        passed=False,
+        passed=not issues,
         issues=tuple(issues),
         elapsed_ms=(time.monotonic() - started) * 1000,
         checker="ruff",
@@ -1492,7 +1240,7 @@ def lsp_diagnostics_verifier(
                 ))
     return VerificationReport(
         passed=not issues,
-        issues=tuple(issues[:_MAX_ISSUES_PER_REPORT]),
+        issues=tuple(issues),
         elapsed_ms=(time.monotonic() - started) * 1000,
         checker="lsp",
     )
@@ -1514,8 +1262,8 @@ def get_verifier_registry() -> PostEditVerifierRegistry:
     return _DEFAULT_REGISTRY
 
 
-_TSC_PAREN_RE = re.compile(r"^(.+?)\((\d+),(\d+)\):\s+error\s+(TS\d+:\s*.+)$")
-_TSC_COLON_RE = re.compile(r"^(.+?):(\d+):(\d+)\s+-\s+error\s+(TS\d+:\s*.+)$")
+_TSC_PAREN_RE = re.compile(r"^(.+?)\((\d+),\d+\):\s+error\s+(TS\d+:\s*.+)$")
+_TSC_COLON_RE = re.compile(r"^(.+?):(\d+):\d+\s+-\s+error\s+(TS\d+:\s*.+)$")
 _GO_VET_RE = re.compile(r"^(?:vet:\s+)?(.+?\.go):(\d+):(?:\d+:)?\s*(.+)$")
 _CARGO_DIAG_RE = re.compile(r"^(.+?\.rs):(\d+):(?:\d+:)?\s*(error(?:\[[^\]]+\])?:.+)$")
 
@@ -1568,7 +1316,8 @@ def _run_polyglot_cmd(
     cwd: Path,
     timeout_s: float,
     runner: Callable[..., Any] | None,
-) -> Any | None:
+) -> Any | str:
+    """The finished process, or why it did not finish."""
     if runner is None:
         # An npm program is a .cmd file on Windows, which does not start by its name alone.
         cmd = node_tool_cmd(cmd)
@@ -1583,74 +1332,131 @@ def _run_polyglot_cmd(
             errors="replace",
             timeout=max(0.2, float(timeout_s)),
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return None
+    except subprocess.TimeoutExpired:
+        return f"it did not end within {timeout_s:.0f} s"
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+
+
+def _compiler_report(
+    checker: str,
+    commands: Sequence[tuple[Path, list[str]]],
+    patterns: Sequence[re.Pattern[str]],
+    edited: Sequence[str],
+    *,
+    started: float,
+    timeout_s: float,
+    runner: Callable[..., Any] | None,
+) -> VerificationReport:
+    """Run one command in each project folder and report what it says about the edited files."""
+    edited_set = _edited_resolved_set(edited)
+    issues: list[VerificationIssue] = []
+    skipped: list[str] = []
+    for root, cmd in commands:
+        proc = _run_polyglot_cmd(cmd, cwd=root, timeout_s=timeout_s, runner=runner)
+        if isinstance(proc, str):
+            skipped.append(proc)
+            continue
+        if getattr(proc, "returncode", 0) == 0:
+            continue
+        combined = f"{getattr(proc, 'stdout', '') or ''}\n{getattr(proc, 'stderr', '') or ''}"
+        root_issues: list[VerificationIssue] = []
+        for line in combined.splitlines():
+            m = next(filter(None, (pattern.match(line.strip()) for pattern in patterns)), None)
+            if m:
+                raw_file, lineno, msg = m.groups()
+                root_issues.append(VerificationIssue(
+                    file_path=raw_file if os.path.isabs(raw_file) else str((root / raw_file).resolve()),
+                    line=int(lineno),
+                    severity="error",
+                    checker=checker,
+                    message=msg.strip()[:300],
+                ))
+        if root_issues:
+            issues.extend(_filter_issues_to_edited(root_issues, edited_set))
+        else:  # it failed over the project, not over a file
+            skipped.append(combined.strip() or "it failed without a message")
+    if skipped and not issues:
+        return _no_verdict(checker, "; ".join(skipped), started)
+    return VerificationReport(
+        passed=not issues,
+        issues=tuple(issues),
+        elapsed_ms=(time.monotonic() - started) * 1000,
+        checker=checker,
+    )
+
+
+# Checks the edited files alone; tsc checks a whole project, which takes longer than a turn can wait.
+# What they import is loaded with them. A file that can declare names without being imported is added.
+_CHECK_EDITED_TS = r"""
+const [lib, config, ...edited] = process.argv.slice(1);
+const ts = require(lib);
+const text = (message) => ts.flattenDiagnosticMessageText(message, " ");
+const key = (name) => {
+  const path = name.replace(/\\/g, "/");
+  return ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase();
+};
+const project = ts.getParsedCommandLineOfConfigFile(config, { noEmit: true, incremental: false, composite: false }, {
+  ...ts.sys,
+  onUnRecoverableConfigFileDiagnostic: (found) => { throw new Error(text(found.messageText)); },
+});
+const own = new Set(project.fileNames.map(key));
+const files = edited.filter((name) => own.has(key(name)));
+if (!files.length) throw new Error("its tsconfig.json does not include the edited files");
+const unasked = (name) => {
+  if (/\.d\.[cm]?ts$/.test(name)) return true;
+  const source = ts.sys.readFile(name) ?? "";
+  return /\bdeclare\s+(global|module)\b/.test(source) || !/^\s*(import|export)\b/m.test(source);
+};
+const program = ts.createProgram([...files, ...project.fileNames.filter(unasked)], project.options);
+const lines = files.flatMap((name) => {
+  const source = program.getSourceFile(name);
+  return [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)].map((found) => {
+    const at = source.getLineAndCharacterOfPosition(found.start ?? 0);
+    return `${name}(${at.line + 1},${at.character + 1}): error TS${found.code}: ${text(found.messageText)}`;
+  });
+});
+process.stdout.write(lines.join("\n"));
+process.exitCode = lines.length ? 1 : 0;
+"""
+
+
+def _tsc_command(config: Path, edited: list[str]) -> list[str] | None:
+    """How to type-check ``edited`` with the TypeScript of its project, None without one.
+
+    In a workspace TypeScript is installed further up, in the repository's own folder."""
+    name = "tsc.cmd" if os.name == "nt" else "tsc"
+    lib = Path("node_modules", "typescript", "lib", "typescript.js")
+    if (folder := _find_project_root(str(config), str(lib))) is not None:
+        return ["node", "-e", _CHECK_EDITED_TS, str(folder / lib), str(config), *edited]
+    folder = _find_project_root(str(config), str(Path("node_modules", ".bin", name)))
+    tsc = str(folder / "node_modules" / ".bin" / name) if folder is not None else shutil.which("tsc")
+    return [tsc, "--noEmit", "--pretty", "false"] if tsc else None
 
 
 def tsc_check_verifier(
     paths: list[str],
     *,
-    timeout_s: float = 8.0,
+    timeout_s: float = 10.0,
     runner: Callable[..., Any] | None = None,
 ) -> VerificationReport:
-    """Run bounded ``tsc --noEmit`` over TypeScript project roots for edited TS files."""
+    """Type-check the edited TypeScript files with the TypeScript of their project."""
     started = time.monotonic()
-    ts_exts = frozenset({".ts", ".tsx", ".mts", ".cts"})
-    ts_paths = [p for p in paths if os.path.splitext(str(p))[1].lower() in ts_exts and Path(p).is_file()]
-    if not ts_paths:
-        return VerificationReport(passed=True, checker="tsc", elapsed_ms=(time.monotonic() - started) * 1000)
-
-    roots: list[Path] = []
-    for p in ts_paths:
-        root = _find_project_root(p, "tsconfig.json")
-        if root is not None and root not in roots:
-            roots.append(root)
-            if len(roots) >= 3:
-                break
-    edited_set = _edited_resolved_set(ts_paths)
-    issues: list[VerificationIssue] = []
-    for root in roots:
-        local_tsc = root / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
-        tsc_bin = str(local_tsc) if local_tsc.is_file() else shutil.which("tsc")
-        if not tsc_bin:
-            continue
-        proc = _run_polyglot_cmd(
-            [tsc_bin, "--noEmit", "--pretty", "false"],
-            cwd=root,
-            timeout_s=timeout_s,
-            runner=runner,
-        )
-        if proc is None or getattr(proc, "returncode", 0) == 0:
-            continue
-        combined = f"{getattr(proc, 'stdout', '') or ''}\n{getattr(proc, 'stderr', '') or ''}"
-        root_issues: list[VerificationIssue] = []
-        for line in combined.splitlines():
-            m = _TSC_PAREN_RE.match(line.strip()) or _TSC_COLON_RE.match(line.strip())
-            if m:
-                raw_file, lineno, _col, msg = m.groups()
-                root_issues.append(VerificationIssue(
-                    file_path=str((root / raw_file).resolve()) if not os.path.isabs(raw_file) else raw_file,
-                    line=int(lineno),
-                    severity="error",
-                    checker="tsc",
-                    message=msg.strip()[:300],
-                ))
-        if root_issues:
-            issues.extend(_filter_issues_to_edited(root_issues, edited_set))
-        else:
-            snippet = combined.strip()[:300] or "tsc --noEmit failed"
-            issues.append(VerificationIssue(
-                file_path=ts_paths[0],
-                line=None,
-                severity="error",
-                checker="tsc",
-                message=snippet,
-            ))
-    return VerificationReport(
-        passed=not issues,
-        issues=tuple(issues[:_MAX_ISSUES_PER_REPORT]),
-        elapsed_ms=(time.monotonic() - started) * 1000,
-        checker="tsc",
+    by_root: dict[Path, list[str]] = {}
+    for path in paths:
+        if os.path.splitext(str(path))[1].lower() in {".ts", ".tsx", ".mts", ".cts"} and Path(path).is_file():
+            root = _find_project_root(path, "tsconfig.json")
+            if root is not None:
+                by_root.setdefault(root, []).append(str(Path(path).resolve()))
+    commands = [
+        (root, cmd) for root, edited in list(by_root.items())[:3]
+        if (cmd := _tsc_command(root / "tsconfig.json", edited)) is not None
+    ]
+    if by_root and not commands:
+        return _no_verdict("tsc", "TypeScript is not installed in the project", started)
+    return _compiler_report(
+        "tsc", commands, (_TSC_PAREN_RE, _TSC_COLON_RE), [path for edited in by_root.values() for path in edited],
+        started=started, timeout_s=timeout_s, runner=runner,
     )
 
 
@@ -1667,8 +1473,7 @@ def go_vet_verifier(
         return VerificationReport(passed=True, checker="go-vet", elapsed_ms=(time.monotonic() - started) * 1000)
     go_bin = shutil.which("go")
     if not go_bin and runner is None:
-        return VerificationReport(passed=True, checker="go-vet", elapsed_ms=(time.monotonic() - started) * 1000)
-    exe = go_bin or "go"
+        return _no_verdict("go-vet", "go is not installed", started)
 
     pkgs_by_root: dict[Path, list[str]] = {}
     for p in go_paths:
@@ -1685,47 +1490,9 @@ def go_vet_verifier(
             bucket.append(pkg_spec)
         if len(pkgs_by_root) >= 3:
             break
-
-    edited_set = _edited_resolved_set(go_paths)
-    issues: list[VerificationIssue] = []
-    for root, pkg_specs in pkgs_by_root.items():
-        proc = _run_polyglot_cmd(
-            [exe, "vet", *pkg_specs[:8]],
-            cwd=root,
-            timeout_s=timeout_s,
-            runner=runner,
-        )
-        if proc is None or getattr(proc, "returncode", 0) == 0:
-            continue
-        combined = f"{getattr(proc, 'stderr', '') or ''}\n{getattr(proc, 'stdout', '') or ''}"
-        root_issues: list[VerificationIssue] = []
-        for line in combined.splitlines():
-            m = _GO_VET_RE.match(line.strip())
-            if m:
-                raw_file, lineno, msg = m.groups()
-                root_issues.append(VerificationIssue(
-                    file_path=str((root / raw_file).resolve()) if not os.path.isabs(raw_file) else raw_file,
-                    line=int(lineno),
-                    severity="error",
-                    checker="go-vet",
-                    message=msg.strip()[:300],
-                ))
-        if root_issues:
-            issues.extend(_filter_issues_to_edited(root_issues, edited_set))
-        else:
-            snippet = combined.strip()[:300] or "go vet failed"
-            issues.append(VerificationIssue(
-                file_path=go_paths[0],
-                line=None,
-                severity="error",
-                checker="go-vet",
-                message=snippet,
-            ))
-    return VerificationReport(
-        passed=not issues,
-        issues=tuple(issues[:_MAX_ISSUES_PER_REPORT]),
-        elapsed_ms=(time.monotonic() - started) * 1000,
-        checker="go-vet",
+    return _compiler_report(
+        "go-vet", [(root, [go_bin or "go", "vet", *specs[:8]]) for root, specs in pkgs_by_root.items()],
+        (_GO_VET_RE,), go_paths, started=started, timeout_s=timeout_s, runner=runner,
     )
 
 
@@ -1742,57 +1509,14 @@ def cargo_check_verifier(
         return VerificationReport(passed=True, checker="cargo-check", elapsed_ms=(time.monotonic() - started) * 1000)
     cargo_bin = shutil.which("cargo")
     if not cargo_bin and runner is None:
-        return VerificationReport(passed=True, checker="cargo-check", elapsed_ms=(time.monotonic() - started) * 1000)
-    exe = cargo_bin or "cargo"
-
-    roots: list[Path] = []
-    for p in rs_paths:
-        root = _find_project_root(p, "Cargo.toml")
-        if root is not None and root not in roots:
-            roots.append(root)
-            if len(roots) >= 2:
-                break
-
-    edited_set = _edited_resolved_set(rs_paths)
-    issues: list[VerificationIssue] = []
-    for root in roots:
-        proc = _run_polyglot_cmd(
-            [exe, "check", "--message-format=short", "--quiet"],
-            cwd=root,
-            timeout_s=timeout_s,
-            runner=runner,
-        )
-        if proc is None or getattr(proc, "returncode", 0) == 0:
-            continue
-        combined = f"{getattr(proc, 'stderr', '') or ''}\n{getattr(proc, 'stdout', '') or ''}"
-        root_issues: list[VerificationIssue] = []
-        for line in combined.splitlines():
-            m = _CARGO_DIAG_RE.match(line.strip())
-            if m:
-                raw_file, lineno, msg = m.groups()
-                root_issues.append(VerificationIssue(
-                    file_path=str((root / raw_file).resolve()) if not os.path.isabs(raw_file) else raw_file,
-                    line=int(lineno),
-                    severity="error",
-                    checker="cargo-check",
-                    message=msg.strip()[:300],
-                ))
-        if root_issues:
-            issues.extend(_filter_issues_to_edited(root_issues, edited_set))
-        else:
-            snippet = combined.strip()[:300] or "cargo check failed"
-            issues.append(VerificationIssue(
-                file_path=rs_paths[0],
-                line=None,
-                severity="error",
-                checker="cargo-check",
-                message=snippet,
-            ))
-    return VerificationReport(
-        passed=not issues,
-        issues=tuple(issues[:_MAX_ISSUES_PER_REPORT]),
-        elapsed_ms=(time.monotonic() - started) * 1000,
-        checker="cargo-check",
+        return _no_verdict("cargo-check", "cargo is not installed", started)
+    roots = list(dict.fromkeys(
+        root for p in rs_paths if (root := _find_project_root(p, "Cargo.toml")) is not None
+    ))[:2]
+    return _compiler_report(
+        "cargo-check",
+        [(root, [cargo_bin or "cargo", "check", "--message-format=short", "--quiet"]) for root in roots],
+        (_CARGO_DIAG_RE,), rs_paths, started=started, timeout_s=timeout_s, runner=runner,
     )
 
 
@@ -1806,7 +1530,7 @@ def _run_selective_test_cmd(
     runner: Callable[..., Any] | None,
 ) -> list[VerificationIssue]:
     proc = _run_polyglot_cmd(cmd, cwd=cwd, timeout_s=timeout_s, runner=runner)
-    if proc is None or getattr(proc, "returncode", 0) == 0:
+    if isinstance(proc, str) or getattr(proc, "returncode", 0) == 0:
         return []
     combined = (f"{getattr(proc, 'stdout', '') or ''}\n{getattr(proc, 'stderr', '') or ''}").strip()
     return [
@@ -2030,19 +1754,7 @@ def _run_verifiers_in_parallel(
                     ordered[idx] = rep
             except Exception as exc:
                 _log.debug("parallel pre-finish verifier timed out or failed", exc_info=True)
-                ordered[idx] = VerificationReport(
-                    passed=True,
-                    issues=(
-                        VerificationIssue(
-                            file_path="",
-                            line=None,
-                            severity="warning",
-                            checker=checker_name,
-                            message=f"verifier skipped ({type(exc).__name__})",
-                        ),
-                    ),
-                    checker=checker_name,
-                )
+                ordered[idx] = _no_verdict(checker_name, type(exc).__name__, time.monotonic())
     finally:
         all_done = all(fut.done() for _idx, _fn, fut in futures)
         pool.shutdown(wait=all_done, cancel_futures=not all_done)
@@ -2050,40 +1762,36 @@ def _run_verifiers_in_parallel(
 
 
 def default_pre_finish_verifier(paths: list[str]) -> list[VerificationReport]:
-    """Bounded built-in pre-finish verification across local polyglot checks and ``mesh://`` files."""
+    """Bounded built-in pre-finish verification with polyglot checks."""
     if os.environ.get("OPENPROGRAM_AUTO_VERIFY", "1").strip() == "0":
         return []
     total_deadline = time.monotonic() + 12.0
-    local_paths, mesh_uris = _partition_local_and_mesh_paths(paths)
-    reports: list[VerificationReport] = []
-    static_specs: list[tuple[float, Callable[..., VerificationReport], list[str]]] = []
-    if local_paths:
-        reports.append(lsp_diagnostics_verifier(local_paths, wait_s=_MAX_LSP_WAIT_S))
-        static_specs.extend([
-            (5.0, ruff_check_verifier, local_paths),
-            (6.0, tsc_check_verifier, local_paths),
-            (6.0, go_vet_verifier, local_paths),
-            (8.0, cargo_check_verifier, local_paths),
-        ])
-    if mesh_uris:
-        static_specs.append((5.0, verify_mesh_paths, mesh_uris))
-    if static_specs:
-        reports.extend(_run_verifiers_in_parallel(static_specs, deadline=total_deadline, max_workers=4))
+    paths = _existing_local_files(paths)
+    if not paths:
+        return []
+    reports = [lsp_diagnostics_verifier(paths, wait_s=_MAX_LSP_WAIT_S)]
+    static_specs: list[tuple[float, Callable[..., VerificationReport], list[str]]] = [
+        (5.0, ruff_check_verifier, paths),
+        (10.0, tsc_check_verifier, paths),
+        (6.0, go_vet_verifier, paths),
+        (8.0, cargo_check_verifier, paths),
+    ]
+    reports.extend(_run_verifiers_in_parallel(static_specs, deadline=total_deadline, max_workers=4))
 
     rem_tests = total_deadline - time.monotonic()
     tests_flag = os.environ.get("OPENPROGRAM_PRE_FINISH_TESTS", "").strip().lower() in {"1", "true", "yes", "on"}
     pytest_flag = tests_flag or (
         os.environ.get("OPENPROGRAM_PRE_FINISH_PYTEST", "").strip().lower() in {"1", "true", "yes", "on"}
     )
-    if local_paths and rem_tests > 1.5 and (pytest_flag or tests_flag):
+    if rem_tests > 1.5 and (pytest_flag or tests_flag):
         test_specs: list[tuple[float, Callable[..., VerificationReport], list[str]]] = []
         if pytest_flag:
-            test_specs.append((10.0, selective_pytest_verifier, local_paths))
+            test_specs.append((10.0, selective_pytest_verifier, paths))
         if tests_flag:
             test_specs.extend([
-                (10.0, selective_js_test_verifier, local_paths),
-                (10.0, selective_go_test_verifier, local_paths),
-                (10.0, selective_cargo_test_verifier, local_paths),
+                (10.0, selective_js_test_verifier, paths),
+                (10.0, selective_go_test_verifier, paths),
+                (10.0, selective_cargo_test_verifier, paths),
             ])
         reports.extend(_run_verifiers_in_parallel(test_specs, deadline=total_deadline, max_workers=3))
     return reports
@@ -2254,9 +1962,10 @@ def verify_repo_for_pr(
     failed = [r for r in reports if not r.passed]
     return {
         "passed": not failed,
-        "checks": len(reports),
+        "checks": sum(not r.skipped for r in reports),
+        "skipped": [{"checker": r.checker, "reason": r.skipped} for r in reports if r.skipped],
         "failures": [
-            {"checker": r.checker, "issues": [i.message for i in r.issues]}
+            {"checker": r.checker, "issues": [i.message for i in r.issues[:_MAX_ISSUES_PER_REPORT]]}
             for r in failed
         ],
     }

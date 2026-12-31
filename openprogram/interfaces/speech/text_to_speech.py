@@ -1,4 +1,4 @@
-"""Text-to-speech playback for CLI chat replies and artifact pages.
+"""Text-to-speech playback for CLI chat replies and the page.
 
 Speaks with ``openai`` or ``elevenlabs``, chosen in Settings → Voice. ``edge-tts``
 is not offered: the package opens connections the outbound policy
@@ -274,8 +274,26 @@ def _elevenlabs_tts(text: str, cfg: dict[str, Any]) -> str:
 def _make(provider: str, text: str, cfg: dict[str, Any]) -> str:
     """``text`` as an .mp3 file by ``provider``, its keys and passwords left
     out; raises :class:`SpeechError`."""
+    from openprogram.interfaces.speech import speech_to_text as stt
     from openprogram.models.providers.request_hygiene.raw_requests import without_secrets
     text = without_secrets(text)[0] or "…"
+    policy, approved = stt.read_cloud_policy()
+    if provider in ("openai", "elevenlabs"):
+        service = _SERVICE_NAMES[provider]
+        if policy == "local_only":
+            raise SpeechError(
+                "cloud_blocked",
+                f"Cloud text-to-speech ({service}) is disabled by voice.cloud_policy=local_only.",
+                service,
+                zh=f"当前隐私策略为“仅本机处理”，已阻止使用 {service} 朗读服务。",
+            )
+        if policy == "ask_before_cloud" and provider not in approved:
+            raise SpeechError(
+                "cloud_consent_required",
+                f"Sending text to {service} for speech synthesis requires confirmation under voice.cloud_policy=ask_before_cloud.",
+                service,
+                zh=f"将文字发送给 {service} 朗读需要你的确认（当前策略：云端前询问）。请在“设置 → 语音”中授权或改用系统语音。",
+            )
     if provider == "openai":
         return _openai_tts(text, cfg)
     if provider == "elevenlabs":
@@ -339,33 +357,10 @@ def status() -> dict[str, Any]:
     }
 
 
-#: An artifact page's voices (yetone/magpie ``ttsVoices``, MIT License,
-#: Copyright (c) yetone) as OpenAI's.
-PAGE_VOICES = {"buttery": "nova", "airy": "shimmer", "glassy": "alloy", "rounded": "onyx"}
-
-
-def synthesize(text: str, voice: str = "") -> bytes | None:
-    """:func:`audio`, or None when no service is chosen or it failed."""
-    if not text or not text.strip():
-        return None
-    try:
-        return audio(text, voice)
-    except SpeechError as exc:
-        if exc.code != "no_engine":
-            _log.warning("no audio was made: %s", exc)
-        return None
-
-
-def audio(text: str, voice: str = "") -> bytes:
-    """``text`` as MP3 with the provider chosen in Settings → Voice; raises :class:`SpeechError` with the reason.
-
-    ``voice`` is an artifact page's (:data:`PAGE_VOICES`); OpenAI speaks it,
-    the others use their own voice.
-    """
+def audio(text: str) -> bytes:
+    """``text`` as MP3 with the provider chosen in Settings → Voice; raises :class:`SpeechError` with the reason."""
     cfg = dict(_read_tts_cfg())
     provider = (cfg.get("provider") or "none").lower()
-    if provider == "openai" and voice in PAGE_VOICES:
-        cfg["voice"] = PAGE_VOICES[voice]
     path = _make(provider, text, cfg)
     try:
         with open(path, "rb") as f:

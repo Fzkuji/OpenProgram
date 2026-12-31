@@ -74,24 +74,36 @@ def test_a_restore_that_fails_leaves_the_data_as_it_was_and_starts_the_worker(st
     assert str(safety) in capsys.readouterr().err
 
 
-def test_restore_data_keeps_what_a_killed_worker_left_in_the_write_ahead_log(state, tmp_path):
+@pytest.mark.parametrize("name", ["usage.db", "conversations/c/record.sqlite"])
+def test_restore_data_keeps_what_a_killed_worker_left_in_the_write_ahead_log(state, tmp_path, name):
     backup = _a_backup(state, {})
-    backup.mkdir(parents=True)
+    lists = [state / f"{made}{suffix}" for made in ("catalog.sqlite", "search.sqlite") for suffix in ("", "-wal", "-shm")]
+    for path in lists:
+        path.write_text("newer than the backup")
+    for folder in (backup, tmp_path, state):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
     for folder, value in ((backup, "old"), (tmp_path, "live")):
-        database = sqlite3.connect(folder / "usage.db")
+        database = sqlite3.connect(folder / name)
         database.execute("pragma journal_mode = wal")
         database.execute("create table t (v)")
         database.execute("insert into t values (?)", (value,))
         database.commit()
         if folder == tmp_path:  # Copied while it is open, as a worker that was killed leaves it.
             for suffix in ("", "-wal"):
-                (state / f"usage.db{suffix}").write_bytes((tmp_path / f"usage.db{suffix}").read_bytes())
+                (state / f"{name}{suffix}").write_bytes((tmp_path / f"{name}{suffix}").read_bytes())
         database.close()
 
     assert versions_tool.main(["--root", str(state / "runtime"), "restore-data", "pre-switch-u1"]) == 0
 
     safety = next((state / "backups").glob("before-restore-*"))
     for folder, value in ((state, "old"), (safety, "live")):
-        database = sqlite3.connect(folder / "usage.db")
+        database = sqlite3.connect(folder / name)
         assert database.execute("select v from t").fetchall() == [(value,)]
         database.close()
+    assert not any(path.exists() for path in lists), "the worker makes the lists again from what was restored"
+
+    safety.rename(safety.with_name("before-restore-earlier"))
+    assert versions_tool.main(["--root", str(state / "runtime"), "restore-data", "before-restore-earlier"]) == 0
+    database = sqlite3.connect(state / name)
+    assert database.execute("select v from t").fetchall() == [("live",)], "a restore can be taken back"
+    database.close()

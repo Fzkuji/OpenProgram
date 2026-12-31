@@ -13,11 +13,14 @@ same ``tabs``, ``select`` and ``run``. The actions are the browser family's
 (``get_state``, ``click``, ``type_text``, ...), the same as in OpenProgram's
 own browser.
 
-Each action is translated here into Playwright MCP's tools, from the same
-arguments the built-in browser's tab driver reads. An element is named as
-there: by its ref (``element``), or by ``role`` and ``name``, which reach
-Playwright MCP as the locator ``getByRole(role, { name, exact: true })``;
-its ``target`` takes a ref or a locator.
+Each step is one call to Playwright MCP: reading, opening and listing are its
+tools, and an action on the page is one piece of Playwright code (``_STEP``),
+from the same arguments the built-in browser's tab driver reads. The call
+names the tab it is for and is refused, with nothing sent, once that tab is
+gone; its answer carries the tabs there are, so no step lists them first.
+``playwright_background_tabs.cjs``, loaded into the server, does both and
+waits for what an action started. An element is named as in the built-in
+browser: by its ref (``element``), or by ``role`` and ``name``.
 """
 from __future__ import annotations
 
@@ -54,7 +57,8 @@ _TIMEOUT = 120.0
 # that alone outlasts the start timeout and the browser never connects.
 _PLAYWRIGHT_MCP = ("npx", "--prefer-offline", "-y", "@playwright/mcp@0.0.79")
 
-# The longest a step may hold a button or rest the pointer.
+# How long an element is waited for that cannot take an action yet, in ms.
+_ACTION_MS = 3000
 _ROLE = re.compile(r"[a-z]+")
 # What Playwright MCP answers while a file chooser it opened waits for an answer.
 _CHOOSER_LEFT_OPEN = "[File chooser]: can be handled by browser_file_upload"
@@ -248,7 +252,9 @@ def _command(browser: str) -> list[str]:
     channel = BROWSERS[browser]
     where = (["--browser", channel] if channel else
              ["--browser", "chrome", "--executable-path", catalog.executable(browser)])
-    return [*_PLAYWRIGHT_MCP, "--extension", *where, "--caps", "vision", "--output-dir", str(output)]
+    # Without --codegen none every answer repeats the code of its call.
+    return [*_PLAYWRIGHT_MCP, "--extension", *where, "--caps", "vision", "--codegen", "none",
+            "--output-dir", str(output)]
 
 
 def _environment(browser: str) -> dict[str, str]:
@@ -267,6 +273,8 @@ def _environment(browser: str) -> dict[str, str]:
         env["PWTEST_EXTENSION_USER_DATA_DIR"] = str(root)
     background_tabs = Path(__file__).parent / "playwright_background_tabs.cjs"
     env["NODE_OPTIONS"] = f'--require "{background_tabs}"'
+    # Its own limit is a minute, longer than a call waits for an answer.
+    env["PLAYWRIGHT_MCP_TIMEOUT_NAVIGATION"] = "10000"
     return env
 
 
@@ -382,8 +390,9 @@ class _Client:
                 raise
             raise TimeoutError(f"no answer within {timeout:.0f} s") from exc
 
-    def call(self, name: str, arguments: dict[str, Any]):
-        return self._submit(self._client.call_tool(name, arguments))
+    def call(self, name: str, arguments: dict[str, Any], step: dict[str, Any] | None = None):
+        """One tool call; ``step`` is what ``playwright_background_tabs.cjs`` reads about it."""
+        return self._submit(self._client.call_tool(name, {**arguments, "_meta": {"openprogram": step or {}}}))
 
     def is_alive(self) -> bool:
         """True while the private loop runs and the MCP session is usable.
@@ -427,7 +436,7 @@ class _Client:
 
 
 def _target(args: Mapping[str, Any], prefix: str = "") -> tuple[str, str]:
-    """The element a call names, as Playwright MCP takes it, and how to call it; empty when it names none."""
+    """The element a call names, as Playwright writes it, and how to call it; empty when it names none."""
     ref = str(args.get(f"{prefix}element") or "").strip().lstrip("@").removeprefix("ref=")
     if ref:
         return ref, ref
@@ -492,6 +501,10 @@ class Lost(RuntimeError):
     """The connection broke during a call: what was sent may or may not have taken effect."""
 
 
+class TabMoved(RuntimeError):
+    """The tab a call is for closed or went to another address since it was listed: nothing was sent."""
+
+
 class _ObservationRequired(Exception):
     """Interrupt all action chains when only a refreshed observation is safe."""
 
@@ -499,17 +512,116 @@ class _ObservationRequired(Exception):
         self.text, self.images = text, images
 
 
-# Lists the tabs the extension attached, in Playwright MCP's order, with the one its tools act on. A
-# tab carries a key stamped on its page object, which lasts as long as the connection does.
-_LIST_TABS = r"""async (page) => {
-  const rows = [];
-  for (const p of page.context().pages()) {
-    if (!p.__openprogramTab) p.__openprogramTab = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-    let title = "";
-    try { title = await p.title(); } catch (e) {}
-    rows.push({key: p.__openprogramTab, url: p.url(), title, current: p === page});
+# One action on the page, as Playwright code: ``o`` is what :meth:`ExtensionBrowser._step` made of its
+# arguments. Chrome draws no frames of a tab behind others, and real pointer input waits for them, so there
+# the action is sent as events in the page. A field that was only filled needs no wait for the page.
+_STEP = r"""async (page, o) => {
+  const made = (source) => eval(`(${source})`);
+  const late = (ms) => page.waitForTimeout(ms).then(() => "");
+  // A page whose script never yields answers nothing and takes no input.
+  const state = o.travel ? "" : await Promise.race([page.evaluate(() => document.visibilityState), late(o.limit)]);
+  if (!state && !o.travel) throw new Error("the page does not answer: a script of its own keeps it busy. Nothing was sent");
+  const hidden = state === "hidden", limit = {timeout: o.limit};
+  const find = async (e) => {
+    if (!e) return null;
+    const on = e.role ? page.getByRole(e.role, e.name ? {name: e.name, exact: true} : {}) : page.locator("aria-ref=" + e.target);
+    const count = await on.count().catch((error) => { if (e.role) throw error; return 0; });
+    if (count > 1) throw new Error(`strict mode violation: ${e.target} resolved to ${count} elements`);
+    if (!count) throw new Error(e.role ? `"${e.target}" does not match any elements.`
+      : `Ref ${e.target} not found in the current page snapshot.`);
+    return on;
+  };
+  const on = await find(o.on), to = await find(o.to_on);
+  // A page script on the element, else on the one at the point, else on none.
+  const inPage = async (script, options, required) => {
+    const at = options.x == null ? "null" : o.at_point;
+    const done = on ? await on.evaluate(made(script), options)
+      : await page.evaluate(made(`(o) => (${script})(${at}, o)`), options);
+    if (required && !done?.[required]) throw new Error(done?.reason_code || required + "_failed");
+  };
+  const press = async (seconds, end) => {
+    await page.mouse.move(o.x, o.y);
+    await page.mouse.down({button: o.button});
+    if (seconds) await late(seconds * 1000);
+    if (end) await page.mouse.move(end.x, end.y);
+    await page.mouse.up({button: o.button});
+  };
+  if (o.action === "click" && o.seconds) {
+    if (hidden) await inPage(o.script, {x: o.x, y: o.y, button: o.button, seconds: o.seconds});
+    else await press(o.seconds);
+  } else if (o.action === "click" && !on) {
+    await page.mouse.click(o.x, o.y, {button: o.button, clickCount: o.count});
+  } else if (o.action === "click" && (o.count === 3 || hidden)) {
+    await inPage(o.script, {button: o.button, count: o.count, flags: o.flags});
+  } else if (o.action === "click") {
+    const click = {button: o.button, clickCount: o.count, modifiers: o.modifiers};
+    const refused = (timeout) => on.click({...click, trial: true, timeout}).then(() => "", (error) => error);
+    // An element that never stops moving is clicked where it is.
+    let why = await refused(1000);
+    const force = /not stable/.test(why) && !/not enabled|not visible|intercepts/.test(why);
+    if (why && !force) why = await refused(o.limit - 1000);
+    if (why && !force) throw why;
+    // Done once the input is delivered: what it starts, a page kept busy by it too, is waited for afterwards.
+    await on.click({...click, force, noWaitAfter: true, ...limit}).catch((error) => {
+      if (!String(error).includes("performing click action")) throw error;
+    });
+  } else if (o.action === "hover") {
+    if (hidden) await inPage(o.script, {x: o.x, y: o.y});
+    else await (on ? on.hover(limit) : page.mouse.move(o.x, o.y));
+    if (o.seconds) await late(o.seconds * 1000);
+  } else if (o.action === "type_text") {
+    if (on && o.clear) await on.fill(o.text, limit);
+    else {
+      if (o.clear) await page.keyboard.press("ControlOrMeta+a");
+      await inPage(o.script, {text: o.text}, "ok");
+    }
+    if (o.submit) await page.keyboard.press("Enter");
+  } else if (o.action === "paste") {
+    await inPage(o.script, o.payload, "ok");
+  } else if (o.action === "press_key") {
+    if (on) await on.evaluate((e) => e.focus());
+    await page.keyboard.press(o.key);
+  } else if (o.action === "scroll") {
+    let {dx, dy} = o;
+    if (o.pages) {
+      const [width, height] = on ? await on.evaluate((e) => [e.clientWidth, e.clientHeight])
+        : await page.evaluate(() => [innerWidth, innerHeight]);
+      dx = Math.round(dx * (width || 800));
+      dy = Math.round(dy * (height || 800));
+    }
+    if (on) await inPage(o.script, {dx, dy}, "moved");
+    else if (hidden) await inPage(o.script, {x: o.x ?? 0, y: o.y ?? 0, dx, dy}, "moved");
+    else {
+      if (o.x != null) await page.mouse.move(o.x, o.y);
+      await page.mouse.wheel(dx, dy);
+    }
+  } else if (o.action === "drag") {
+    if (hidden) {
+      const [x, y] = to ? await to.evaluate(made(o.center)) : [o.to_x, o.to_y];
+      await inPage(o.script, {from: on ? undefined : {x: o.x, y: o.y}, to: {x, y}}, "ok");
+    } else if (on && to) await on.dragTo(to, limit);
+    else await press(0, {x: o.to_x, y: o.to_y});
+  } else if (o.action === "set_value") {
+    const kind = await on.evaluate(made(o.kind));
+    if (o[kind] == null) throw new Error("no value for " + kind);
+    if (kind === "select") await on.selectOption(o.select, limit);
+    else if (kind === "text") {
+      await on.fill(o.text, limit);
+      page.__openprogramStill = true;
+    } else if (hidden) await inPage(o.script, {on: o.check}, "ok");
+    else await on.setChecked(o.check, limit);
+  } else if (o.action === "wait") {
+    const seen = () => page.evaluate((text) => !!document.body && document.body.innerText.includes(text), o.text);
+    for (const end = Date.now() + o.seconds * 1000; ;) {
+      // A page on its way to another document cannot be asked: it is asked again.
+      if (await Promise.race([seen().catch(() => false), late(1000)])) return "found";
+      if (Date.now() >= end) return "missing";
+      await late(100);
+    }
+  } else {
+    // back, forward, reload
+    await page[o.action]({waitUntil: "commit"});
   }
-  return rows;
 }"""
 
 
@@ -527,6 +639,8 @@ class ExtensionBrowser:
         self.browser = browser
         #: The id of the selected tab, where the caller keeps ids: a screenshot's scale is its tab's.
         self.tab = ""
+        # The key of the selected tab, and the address it must be at ("" for any).
+        self.key = self.url = ""
         with _lock:
             existing = _clients.get((session, browser))
             if existing is not None and existing.is_alive():
@@ -541,9 +655,16 @@ class ExtensionBrowser:
             found = diagnose(browser, error=exc)
             raise Unavailable(found.message, missing=found.missing, stage=found.stage) from exc
 
-    def _call(self, name: str, arguments: dict[str, Any]) -> tuple[str, list[bytes], bool]:
+    def _call(self, name: str, arguments: dict[str, Any], **about: Any) -> tuple[str, list[bytes], bool]:
+        """One call for the selected tab: its text, its images and whether it failed. ``about`` says to
+        ``playwright_background_tabs.cjs`` how the call differs from an action: ``wait``, the ms in which what
+        it does shows (0 for a read), ``show``, whether the page comes with the answer where the tool would
+        do otherwise, and ``leaves`` for one that may leave a document that is still loading."""
+        step = {**{key: value for key, value in (("tab", self.key), ("url", self.url)) if value}, **about}
         try:
-            result = self.client.call(name, arguments)
+            result = self._sent(name, arguments, step)
+        except TabMoved:
+            raise
         except Exception as exc:
             detail = _scrub_token(str(exc))
             raise Lost(f"the connection to your {NAMES[self.browser]} broke ({detail}). If it did not connect again, "
@@ -552,12 +673,12 @@ class ExtensionBrowser:
         if failed and name != "browser_file_upload" and _CHOOSER_LEFT_OPEN in text:
             # A file chooser nobody answered (an upload click that reported a timeout) holds the page: every
             # call is refused until it closes. Close it, unanswered, and send this call again.
-            closed = self.client.call("browser_file_upload", {})
+            closed = self._sent("browser_file_upload", {}, step)
             if not _failed(closed):
-                result = self.client.call(name, arguments)
+                result = self._sent(name, arguments, step)
                 text, images, failed = _text(result), _images(result), _failed(result)
                 text = "A file chooser left open by an earlier click was closed with no file chosen.\n" + text
-        if not failed and "No open tabs. Navigate to a URL to create one." in text and (name != "browser_tabs" or arguments.get("action") in ("new", "select")):
+        if not failed and "No open tabs. Navigate to a URL to create one." in text and (name != "browser_tabs" or arguments.get("action") == "new"):
             # Detach/reattach can leave response rendering with no tab. Retry
             # observation only; the original action may already have happened.
             expected = str(arguments.get("url") or getattr(self.client, "last_page_url", ""))
@@ -576,20 +697,28 @@ class ExtensionBrowser:
                 text + "\nThe page is no longer attached. Reconnect and inspect it before continuing; do not replay the action.", images)
         return text, images, failed
 
-    def _evaluate(self, function: str, ref: str = "") -> tuple[str, bool]:
-        text, _, failed = self._call("browser_evaluate", {**({"target": ref} if ref else {}), "function": function})
-        return text, failed
-
-    def _hidden(self) -> bool:
-        text, failed = self._evaluate("() => document.visibilityState")
-        return not failed and "hidden" in _evaluated(text)
+    def _sent(self, name: str, arguments: dict[str, Any], step: dict[str, Any]) -> Any:
+        result = self.client.call(name, arguments, step)
+        said = (getattr(result, "meta", None) or {}).get("openprogram") or {}
+        self.client.known_tabs = said.get("tabs")
+        self._width = said.get("width") or 0
+        if said.get("refused"):
+            raise TabMoved("the tab closed or went to another address")
+        return result
 
     # -- tabs -------------------------------------------------------------------
 
+    @property
+    def known(self) -> list[dict[str, Any]] | None:
+        """The attached tabs as the last answer told them; ``None`` before there is one."""
+        return getattr(self.client, "known_tabs", None)
+
     def tabs(self) -> list[dict[str, Any]]:
         """The attached tabs in the order Playwright MCP numbers them: key, url, title and whether it is selected."""
+        self.key = self.url = ""
         try:
-            text, _, failed = self._call("browser_run_code_unsafe", {"code": _LIST_TABS})
+            # Every answer tells the tabs; this call does nothing else.
+            text, _, failed = self._call("browser_run_code_unsafe", {"code": "async () => {}"}, wait=0)
         except _ObservationRequired as exc:
             # Listing changes no page; a connection left with no attached tab is a broken one to its callers.
             raise Lost(f"your {NAMES[self.browser]} lost its attached tab while listing tabs; check that a tab "
@@ -598,28 +727,18 @@ class ExtensionBrowser:
             if "No open tabs" in text:
                 return []
             raise Lost(f"your {NAMES[self.browser]} did not list its tabs: {text}")
-        try:
-            rows = json.loads(_evaluated(text))
-        except ValueError:
-            raise Lost(f"your {NAMES[self.browser]} listed its tabs in a form this version does not read") from None
-        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        return list(self.known or [])
 
-    def select(self, index: int, url: str) -> bool:
-        """Make the tab at ``index`` the one actions go to; False when the tab there is not at ``url`` any more."""
-        try:
-            text, _, failed = self._call("browser_tabs", {"action": "select", "index": index})
-        except _ObservationRequired as exc:
-            raise Lost(f"your {NAMES[self.browser]} lost its attached tab while selecting tab {index}; check "
-                       "that a tab is shared with the Playwright Extension") from exc
-        if failed:
-            return False
-        current = re.search(r"^- \d+: \(current\) \[.*\]\((.*)\)", text, re.M)
-        return current is None or current.group(1) == url
+    def select(self, row: Mapping[str, Any], *, at_url: bool = True) -> bool:
+        """The tab the next actions go to, which each call names; with ``at_url`` they are refused
+        (:class:`TabMoved`) once it is at another address than ``row`` says."""
+        self.key, self.url = str(row.get("key") or ""), str(row.get("url") or "") if at_url else ""
+        return True
 
     # -- actions ----------------------------------------------------------------
 
     def run(self, action: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        """One action on the selected tab; ``index`` names the tab for ``close_tab``."""
+        """One action on the selected tab; ``key`` names the tab for ``close_tab``."""
         try:
             return self._run(action, dict(arguments))
         except _ObservationRequired as observation:
@@ -633,16 +752,18 @@ class ExtensionBrowser:
             except pa.ActionError as exc:
                 return exc.result()
             # The extension's connection page is not an attached web page: open a working tab beside it.
+            self.key = self.url = ""
             return self._result(*self._call("browser_tabs", {"action": "new", "url": url}))
         if action == "close_tab":
-            return self._result(*self._call("browser_tabs", {"action": "close", "index": int(args["index"])}))
+            self.key, self.url = str(args["key"]), ""
+            return self._result(*self._call("browser_tabs", {"action": "close"}, wait=0, leaves=True))
         if action == "get_state":
             return self._state(str(args.get("include") or "tree"))
         if action == "find":
             text, role = str(args.get("text") or ""), str(args.get("role") or "")
             if not text.strip() and not role.strip():
                 return pa.ActionError("text_required", "find needs text, role or both").result()
-            said, _, failed = self._call("browser_snapshot", {})
+            said, _, failed = self._call("browser_snapshot", {}, wait=0)
             if failed:
                 return self._result(said, [], True)
             return {**self._result(said, [], False), "found": pa.find_lines(said, text, role)}
@@ -651,25 +772,21 @@ class ExtensionBrowser:
     def _state(self, include: str) -> dict[str, Any]:
         text, images, failed = ("", [], False)
         if include in ("tree", "all"):
-            text, images, failed = self._call("browser_snapshot", {})
+            text, images, failed = self._call("browser_snapshot", {}, wait=0)
         if include in ("screenshot", "all") and not failed:
-            said, shot, failed = self._call("browser_take_screenshot", {"type": "png"})
-            text, images = (text or said), [*images, *(self._shown(image) for image in shot)]
+            said, shot, failed = self._call("browser_take_screenshot", {"type": "png"}, wait=0)
+            text, images = (text or said), [*images, *(self._shown(image, self._width) for image in shot)]
         return self._result(text, images, failed)
 
-    def _shown(self, image: bytes) -> bytes:
+    def _shown(self, image: bytes, width: float) -> bytes:
         """The screenshot the model sees, and its scale kept for :meth:`_on_page`. Playwright MCP returns one
-        smaller than the page when that has more than 1.15 megapixels, without saying so; its width tells."""
+        smaller than the page when that has more than 1.15 megapixels, without saying so; the page's ``width``
+        tells."""
         image, _ = scaled_png(image)
         across, _ = sides(lambda count: image[:count])
-        said, failed = self._evaluate("() => innerWidth") if across else ("", True)
-        try:
-            width = 0.0 if failed else float(_evaluated(said))
-        except ValueError:
-            width = 0.0
         # Pixels of the screenshot per CSS pixel, by tab, for as long as the connection keeps the tabs' ids.
         self.client.shot_scales = {**getattr(self.client, "shot_scales", {}),
-                                   self.tab: across / width if width > 0 else 1.0}
+                                   self.tab: across / width if across and width > 0 else 1.0}
         return image
 
     def _on_page(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -717,7 +834,8 @@ class ExtensionBrowser:
         closed = "Target page, context or browser has been closed" in error
         if not (stale or closed) or not expected_url:
             return result
-        text, images, failed = self._call("browser_snapshot", {})
+        self.url = ""
+        text, images, failed = self._call("browser_snapshot", {}, wait=0)
         # A reconnect may expose a different tab or only the connection page.
         # Do not call that recovery of the page this action was targeting.
         if failed or self._page_url(text) != expected_url:
@@ -733,26 +851,37 @@ class ExtensionBrowser:
             ref, label = _target(args)
             to_ref, to_label = _target(args, "to_")
             args = self._on_page(args)
+            pointed = args.get("x") is not None and args.get("y") is not None
+            if not ref and (action == "set_value" or action == "drag" and to_ref
+                            or action in ("click", "hover") and not pointed):
+                return {"ok": False, "reason_code": "target_required",
+                        "message": f"{action} needs an element: name it by its ref (or role and name)"
+                                   + ("" if action in ("set_value", "drag") else ", or give x and y")}
+            expected_url = getattr(self.client, "last_page_url", "")
+            result = _explained(self._translated(action, args, ref, to_ref), [(ref, label), (to_ref, to_label)])
         except pa.ActionError as exc:
             return exc.result()
-        pointed = args.get("x") is not None and args.get("y") is not None
-        if not ref and (action == "set_value" or action == "drag" and to_ref
-                        or action in ("click", "hover") and not pointed):
-            return {"ok": False, "reason_code": "target_required",
-                    "message": f"{action} needs an element: name it by its ref (or role and name)"
-                               + ("" if action in ("set_value", "drag") else ", or give x and y")}
-        expected_url = getattr(self.client, "last_page_url", "")
-        result = _explained(self._send(action, args, ref, to_ref), [(ref, label), (to_ref, to_label)])
         return self._recover_action(result, expected_url)
 
-    def _send(self, action: str, args: dict[str, Any], ref: str, to_ref: str) -> dict[str, Any]:
-        try:
-            return self._translated(action, args, ref, to_ref)
-        except pa.ActionError as exc:
-            return exc.result()
+    def _step(self, action: str, args: Mapping[str, Any], ref: str = "", to_ref: str = "", *,
+              wait: int = 300, **options: Any) -> dict[str, Any]:
+        """``action`` on the page in one call, with what its part of ``_STEP`` reads. What a click or a key
+        does may take a moment to show (a menu that opens): ``wait`` ms are given to the first change."""
+        def element(target: str, prefix: str = "") -> dict[str, str] | None:
+            if not target:
+                return None
+            by_role = target.startswith("getByRole(")
+            return {"target": target, **({key: str(args.get(f"{prefix}{key}") or "") for key in ("role", "name")}
+                                         if by_role else {})}
+        payload = {"action": action, "limit": _ACTION_MS, "at_point": pa.AT_POINT, "on": element(ref),
+                   "to_on": element(to_ref, "to_"), "x": args.get("x"), "y": args.get("y"), **options}
+        code = f"async (page) => ({_STEP})(page, {json.dumps(payload, ensure_ascii=False)})"
+        text, images, failed = self._call("browser_run_code_unsafe", {"code": code}, wait=wait,
+                                          show=action != "wait", leaves="travel" in options)
+        return self._result(pa.failure_text(text) if failed else text, images, failed)
 
     def _translated(self, action: str, args: dict[str, Any], ref: str, to_ref: str) -> dict[str, Any]:
-        """One action as Playwright MCP calls; ``ActionError`` for arguments it cannot take."""
+        """One action as one Playwright MCP call; ``ActionError`` for arguments it cannot take."""
         call, on = self._call, ({"target": ref} if ref else {})
         if action == "wait":
             return self._wait(args)
@@ -765,21 +894,19 @@ class ExtensionBrowser:
             if args.get("pattern") or args.get("limit") is not None:
                 raise pa.ActionError("unsupported_option", f"read_console_messages takes only only_errors in "
                                      f"{NAMES[self.browser]}")
-            return self._result(*call("browser_console_messages", {"level": "error" if args.get("only_errors") else "info"}))
+            return self._result(*call("browser_console_messages", {"level": "error" if args.get("only_errors") else "info"},
+                                      wait=0, leaves=True))
         if action == "read_network_requests":
             if args.get("only_errors") or args.get("limit") is not None:
                 raise pa.ActionError("unsupported_option", f"read_network_requests takes only pattern in "
                                      f"{NAMES[self.browser]}")
             return self._result(*call("browser_network_requests",
-                                      {"filter": str(args["pattern"])} if args.get("pattern") else {}))
+                                      {"filter": str(args["pattern"])} if args.get("pattern") else {}, wait=0, leaves=True))
         if action == "navigate":
             url = pa.user_browser_url(args.get("url"), "navigate")
-            return self._result(*call("browser_navigate", {"url": url}))
-        if action == "back":
-            return self._result(*call("browser_navigate_back", {}))
-        if action in ("forward", "reload"):
-            return self._result(*call("browser_evaluate", {
-                "function": "() => history.forward()" if action == "forward" else "() => location.reload()"}))
+            return self._result(*call("browser_navigate", {"url": url}, leaves=True))
+        if action in ("back", "forward", "reload"):
+            return self._step({"back": "goBack", "forward": "goForward"}.get(action, action), {}, travel=True)
         if action == "click":
             return self._click(args, ref)
         if action == "hover":
@@ -787,8 +914,7 @@ class ExtensionBrowser:
         if action == "type_text":
             return self._type(args, ref)
         if action == "paste":
-            script = pa.bound_call(pa.PASTE_SCRIPT, pa.paste_payload(args), with_element=bool(ref), require="ok")
-            return self._result(*call("browser_evaluate", {**on, "function": script}))
+            return self._step(action, args, ref, script=pa.PASTE_SCRIPT, payload=pa.paste_payload(args), wait=100)
         if action == "set_value":
             return self._set_value(args, ref)
         if action == "press_key":
@@ -798,11 +924,7 @@ class ExtensionBrowser:
             written = str(args.get("key") or "").strip()
             if not written:
                 raise pa.ActionError("key_required", "press_key needs key, such as Return or ctrl+a")
-            if ref:
-                text, images, failed = call("browser_evaluate", {**on, "function": "(element) => element.focus()"})
-                if failed:
-                    return self._result(text, images, failed)
-            return self._result(*call("browser_press_key", {"key": _playwright_key(written)}))
+            return self._step(action, args, ref, key=_playwright_key(written))
         if action == "scroll":
             return self._scroll(args, ref)
         if action == "drag":
@@ -811,12 +933,8 @@ class ExtensionBrowser:
             if not (ref and to_ref) and any(args.get(key) is None for key in ("x", "y", "to_x", "to_y")):
                 raise pa.ActionError("unsupported_option", f"in {NAMES[self.browser]} a drag goes from element to "
                                      "to_element, or from x,y to to_x,to_y")
-            if self._hidden():
-                return self._page_drag(args, ref, to_ref)
-            if ref and to_ref:
-                return self._result(*call("browser_drag", {"startTarget": ref, "endTarget": to_ref}))
-            return self._result(*call("browser_mouse_drag_xy", {"startX": args["x"], "startY": args["y"],
-                                                                "endX": args["to_x"], "endY": args["to_y"]}))
+            return self._step(action, args, ref, to_ref, script=pa.DRAG_SCRIPT, center=pa.CENTER_SCRIPT,
+                              button="left", to_x=args.get("to_x"), to_y=args.get("to_y"))
         return {"ok": False, "reason_code": "unsupported_action",
                 "message": f"{action} is not available in {NAMES[self.browser]}"}
 
@@ -841,7 +959,7 @@ class ExtensionBrowser:
         options = {"field": number, "name": payload["name"], "type": payload["mimeType"],
                    "data": base64.b64encode(payload["buffer"]).decode("ascii")}
         script = pa.bound_call(pa.FILE_DROP_SCRIPT, options, with_element=bool(ref))
-        text, images, failed = self._call("browser_evaluate", {**({"target": ref} if ref else {}), "function": script})
+        text, images, failed = self._call("browser_evaluate", {**({"target": ref} if ref else {}), "function": script}, show=True)
         if failed:
             return self._result(text, images, True)
         try:
@@ -876,137 +994,48 @@ class ExtensionBrowser:
     def _click(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
         click = pa.click_options(args)
         hold = pa.hold_seconds(args.get("seconds"))
-        if hold:
-            if ref or click["modifiers"] or click["count"] != 1:
-                raise pa.ActionError("unsupported_option", f"a long press in {NAMES[self.browser]} is a single click "
-                                     "by x,y with seconds")
-            if self._hidden():
-                script = pa.bound_call(pa.HOLD_SCRIPT, {"x": args["x"], "y": args["y"], "button": click["button"],
-                                                        "seconds": hold}, at_point=True)
-                return self._result(*self._call("browser_evaluate", {"function": script}))
-            text, images, failed = self._call("browser_mouse_move_xy", {"x": args["x"], "y": args["y"]})
-            if failed:
-                return self._result(text, images, failed)
-            self._call("browser_mouse_down", {"button": click["button"]})
-            time.sleep(hold)
-            return self._result(*self._call("browser_mouse_up", {"button": click["button"]}))
-        if not ref:
-            if click["modifiers"]:
-                raise pa.ActionError("unsupported_option", f"a click by x,y with modifiers is not available in "
-                                     f"{NAMES[self.browser]}; name the element")
-            return self._result(*self._call("browser_mouse_click_xy", {
-                "x": args.get("x"), "y": args.get("y"), "button": click["button"], "clickCount": click["count"]}))
-        # Playwright MCP clicks once or twice. A triple click, and any click on a tab behind others (Chrome stops
-        # drawing it, and a real click waits for frames that never come), is sent as events in the page.
-        if click["count"] == 3 or self._hidden():
-            script = pa.bound_call(pa.POINTER_SCRIPT, {
-                "button": click["button"], "count": click["count"], "flags": click["flags"]})
-            return self._result(*self._call("browser_evaluate", {"target": ref, "function": script}))
-        # Only what differs from a plain click, so a plain one stays the minimal call.
-        return self._result(*self._call("browser_click", {
-            "target": ref,
-            **({"doubleClick": True} if click["count"] == 2 else {}),
-            **({"button": click["button"]} if click["button"] != "left" else {}),
-            **({"modifiers": click["modifiers"]} if click["modifiers"] else {})}))
+        if hold and (ref or click["modifiers"] or click["count"] != 1):
+            raise pa.ActionError("unsupported_option", f"a long press in {NAMES[self.browser]} is a single click "
+                                 "by x,y with seconds")
+        if not ref and click["modifiers"]:
+            raise pa.ActionError("unsupported_option", f"a click by x,y with modifiers is not available in "
+                                 f"{NAMES[self.browser]}; name the element")
+        return self._step("click", args, ref, script=pa.HOLD_SCRIPT if hold else pa.POINTER_SCRIPT, seconds=hold, **click)
 
     def _hover(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
-        rest = pa.hold_seconds(args.get("seconds"), 0.8)
-        if not ref and self._hidden():
-            # Moving the real pointer over a tab nobody is looking at waits for frames that never come.
-            script = pa.bound_call(pa.HOVER_SCRIPT, {"x": args["x"], "y": args["y"]}, at_point=True)
-            result = self._result(*self._call("browser_evaluate", {"function": script}))
-        elif not ref:
-            result = self._result(*self._call("browser_mouse_move_xy", {"x": args["x"], "y": args["y"]}))
-        elif self._hidden():
-            # Chrome stops drawing a tab nobody is looking at, and a real hover waits for its frames.
-            result = self._result(*self._call("browser_evaluate", {"target": ref, "function": pa.HOVER_SCRIPT}))
-        else:
-            result = self._result(*self._call("browser_hover", {"target": ref}))
-        if result.get("ok") and rest:
-            time.sleep(rest)
-        return result
+        return self._step("hover", args, ref, script=pa.HOVER_SCRIPT, wait=100,
+                          seconds=pa.hold_seconds(args.get("seconds"), 0.8))
 
     def _scroll(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
-        size = (0.0, 0.0)
-        if args.get("pixels") in (None, ""):
-            measured, failed = self._evaluate("(e) => [e.clientWidth, e.clientHeight]" if ref else
-                                              "() => [innerWidth, innerHeight]", ref)
-            try:
-                width, height = json.loads(_evaluated(measured)) if not failed else (0, 0)
-                size = (float(width or 0), float(height or 0))
-            except (TypeError, ValueError):
-                size = (0.0, 0.0)
-        dx, dy = pa.scroll_delta(args, size)
-        if ref:
-            script = pa.bound_call(pa.SCROLL_SCRIPT, {"dx": dx, "dy": dy}, require="moved")
-            return self._result(*self._call("browser_evaluate", {"target": ref, "function": script}))
-        if self._hidden():
-            # A wheel over a tab behind others waits for frames that never come: scroll in the page instead,
-            # from the element at the point, or the page.
-            x, y = args.get("x"), args.get("y")
-            point = {"x": x, "y": y} if x is not None and y is not None else {"x": 0, "y": 0}
-            script = pa.bound_call(pa.SCROLL_SCRIPT, {**point, "dx": dx, "dy": dy}, require="moved", at_point=True)
-            return self._result(*self._call("browser_evaluate", {"function": script}))
-        if args.get("x") is not None and args.get("y") is not None:
-            text, images, failed = self._call("browser_mouse_move_xy", {"x": args["x"], "y": args["y"]})
-            if failed:
-                return self._result(text, images, failed)
-        return self._result(*self._call("browser_mouse_wheel", {"deltaX": dx, "deltaY": dy}))
+        # Without pixels the step measures what it scrolls: dx and dy are shares of its size.
+        pages = args.get("pixels") in (None, "")
+        dx, dy = pa.scroll_delta(args, (1000, 1000))
+        return self._step("scroll", args, ref, script=pa.SCROLL_SCRIPT, pages=pages, wait=100,
+                          dx=dx / 1000 if pages else dx, dy=dy / 1000 if pages else dy)
 
     def _type(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
         text = args.get("text")
         if not isinstance(text, str):
             raise pa.ActionError("text_required", "type_text needs text")
-        if ref and args.get("clear"):
-            result = self._call("browser_type", {"target": ref, "text": text})
-        else:
-            # Into the focused element, or at the caret of the named one: the text is inserted, not filled.
-            if args.get("clear"):
-                self._call("browser_press_key", {"key": "ControlOrMeta+a"})
-            script = pa.bound_call(pa.INSERT_TEXT_SCRIPT, {"text": text}, with_element=bool(ref), require="ok")
-            result = self._call("browser_evaluate", {**({"target": ref} if ref else {}), "function": script})
-        if args.get("submit") and not result[2]:
-            result = self._call("browser_press_key", {"key": "Enter"})
-        return self._result(*result)
+        # Into the focused element, or at the caret of the named one: the text is inserted, not filled.
+        return self._step("type_text", args, ref, script=pa.INSERT_TEXT_SCRIPT, text=text, wait=300 if args.get("submit") else 0,
+                          clear=bool(args.get("clear")), submit=bool(args.get("submit")))
 
     def _set_value(self, args: dict[str, Any], ref: str) -> dict[str, Any]:
-        said, failed = self._evaluate(pa.FIELD_KIND_SCRIPT, ref)
-        if failed:
-            return self._result(said, [], True)
-        kind = _evaluated(said).strip('"')
-        if kind == "select":
-            return self._result(*self._call("browser_select_option", {"target": ref, "values": pa.option_values(args)}))
-        if kind == "check" and self._hidden():
-            # Playwright waits for the box to hold still over two frames, which a tab behind others never draws.
-            script = pa.bound_call(pa.CHECK_SCRIPT, {"on": pa.checked(args)}, require="ok")
-            return self._result(*self._call("browser_evaluate", {"target": ref, "function": script}))
-        if kind == "check":
-            on = "true" if pa.checked(args) else "false"
-            return self._result(*self._call("browser_fill_form", {"fields": [
-                {"name": ref, "type": "checkbox", "target": ref, "value": on}]}))
-        value = args.get("value")
-        return self._result(*self._call("browser_type", {"target": ref, "text": "" if value is None else str(value)}))
-
-    def _page_drag(self, args: dict[str, Any], ref: str, to_ref: str) -> dict[str, Any]:
-        """A drag as page events, for a tab behind others: Chrome draws it no frames, and real pointer
-        moves and Playwright's own drag wait for them."""
-        if to_ref:
-            said, failed = self._evaluate(pa.CENTER_SCRIPT, to_ref)
-            if failed:
-                return self._result(said, [], True)
+        def as_kind(read) -> tuple[Any, pa.ActionError | None]:
             try:
-                end = json.loads(_evaluated(said))
-                to = {"x": float(end[0]), "y": float(end[1])}
-            except (TypeError, ValueError, IndexError):
-                return self._result(said, [], True)
-        else:
-            to = {"x": float(args["to_x"]), "y": float(args["to_y"])}
-        if ref:
-            script = pa.bound_call(pa.DRAG_SCRIPT, {"to": to}, require="ok")
-            return self._result(*self._call("browser_evaluate", {"target": ref, "function": script}))
-        options = {"from": {"x": float(args["x"]), "y": float(args["y"])}, "to": to}
-        script = pa.bound_call(pa.DRAG_SCRIPT, options, with_element=False, require="ok")
-        return self._result(*self._call("browser_evaluate", {"function": script}))
+                return read(args), None
+            except pa.ActionError as exc:
+                return None, exc
+        # Which of them it takes shows only on the page.
+        (select, no_select), (check, no_check) = as_kind(pa.option_values), as_kind(pa.checked)
+        value = args.get("value")
+        result = self._step("set_value", args, ref, script=pa.CHECK_SCRIPT, kind=pa.FIELD_KIND_SCRIPT, select=select,
+                            check=check, text="" if value is None else str(value))
+        for kind, refused in (("select", no_select), ("check", no_check)):
+            if refused and not result["ok"] and f"no value for {kind}" in result["result"]:
+                raise refused
+        return result
 
     def _wait(self, args: dict[str, Any]) -> dict[str, Any]:
         """Until a text is on the page, or for some seconds; the same limits as the built-in browser."""
@@ -1016,19 +1045,13 @@ class ExtensionBrowser:
         except (TypeError, ValueError) as exc:
             raise pa.ActionError("invalid_seconds", "seconds must be a number") from exc
         if not text:
-            return self._result(*self._call("browser_wait_for", {"time": seconds}))
-        shows = f"() => !!document.body && document.body.innerText.includes({json.dumps(text, ensure_ascii=False)})"
-        deadline = time.monotonic() + seconds
-        while True:
-            found, failed = self._evaluate(shows)
-            if failed:
-                return self._result(found, [], True)
-            if _evaluated(found) == "true":
-                return self._result(f"{text!r} is on the page", [], False)
-            if time.monotonic() >= deadline:
-                return {**self._result(f"{text!r} did not appear within {seconds:g}s", [], True),
-                        "reason_code": "text_not_found"}
-            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+            return self._result(*self._call("browser_wait_for", {"time": seconds}, wait=0, leaves=True))
+        result = self._step("wait", {}, travel=True, wait=0, text=text, seconds=seconds)
+        if not result["ok"]:
+            return result
+        if "found" in _evaluated(result["result"]):
+            return self._result(f"{text!r} is on the page", [], False)
+        return {**self._result(f"{text!r} did not appear within {seconds:g}s", [], True), "reason_code": "text_not_found"}
 
 
 def _playwright_key(chord: str) -> str:
@@ -1042,6 +1065,6 @@ def _evaluated(text: str) -> str:
     return (match.group(1) if match else text).strip()
 
 
-__all__ = ["BROWSERS", "ExtensionBrowser", "Lost", "NAMES", "STORE_URL", "Stage", "Unavailable", "bundles",
+__all__ = ["BROWSERS", "ExtensionBrowser", "Lost", "NAMES", "STORE_URL", "Stage", "TabMoved", "Unavailable", "bundles",
            "close_session", "connect", "connected", "diagnose", "engine", "installed", "installed_browsers", "label",
            "programs", "status", "token"]

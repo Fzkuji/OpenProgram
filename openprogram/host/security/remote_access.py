@@ -492,8 +492,8 @@ def state_dir() -> Path:
 def node_name() -> str:
     """The name this computer asks for on the tailnet: ``openprogram-<host>``.
 
-    A named profile adds its name, so the development instance and the
-    stable one never ask for the same name.
+    A named profile adds its name, so two profiles never ask for the
+    same name.
     """
     from openprogram.state.paths import get_active_profile
 

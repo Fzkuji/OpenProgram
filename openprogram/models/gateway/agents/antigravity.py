@@ -35,12 +35,12 @@ kept for the agent, is the level the gateway asks for when a request
 names none.
 
 agy (Antigravity's CLI) reads config.json's gateway too and has no setting
-of its own to stay off it, so one not connected on its own row follows the
-app onto OpenProgram (``agy.through_app``); the notice says that as well,
-and that the models of the user's own Google sign-in leave the app's list
-until it is off OpenProgram. The app is found by its bundle on macOS and by
-what its installer registered on Windows (``desktop_apps``); on
-Linux, a tarball with no desktop entry, by the file its backend writes.
+of its own to stay off it, so it follows the app onto OpenProgram; the
+notice says that as well, and that the models of the user's own Google
+sign-in leave the app's list until it is off OpenProgram. The app is found
+by its bundle on macOS and by what its installer registered on Windows
+(``desktop_apps``); on Linux, a tarball with no desktop entry, by the file
+its backend writes.
 """
 from __future__ import annotations
 
@@ -211,10 +211,10 @@ def _notice() -> str:
     return tr("Antigravity reads its gateway at start-up — restart Antigravity to use OpenProgram's models. On a "
               "gateway it uses no Google sign-in, so what Google turns on for your account (its experiments, and "
               "commands such as /boost, /teamwork, /plugin and /generative_ui) is gone while it's on OpenProgram; "
-              "turning it off here gives that back. An agy not connected on its own row follows it too. ",
+              "turning it off here gives that back. The Antigravity CLI (agy) reads the same file, so it uses OpenProgram too. ",
               "Antigravity 在启动时读取网关；请重启 Antigravity 以使用 OpenProgram 的模型。使用网关时它不使用 Google 登录，"
               "因此 Google 为你的账号开启的功能（实验功能，以及 /boost、/teamwork、/plugin、/generative_ui 等命令）"
-              "在使用 OpenProgram 期间不可用；在这里停用后会恢复。没有单独连接的 agy 也会随它一起使用 OpenProgram。") + _notice_own()
+              "在使用 OpenProgram 期间不可用；在这里停用后会恢复。Antigravity CLI（agy）读取同一个文件，因此也会一起使用 OpenProgram。") + _notice_own()
 
 
 def _notice_own() -> str:

@@ -460,8 +460,13 @@ def test_organize_ranking_guidance_pruning_and_move_carry(tmp_path, monkeypatch)
     root = _write_files(tmp_path / "mem", {
         "topics/core.md": (
             "# Core\n\n"
-            "Legacy printer IP was 10.0.0.5.[^e-1111111111] ^oldcore1\n\n"
-            "[^e-1111111111]: Time: `2026-09-01`; Sources: [printer](/s/s1#m1)\n"
+            "Always reply concisely in Chinese.[^e-1111111111] ^oldcore1\n\n"
+            "[^e-1111111111]: Time: `2026-09-01`; Sources: [rule](/s/s1#m1)\n"
+        ),
+        "topics/legacy.md": (
+            "# Legacy\n\n"
+            "Legacy printer IP was 10.0.0.5.[^e-4444444444] ^oldnote1\n\n"
+            "[^e-4444444444]: Time: `2026-09-01`; Sources: [printer](/s/s1#m4)\n"
         ),
         "topics/alpha.md": (
             "# Alpha\n\n"
@@ -481,25 +486,27 @@ def test_organize_ranking_guidance_pruning_and_move_carry(tmp_path, monkeypatch)
         recall_usage.record_recalls(
             root, [("hotrule1", "topics/zebra.md")], now=now - timedelta(days=1),
         )
-    recall_usage.record_recalls(root, [("deleted99", "topics/gone.md")], now=now)
+    recall_usage.record_recalls(root, [("deleted99", "topics/gone.md")], now=now - timedelta(days=40))
 
-    # Simulate alpha and zebra changed since base_commit (leaving topics/core.md untouched).
+    # Simulate alpha, legacy, and zebra changed since base_commit (leaving topics/core.md untouched).
     monkeypatch.setattr(
         organizing, "changed_topics",
-        lambda *_a, **_k: {"topics/alpha.md", "topics/zebra.md"},
+        lambda *_a, **_k: {"topics/alpha.md", "topics/legacy.md", "topics/zebra.md"},
     )
     monkeypatch.setattr(organizing, "head", lambda *_a, **_k: "head-commit-sha")
     monkeypatch.setattr(organizing, "git_commit_state", lambda *_a, **_k: None)
 
-    # classify_usage marks oldcore1 (>30d, 0 recalls) stale, protects fresh001 (<30d),
-    # and marks hotrule1 as a hot promotion candidate.
+    # classify_usage strictly exempts topics/core.md (always-on standing rules must
+    # never be flagged stale for 0 BM25 recalls), marks old non-core note stale,
+    # protects fresh001 (<30d), and marks hotrule1 as a hot promotion candidate.
     classified = recall_usage.classify_usage(
-        root, ["topics/core.md", "topics/alpha.md", "topics/zebra.md"], now=now,
+        root, ["topics/core.md", "topics/legacy.md", "topics/alpha.md", "topics/zebra.md"], now=now,
     )
     assert [b["memory_id"] for b in classified["hot_blocks"]] == ["hotrule1"]
-    assert [b["memory_id"] for b in classified["stale_blocks"]] == ["oldcore1"]
+    assert [b["memory_id"] for b in classified["stale_blocks"]] == ["oldnote1"]
 
-    # organize_scope automatically pulls topics/core.md in and ranks zebra before alpha!
+    # organize_scope automatically pulls topics/core.md in (because hotrule1 qualifies
+    # for promotion) and ranks zebra before alpha!
     scope = organizing.organize_scope(root, base_commit, now=now)
     assert "topics/core.md" in scope
     assert scope.index("topics/zebra.md") < scope.index("topics/alpha.md")
@@ -510,7 +517,8 @@ def test_organize_ranking_guidance_pruning_and_move_carry(tmp_path, monkeypatch)
     api.organize_topics(root, agent=object(), touched=set(scope))
     assert "Recall & citation usage" in captured["task"]
     assert "topics/zebra.md#^hotrule1" in captured["task"]
-    assert "topics/core.md#^oldcore1" in captured["task"]
+    assert "topics/legacy.md#^oldnote1" in captured["task"]
+    assert "topics/core.md#^oldcore1" not in captured["task"]
 
     # organize_changed prunes orphaned entries from recall-usage.json.
     monkeypatch.setattr(
@@ -534,11 +542,17 @@ def test_organize_ranking_guidance_pruning_and_move_carry(tmp_path, monkeypatch)
 
 
 def test_memory_map_and_core_overflow_promote_recalled_facts(tmp_path):
-    from openprogram.state.memory.runtime import derived_views, memory_guide, recall_usage
+    from openprogram.state.memory.runtime import (
+        core_pins,
+        derived_views,
+        memory_guide,
+        recall_usage,
+    )
 
     now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
 
-    # 1. MEMORY.md map fitting promotes a frequently recalled section over untouched ones.
+    # 1. MEMORY.md map fitting is KV-cache-pure: live recall_usage mutations never
+    #    change fit_map(); committed recent_events.jsonl promotes the active section.
     filler = "x" * 1_600
     text = (
         "# Memory map\n\nOverview.\n\n"
@@ -546,16 +560,27 @@ def test_memory_map_and_core_overflow_promote_recalled_facts(tmp_path):
         f"## Rules\n\n- `topics/rules/style.md` {filler}\n\n"
         f"## Archive\n\n- `topics/archive/old.md` {filler}\n"
     )
+    before_recall = memory_guide.fit_map(text, 2_400, tmp_path)
     for _ in range(5):
         recall_usage.record_recalls(
             tmp_path, [("rule001", "topics/rules/style.md")], now=now,
         )
+    assert memory_guide.fit_map(text, 2_400, tmp_path) == before_recall
+
+    (tmp_path / "topics" / "rules").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "topics" / "rules" / "style.md").write_text(
+        "# Style\n\nPrefer ruff. ^rule001\n", encoding="utf-8",
+    )
+    (tmp_path / "recent_events.jsonl").write_text(
+        json.dumps({"memory_id": "rule001", "topic_path": "rules/style.md", "action": "write"}) + "\n",
+        encoding="utf-8",
+    )
     shown = memory_guide.fit_map(text, 2_400, tmp_path)
     assert "## Rules" in shown
     assert "## Devices" not in shown and "## Archive" not in shown
 
-    # 2. topics/core.md overflow prioritizes actively recalled/cited blocks inside budget
-    #    while dropping never-cited stale blocks first (keeping original file order!).
+    # 2. topics/core.md overflow prioritizes explicitly pinned blocks (via core-pins.json)
+    #    first while keeping original file order, and measures stripped tokens (not footnotes).
     (tmp_path / "topics").mkdir(parents=True, exist_ok=True)
     paragraphs = []
     for idx in range(10):
@@ -566,20 +591,21 @@ def test_memory_map_and_core_overflow_promote_recalled_facts(tmp_path):
     (tmp_path / "topics" / "core.md").write_text(
         "# Core\n\n## Preferences\n\n" + "\n".join(paragraphs), encoding="utf-8",
     )
-    # Mark later blocks core0007 and core0009 as heavily recalled/cited.
-    for _ in range(5):
-        recall_usage.record_recalls(tmp_path, [("core0009", "topics/core.md")], now=now)
-    recall_usage.record_citations(tmp_path, ["core0007"], now=now)
+    # Pin later blocks core0007 and core0009.
+    core_pins.set_pinned(tmp_path, "core0009", True)
+    core_pins.set_pinned(tmp_path, "core0007", True)
 
-    block = derived_views.render_core_block(tmp_path, budget_tokens=160)
+    block = derived_views.render_core_block(tmp_path, budget_tokens=60)
     rendered = memory_guide.split((tmp_path / "MEMORY.md").read_text(encoding="utf-8"))[1]
-    assert block.tokens <= 160
+    assert block.tokens <= 60
+    assert block.master_tokens > 60
+    assert set(block.pinned) == {"core0007", "core0009"}
     assert "^core0009" in rendered
     assert "^core0007" in rendered
     assert "## Preferences" in rendered
     # Original file order preserved among kept paragraphs.
     assert rendered.index("^core0007") < rendered.index("^core0009")
-    # Never-cited blocks dropped instead of the recalled ones.
+    # Unpinned blocks dropped instead of pinned ones.
     assert block.dropped
     assert "core0009" not in block.dropped and "core0007" not in block.dropped
 

@@ -416,6 +416,5 @@ def test_no_local_build_leaves_its_openprogram_wheel_in_uvs_cache() -> None:
         for path in sorted((ROOT / folder).rglob("*.sh")):
             for command in wheel.findall(path.read_text(encoding="utf-8")):
                 found.setdefault(path.name, []).append("--no-cache" in command)
-    assert set(found) == {"build-product-runtime.sh", "prepare-desktop-runtime.sh", "package-incremental-app.sh",
-                          "refresh-dev-instance.sh"}
+    assert set(found) == {"build-product-runtime.sh"}
     assert all(all(kept_out) for kept_out in found.values()), found

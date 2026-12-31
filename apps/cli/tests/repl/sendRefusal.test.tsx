@@ -29,7 +29,7 @@ const idle = (run_seq: number) => ({ type: 'session_loaded', data: {
 
 describe('an answer that does not admit the message', () => {
   it.each(cases)('$expect: $name', async ({ expect: outcome, code, after_ack, frames }) => {
-    const { view, sendText, chats, ack, emit } = interactive();
+    const { view, sendText, chats, messages, ack, emit } = interactive();
     try {
       const image = join(process.env.OPENPROGRAM_STATE_DIR!, 'plan.png');
       writeFileSync(image, Buffer.from([1, 2, 3]));
@@ -63,12 +63,14 @@ describe('an answer that does not admit the message', () => {
         expect(chats().map(chat => chat.text)).toEqual([sent!.text, 'typed since']);
         await view.type(KEYS.escape);
       } else {
-        // Its turn still owns the branch: the next message waits for it.
-        expect(chats()).toHaveLength(1);
+        // The next message goes to the Worker once that has answered this one, whose turn still runs.
+        expect(chats()).toHaveLength(after_ack ? 2 : 1);
         if (!after_ack) ack(sent!.client_request_id, 'mine');
-        emit({ type: 'running_task_clear', data: { session_id: 'selected', execution_id: 'mine', run_seq: 5 } });
         await view.settle();
         expect(chats().map(chat => chat.text)).toEqual([sent!.text, 'typed since']);
+        await view.type(KEYS.escape);
+        await view.settle();
+        expect(messages('execution.cancel')).toMatchObject([{ execution_id: 'mine' }]);
       }
     } finally { view.unmount(); }
   });

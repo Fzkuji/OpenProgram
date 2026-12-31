@@ -6,54 +6,21 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">安装方式</th><th scope="col"><code translate="no">self_update(action="prepare")</code></th></tr></thead>
 <tbody>
-<tr><th scope="row">开发版（<code translate="no">dev</code> profile，源码仓库有 <code translate="no">dev</code> 分支）</th><td>把提交落到 <code translate="no">dev</code>，部署到开发版并在那里检查，这就是整个更新。<a href="development-checkout.zh.html">开发 checkout</a></td></tr>
 <tr><th scope="row">版本库（<code translate="no">~/.openprogram/runtime</code>）里的 App 或终端安装，所有系统</th><td>构建、测试并切换到新版本：<a href="../capabilities/self-update.zh.html">自更新</a></td></tr>
-<tr><th scope="row">正式版 App（Developer ID 签名）</th><td>创建请求前说明无法重建已发布的 App，并指向设置里的<strong>检查更新</strong></td></tr>
-<tr><th scope="row">macOS 上的其他打包 App</th><td>构建并安装进 App，见下文</td></tr>
-<tr><th scope="row">Windows 或 Linux 上不在版本库里的 release 安装</th><td>创建请求前说明这台机器没有源码更新控制器</td></tr>
+<tr><th scope="row">其他 App 或 release 安装</th><td>创建请求前说明无法安装改动，并指向 <code translate="no">openprogram upgrade</code> 和设置里的<strong>检查更新</strong></td></tr>
 <tr><th scope="row">普通开发者 checkout</th><td>说明不激活任何东西；从 checkout 重启 worker</td></tr>
 </tbody>
 </table>
-<p class="note">状态：每个激活级别都已在默认 App 中端到端验证。未完成：跨重启的其他任务，以及对话和标签恢复的真实 App 验收。</p>
-
 <h2 id="recovering-a-conversational-self-update"><span id="恢复对话内自更新"></span>恢复</h2>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">运行</th></tr></thead>
 <tbody>
-<tr><th scope="row">默认 App 卡在维护状态</th><td><code translate="no">openprogram self-update status --json</code><br><code translate="no">openprogram self-update status UPDATE_ID --json</code><br><code translate="no">openprogram self-update repair UPDATE_ID</code></td></tr>
-<tr><th scope="row">App 或普通 CLI 无法启动</th><td><code translate="no">"$HOME/.openprogram/self-updates/UPDATE_ID/recover.sh" status</code><br><code translate="no">"$HOME/.openprogram/self-updates/UPDATE_ID/recover.sh" repair</code></td></tr>
-<tr><th scope="row">supervisor 中途停止</th><td><code translate="no" data-claim="example">recover.sh resume</code>，在原授权和期限内</td></tr>
+<tr><th scope="row">新版本和它之前的版本都没有通过检查</th><td>在<strong>设置 → 版本与更新</strong>里选一个版本，或在终端运行 <code translate="no">openprogram versions list</code> 和 <code translate="no">openprogram versions use VERSION_ID</code></td></tr>
+<tr><th scope="row">更新程序中途停止</th><td>不用处理：系统会重新启动它，它会继续完成或退回</td></tr>
 <tr><th scope="row">停止更新，包括诊断、修正和测试</th><td>在聊天里 <code translate="no">self_update(action="cancel", update_id=…)</code></td></tr>
 </tbody>
 </table>
-
-<details>
-<summary>repair 做什么、拒绝什么</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
-<tbody>
-<tr><th scope="row">运行</th><td>本地终端，不启动 Agent。需要交互式终端，并准确输入与操作、版本和计划摘要一起显示的确认内容。没有 <code translate="no">--yes</code> 或强制解除</td></tr>
-<tr><th scope="row">授权</th><td>已授权的操作只能在原来的十分钟内继续；失败或过期后需要重新确认</td></tr>
-<tr><th scope="row">控制程序</th><td>更新前保存。能回退时恢复旧 App；已开始不可逆提交时，只有原始验收证据完整才完成提交</td></tr>
-<tr><th scope="row">拒绝</th><td>已中止且未激活的事务保持旧 App。证据缺失或变化时继续维护状态</td></tr>
-<tr><th scope="row">收尾</th><td>重启默认 worker，检查 App 身份和实际服务，解除维护。不新建验收 Job，结论不变。独立结果记录恢复了哪个版本，服务恢复不代表失败的功能已经正常</td></tr>
-<tr><th scope="row"><code translate="no" data-claim="example">recover.sh</code></th><td>使用 App 外保存的 runtime，默认 <code translate="no">status</code>。<code translate="no">repair</code> 仍要交互确认，不绕过失败证据或过期授权。<code translate="no">resume</code> 不批准新更新，也不重建验收 Job</td></tr>
-</tbody>
-</table>
-</details>
-
-<details>
-<summary>登录时恢复</summary>
-<ul>
-<li>激活前发布 <code translate="no">~/Library/LaunchAgents/ai.openprogram.self-update.recovery.UPDATE_ID.plist</code>。之后每次登录运行一次，不依赖 App；没有常驻进程或周期重试，写入文件也不启动任何东西。</li>
-<li>不在登录或磁盘解锁前运行。当前登录会话中 App 和控制进程都停止时，运行保存的脚本。</li>
-<li>新任务使用 launchd 的 <code translate="no">Standard</code> 进程类型。已保存的 <code translate="no">Background</code> 项保留绑定和调度策略。</li>
-<li>运行环境验证和恢复 controller 前，进度写入 <code translate="no">bootstrap.log</code>。</li>
-<li>已结束的更新在同一状态锁内验证保存的 runtime，只移除内容未变的登录文件，不重新哈希整个 runtime。保存的 runtime、脚本和证据保留。</li>
-<li>可信恢复文件缺失或损坏时需人工处理，不从未验证的 App 重建。</li>
-</ul>
-</details>
 
 <h2 id="undoing-a-change">撤销修改</h2>
 <table class="stack fixed">
@@ -61,7 +28,6 @@
 <tbody>
 <tr><th scope="row">版本号</th><td>回到正好那个版本，之后的内容不再运行。被丢下的提交留在 <code translate="no">refs/openprogram/undone/</code>。不在磁盘上的版本从其提交重新构建。</td></tr>
 <tr><th scope="row">提交</th><td>revert 这一个提交，后面的保留。后面的提交改过同样的行时，停下并列出文件。</td></tr>
-<tr><th scope="row">在开发版里</th><td>目标是提交：revert 落到 <code translate="no">dev</code>，和其他改动一样部署。</td></tr>
 </tbody>
 </table>
 <p>在终端里，当前版本坏了也能用：</p>
@@ -84,12 +50,12 @@ openprogram versions use VERSION_ID</code></pre>
 <tr><th scope="row"><code translate="no">docs/**</code>、<code translate="no">scripts/docs_site/**</code></th><td>文档站</td><td>不重启</td></tr>
 <tr><th scope="row"><code translate="no">apps/cli/**</code></th><td>终端 UI 包</td><td>不重启。新的终端会话使用它。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/**</code>、<code translate="no">setup.py</code></th><td>wheel 和文档</td><td>worker。App 窗口保持打开并显示正在更新。</td></tr>
-<tr><th scope="row"><code translate="no">apps/desktop/**</code></th><td>Desktop archive</td><td>App 退出后重新打开</td></tr>
-<tr><th scope="row">依赖锁文件、各 <code translate="no">package.json</code>、<code translate="no">scripts/release/**</code>、<code translate="no">apps/desktop/scripts/**</code>、<code translate="no">apps/desktop/build/**</code> 及其他路径</th><td>完整 App</td><td>App 退出后重新打开</td></tr>
+<tr><th scope="row"><code translate="no">apps/desktop/**</code></th><td>App 代码</td><td>App 退出后重新打开</td></tr>
+<tr><th scope="row">依赖锁文件、各 <code translate="no">package.json</code>、<code translate="no">scripts/release/**</code>、<code translate="no">apps/desktop/scripts/**</code>、<code translate="no">apps/desktop/build/**</code> 及其他路径</th><td>全部</td><td>由实际差异决定：worker；App 自己的代码有变化时还有 App</td></tr>
 <tr><th scope="row"><code translate="no">tests/**</code>、<code translate="no">README.md</code>、<code translate="no">.github/**</code> 等</th><td>不影响发布内容</td><td>不重启</td></tr>
 </tbody>
 </table>
-<p class="note">与 <code translate="no">Contents/Resources/openprogram-source-revision</code> 中的提交比较。来自 <code translate="no">-dirty</code> checkout 或仓库外提交的 App 总是完整构建。<code translate="no">prepare</code> 报告预计的 <code translate="no">restart</code> 和 <code translate="no">rebuild</code>；控制器在构建时重新判定，并写入 <code translate="no">activation.json</code>。</p>
+<p class="note">重启什么，由正在运行的版本与新版本之间不同的文件决定。</p>
 
 <h2 id="how-a-self-update-runs">如何运行</h2>
 
@@ -108,32 +74,15 @@ openprogram versions use VERSION_ID</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">安装</th><td>新 bundle 暂存在已安装 App 旁，重命名换入，验证后提交或回退。回退以同一重启级别恢复上一版 bundle。</td></tr>
+<tr><th scope="row">安装</th><td>新版本放在正在运行的版本旁边。<code translate="no">current</code> 指针指向它，检查通过就留下，否则指针退回。</td></tr>
 <tr><th scope="row">无需重启</th><td>跳过维护，对话和 Job 照常继续。</td></tr>
 <tr><th scope="row">排队 Job</th><td>维护期间保持身份并等待。</td></tr>
-<tr><th scope="row">运行中的任务</th><td>支持持久暂停的执行在下一个检查点停止。活动 attempt 和资源占用结束后才替换 App。无法安全暂停的任务必须在更新期限内结束，否则中止激活。</td></tr>
+<tr><th scope="row">运行中的任务</th><td>支持持久暂停的执行在下一个检查点停止。活动 attempt 和资源占用结束后才替换 worker。无法安全暂停的任务必须在更新期限内结束，否则中止激活。</td></tr>
 <tr><th scope="row">提交或回退后</th><td>只恢复由本次更新暂停的执行。用户暂停或等待输入的任务保持暂停。</td></tr>
 <tr><th scope="row">工具合同变化</th><td>检查点继续拒绝。更新触发的恢复被拒绝时，保留旧检查点，依据原任务和历史创建一个规划 Job，保留工具选择和权限规则。存在未解决的副作用或用户已取消时，不重新规划。</td></tr>
 <tr><th scope="row">原任务</th><td>新更新保存带固定 Job 身份的原对话后续任务。维护和修正序列结束后，它以新的后台轮次继续检查目标行为，不授予再次安装的权限。旧记录没有这项。安装成功与任务继续分别记录。</td></tr>
 <tr><th scope="row">有限结果</th><td>持久化到原对话，即使窗口已关或未创建验证 Job。重复检查使用相同的 update、attempt 和结果类型标识，不启动模型轮次，不移动 HEAD。写入中断会重试。</td></tr>
-<tr><th scope="row">原对话或节点不存在</th><td>保持待投递，不改投别处。持久化不会重新打开 App，也不证明安装成功。</td></tr>
-</tbody>
-</table>
-</details>
-
-<details>
-<summary>离线打包和激活前检查</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
-<tbody>
-<tr><th scope="row">依赖基线</th><td>必须与候选的 <code translate="no">uv.lock</code> 和 <code translate="no">scripts/release/product-runtime.json</code> 完全一致。不一致或缓存缺失时，在激活前停止更新，绝不因此允许下载或沿用不匹配的依赖。</td></tr>
-<tr><th scope="row">构建工具</th><td>保存 runtime 中固定版本的工具，以及既有 npm、uv、Electron-builder、node-gyp 缓存的私有副本。</td></tr>
-<tr><th scope="row">Electron 归档</th><td>匹配控制器固定的版本、架构和发布 SHA-256，候选只读获得 <code translate="no">electronDist</code>。</td></tr>
-<tr><th scope="row">打包内容</th><td>完整构建：候选的 Web、文档、wheel 和 Desktop archive。部分构建：从已安装 App 的副本出发。</td></tr>
-<tr><th scope="row">worker 冒烟测试</th><td>只用控制器选择的私有 loopback 端口，从不用 18100。</td></tr>
-<tr><th scope="row">浏览器和图标检查</th><td>由重新校验过的保存 controller runtime 执行，位于所有候选可写路径之外，资源树 hash 必须匹配。控制器从不执行可写的构建 runtime 副本。全部完成才激活。</td></tr>
-<tr><th scope="row">恢复协议</th><td>候选和已安装 App 都带匹配的声明，由打包和刷新脚本根据实际 Desktop archive、安装器、runtime manifest、后端和编译后的 Web 文件生成。等待后和恢复时重新检查。</td></tr>
-<tr><th scope="row">停止激活</th><td>声明缺失、不兼容或变化，事务 ID 不匹配，或冻结的 owner 配置无效，都在替换旧 App 前停止。没有声明的旧 App 需要先做一次显式完整更新。</td></tr>
+<tr><th scope="row">原对话或节点不存在</th><td>保持待投递，不改投别处。持久化不证明安装成功。</td></tr>
 </tbody>
 </table>
 </details>
@@ -149,18 +98,10 @@ openprogram versions use VERSION_ID</code></pre>
 </tbody>
 </table>
 <ul>
-<li>都需要 owner 认证；证据还需要原对话。聊天工具使用同一只读投影。<code translate="no">self_update()</code> 和 <code translate="no">self-update status --json</code> 提供 <code translate="no">source_repair_result</code>。</li>
+<li>都需要 owner 认证；证据还需要原对话。聊天工具使用同一只读投影。<code translate="no">self_update()</code> 提供 <code translate="no">source_repair_result</code>。</li>
 <li><code translate="no">candidate_revision</code> 和 <code translate="no">target_app</code> 描述请求的安装。<code translate="no">last_verified_runtime</code> 包含最近一次匹配验证的 SHA、PID、时间和来源，或为 null；不证明 worker 在线。<code translate="no">state_revision</code> 是计数器，不是 Git revision。</li>
 <li>查询不初始化或修复状态。无效状态返回错误，不显示空历史；证据被改或无效也返回错误。Running 读不到快照时报告 <code translate="no">self_update_error</code>。</li>
-<li>投影不含凭据、原始日志和配置；修正摘要含状态和新 candidate SHA。不替代 CLI 恢复输出。保存的 HTTP 或 HTML 文本不证明窗口已渲染。</li>
-</ul>
-</details>
-
-<details>
-<summary>重新打开对话</summary>
-<ul>
-<li>控制器在激活前持久化恢复意图，并把不透明更新 ID 绑定到安装事务。App 原本打开时，激活和回退都用该 ID 重新打开；原本关闭则保持关闭。普通启动不消费这些请求。</li>
-<li>Desktop 通过 owner 认证只解析原对话，在主窗口加载对话记录后确认。请求过期、对话删除或认证失败时正常启动，无提示。切换页面后停止定位。这些步骤不启动验证 Job，也不证明成功。</li>
+<li>投影不含凭据、原始日志和配置；修正摘要含状态和新 candidate SHA。保存的 HTTP 或 HTML 文本不证明窗口已渲染。</li>
 </ul>
 </details>
 

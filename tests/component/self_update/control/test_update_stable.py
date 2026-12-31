@@ -199,6 +199,43 @@ def test_make_controller_fallback_for_older_switch_module():
     assert ctrl.kwargs[1] == "u"
 
 
+def test_the_last_lines_say_what_the_checks_found(tmp_path: Path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from openprogram.host._platform import runtime_layout
+    from openprogram.operations.self_update.control import official_update
+    from openprogram.operations.self_update.official.replay import Verdict
+    from openprogram.operations.self_update.versions import build
+    from openprogram.state import paths
+
+    mod = _load_script()
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
+    layout = Layout(tmp_path / "runtime")
+    layout.root.mkdir(parents=True)
+    _seal(layout, OLD, commit=BASE_SHA)
+    pointers.create(
+        layout, pointers.Pointer(generation=1, version=OLD, base=BASE, last_good=OLD, last_good_base=BASE, writer="test"))
+    monkeypatch.setattr(runtime_layout, "apply_base_environment", lambda: None)
+    monkeypatch.setattr(runtime_layout, "current_runtime", lambda: SimpleNamespace(layout=layout, version=OLD))
+    monkeypatch.setattr(build, "build_version", lambda *_args: SimpleNamespace(version=NEW))
+    monkeypatch.setattr(switch.LiveHost, "trial", lambda *_args: {"notes": ["Worse in doctor than before: http."]})
+    monkeypatch.setattr(switch.LiveHost, "retention", lambda _self: None)
+    monkeypatch.setattr(switch.LiveHost, "running_worker", lambda _self: None)
+    monkeypatch.setattr(switch, "take_next", lambda _store: None)
+
+    def passed(step):
+        return lambda self, version: (step(self.host, version), Verdict(True))[1]
+
+    monkeypatch.setattr(official_update._Attempts, "trial", passed(lambda host, version: host.trial(None, version)))
+    monkeypatch.setattr(official_update._Attempts, "activate", passed(
+        lambda host, _version: host.note_recovery("su_1: worse in doctor after the switch: memory")))
+
+    assert mod.install(CANDIDATE_SHA) == 0
+
+    said = [line[9:] for line in capsys.readouterr().out.splitlines()]
+    assert said[-3:] == ["What the checks found:", "  Worse in doctor than before: http.", "  worse in doctor after the switch: memory"]
+
+
 def test_subprocess_help_runs_cleanly():
     done = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, check=True)
     assert "--fast" in done.stdout and "--observe" in done.stdout and "--skip-trial" in done.stdout

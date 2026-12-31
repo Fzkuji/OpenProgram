@@ -102,7 +102,7 @@
 <tr><th scope="row">Function subprocess</th><td>Writes run state itself. Its steps go to the record of its conversation, and the sub-agents it starts to the Worker, through its parent (<code translate="no">runtime/execution/worker_calls.py</code>)</td></tr>
 <tr><th scope="row">Scheduled run</th><td>A task's turn runs in a process of its own. The sub-agents it starts go to the Worker the same way. A stop the Worker accepts is in the rows at once, and a request tells the process, which hands it to its turn</td></tr>
 <tr><th scope="row"><code translate="no">worker.lock</code></th><td>Its holder is the Worker: it claims queued Jobs and takes over what an earlier Worker left. An activated run names its process, by id and start time, in its lease. No heartbeats; the OS releases the lock on exit</td></tr>
-<tr><th scope="row"><code translate="no">jobs.json</code>, <code translate="no">notices.json</code>, <code translate="no">inbox.json</code></th><td>Documents of the conversation. The catalog says who has one and where something in it is left to do, so no start and no pass opens the others</td></tr>
+<tr><th scope="row"><code translate="no">jobs.json</code>, <code translate="no">notices.json</code>, <code translate="no">inbox.json</code>, <code translate="no">waiting.json</code></th><td>Documents of the conversation. The catalog says who has one and where something in it is left to do, so no start and no pass opens the others</td></tr>
 <tr><th scope="row"><code translate="no">usage.db</code> settlement</th><td>Event commits first, reservation settles after. Startup settles any reservation whose event exists, so nothing counts twice</td></tr>
 </tbody>
 </table>

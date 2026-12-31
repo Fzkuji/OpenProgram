@@ -3,20 +3,17 @@
 <h1>文档治理</h1>
 <p>Agent 只跑一条命令。程序能判断的问题直接失败，并列出这次改动可能过时的页面。</p>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 280" role="img" aria-label="四个调用方运行同一条命令。pre-commit 传暂存页面；测试选择器传 worktree 的改动或给定路径；部署传上次部署以来的提交，只报告；发布检查全部。命令输出会阻断的错误，以及只提示的警告和受影响页面。">
+<svg class="fig-wide" viewBox="0 0 680 280" role="img" aria-label="三个调用方运行同一条命令。pre-commit 传暂存页面；测试选择器传 worktree 的改动或给定路径；发布检查全部。命令输出会阻断的错误，以及只提示的警告和受影响页面。">
   <defs><marker id="g-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
-  <text class="t-cmd" translate="no" x="0" y="40">pre-commit</text>
-  <text class="t-soft" x="0" y="62">暂存的页面</text>
-  <line class="ln" x1="240" y1="44" x2="316" y2="136" marker-end="url(#g-a)"/>
-  <text class="t-cmd" translate="no" x="0" y="102">affected_tests</text>
-  <text class="t-soft" x="0" y="124">改动的文件</text>
-  <line class="ln" x1="240" y1="106" x2="316" y2="136" marker-end="url(#g-a)"/>
-  <text class="t-cmd" translate="no" x="0" y="164">refresh-dev-instance.sh</text>
-  <text class="t-soft" x="0" y="186">上次部署以来，只报告</text>
-  <line class="ln" x1="240" y1="168" x2="316" y2="136" marker-end="url(#g-a)"/>
-  <text class="t-cmd" translate="no" x="0" y="226">publish-github.sh</text>
-  <text class="t-soft" x="0" y="248">全部页面</text>
-  <line class="ln" x1="240" y1="230" x2="316" y2="136" marker-end="url(#g-a)"/>
+  <text class="t-cmd" translate="no" x="0" y="60">pre-commit</text>
+  <text class="t-soft" x="0" y="82">暂存的页面</text>
+  <line class="ln" x1="240" y1="64" x2="316" y2="138" marker-end="url(#g-a)"/>
+  <text class="t-cmd" translate="no" x="0" y="134">affected_tests</text>
+  <text class="t-soft" x="0" y="156">改动的文件</text>
+  <line class="ln" x1="240" y1="138" x2="316" y2="138" marker-end="url(#g-a)"/>
+  <text class="t-cmd" translate="no" x="0" y="208">publish-github.sh</text>
+  <text class="t-soft" x="0" y="230">全部页面</text>
+  <line class="ln" x1="240" y1="212" x2="316" y2="138" marker-end="url(#g-a)"/>
   <rect class="tile" x="320" y="100" width="168" height="76" rx="8"/>
   <text class="t-cmd mid" translate="no" x="404" y="134">docs_site.check</text>
   <text class="t-soft mid" x="404" y="156">一条命令</text>
@@ -33,7 +30,6 @@
 <ol class="flow fig-narrow">
   <li><code translate="no">pre-commit</code><small>暂存的页面</small></li>
   <li><code translate="no">affected_tests</code><small>改动的文件</small></li>
-  <li><code translate="no">refresh-dev-instance.sh</code><small>上次部署以来，只报告</small></li>
   <li><code translate="no">publish-github.sh</code><small>全部页面</small></li>
   <li class="via"><code translate="no">docs_site.check</code></li>
   <li class="flow-end"><strong>错误</strong><small>文件、行号、修法</small><small>警告: 内容预警区间</small><small>受影响页面: 去看，或记录已检查</small></li>
@@ -77,7 +73,7 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">清单外的失败页面</th><td><code translate="no">build.py</code> 抛出 <code translate="no">DocsFormatError</code>，带文件、行号和修法，没有 iframe 回退。</td></tr>
-<tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_FORMAT=quarantine</code></th><td>不安全的标记才发布成可见的错误页，且只限出错的语言；其余问题写日志，页面照常渲染。只由部署和自更新设置。</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_FORMAT=quarantine</code></th><td>不安全的标记才发布成可见的错误页，且只限出错的语言；其余问题写日志，页面照常渲染。只在为 App 构建版本时设置。</td></tr>
 <tr><th scope="row"><code translate="no">PROTOTYPE_PAGES</code></th><td>清单在 <code translate="no">governance/policy.py</code>。新增页面要在 <code translate="no">LOOSENED_BECAUSE</code> 里写明原因。</td></tr>
 </tbody>
 </table>
@@ -166,15 +162,14 @@
 <tbody>
 <tr><th scope="row">主检出提交</th><td><code translate="no">pre-commit</code>，<code translate="no">--staged</code>，暂存了 docs、基线或策略时</td><td>暂存页面的错误</td><td>作者明确；使用 <code translate="no">git commit -- &lt;paths&gt;</code> 时 index 不含其他会话的文件</td></tr>
 <tr><th scope="row">worktree 提交</th><td><code translate="no">commit_gate.py</code> 作为 PreToolUse hook，配置在纳入版本管理的 <code translate="no">.claude/settings.json</code> 里，拦截 <code translate="no">git commit</code> 和 <code translate="no">git merge</code>。</td><td>分支内的错误</td><td><code translate="no">~/.git-hooks</code> 在第一个空格截断 <code translate="no">.git</code> 路径，这里 Git hook 不运行</td></tr>
-<tr><th scope="row">主检出 merge 或快进</th><td><code translate="no">post-merge</code>：<code translate="no">--base ORIG_HEAD --report-only</code></td><td>不阻断</td><td>不会运行 pre-commit；cherry-pick 什么都不运行，由下次部署报告或发布时发现</td></tr>
+<tr><th scope="row">主检出 merge 或快进</th><td><code translate="no">post-merge</code>：<code translate="no">--base ORIG_HEAD --report-only</code></td><td>不阻断</td><td>不会运行 pre-commit；cherry-pick 什么都不运行，在发布时发现</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --quick --run</code></th><td>不检查文档</td><td>不能产生 gate 通过记录</td><td>开发中快速检查关联测试。提交前仍需运行 gate。</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --run</code></th><td>每次改动</td><td>指定路径或 worktree 自身改动的错误</td><td>Agent 本来就跑它</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --run</code>，共享检出，未指定路径</th><td>每次改动</td><td>不阻断，只报告</td><td>工作区里有其他会话的页面</td></tr>
-<tr><th scope="row"><code translate="no">refresh-dev-instance.sh</code></th><td><code translate="no">--base &lt;上次部署&gt; --report-only</code>，再以隔离模式构建</td><td>不阻断</td><td>这里的提交来自所有会话</td></tr>
 <tr><th scope="row"><code translate="no">publish-github.sh</code></th><td><code translate="no">--all</code>，在推送前</td><td>所有错误</td><td>整个产品离开本机；很少且有意为之</td></tr>
 </tbody>
 </table>
-<p class="note">受影响页面和警告只提示：页面是否要重写需要判断。Hook 不进版本库，所以 <code translate="no">scripts/git-hooks/install.sh</code> 在每次部署和发布时复制，同时在旁边记下来源提交，旧检出不会把它们降级；主检出发现 hook 过期时会提示。Hook 找不到 venv 或工具退出码为 2 时都不阻断。</p>
+<p class="note">受影响页面和警告只提示：页面是否要重写需要判断。Hook 不进版本库，所以 <code translate="no">scripts/git-hooks/install.sh</code> 在 <code translate="no">update-stable.py</code> 安装提交时和每次发布时复制，同时在旁边记下来源提交，旧检出不会把它们降级；主检出发现 hook 过期时会提示。Hook 找不到 venv 或工具退出码为 2 时都不阻断。</p>
 <h2 id="selection">测试选择</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>

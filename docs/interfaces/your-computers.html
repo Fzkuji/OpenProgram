@@ -1,6 +1,6 @@
 <title>Your computers</title>
 <meta name="description" content="Use the same settings, skills, commands, MCP servers, instructions and model services on all your computers, and continue a conversation with its project on another one of them.">
-<meta name="covers" content="openprogram/operations/own_computers openprogram/interfaces/server/routes/identity/own_computers.py openprogram/interfaces/server/remote_machines/own_computers.py openprogram/interfaces/cli/commands/conversations/computers.py apps/web/components/own-computers apps/web/lib/own-computers apps/web/components/settings/devices/same-setup-section.tsx apps/web/components/settings/devices/same-setup-dialog.tsx apps/web/components/chat/messages/cards/continued-banner.tsx apps/cli/src/screens/repl/panels/ComputersPanel.tsx">
+<meta name="covers" content="openprogram/operations/own_computers openprogram/interfaces/server/routes/identity/own_computers.py openprogram/interfaces/server/remote_machines/own_computers.py openprogram/interfaces/server/remote_machines/commands.py openprogram/programs/tools/paired_computer.py openprogram/interfaces/cli/commands/conversations/computers.py apps/web/components/own-computers apps/web/lib/own-computers apps/web/components/settings/devices/same-setup-section.tsx apps/web/components/settings/devices/same-setup-dialog.tsx apps/web/components/chat/messages/cards/continued-banner.tsx apps/cli/src/screens/repl/panels/ComputersPanel.tsx">
 <h1>Your computers</h1>
 <ol class="flow fig-narrow">
   <li><strong>Pair the two</strong><small><a href="other-devices.html#add">Settings → Devices → Add device → Another computer</a></small></li>
@@ -97,6 +97,10 @@
 <p>If the connection breaks, <strong>Try again</strong> goes on where it was, also after a restart, and takes the files as they are then. Until the conversation is there, <strong>Cancel</strong> leaves nothing on the other computer.</p>
 <p>If OpenProgram ends on the computer that is putting the conversation together, it completes it after it has started again; the conversation appears in the list once it is complete. Files you change on the first computer meanwhile do not go along: the conversation is then on both computers, and the page says so.</p>
 <p>A conversation cannot move while it is working, when it is private, when it has no message yet, or when it answers a chat app: those messages arrive at this computer.</p>
+
+<h2 id="agent">Let the agent work on the other computer</h2>
+<p>Ask for it and name the computer: “run the tests on Laptop”, “let an agent on Laptop fix this in <code translate="no">~/app</code>”. The agent runs the command there, or starts a conversation there with that computer's files, sign-ins and agents, and answers here with the result. That conversation is in your list, marked with the computer.</p>
+<p>The permission mode of your conversation holds, as for work on this computer. Stopping the turn stops the work there. Both computers need a version that has this.</p>
 
 <h2 id="places">In every client</h2>
 <table class="stack fixed">

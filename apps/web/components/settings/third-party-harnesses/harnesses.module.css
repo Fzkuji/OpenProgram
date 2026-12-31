@@ -227,10 +227,8 @@
 }
 .modelAgent + .modelAgent { border-top: 1px solid var(--border); }
 .modelStatus { font-size: var(--fs-xs); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.modelSwitch { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); color: var(--text-secondary); white-space: nowrap; }
 .modelPrimary, .modelPicker { min-width: 0; }
 .modelPicker > button { width: 100%; max-width: 280px; min-width: 0; }
-.modelPrimary > button { width: 100%; max-width: 280px; }
 .modelDetails .modelRows { max-width: 720px; }
 @container (max-width: 520px) {
   .modelIdentity { grid-column: 1; grid-row: 1; }
@@ -259,4 +257,3 @@
 
 
 
-.providerNote { margin-top: 5px; color: var(--text-secondary); font-size: var(--fs-xs); }

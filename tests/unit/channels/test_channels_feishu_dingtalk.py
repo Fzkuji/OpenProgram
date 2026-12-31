@@ -1,12 +1,13 @@
 """Unit tests for Feishu / Lark and DingTalk channel gateways, lazy registry,
-token refresh, webhook verification/decryption, deduplication, and outbound transport.
+token refresh, received messages, deduplication, and outbound transport.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import sys
+import threading
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,41 +23,13 @@ from openprogram.interfaces.channels.base import MessageHandle
 from openprogram.interfaces.channels.delivery import _transport
 from openprogram.interfaces.channels.delivery._transport import SendResult
 from openprogram.interfaces.channels.implementations import dingtalk, feishu
+from openprogram.interfaces.channels.implementations._feishu_frames import DATA, Frame
 from openprogram.interfaces.channels.inbound import _access, _journal, _room
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _encrypt_feishu(payload: dict[str, Any], encrypt_key: str, *, iv: bytes = b"0123456789abcdef") -> str:
-    from cryptography.hazmat.primitives import padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    key = hashlib.sha256(encrypt_key.encode("utf-8")).digest()
-    padder = padding.PKCS7(128).padder()
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    padded = padder.update(raw) + padder.finalize()
-    enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
-    ct = enc.update(padded) + enc.finalize()
-    return base64.b64encode(iv + ct).decode("ascii")
-
-
-def _sign_feishu(raw_body: bytes, encrypt_key: str, *, timestamp: str = "1700000000", nonce: str = "nonce-1") -> dict[str, str]:
-    sig = hashlib.sha256(f"{timestamp}{nonce}{encrypt_key}".encode("utf-8") + raw_body).hexdigest()
-    return {
-        "X-Lark-Request-Timestamp": timestamp,
-        "X-Lark-Request-Nonce": nonce,
-        "X-Lark-Signature": sig,
-    }
-
-
-def _sign_dingtalk(app_secret: str, *, timestamp_ms: str = "1700000000000") -> dict[str, str]:
-    return {
-        "timestamp": timestamp_ms,
-        "sign": dingtalk.compute_dingtalk_signature(timestamp_ms, app_secret),
-    }
-
 
 class _FakeResponse:
     def __init__(
@@ -275,79 +248,43 @@ def test_feishu_token_manager_raises_auth_and_rate_limit_errors(monkeypatch: pyt
     assert rate_err.value.retry_after == 9.0
 
 
-def test_feishu_signature_and_aes256_cbc_decryption() -> None:
-    encrypt_key = "feishu-encrypt-secret-key"
-    plain_event = {"type": "url_verification", "challenge": "ch-123", "token": "vt-ok"}
-    encrypted = _encrypt_feishu(plain_event, encrypt_key)
-    raw_body = json.dumps({"encrypt": encrypted}).encode("utf-8")
-
-    # Valid signature passes.
-    headers = _sign_feishu(raw_body, encrypt_key, timestamp="1700000000", nonce="n1")
-    ok, reason = feishu.verify_feishu_signature(headers, raw_body, encrypt_key, now=1700000050.0)
-    assert (ok, reason) == (True, None)
-
-    # Decryption round-trip recovers exact payload.
-    assert feishu.decrypt_event_payload(encrypted, encrypt_key) == plain_event
-
-    # Tampered body fails signature verification.
-    ok_bad, reason_bad = feishu.verify_feishu_signature(headers, raw_body + b" ", encrypt_key, now=1700000050.0)
-    assert ok_bad is False and reason_bad == "invalid_lark_signature"
-
-    # Stale timestamp fails replay-window check.
-    ok_stale, reason_stale = feishu.verify_feishu_signature(
-        headers, raw_body, encrypt_key, now=1700000500.0, replay_window_s=300.0,
-    )
-    assert ok_stale is False and reason_stale == "timestamp_outside_replay_window"
-
-    # Wrong decrypt key fails closed.
-    with pytest.raises(feishu.FeishuWebhookError):
-        feishu.decrypt_event_payload(encrypted, "wrong-key")
+def _feishu_frame(event: dict[str, Any], **headers: str) -> Frame:
+    pairs = {"type": "event", "message_id": "f1", "sum": "1", "seq": "0", **headers}
+    return Frame(seq_id=7, log_id=9, service=3, method=DATA, headers=tuple(pairs.items()),
+                 payload=json.dumps(event).encode("utf-8"))
 
 
-def test_feishu_webhook_url_verification_encryption_dedup_and_mentions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _feishu_code(answer: bytes | None) -> int:
+    assert answer is not None
+    return json.loads(Frame.decode(answer).payload)["code"]
+
+
+def test_feishu_frame_is_the_protobuf_message_the_platform_uses() -> None:
+    # Written by the protobuf library from the published pbbp2.proto.
+    published = bytes.fromhex("08011002180320012a0d0a047479706512056576656e7442027b7d")
+    frame = Frame(1, 2, 3, DATA, (("type", "event"),), payload=b"{}")
+    assert frame.encode() == published
+    assert Frame.decode(published) == frame
+    with pytest.raises(ValueError):
+        Frame.decode(published[:-1])
+
+
+def test_feishu_event_is_answered_once_saved_and_taken_once(monkeypatch: pytest.MonkeyPatch) -> None:
     accounts.create("feishu", "default")
-    accounts.save_credentials("feishu", "default", {
-        "app_id": "cli_test",
-        "app_secret": "sec_test",
-        "verification_token": "vt-secret",
-        "encrypt_key": "enc-secret",
-        "bot_open_id": "ou_bot",
-    })
+    accounts.save_credentials("feishu", "default", {"app_id": "cli_test", "app_secret": "sec_test"})
+    # Who the bot is was not known at the start; a message that names someone asks again.
+    client = _FakeClient([
+        _FakeResponse(200, {"code": 0, "tenant_access_token": "t", "expire": 7200}),
+        _FakeResponse(200, {"code": 0, "bot": {"open_id": "ou_bot"}}),
+    ])
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda _c: client)
     adapter = feishu.FeishuChannel("default")
     received: list[Any] = []
     monkeypatch.setattr(adapter, "_submit", lambda ch_msg, entry: received.append((ch_msg, entry)))
 
-    # 1. Encrypted url_verification with valid signature + verification token.
-    challenge_inner = {"type": "url_verification", "challenge": "echo-me", "token": "vt-secret"}
-    body_ch = json.dumps({"encrypt": _encrypt_feishu(challenge_inner, "enc-secret")}).encode("utf-8")
-    status, resp = adapter.handle_webhook(
-        _sign_feishu(body_ch, "enc-secret", timestamp="1700000000"),
-        body_ch,
-        now=1700000010.0,
-    )
-    assert status == 200 and resp == {"challenge": "echo-me"}
-
-    # 2. Wrong verification_token rejected even when signature passes.
-    bad_tok = {"type": "url_verification", "challenge": "no", "token": "wrong"}
-    body_bad = json.dumps({"encrypt": _encrypt_feishu(bad_tok, "enc-secret")}).encode("utf-8")
-    status, resp = adapter.handle_webhook(
-        _sign_feishu(body_bad, "enc-secret", timestamp="1700000000"),
-        body_bad,
-        now=1700000010.0,
-    )
-    assert status == 401 and resp["error"] == "invalid_verification_token"
-
-    # 3. Group @-mention message with thread/root context + journal recording + event_id dedup.
     group_event = {
         "schema": "2.0",
-        "header": {
-            "event_id": "evt_001",
-            "event_type": "im.message.receive_v1",
-            "token": "vt-secret",
-            "create_time": "1700000005000",
-        },
+        "header": {"event_id": "evt_001", "event_type": "im.message.receive_v1"},
         "event": {
             "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_alice"}},
             "message": {
@@ -365,62 +302,76 @@ def test_feishu_webhook_url_verification_encryption_dedup_and_mentions(
             },
         },
     }
-    body_evt = json.dumps({"encrypt": _encrypt_feishu(group_event, "enc-secret")}).encode("utf-8")
-    hdrs_evt = _sign_feishu(body_evt, "enc-secret", timestamp="1700000005")
-    st1, r1 = adapter.handle_webhook(hdrs_evt, body_evt, now=1700000010.0)
-    assert st1 == 200 and r1["ok"] is True and r1["event_id"] == "evt_001"
-    assert len(received) == 1
+    whole = _feishu_frame(group_event)
+
+    # A message that cannot be saved is refused, so that the platform sends it again.
+    with monkeypatch.context() as broken:
+        broken.setattr(_journal, "record", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+        assert _feishu_code(adapter.receive(whole.encode())) == 500
+    assert received == []
+
+    # It arrives again, in two pieces: answered when both are here and the message is saved.
+    half = len(whole.payload) // 2
+    first = _feishu_frame(group_event, sum="2", seq="0")
+    assert adapter.receive(replace(first, payload=whole.payload[:half]).encode()) is None
+    second = _feishu_frame(group_event, sum="2", seq="1")
+    answer = adapter.receive(replace(second, payload=whole.payload[half:]).encode())
+    assert _feishu_code(answer) == 200
+    assert Frame.decode(answer).headers == second.headers and Frame.decode(answer).seq_id == 7
     ch_msg, journal_entry = received[0]
-    assert ch_msg.chat_id == "oc_group1"
-    assert ch_msg.chat_type == "group"
-    assert ch_msg.user_id == "ou_alice"
+    assert (ch_msg.chat_id, ch_msg.chat_type, ch_msg.user_id) == ("oc_group1", "group", "ou_alice")
     assert ch_msg.mentioned is True
     assert ch_msg.text == "@Bob please review"
-    assert ch_msg.reply_to_id == "om_parent1"
-    assert ch_msg.thread_id == "om_root1"
-    # Durable journal entry was written before returning 200.
+    assert (ch_msg.reply_to_id, ch_msg.thread_id) == ("om_parent1", "om_root1")
     assert journal_entry is not None and journal_entry.path.is_file()
     journal_entry.remove()
 
-    # Duplicate event_id is suppressed immediately.
-    st2, r2 = adapter.handle_webhook(hdrs_evt, body_evt, now=1700000012.0)
-    assert st2 == 200 and r2["duplicate"] is True
+    # The same event again is answered and not taken a second time.
+    assert _feishu_code(adapter.receive(whole.encode())) == 200
     assert len(received) == 1
 
-    # 4. Unmentioned group message defaults to mention activation -> not journaled.
-    unmentioned_event = {
-        "schema": "2.0",
-        "header": {"event_id": "evt_002", "event_type": "im.message.receive_v1", "token": "vt-secret"},
-        "event": {
-            "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_alice"}},
-            "message": {
-                "message_id": "om_msg2",
-                "chat_id": "oc_group1",
-                "chat_type": "group",
-                "message_type": "text",
-                "content": json.dumps({"text": "just chatting with teammates"}),
-            },
-        },
-    }
-    body_unm = json.dumps({"encrypt": _encrypt_feishu(unmentioned_event, "enc-secret")}).encode("utf-8")
-    st3, r3 = adapter.handle_webhook(
-        _sign_feishu(body_unm, "enc-secret", timestamp="1700000006"),
-        body_unm,
-        now=1700000010.0,
-    )
-    assert st3 == 200 and r3["ok"] is True
-    assert _room.activation("feishu", "default", "oc_group1") == "mention"
-    assert len(received) == 2
-    assert received[1][0].mentioned is False
-    assert received[1][1] is None  # not journaled because group default requires mention
+    # A group message without a mention reaches the channel but starts no turn, so it is not saved.
+    group_event["header"]["event_id"] = "evt_002"
+    del group_event["event"]["message"]["mentions"]
+    assert _feishu_code(adapter.receive(_feishu_frame(group_event).encode())) == 200
+    assert received[1][0].mentioned is False and received[1][1] is None
+
+    # The platform names the pause between keep-alive messages.
+    adapter.receive(Frame(headers=(("type", "pong"),), payload=b'{"PingInterval": 30}').encode())
+    message, pause = adapter._ping()
+    assert pause == 30 and Frame.decode(message).header("type") == "ping"
 
 
-def test_feishu_webhook_fails_closed_without_verification_config() -> None:
-    accounts.create("feishu", "unverified")
-    accounts.save_credentials("feishu", "unverified", {"app_id": "cli_1", "app_secret": "sec_1"})
-    adapter = feishu.FeishuChannel("unverified")
-    status, payload = adapter.handle_webhook({}, b'{"type": "url_verification", "challenge": "x"}')
-    assert status == 401 and payload["error"] == "webhook_verification_not_configured"
+def test_feishu_app_of_lark_is_found_without_a_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    accounts.create("feishu", "abroad")
+    accounts.save_credentials("feishu", "abroad", {"app_id": "cli_l", "app_secret": "sec_l"})
+    client = _FakeClient([
+        _FakeResponse(200, {"code": 10003, "msg": "invalid app_id"}),
+        _FakeResponse(200, {"code": 0, "tenant_access_token": "t-lark", "expire": 7200}),
+    ])
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda _c: client)
+    adapter = feishu.FeishuChannel("abroad")
+    adapter._sign_in()
+    assert adapter.api_base == "https://open.larksuite.com"
+    assert feishu.FeishuChannel("abroad").api_base == "https://open.larksuite.com"
+
+
+@pytest.mark.parametrize(("channel", "answers"), [
+    ("feishu", [_FakeResponse(200, {"code": 0, "tenant_access_token": "t", "expire": 7200}),
+                _FakeResponse(200, {"code": 0, "bot": {}}),
+                _FakeResponse(200, {"code": 1000040346, "msg": "app_id is invalid"})]),
+    ("dingtalk", [_FakeResponse(200, {"accessToken": "d", "expireIn": 7200}),
+                  _FakeResponse(401, {"code": "InvalidAuthentication"})]),
+])
+def test_refused_credentials_end_the_run_instead_of_dialing_again(
+    monkeypatch: pytest.MonkeyPatch, channel: str, answers: list[Any],
+) -> None:
+    accounts.create(channel, "bad")
+    accounts.save_credentials(channel, "bad", {"app_id": "a", "app_key": "a", "app_secret": "s", "domain": "feishu"})
+    client = _FakeClient(answers)
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda _c: client)
+    build_channel(channel, "bad").run(threading.Event())
+    assert client.responses == []
 
 
 def test_feishu_outbound_chunking_reply_edit_token_retry_and_429_backoff(
@@ -495,34 +446,6 @@ def test_feishu_outbound_code_fence_safe_chunking(monkeypatch: pytest.MonkeyPatc
 # DingTalk unit tests
 # ---------------------------------------------------------------------------
 
-def test_dingtalk_signature_verification_and_replay_rejection() -> None:
-    secret = "dingtalk-app-secret"
-    now_s = 1700000050.0
-    ts_ms = "1700000000000"
-    hdrs = _sign_dingtalk(secret, timestamp_ms=ts_ms)
-
-    ok, reason = dingtalk.verify_dingtalk_signature(hdrs, secret, now=now_s)
-    assert (ok, reason) == (True, None)
-
-    # Wrong signature rejected.
-    bad_hdrs = {**hdrs, "sign": "invalid-base64-sig"}
-    assert dingtalk.verify_dingtalk_signature(bad_hdrs, secret, now=now_s) == (False, "invalid_dingtalk_signature")
-
-    # Stale timestamp (> replay window) rejected.
-    assert dingtalk.verify_dingtalk_signature(
-        hdrs, secret, now=1700000400.0, replay_window_s=300.0,
-    ) == (False, "timestamp_outside_replay_window")
-
-    # Future timestamp (> replay window) rejected.
-    assert dingtalk.verify_dingtalk_signature(
-        hdrs, secret, now=1699999500.0, replay_window_s=300.0,
-    ) == (False, "timestamp_outside_replay_window")
-
-    # Seconds-format timestamp (10 digits, not ms) rejected.
-    sec_hdrs = _sign_dingtalk(secret, timestamp_ms="1700000000")
-    assert dingtalk.verify_dingtalk_signature(sec_hdrs, secret, now=now_s) == (False, "invalid_dingtalk_timestamp")
-
-
 def test_dingtalk_token_manager_fetches_caches_and_refreshes_ahead_of_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -551,7 +474,7 @@ def test_dingtalk_token_manager_fetches_caches_and_refreshes_ahead_of_expiry(
     assert len(client.calls) == 2
 
 
-def test_dingtalk_webhook_dm_group_mention_dedup_and_ssrf_session_webhook(
+def test_dingtalk_messages_are_answered_once_saved_and_taken_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     accounts.create("dingtalk", "corp")
@@ -564,8 +487,15 @@ def test_dingtalk_webhook_dm_group_mention_dedup_and_ssrf_session_webhook(
     received: list[Any] = []
     monkeypatch.setattr(adapter, "_submit", lambda ch_msg, entry: received.append((ch_msg, entry)))
 
-    now_s = 1700000010.0
-    hdrs = _sign_dingtalk("as_corp", timestamp_ms="1700000000000")
+    now_s = time.time()
+
+    def send(payload: dict[str, Any]) -> dict[str, Any]:
+        answer = json.loads(adapter.receive(json.dumps({
+            "specVersion": "1.0", "type": "CALLBACK", "data": json.dumps(payload),
+            "headers": {"topic": dingtalk.MESSAGES_TOPIC, "messageId": "s_" + payload["msgId"]},
+        })))
+        assert answer["headers"]["messageId"] == "s_" + payload["msgId"]
+        return answer
 
     # 1. Valid DM callback caches trusted sessionWebhook and journals message.
     dm_payload = {
@@ -580,8 +510,11 @@ def test_dingtalk_webhook_dm_group_mention_dedup_and_ssrf_session_webhook(
         "sessionWebhookExpiredTime": int((now_s + 300) * 1000),
         "createAt": int(now_s * 1000),
     }
-    st1, r1 = adapter.handle_webhook(hdrs, json.dumps(dm_payload), now=now_s)
-    assert st1 == 200 and r1 == {"ok": True, "msgId": "dt_msg_1"}
+    # A message that cannot be saved is refused, so that the platform sends it again.
+    with monkeypatch.context() as broken:
+        broken.setattr(_journal, "record", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+        assert send(dm_payload)["code"] == 500
+    assert send(dm_payload)["code"] == 200
     assert len(received) == 1
     dm_msg, dm_entry = received[0]
     assert dm_msg.chat_id == "staff_alice"
@@ -592,8 +525,7 @@ def test_dingtalk_webhook_dm_group_mention_dedup_and_ssrf_session_webhook(
     assert dingtalk.get_session_webhook("corp", "staff_alice", now=now_s) == dm_payload["sessionWebhook"]
 
     # Duplicate msgId is deduplicated.
-    st_dup, r_dup = adapter.handle_webhook(hdrs, json.dumps(dm_payload), now=now_s)
-    assert st_dup == 200 and r_dup["duplicate"] is True
+    assert send(dm_payload)["code"] == 200
     assert len(received) == 1
 
     # 2. Group @-mention callback from authorized member with untrusted SSRF sessionWebhook drops the evil URL.
@@ -612,8 +544,7 @@ def test_dingtalk_webhook_dm_group_mention_dedup_and_ssrf_session_webhook(
         "sessionWebhook": "https://evil.attacker.invalid/steal",
         "sessionWebhookExpiredTime": int((now_s + 300) * 1000),
     }
-    st2, r2 = adapter.handle_webhook(hdrs, json.dumps(grp_payload), now=now_s)
-    assert st2 == 200 and r2["ok"] is True
+    assert send(grp_payload)["code"] == 200
     grp_msg, grp_entry = received[1]
     assert grp_msg.chat_id == "cid_grp_9"
     assert grp_msg.chat_type == "group"
@@ -635,8 +566,7 @@ def test_dingtalk_webhook_dm_group_mention_dedup_and_ssrf_session_webhook(
         "msgtype": "text",
         "text": {"content": "side conversation"},
     }
-    st3, _ = adapter.handle_webhook(hdrs, json.dumps(grp_unm), now=now_s)
-    assert st3 == 200
+    assert send(grp_unm)["code"] == 200
     assert received[2][0].mentioned is False
     assert received[2][1] is None
 
@@ -718,27 +648,17 @@ def test_dingtalk_outbound_code_fence_safe_chunking(monkeypatch: pytest.MonkeyPa
     assert all(c.count("```") % 2 == 0 for c in sent_chunks)
 
 
-def test_security_hardening_path_traversal_fail_closed_and_webhook_scope() -> None:
+def test_security_hardening_path_traversal_and_fail_closed_chat_type() -> None:
     # Feishu rejects URL path-traversal IDs in thread/edit/reaction paths.
     assert _transport._post_feishu("default", "oc_1", "hi", thread_id="../../auth/v3").error_kind == "bad_target"
     assert _transport._patch_feishu("default", "oc_1", "../escape", "hi").error_kind == "bad_target"
     assert _transport._add_reaction_feishu("default", "om_1?x=1").error_kind == "bad_target"
-
-    # Feishu rejects scientific notation / non-digit timestamp headers.
-    ok_sci, reason_sci = feishu.verify_feishu_signature(
-        {"X-Lark-Request-Timestamp": "1.7e9", "X-Lark-Request-Nonce": "n", "X-Lark-Signature": "abc"},
-        b"{}",
-        "key",
-        now=1700000000.0,
-    )
-    assert (ok_sci, reason_sci) == (False, "invalid_lark_timestamp")
 
     # Feishu missing chat_type fails closed as group (not direct), and malformed message_id is dropped.
     accounts.create("feishu", "hard")
     accounts.save_credentials("feishu", "hard", {
         "app_id": "cli_h",
         "app_secret": "sec_h",
-        "verification_token": "vt_h",
     })
     fs = feishu.FeishuChannel("hard")
     msg = fs.parse_event({
@@ -779,13 +699,10 @@ def test_security_hardening_path_traversal_fail_closed_and_webhook_scope() -> No
     assert dingtalk.validate_session_webhook("https://oapi.dingtalk.com/topapi/user/get") is None
     assert dingtalk.validate_session_webhook("http://oapi.dingtalk.com/robot/sendBySession?session=1") is None
 
-    # DingTalk missing msgId returns 400 and missing conversationType fails closed.
+    # DingTalk missing conversationType fails closed.
     accounts.create("dingtalk", "hard")
     accounts.save_credentials("dingtalk", "hard", {"app_key": "ak_h", "app_secret": "as_h"})
     dt = dingtalk.DingTalkChannel("hard")
-    hdrs = _sign_dingtalk("as_h", timestamp_ms="1700000000000")
-    st_missing, body_missing = dt.handle_webhook(hdrs, json.dumps({"text": {"content": "hi"}}), now=1700000005.0)
-    assert st_missing == 400 and body_missing["error"] == "missing_msg_id"
     assert dt.parse_callback({
         "msgId": "m1",
         "conversationId": "cid_1",
@@ -905,73 +822,6 @@ def test_dingtalk_group_session_webhook_poisoning_and_bot_self_loop_blocked() ->
     }, now=now_s) is None
 
 
-def test_dispatch_webhook_handles_misconfig_and_inactive_without_spawning_adapters(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Misconfigured Feishu api_base returns sanitized 503 instead of unhandled ValueError.
-    accounts.create("feishu", "badbase")
-    accounts.save_credentials("feishu", "badbase", {
-        "app_id": "cli_b",
-        "app_secret": "sec_b",
-        "api_base": "https://evil.example",
-        "verification_token": "vt_b",
-    })
-    st_bad, body_bad = feishu.dispatch_webhook("badbase", {}, b'{"type":"url_verification","challenge":"x","token":"vt_b"}')
-    assert st_bad == 503 and body_bad == {"error": "channel_account_misconfigured"}
-
-    # Misconfigured DingTalk webhook_port returns sanitized 503.
-    accounts.create("dingtalk", "badport")
-    accounts.save_credentials("dingtalk", "badport", {
-        "app_key": "ak_b",
-        "app_secret": "as_b",
-        "webhook_port": 70000,
-    })
-    st_dt_bad, body_dt_bad = dingtalk.dispatch_webhook("badport", {}, b"{}")
-    assert st_dt_bad == 503 and body_dt_bad == {"error": "channel_account_misconfigured"}
-
-    # Valid inactive Feishu account handles url_verification statelessly and returns 503
-    # for message events without ever instantiating FeishuChannel / ThreadPoolExecutor.
-    accounts.create("feishu", "stateless")
-    accounts.save_credentials("feishu", "stateless", {
-        "app_id": "cli_s",
-        "app_secret": "sec_s",
-        "verification_token": "vt_s",
-    })
-    accounts.create("dingtalk", "stateless")
-    accounts.save_credentials("dingtalk", "stateless", {
-        "app_key": "ak_s",
-        "app_secret": "as_s",
-    })
-    monkeypatch.setattr(feishu.FeishuChannel, "__init__", lambda *a, **kw: pytest.fail("must not spawn FeishuChannel"))
-    monkeypatch.setattr(dingtalk.DingTalkChannel, "__init__", lambda *a, **kw: pytest.fail("must not spawn DingTalkChannel"))
-
-    st_ch, body_ch = feishu.dispatch_webhook(
-        "stateless",
-        {},
-        json.dumps({"type": "url_verification", "challenge": "ok-1", "token": "vt_s"}).encode("utf-8"),
-    )
-    assert st_ch == 200 and body_ch == {"challenge": "ok-1"}
-
-    evt_body = json.dumps({
-        "schema": "2.0",
-        "header": {"event_id": "evt_inactive", "event_type": "im.message.receive_v1", "token": "vt_s"},
-        "event": {},
-    }).encode("utf-8")
-    st_evt, body_evt = feishu.dispatch_webhook("stateless", {}, evt_body)
-    assert st_evt == 503 and body_evt == {"error": "channel_adapter_not_running"}
-
-    # Inactive DingTalk account rejects bad auth with 401 and returns 503 when authenticated.
-    st_dt_401, _ = dingtalk.dispatch_webhook("stateless", {}, b"{}", now=1700000010.0)
-    assert st_dt_401 == 401
-    st_dt_503, body_dt_503 = dingtalk.dispatch_webhook(
-        "stateless",
-        _sign_dingtalk("as_s", timestamp_ms="1700000000000"),
-        b'{"msgId":"m1"}',
-        now=1700000010.0,
-    )
-    assert st_dt_503 == 503 and body_dt_503 == {"error": "channel_adapter_not_running"}
-
-
 def test_feishu_malformed_api_responses_and_mention_only_empty_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -992,7 +842,6 @@ def test_feishu_malformed_api_responses_and_mention_only_empty_text(
     accounts.save_credentials("feishu", "malformed", {
         "app_id": "cli_m",
         "app_secret": "sec_m",
-        "verification_token": "vt_m",
         "bot_open_id": "ou_bot",
     })
     adapter = feishu.FeishuChannel("malformed")
@@ -1037,30 +886,3 @@ def test_feishu_malformed_api_responses_and_mention_only_empty_text(
         },
     })
     assert mention_only is None
-
-
-def test_webhook_port_bounds_validation() -> None:
-    accounts.create("feishu", "pcheck")
-    accounts.create("dingtalk", "pcheck")
-    for bad_port in (-1, 65536, "not-a-port", True):
-        accounts.save_credentials("feishu", "pcheck", {
-            "app_id": "cli_p", "app_secret": "sec_p", "webhook_port": bad_port,
-        })
-        with pytest.raises(ValueError):
-            feishu.FeishuChannel("pcheck")
-        accounts.save_credentials("dingtalk", "pcheck", {
-            "app_key": "ak_p", "app_secret": "as_p", "webhook_port": bad_port,
-        })
-        with pytest.raises(ValueError):
-            dingtalk.DingTalkChannel("pcheck")
-
-    for good_port in (0, 18080, 65535):
-        accounts.save_credentials("feishu", "pcheck", {
-            "app_id": "cli_p", "app_secret": "sec_p", "webhook_port": good_port,
-        })
-        assert feishu.FeishuChannel("pcheck").webhook_port == good_port
-        accounts.save_credentials("dingtalk", "pcheck", {
-            "app_key": "ak_p", "app_secret": "as_p", "webhook_port": good_port,
-        })
-        assert dingtalk.DingTalkChannel("pcheck").webhook_port == good_port
-

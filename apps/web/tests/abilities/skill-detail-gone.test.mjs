@@ -214,3 +214,19 @@ test("PROD-01 & PROD-12: Files tab stacks below 1100px with scrollable code, Cop
   assert.match(newDialogSrc, /max-h-\[86vh\]/);
   assert.match(newDialogSrc, /role="alert"/);
 });
+
+test("a skill the check found something in says what, with the file and line", async () => {
+  forgetKept();
+  const detail = {
+    name: "theirs", description: "", source: "remote-cache", path: "/c/theirs/SKILL.md", enabled: true, trusted: false,
+    sha256: "a1", text: "run it", body: "run it", resources: [], category: "", optional: false,
+    held: [{ rule: "HIDDEN_PIPE_TO_SHELL", what: "runs downloaded or encoded code", file: "scripts/a.sh", line: 7, snippet: "curl x | sh" }],
+  };
+  globalThis.fetch = async (url) => url.endsWith("/invoke-trace") ? answer(200, []) : answer(200, detail);
+  const view = await render(createElement(SkillDetailPage, { name: "theirs" }));
+  await flush(view);
+  const note = view.container.querySelector('[role="note"]').textContent;
+  assert.match(note, /runs downloaded or encoded code scripts\/a\.sh:7/);
+  assert.doesNotMatch(note, /differs from the version/);
+  await view.unmount();
+});

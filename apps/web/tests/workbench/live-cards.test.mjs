@@ -16,6 +16,7 @@ import {
   sessionCardTitle,
   TERMINAL_CARD_DEFAULT_SIZE,
   workbenchTerminalId,
+  workbenchTerminalPrefix,
 } from "../../lib/workbench/live-cards.ts";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -98,8 +99,13 @@ test("node builders and formatting helpers produce clean defaults", () => {
     width: 560,
     height: 360,
   });
-  assert.equal(workbenchTerminalId("node-42"), "workbench:terminal:node-42");
-  assert.equal(workbenchTerminalId("node-42", " term-9 "), "term-9");
+  // The desktop app starts a shell only under `terminal:<window>:shell:<name>`
+  // with this alphabet (ownTerminal and TAB_NAME in terminal-resource-ipc.js).
+  const board = workbenchTerminalPrefix("w7", "p1", "Boards/Plan 一.canvas");
+  assert.match(workbenchTerminalId(board, "Node_42"), /^terminal:w7:shell:[a-z0-9-]{1,64}$/);
+  assert.equal(workbenchTerminalId(board, "a"), workbenchTerminalId(board, "a"));
+  assert.notEqual(workbenchTerminalId(board, "a"), workbenchTerminalId(board, "b"));
+  assert.notEqual(board, workbenchTerminalPrefix("w7", "p1", "Boards/Other.canvas"));
   assert.equal(formatCardCwd("/custom", "/project"), "/custom");
   assert.equal(formatCardCwd("", "/project"), "/project");
   assert.equal(formatCardCwd(undefined, null), "~");
@@ -128,9 +134,8 @@ test("live card components preserve security, isolation, and reuse contracts", (
   const terminalCard = read("components/workbench/live-terminal-card.tsx");
   assert.match(terminalCard, /loadXterm/);
   assert.match(terminalCard, /TerminalResourceView/);
-  assert.match(terminalCard, /if \(live && !activated\) setActivated\(true\)/);
+  assert.match(terminalCard, /if \(\(live \|\| running\) && !activated\) setActivated\(true\)/);
   assert.match(terminalCard, /if \(!api \|\| !activated \|\| !cwdReady \|\| !host\) return;/);
-  assert.match(terminalCard, /if \(startedHere\) api\.stop\(ptyId\)/);
 
   const preview = read("components/workbench/workbench-preview.tsx");
   assert.match(preview, /<LiveWebCard/);

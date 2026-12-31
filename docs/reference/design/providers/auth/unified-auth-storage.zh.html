@@ -41,7 +41,7 @@
 </tbody>
 </table>
 <h3 id="codex-shared-login">一台机器一个 ChatGPT 登录</h3>
-<p>一次 ChatGPT 登录是一个 refresh token 家族，在一台机器上它存在 Codex CLI 的 <code translate="no">~/.codex/auth.json</code>（或 <code translate="no">$CODEX_HOME</code>）里。Codex CLI 刷新它，<code translate="no">import</code> 凭据读它（开发版只有这一个），同一账号的 OpenProgram <code translate="no">oauth</code> 登录保留一份副本。它们都使用这个文件的刷新锁。</p>
+<p>一次 ChatGPT 登录是一个 refresh token 家族，在一台机器上它存在 Codex CLI 的 <code translate="no">~/.codex/auth.json</code>（或 <code translate="no">$CODEX_HOME</code>）里。Codex CLI 刷新它，<code translate="no">import</code> 凭据读它，同一账号的 OpenProgram <code translate="no">oauth</code> 登录保留一份副本。它们都使用这个文件的刷新锁。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">持有者</th><th scope="col">刷新</th></tr></thead>
 <tbody>

@@ -3,7 +3,7 @@
 After yetone/magpie ``internal/provider/agenteffort.go`` and the ``Own``
 fields of ``internal/agent`` (MIT License, Copyright (c) yetone). Most of an
 agent's picks are wiring, kept in its stash record and gone with it on
-disconnect. A field marked ``kept`` (agy's effort and fast tools) is the
+disconnect. A field marked ``kept`` (Antigravity's effort) is the
 user's own setting instead: its value is kept by agent in
 ``<state>/gateway/agent-picks.json``, shown in the agent's row whether it is
 connected or not, and given back to the wiring on the next connect.

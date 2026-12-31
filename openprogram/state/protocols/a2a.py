@@ -16,7 +16,6 @@ from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
     SchemaMigration,
-    configured_relational_dialect,
     open_relational_store,
 )
 
@@ -76,7 +75,6 @@ _MIGRATIONS = (
         version=1,
         description="create a2a_tasks and a2a_push_configs tables",
         sql_sqlite=_SQL_V1,
-        sql_postgres=_SQL_V1,
     ),
 )
 
@@ -158,7 +156,6 @@ class A2AStore:
         store: RelationalStore | None = None,
     ) -> None:
         self._lock = threading.RLock()
-        self.dialect = configured_relational_dialect() if store is None else store.dialect
         resolved = db_path or (get_state_dir() / "agents" / "a2a_tasks.db")
         self.db_path = resolved
         if store is not None:

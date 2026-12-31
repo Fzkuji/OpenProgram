@@ -16,7 +16,6 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   compact.py            /responses/compact, on the provider's own route
   chat_completions.py   OpenAI Chat Completions in and out
   gemini.py             Google's Gemini API in and out (Gemini CLI)
-  ollama.py             the Ollama API (VS Code's Copilot and others)
   media.py              images (generations, edits), embeddings, rerank
   image_models.py       the models it draws with, the default one first
   systemone.py          System One (/v1/systemone) on the providers' decision models
@@ -45,7 +44,6 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   agents/               the agent registry: one module per agent, the engine
                         that writes and restores their configs, lifecycle,
                         their desktop apps found and restarted
-  artifacts/            hosted artifact storage, pages, live rooms, comments, shares
   claude_plan/          Claude Code subscription plan bridge, TUI driver, MCP helper
   codex/                Codex accounts, app-server bridge, policies, bindings, store
   edit/                 surgical TOML, JSON(C), YAML and dotenv edits

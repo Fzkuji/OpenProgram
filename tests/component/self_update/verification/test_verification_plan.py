@@ -28,17 +28,13 @@ def _plan():
 
 
 def _public_prepare(tmp_path, monkeypatch, plan, *, assertions=None):
-    # _isolated_owner supplies a no-op supervisor. Exercise plan validation
-    # against that fake controller, not the host's native backend availability.
-    monkeypatch.setattr("openprogram.host._platform.environment.conversational_update_backend", lambda: "fixture-controller")
-    worktree, _, sha = _candidate(tmp_path)
+    worktree, _, _ = _candidate(tmp_path)
     store = SelfUpdateStore(tmp_path / "updates")
     monkeypatch.setattr(tool, "_turn_context", lambda: (_request(), "turn-1_reply"))
     monkeypatch.setattr(tool, "get_manager", lambda: _Manager(worktree))
     monkeypatch.setattr("openprogram.state.worktree.manager.get_manager", lambda: _Manager(worktree))
     monkeypatch.setattr(tool, "SelfUpdateStore", lambda: store)
-    result = asyncio.run(tool.self_update.execute("planned-prepare", {"action": "prepare", 
-        "worktree_id": worktree.id, "candidate_sha": sha,
+    result = asyncio.run(tool.self_update.execute("planned-prepare", {"action": "prepare", "task": "candidate",
         "goal": "Verify installed diagnostics", "assertions": assertions or ["Diagnostics reports the candidate"],
         "verification_plan": plan,
     }, None, None))

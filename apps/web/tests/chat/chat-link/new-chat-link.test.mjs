@@ -15,7 +15,6 @@ test("the App's address and this page's own address say the same", () => {
   const wanted = { message: "Explain this\nplease", project: "My project", model: "openai/gpt-5", tooLong: false };
   const query = { message: " Explain this\r\nplease ", project: "My project", model: "openai/gpt-5" };
   assert.deepEqual(parseNewChatLink(link(query)), wanted);
-  assert.deepEqual(parseNewChatLink(link(query).replace("openprogram:", "openprogram-dev:")), wanted);
   assert.deepEqual(parseNewChatLink(`http://127.0.0.1:18100/chat?new=1&${new URLSearchParams(query)}#token=x`), wanted);
   assert.deepEqual(parseNewChatLink("openprogram://new"), { message: "", project: "", model: "", tooLong: false });
 });

@@ -41,12 +41,12 @@
 <tr><th scope="row">Discord</th><td>discord.py Gateway</td><td>bot token</td><td>有</td><td>有</td><td>有</td></tr>
 <tr><th scope="row">Slack</th><td>Socket Mode（<code translate="no">slack_sdk</code>）</td><td>bot token <code translate="no">xoxb-</code> 和 app token <code translate="no">xapp-</code></td><td>有</td><td>有，<code translate="no">files:read</code></td><td>有，<code translate="no">files:write</code></td></tr>
 <tr><th scope="row">微信</th><td>iLink 长轮询</td><td>个人微信扫码</td><td>无：不能编辑已发消息</td><td>图片、语音、文件、视频</td><td>图片、视频、文件</td></tr>
-<tr><th scope="row">飞书 / Lark</th><td>事件订阅 webhook（<code translate="no">/hooks/channels/feishu/&lt;id&gt;</code>）</td><td>App ID 和 App Secret（另配 verification token 或 encrypt key）</td><td>有（交互式 Markdown 卡片）</td><td>无</td><td>无</td></tr>
-<tr><th scope="row">钉钉</th><td>企业内部应用机器人 webhook（<code translate="no">/hooks/channels/dingtalk/&lt;id&gt;</code>）</td><td>AppKey 和 AppSecret</td><td>无：不能编辑已发消息</td><td>无</td><td>无</td></tr>
+<tr><th scope="row">飞书 / Lark</th><td>长连接</td><td>App ID 和 App Secret</td><td>有（交互式 Markdown 卡片）</td><td>无</td><td>无</td></tr>
+<tr><th scope="row">钉钉</th><td>Stream 模式</td><td>Client ID（AppKey）和 Client Secret（AppSecret）</td><td>无：不能编辑已发消息</td><td>无</td><td>无</td></tr>
 </tbody></table>
 <p class="note">发行版和完整的源码开发安装都包含 Discord 和 Slack 依赖。</p>
 <h2 id="quick-start">快速开始</h2>
-<p>需要一个 agent（<code translate="no">openprogram agents add main</code>）和可用的模型服务商。向导选择平台、登录、绑定 agent 并启动 worker。</p>
+<p>需要一个 agent（<code translate="no">openprogram agents add main</code>）和可用的模型服务商。向导选择平台、询问登录所需的凭据、绑定 agent 并启动 worker。</p>
 <ol>
 <li><code translate="no">openprogram channels setup</code></li>
 <li>给机器人发消息。第一条回复是配对码。</li>
@@ -61,8 +61,8 @@
 <tr><th scope="row">Discord</th><td>在 <a href="https://discord.com/developers/applications">Developer Portal</a> 创建应用和 bot。在 <strong>Bot</strong> 页开启 <strong>Message Content Intent</strong>，否则网关拒绝连接。把 bot 邀请到服务器。</td></tr>
 <tr><th scope="row">Slack</th><td>在 <a href="https://api.slack.com/apps">api.slack.com/apps</a> 创建并安装应用。开启 <strong>Socket Mode</strong>。bot token 权限：<code translate="no">chat:write</code>、<code translate="no">app_mentions:read</code> 和所订阅事件需要的 history 权限，如 <code translate="no">im:history</code>。app token 在 <strong>Basic Information → App-Level Tokens</strong>，带 <code translate="no">connections:write</code>。订阅 <code translate="no">message</code> 和 <code translate="no">app_mention</code>，适配器只处理这两种。两个 token 都必须有。</td></tr>
 <tr><th scope="row">微信</th><td>个人微信，不需要公众号。在<strong>设置 → 渠道 → 添加 bot</strong> 里选微信并点<strong>获取二维码</strong>，或运行登录命令；用微信扫码并确认。二维码过期后点<strong>换新码</strong>。扫码人直接放行，无需配对码。凭证保留到出现 <code translate="no">bot token invalid — relogin required</code>。走腾讯 iLink 后端，其条款限个人使用。</td></tr>
-<tr><th scope="row">飞书 / Lark</th><td>在 <a href="https://open.feishu.cn">open.feishu.cn</a> 或 <a href="https://open.larksuite.com">open.larksuite.com</a> 创建企业自建应用。订阅 <code translate="no">im.message.receive_v1</code>，把回调地址指向 <code translate="no">/hooks/channels/feishu/&lt;account_id&gt;</code>，并配置 verification token 或 encrypt key（用于 <code translate="no">X-Lark-Signature</code> 验签与 AES-256-CBC 解密）。</td></tr>
-<tr><th scope="row">钉钉</th><td>在 <a href="https://open-dev.dingtalk.com">open-dev.dingtalk.com</a> 创建企业内部应用机器人。把消息回调地址指向 <code translate="no">/hooks/channels/dingtalk/&lt;account_id&gt;</code> 并保存 <code translate="no">app_key</code> 与 <code translate="no">app_secret</code>。回调使用 HMAC-SHA256（<code translate="no">timestamp</code> 与 <code translate="no">sign</code>）验签，回复优先走 <code translate="no">sessionWebhook</code> 并自动回退到 OpenAPI。</td></tr>
+<tr><th scope="row">飞书 / Lark</th><td>在开发者后台 <a href="https://open.feishu.cn/app">open.feishu.cn/app</a> 或 <a href="https://open.larksuite.com/app">open.larksuite.com/app</a> 创建企业自建应用，添加<strong>机器人</strong>能力。用 App ID 和 App Secret 在这里添加账号；属于哪个平台会自动判断。账号<strong>运行中</strong>之后，在后台打开<strong>事件与回调</strong>：订阅方式选使用长连接接收事件（只有账号已连接时才能保存），添加 <code translate="no">im.message.receive_v1</code> 及其权限，允许应用以机器人身份发消息（<code translate="no">im:message:send_as_bot</code>），然后发布版本。不需要公网地址。</td></tr>
+<tr><th scope="row">钉钉</th><td>在 <a href="https://open-dev.dingtalk.com">open-dev.dingtalk.com</a> 创建企业内部应用，添加<strong>机器人</strong>能力，消息接收模式选 <strong>Stream 模式</strong>，然后发布版本。用 Client ID 和 Client Secret 在这里添加账号。不需要公网地址。</td></tr>
 </tbody></table>
 <h2 id="two-ways-to-configure">命令</h2>
 <p>每个 <code translate="no">--id</code> 是一个 bot 登录，有自己的凭证和绑定。</p>
@@ -141,8 +141,8 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row">绑定对话的回复</th><td>每条助手回复都发出，不管谁启动的轮次：App 里输入、Goal 或提醒。只发回复：你输入的内容、工具进度和思考留在 App。常驻检查和定时任务改发报告，除非 Agent 的<strong>渠道</strong>设置已关闭。</td></tr>
 <tr><th scope="row">审批暂停</th><td>先发之前写的，再发审批或问题；答复后只发之后的</td></tr>
 <tr><th scope="row">没有接收方</th><td>未指定聊天的 Telegram、Discord、Slack 账号，回复留在 App</td></tr>
-<tr><th scope="row">投递失败</th><td>App 显示带渠道和错误类型的通知；回复已保存</td></tr>
-<tr><th scope="row">账号状态</th><td>设置的频道页，每个 bot 一行：<strong>运行中</strong>、<strong>已关闭</strong>、<strong>未登录</strong>、<strong>已退出登录</strong>（token 或登录已失效）、<strong>因错误停止</strong>、<strong>正在重连</strong>、<strong>没有响应</strong>或<strong>尚未启动</strong>。异常状态会写明该做什么，重新登录后 bot 自动启动。</td></tr>
+<tr><th scope="row">投递失败</th><td>平台连不上或限流时，消息先留存，平台恢复后发出，最多保留 24 小时，重启后仍在；<strong>设置 → 渠道</strong>显示等待发送的数量。确定送不到的消息，App 会通知渠道和原因，并在账号上显示，直到有消息送达。两种情况下回复都保存在对话里</td></tr>
+<tr><th scope="row">账号状态</th><td>设置的频道页，每个 bot 一行：<strong>运行中</strong>、<strong>已关闭</strong>、<strong>未登录</strong>、<strong>已退出登录</strong>（token 或登录已失效）、<strong>因错误停止</strong>、<strong>正在重连</strong>（平台没有应答，会自动继续）、<strong>没有响应</strong>或<strong>尚未启动</strong>。异常状态会写明该做什么，重新登录后 bot 自动启动。</td></tr>
 </tbody></table>
 <h2 id="how-chats-map-to-sessions">聊天和对话</h2>
 <table class="stack fixed">
@@ -206,12 +206,12 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <p class="note">回执、提问和拒绝使用英文或中文，与聊天中消息的语言一致。还无法判断语言的聊天使用<a href="../interfaces/cli.zh.html#language">命令行</a>的语言。</p>
 <h2 id="replies-progress-and-long-messages">回复和进度</h2>
 <table class="stack">
-<thead><tr><th scope="col"></th><th scope="col">Telegram</th><th scope="col">Discord</th><th scope="col">Slack</th><th scope="col">微信</th></tr></thead>
+<thead><tr><th scope="col"></th><th scope="col">Telegram</th><th scope="col">Discord</th><th scope="col">Slack</th><th scope="col">微信</th><th scope="col">飞书 / Lark</th><th scope="col">钉钉</th></tr></thead>
 <tbody>
-<tr><th scope="row">输入状态</th><td>有</td><td>有</td><td>无</td><td>有</td></tr>
-<tr><th scope="row">进度</th><td><code translate="no">⏳ working...</code> 实时编辑（<code translate="no">⚙ bash</code> → <code translate="no">✓ bash</code>），最后换成回复</td><td>相同</td><td>相同</td><td>逐段，每段约 200 字符；工具前的文字先发</td></tr>
-<tr><th scope="row">格式</th><td>HTML</td><td>Markdown</td><td>mrkdwn</td><td>纯文本</td></tr>
-<tr><th scope="row">分割长度</th><td>4,000</td><td>1,800</td><td>39,000</td><td>1,800</td></tr>
+<tr><th scope="row">输入状态</th><td>有</td><td>有</td><td>无</td><td>有</td><td>无</td><td>无</td></tr>
+<tr><th scope="row">进度</th><td><code translate="no">⏳ working...</code> 实时编辑（<code translate="no">⚙ bash</code> → <code translate="no">✓ bash</code>），最后换成回复</td><td>相同</td><td>相同</td><td>逐段，每段约 200 字符；工具前的文字先发</td><td>与 Telegram 相同</td><td>与微信相同</td></tr>
+<tr><th scope="row">格式</th><td>HTML</td><td>Markdown</td><td>mrkdwn</td><td>纯文本</td><td>Markdown 卡片</td><td>Markdown</td></tr>
+<tr><th scope="row">分割长度</th><td>4,000</td><td>1,800</td><td>39,000</td><td>1,800</td><td>4,000</td><td>4,000</td></tr>
 </tbody></table>
 <details>
 <summary>投递细节</summary>
@@ -221,8 +221,8 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <li>编辑服务启动前发的 Telegram 消息不起作用。</li>
 <li><code translate="no">ack_reaction on</code>（微信除外）收到时加 👀；Slack 需要 <code translate="no">reactions:write</code>。</li>
 <li>长代码块在每条消息里都完整闭合，下一条接着打开。Discord 回复不会提醒任何人，包括 <code translate="no">@everyone</code>。Telegram 拒收的图片改为按文件发送。</li>
-<li>被限流时重试，有 <code translate="no">Retry-After</code> 就按它，最多三次，然后记录结构化错误。连接没建立时最多尝试四次；请求没到平台，不会重复送达。</li>
-<li>连接循环崩溃后指数退避重连，5 秒翻倍到 5 分钟。凭证失效保持停止，直到重新登录；被 API 拒绝的 Telegram token 也算。微信服务器出错时等待后重试，3 秒翻倍到 48 秒。</li>
+<li>被限流时重试，有 <code translate="no">Retry-After</code> 就按它，最多三次，然后记录结构化错误。连接没建立时最多尝试四次；请求没到平台，不会重复送达。仍未发出的消息先留存，5 秒后再试，间隔翻倍到 60 秒，按聊天内的顺序发出。</li>
+<li>连接循环崩溃后指数退避重连，5 秒翻倍到 60 秒。凭证失效保持停止，直到重新登录；被 API 拒绝的 Telegram token 也算。微信服务器出错时等待后重试，3 秒翻倍到 48 秒。</li>
 <li>服务每隔几秒检查账号：链接、登录、启用或禁用都无需重启。</li>
 </ul>
 </details>
@@ -260,7 +260,7 @@ send_file("telegram", "default", "123456", "/path/to/report.pdf", caption="周�
 <tr><th scope="row">Discord 已连接但看不到消息</th><td>开启 Message Content Intent</td></tr>
 <tr><th scope="row"><code translate="no">bot token invalid — relogin required</code></th><td><code translate="no">openprogram channels accounts login wechat --id &lt;account&gt;</code> 并重新扫码</td></tr>
 <tr><th scope="row"><code translate="no">adapter crashed … reconnecting in Ns</code></th><td>自动重连。只有 <code translate="no">adapter exited on its own</code> 需要处理，通常是登录。</td></tr>
-<tr><th scope="row">“The reply was not delivered to WeChat (…)”</th><td><code translate="no">auth</code>：重新登录。<code translate="no">network</code>、<code translate="no">rate_limit</code>：重试后仍不可达或被限流。<code translate="no">channels_unavailable</code>：运行该轮的进程没有加载渠道。回复已保存。</td></tr>
+<tr><th scope="row">“The reply was not delivered to WeChat (…)”</th><td><code translate="no">auth</code>：重新登录。<code translate="no">network</code>：发送途中连接断开，消息可能已送达，不再重发。<code translate="no">expired</code>：平台 24 小时都连不上。<code translate="no">channels_unavailable</code>：运行该轮的进程没有加载渠道。回复已保存。</td></tr>
 <tr><th scope="row">日志里的 <code translate="no">auth</code>、<code translate="no">rate_limit</code>、<code translate="no">bad_target</code></th><td>token 被撤销或过期、限流（已重试）、聊天或频道 ID 错误</td></tr>
 </tbody></table>
 <p class="next"><a href="../reference/design/channels/design.zh.html">渠道设计</a> · <a href="../interfaces/README.zh.html">界面</a> · <a href="../capabilities/always-on-agents.zh.html">常驻 Agent</a></p>

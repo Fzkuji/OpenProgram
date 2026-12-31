@@ -1,4 +1,4 @@
-"""Wave 10C tests: tool_output_delta streaming, PTY resize, Docker egress/snapshots/ports, RemoteSandbox & PR gate."""
+"""Wave 10C tests: tool_output_delta streaming, PTY resize, Docker egress/ports & PR gate."""
 from __future__ import annotations
 
 import asyncio
@@ -7,15 +7,12 @@ import os
 import struct
 import subprocess
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI, Request
 import httpx
-import pytest
 
 from openprogram.host.backend.docker import DockerBackend
-from openprogram.host.backend.remote_sandbox import RemoteSandboxBackend
 from openprogram.host.processes import resize as resize_process_helper
 from openprogram.host.processes.group_guard import resize_pty_fd
 from openprogram.host.processes.store import ProcessStore
@@ -118,10 +115,10 @@ def test_tool_output_delta_pty_resize_and_route(tmp_path, monkeypatch):
     asyncio.run(_call())
 
 
-def test_docker_sandbox_capabilities_remote_sandbox_and_verified_pr(tmp_path, monkeypatch):
+def test_docker_sandbox_capabilities_and_verified_pr(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
 
-    # 1) DockerBackend ports, egress policy flags, snapshot, diff, forward_port
+    # 1) DockerBackend ports and egress flags
     dk = DockerBackend(
         image="ubuntu:24.04",
         container="op-test-c1",
@@ -129,10 +126,6 @@ def test_docker_sandbox_capabilities_remote_sandbox_and_verified_pr(tmp_path, mo
         publish_ports=((8080, 18080), (3000, None)),
         egress_proxy_url="http://host.docker.internal:8888",
     )
-    assert dk.check_egress_domain("api.github.com") is True
-    assert dk.check_egress_domain("evil.github.com") is False
-    assert dk.check_egress_domain("example.com") is False
-
     p_flags = dk._port_flags()
     assert "--publish" in p_flags and "127.0.0.1:18080:8080" in p_flags and "127.0.0.1::3000" in p_flags
     e_flags = dk._egress_flags()
@@ -146,64 +139,7 @@ def test_docker_sandbox_capabilities_remote_sandbox_and_verified_pr(tmp_path, mo
     assert "--publish" in oneshot and "127.0.0.1:9001:9000" in oneshot
     assert "HTTP_PROXY=http://127.0.0.1:9999" in oneshot
 
-    snap = dk.snapshot(
-        "snap-v1",
-        runner=lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="sha256:abc123\n", stderr=""),
-    )
-    assert snap == {"container": "op-test-c1", "image": "snap-v1", "commit_id": "sha256:abc123"}
-
-    changes = dk.diff(
-        runner=lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="A /app/new.py\nC /app/mod.py\nD /app/old.py\n", stderr="")
-    )
-    assert changes == [
-        {"change": "A", "path": "/app/new.py"},
-        {"change": "C", "path": "/app/mod.py"},
-        {"change": "D", "path": "/app/old.py"},
-    ]
-
-    port_info = dk.forward_port(
-        8080,
-        host_port=18080,
-        runner=lambda cmd, **kw: SimpleNamespace(returncode=0, stdout="0.0.0.0:18080\n", stderr=""),
-    )
-    assert port_info == {
-        "container": "op-test-c1",
-        "container_port": 8080,
-        "host_ip": "0.0.0.0",
-        "host_port": 18080,
-    }
-
-    # 2) RemoteSandboxBackend SSRF rejection & HTTP lifecycle over MockTransport
-    with pytest.raises(ValueError, match="rejected"):
-        RemoteSandboxBackend("http://127.0.0.1:9999")
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/health":
-            return httpx.Response(200, json={"status": "healthy"})
-        if request.url.path == "/run":
-            body = json.loads(request.content.decode("utf-8"))
-            return httpx.Response(200, json={"exit_code": 0, "stdout": f"ran:{body['command']}", "stderr": ""})
-        if request.url.path == "/snapshot":
-            return httpx.Response(200, json={"snapshot_id": "rs-1"})
-        if request.url.path == "/diff":
-            return httpx.Response(200, json={"changes": [{"change": "A", "path": "/x.txt"}]})
-        if request.url.path == "/ports":
-            return httpx.Response(200, json={"container_port": 8000, "host_port": 40000})
-        return httpx.Response(404)
-
-    rs = RemoteSandboxBackend(
-        "http://127.0.0.1:8787",
-        sandbox_id="sb-1",
-        allow_private=True,
-        transport=httpx.MockTransport(_handler),
-    )
-    assert rs.health_check()["status"] == "healthy"
-    assert rs.run("pytest -q", 10.0).stdout == "ran:pytest -q"
-    assert rs.snapshot("s1")["snapshot_id"] == "rs-1"
-    assert rs.diff() == [{"change": "A", "path": "/x.txt"}]
-    assert rs.forward_port(8000)["host_port"] == 40000
-
-    # 3) Verified PR gate blocks on syntax/ruff error and succeeds once valid
+    # 2) Verified PR gate blocks on syntax/ruff error and succeeds once valid
     repo = tmp_path / "gitrepo"
     repo.mkdir()
     subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)

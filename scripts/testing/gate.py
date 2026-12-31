@@ -5,7 +5,6 @@ Usage (from the repository root):
     python -m scripts.testing.gate -- a.py b.py   # HEAD plus these paths, then commit them
     python -m scripts.testing.gate --merge BRANCH # test the merge, then fast-forward dev to it
     python -m scripts.testing.gate --unrecorded REV  # commits since REV without a recorded run
-    python -m scripts.testing.gate --all-recorded REV  # exit 0 when every commit since REV has one
     python -m scripts.testing.gate --status       # the slowest test files, what fails on dev itself, and
                                                   # the worktrees whose work is in dev
 
@@ -1193,7 +1192,7 @@ def _checkout_of(root: Path, branch: str) -> Path | None:
 
 #: Folders and files Git ignores that a build, an installation or a test run makes again.
 _MADE_AGAIN = re.compile(
-    r"(node_modules|\.venv.*|__pycache__|\.pytest_cache|\.ruff_cache|\.next(-dev-live)?|out|out-maps|out-profiling|dist|build"
+    r"(node_modules|\.venv.*|__pycache__|\.pytest_cache|\.ruff_cache|\.next|out|out-maps|out-profiling|dist|build"
     r"|runtime|office|seed|_frontend|_site.*|document-assets|cli|(config-keys|provider-registry)(\.zh)?\.md"
     r"|\..*-test-.*|\.DS_Store|next-env\.d\.ts|_build_info\.py|.*\.(pyc|egg-info|tsbuildinfo))")
 #: Days without a commit or a checkout after which ``--status`` names a worktree whose work is in dev.
@@ -1478,18 +1477,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-m", "--message", help="message of the merge commit")
     parser.add_argument("--check-staged", action="store_true", help="for the pre-commit hook: look the record up")
     parser.add_argument("--unrecorded", metavar="REV", help="list commits since REV without a recorded run")
-    parser.add_argument("--all-recorded", metavar="REV",
-                        help="exit 0 when HEAD descends from REV and every commit since has a recorded run")
     parser.add_argument("--status", action="store_true", help=f"list the slowest test files and what fails on {TRUNK} itself")
     parser.add_argument("--fast", action="store_true", help="skip counted work checks even on startup/hot-path changes")
     parser.add_argument("--full", action="store_true", help="include slow, mobile, heavy subprocess tests and counted work checks")
     arguments = parser.parse_args(argv)
     if arguments.fast and arguments.full:
         parser.error("--fast cannot be combined with --full")
-    modes = (arguments.paths, arguments.merge, arguments.check_staged, arguments.unrecorded,
-             arguments.all_recorded, arguments.status)
+    modes = (arguments.paths, arguments.merge, arguments.check_staged, arguments.unrecorded, arguments.status)
     if sum(map(bool, modes)) != 1:
-        parser.error("give paths, --merge, --check-staged, --unrecorded, --all-recorded or --status")
+        parser.error("give paths, --merge, --check-staged, --unrecorded or --status")
     if arguments.message and not arguments.merge:
         parser.error("--message belongs to --merge")
     if (arguments.fast or arguments.full) and not (arguments.paths or arguments.merge):
@@ -1500,9 +1496,6 @@ def main(argv: list[str] | None = None) -> int:
             return check_staged(root)
         if arguments.unrecorded:
             return list_unrecorded(root, arguments.unrecorded)
-        if arguments.all_recorded:
-            descends = _git(root, "merge-base", "--is-ancestor", arguments.all_recorded, "HEAD", check=False)
-            return PASSED if descends.returncode == 0 and not _unrecorded(root, arguments.all_recorded) else FAILED
         if arguments.status:
             return show_status(root)
         for name in _GIT_LOCATION:

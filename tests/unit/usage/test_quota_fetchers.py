@@ -7,6 +7,7 @@ call is a fake: nothing here reaches a provider.
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -556,3 +557,28 @@ def test_consecutive_auth_and_server_errors_hold_automatic_polls_but_allow_manua
     reads = quota_fetchers.last_reads("openrouter")
     assert reads["cred-1"]["error"] is None
     assert reads["cred-1"]["held_until"] is None
+
+
+def test_every_provider_is_asked_at_the_same_time(fake, monkeypatch):
+    together = threading.Barrier(3, timeout=5)
+
+    def http_get(url, headers, base):
+        together.wait()  # passes only when all three requests are out at once
+        return fake.http_get(url, headers, base)
+
+    monkeypatch.setattr(quota_fetchers, "credentials", lambda provider: [
+        FetchCredential(provider, f"cred-{n}", "sk-or-test") for n in range(2 if provider == "openrouter" else 1)])
+    monkeypatch.setattr(opencode_go, "parse", openrouter.parse)
+    assert quota_fetchers.refresh(["openrouter", "opencode-go"], reason="manual", http_get=http_get, now=NOW) \
+        == {"openrouter": 2, "opencode-go": 1}
+
+
+def test_a_key_without_a_quota_says_why_and_is_asked_less(fake):
+    none = (200, json.dumps({"base_resp": {"status_code": 2049, "status_msg": "invalid api key"}}), {})
+    fake.answers.extend([none, none])
+    for offset in (0, 11 * 60, 22 * 60):
+        quota_fetchers.refresh(["openrouter"], reason="open", http_get=fake.http_get, now=NOW + offset)
+    assert len(fake.sent) == 2
+    assert quota_fetchers.last_reads("openrouter")["cred-1"]["error"] == "no quota in the answer: invalid api key"
+    quota_fetchers.refresh(["openrouter"], reason="manual", http_get=fake.http_get, now=NOW + 23 * 60)
+    assert len(fake.sent) == 3 and quota_fetchers.last_reads("openrouter")["cred-1"]["held_until"] is None

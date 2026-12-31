@@ -75,8 +75,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">checkout</code></th><td><code translate="no">developer.json</code> exists</td><td>Explains this is a developer checkout; activates nothing</td></tr>
 <tr><th scope="row"><code translate="no">versions</code></th><td><code translate="no">sys.prefix</code> inside <code translate="no">&lt;root&gt;/versions/</code></td><td>Full lifecycle on macOS, Windows, Linux</td></tr>
-<tr><th scope="row"><code translate="no">dev_deploy</code></th><td>The worker runs the <code translate="no">dev</code> profile and its source repo has a <code translate="no">dev</code> branch</td><td><a href="#development-instance">Development instance</a></td></tr>
-<tr><th scope="row"><code translate="no">legacy_app</code></th><td>Packaged App with an embedded runtime otherwise; the official, Developer ID signed App is refused and pointed to Check for updates</td><td><code translate="no">_prepare_update</code> path and App installer transaction, macOS only</td></tr>
+<tr><th scope="row"><code translate="no">packaged</code></th><td>Otherwise, an App or release install outside the version store</td><td>Refuses before any request; names <code translate="no">openprogram upgrade</code> and Check for updates</td></tr>
 <tr><th scope="row"><code translate="no">checkout</code></th><td>Otherwise, a source checkout</td><td>As above</td></tr>
 </tbody>
 </table>
@@ -94,7 +93,7 @@
 <tr><th scope="row"><code translate="no">undo(target)</code></th><td><a href="#undo">Undo</a></td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">status</code> and <code translate="no">versions</code> are free. <code translate="no">self_update</code> adds <code translate="no">unsafe_in=["plan"]</code>. <code translate="no">dev_deploy</code> and <code translate="no">legacy_app</code> keep <code translate="no">prepare(worktree_id, candidate_sha, goal, assertions, ...)</code>.</p>
+<p class="note"><code translate="no">status</code> and <code translate="no">versions</code> are free. <code translate="no">self_update</code> adds <code translate="no">unsafe_in=["plan"]</code>.</p>
 <dl class="pairs">
 <dt>Validation</dt><dd><code translate="no">prepare</code> requires an existing, linked, clean worktree with commits beyond <code translate="no">local</code>; errors return to the model. The candidate may be based on any ancestor of <code translate="no">local</code>; it is rebased, not refused.</dd>
 <dt>Authorization</dt><dd>In default mode the owner's call runs without a card. Ask mode or an ask rule produces the ordinary card. A non-owner is refused by identity.</dd>
@@ -143,7 +142,7 @@
 </details>
 
 <h2 id="layout">On-disk layout</h2>
-<p class="note"><code translate="no">&lt;root&gt;</code> is <code translate="no">&lt;state&gt;/runtime</code>, per profile. A flat runtime (<code translate="no">~/.openprogram-dev/runtime</code>) has no <code translate="no">current</code>; seeding refuses a non-empty <code translate="no">&lt;root&gt;</code> without <code translate="no">.seeding</code>.</p>
+<p class="note"><code translate="no">&lt;root&gt;</code> is <code translate="no">&lt;state&gt;/runtime</code>, per profile. Seeding refuses a non-empty <code translate="no">&lt;root&gt;</code> without <code translate="no">.seeding</code>.</p>
 <pre translate="no" tabindex="0">&lt;root&gt;/
   current, current.prev, current.lock   pointer, previous pointer, writer lock
   developer.json                        developer mode only
@@ -306,7 +305,7 @@ writer=controller</pre>
 <tr><th scope="row">5 Full Agent turn</th><td>Against <code translate="no">trial/fake_model.py</code>: one tool call, then a final answer</td></tr>
 <tr><th scope="row">6 Tests named in the plan</th><td>With the version's venv in <code translate="no">work/&lt;task&gt;</code>. No <code translate="no">pytest-timeout</code> or <code translate="no">pytest-xdist</code>; the controller enforces limits</td></tr>
 <tr><th scope="row">7 Desktop main smoke</th><td>The shell's Electron runs candidate <code translate="no">desktop/main.js</code> headless to the main-ready handshake, as a second instance with no single-instance lock or debugging port. The sandbox allows Electron's helper-port service (<code translate="no">ai.openprogram.desktop.*</code>); where an older updater's sandbox refuses it, the candidate only loads and starts. Code that throws fails. No window under the sandbox judges nothing. Output: <code translate="no">desktop.log</code></td></tr>
-<tr><th scope="row">8 Schema guard</th><td><code translate="no">sqlite_master</code>, <code translate="no">user_version</code>, <code translate="no">min_reader_schema</code> and row digests. Dropped tables or columns, changed types, a raised floor or rewritten rows fail without a <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer. In the record of a conversation no message may be gone or rewritten, and no feature an older version cannot read may be added; its branches and other named values may change. <code translate="no">catalog.sqlite</code> and <code translate="no">search.sqlite</code> are not compared: they are made from the records. <code translate="no">revisions.jsonl</code> may only grow</td></tr>
+<tr><th scope="row">8 Schema guard</th><td><code translate="no">sqlite_master</code>, <code translate="no">user_version</code>, <code translate="no">min_reader_schema</code> and row digests. Dropped tables or columns, changed types, a raised floor or rewritten rows fail without a <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer. In the record of a conversation no message may be gone or rewritten, and no feature an older version cannot read may be added; its branches and other named values may change. Statistics such as <code translate="no">prefix_baselines</code> may be rewritten. <code translate="no">catalog.sqlite</code> and <code translate="no">search.sqlite</code> are not compared: they are made from the records. <code translate="no">revisions.jsonl</code> may only grow</td></tr>
 <tr><th scope="row">9 Updater self-test</th><td>The candidate's controller switches and rolls back between dummy versions, the signed launcher reads its pointer, its sweep runs on a synthetic update, and old code reads what it wrote</td></tr>
 <tr><th scope="row">10 Rollback rehearsal</th><td>The old version starts on migrated data and reads a migrated execution and conversation. Skipped only under the trailer, and then the result must say rollback needs the backup</td></tr>
 <tr><th scope="row">11 Independent verifier</th><td>Job source <code translate="no">self_update_verify</code> in the live worker, read-only tools, frozen plan, signed receipt, 15 minutes. Gets the diff and plan, not the author's reasoning</td></tr>
@@ -349,7 +348,7 @@ writer=controller</pre>
 <tr><th scope="row">13</th><td>Commit, each step idempotent: pointer with shifted good pairs and empty probation; <code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> and <code translate="no">refs/openprogram/version/&lt;id&gt;</code>; deliver. Deletion belongs to retention.</td></tr>
 </tbody>
 </table>
-<p>A version with a destructive trailer does steps 6 and 7 before step 4: nothing may run between the copy of the data and the version that rewrites it. With the worker stopped, every <code translate="no">*.db</code>, <code translate="no">conversations/</code>, <code translate="no">projects/</code>, <code translate="no">sessions/</code>, <code translate="no">functions/</code>, <code translate="no">memory/</code>, <code translate="no">active/</code>, <code translate="no">revisions.jsonl</code> and <code translate="no">config.json</code> is copied to <code translate="no">backups/pre-switch-&lt;update&gt;/</code>, then the pointer moves and the candidate starts.</p>
+<p>A version with a destructive trailer does steps 6 and 7 before step 4: nothing may run between the copy of the data and the version that rewrites it. With the worker stopped, every <code translate="no">*.db</code>, the <code translate="no">*.sqlite</code> beside them, <code translate="no">conversations/</code>, <code translate="no">projects/</code>, <code translate="no">sessions/</code>, <code translate="no">functions/</code>, <code translate="no">memory/</code>, <code translate="no">active/</code>, <code translate="no">revisions.jsonl</code> and <code translate="no">config.json</code> is copied to <code translate="no">backups/pre-switch-&lt;update&gt;/</code>, then the pointer moves and the candidate starts.</p>
 <ul>
 <li>Probes read <code translate="no">/api/diagnostics</code>, which reports only state the worker holds, and <code translate="no">/api/doctor</code>, which runs on a thread, off the event loop.</li>
 <li>The Runtime HTTP doctor rows read the installed tree's inventory back from <code translate="no">&lt;state&gt;/cache/runtime-http/</code>, keyed by each source's path, size and time; only a changed tree is parsed again.</li>
@@ -397,7 +396,8 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">versions list</code></th><td>Commit, date, summary; current, last good, previous good</td></tr>
 <tr><th scope="row"><code translate="no">versions use &lt;id&gt;</code></th><td>Asks a responding worker to checkpoint (60 s, failure ignored), stops it, moves the pointer with <code translate="no">writer=bootstrap</code>, restarts</td></tr>
-<tr><th scope="row"><code translate="no">versions restore-data &lt;backup&gt;</code></th><td>Restores a <code translate="no">pre-switch-*</code> snapshot with the worker stopped. What it replaces is kept in <code translate="no">backups/before-restore-*</code>; when a file cannot be restored, that is put back and the worker starts again</td></tr>
+<tr><th scope="row">Copies in <code translate="no">backups/</code></th><td><code translate="no">pre-switch-*</code> and <code translate="no">before-restore-*</code>, without the lists of conversations. The newest stays; the daily pass deletes older ones once it is two days old and its update succeeded (<code translate="no">operations/storage/update_copies.py</code>)</td></tr>
+<tr><th scope="row"><code translate="no">versions restore-data &lt;backup&gt;</code></th><td>Restores one of these copies with the worker stopped. What it replaces, with the journals of its databases, is kept in <code translate="no">backups/before-restore-*</code>; when a file cannot be restored, that is put back and the worker starts again. The lists of conversations are deleted, and the worker makes them from what was restored</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">bin/openprogram versions</code> runs <code translate="no">bootstrap/versions.py</code> on the base's Python before any version starts. A pointer move with <code translate="no">writer</code> launcher, shell or bootstrap is reconciled at the next healthy start: old tip under <code translate="no">undone</code>, <code translate="no">local</code> and <code translate="no">last_good</code> to the running version.</p>
@@ -408,7 +408,7 @@ writer=controller</pre>
 <dt>Kept</dt><dd><code translate="no">current</code>, <code translate="no">last_good</code>, <code translate="no">previous_good</code>; 5 most recent successful versions; the 3 newest of those no switch committed, for 7 days; each update's <code translate="no">controller_version</code> and <code translate="no">candidate_version</code> while non-terminal or queued; the version an open shell loaded (<code translate="no">shell.json</code>, live pid); versions whose <code translate="no">boot/&lt;id&gt;.attempts</code> was touched in 10 minutes; the frontend zips kept versions name</dd>
 <dt>Deletion</dt><dd>Rename to <code translate="no">trash/&lt;id&gt;</code>, then delete. Versions that share storage with it keep their files whole. A read-only file, such as a Git object on Windows, is made writable and tried again. Unreferenced bases go the same way.</dd>
 <dt>Left behind</dt><dd>A tree a running process holds, or a file that stays locked. The pass lists them in <code translate="no">Plan.remaining</code>, logs them, and the next pass tries again.</dd>
-<dt>After a failure</dt><dd>Removing a candidate keeps what explains its failure: reports in <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>, start records in <code translate="no">boot/</code>, trial logs in <code translate="no">trials/</code> for 7 days. The <code translate="no">work/&lt;task&gt;</code> of an aborted update goes after 14 days.</dd>
+<dt>After a failure</dt><dd>Removing a candidate keeps what explains its failure: reports in <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>, start records in <code translate="no">boot/</code>, trial logs in <code translate="no">trials/</code> for 7 days. The <code translate="no">work/&lt;task&gt;</code> of an aborted update goes after 14 days. Its conversation then works in the project folder again.</dd>
 <dt>Toolchain</dt><dd><code translate="no">node_modules</code> go 3 days after the last build that used them, the npm and uv caches after 30. <code translate="no">build-home</code> goes 30 days after it was made. A later build fetches again what it needs: the npm cache gives <code translate="no">node_modules</code> (1.2 GB) back in about 8 s.</dd>
 <dt>Cut-off updates</dt><dd>A crash or a power loss leaves the folders an update was working in: <code translate="no">.staging-*</code> under <code translate="no">versions/</code> and <code translate="no">bases/</code>, <code translate="no">.build-*</code> and <code translate="no">.frontend-*</code> under <code translate="no">work/</code>, <code translate="no">.fetch-*</code>. They go after a day.</dd>
 <dt>When</dt><dd>After an update ends, and in the background at worker start. Never while the slot is held.</dd>
@@ -443,7 +443,7 @@ writer=controller</pre>
 <thead><tr><th scope="col">Shell mode</th><th scope="col"><code translate="no">apps/desktop/shell/loader.js</code></th></tr></thead>
 <tbody>
 <tr><th scope="row">Developer</th><td><code translate="no">developer.json</code> exists</td></tr>
-<tr><th scope="row">Embedded</th><td><code translate="no">Resources/instance.json</code> or <code translate="no">Resources/runtime</code> exists; <code translate="no">&lt;root&gt;</code> is not read</td></tr>
+<tr><th scope="row">Embedded</th><td><code translate="no">Resources/runtime</code> exists; <code translate="no">&lt;root&gt;</code> is not read</td></tr>
 <tr><th scope="row">Managed</th><td>Seed if needed; a newer App adopts its seed into the existing runtime and the recovery page offers Download for the newer App, assembled from its changed parts, when no version starts (<a href="../distribution/automatic-updates.html#never-stuck">Updating past a broken updater</a>). Read <code translate="no">current</code>, add the asar's <code translate="no">node_modules</code>, await <code translate="no">start({runtimeRoot, versionId, shellVersion})</code> from <code translate="no">versions/&lt;id&gt;/desktop/main.js</code> (30 s, resolved when the first window loaded). Failure: <code translate="no">boot/&lt;id&gt;.desktop-failed</code>, the fallback's <code translate="no">desktop/</code>, then <code translate="no">recovery.html</code>.</td></tr>
 </tbody>
 </table>
@@ -499,21 +499,6 @@ writer=controller</pre>
 </ol>
 <p class="note">A release needing a <code translate="no">shell_compat</code> outside the shell's range waits for the next feature release's installer.</p>
 
-<h2 id="development-instance">Development instance (<code translate="no">dev_deploy</code>)</h2>
-<p class="note">A change made in the development instance is a commit on <code translate="no">dev</code>, and deploying it is the update. The stable instance is the official App, which only its own updater changes, so nothing here waits for it. See <a href="../distribution/dev-instance.html">Development instance</a>. The detached controller runs from a private copy (<code translate="no">delivery/controller_bundle.py</code>) with neither a session nor a profile in its environment.</p>
-<h3>Land</h3>
-<ol>
-<li>Wait for the calling turn to be saved.</li>
-<li>Rebase the candidate onto <code translate="no">dev</code>.</li>
-<li><code translate="no">git merge --ff-only &lt;sha&gt;</code> in the primary checkout, up to 10 tries. A rebase conflict or overlapping dirty file: <code translate="no">aborted</code> with the list.</li>
-</ol>
-<h3>Deploy</h3>
-<ol start="4">
-<li><code translate="no">openprogram dev deploy &lt;sha&gt;</code>, unless the instance already serves it. This restarts the worker that asked when <a href="../distribution/dev-instance.html#what-a-deploy-restarts">its code changed</a>.</li>
-<li><code translate="no">system_probe</code> and browser probe on <code translate="no">18200</code>. Pass: <code translate="no">succeeded</code>, delivered by the worker that runs then. Fail: <code translate="no">aborted</code>; the commit stays on <code translate="no">dev</code> and the next commit fixes it.</li>
-</ol>
-<p class="note">Undo here is <code translate="no">git revert</code> on <code translate="no">dev</code>, submitted like any change. The trial engine and version layout run in tests with temporary <code translate="no">HOME</code> and ephemeral ports.</p>
-
 <h2 id="packaging">Packaging</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
@@ -536,7 +521,7 @@ writer=controller</pre>
 <tr><th scope="row">Built</th><td>State machine and schema 2, queue, switch controller and launchers on all platforms, controller exit watch, watchdog, held turns, subsystems, sweep, every <code translate="no">self_update</code> action, version store, shared storage, pointer, launcher, retention, trial engine, release fetch and replay through <code translate="no">openprogram upgrade</code>, thin shell loader, seed, seed adoption, the shell's App update, recovery page, handshake, relaunch, CLI seed installers</td></tr>
 <tr><th scope="row">Unverified</th><td>Windows: a test takes an update there from a local folder, switches to it, and goes back from one that fails, with a stand-in trial and worker (<code translate="no">test_windows_update.py</code>). The trial, the controller's scheduled task, the launcher and the swap of the App have not run there as one update. <code translate="no">windows-desktop</code> runs the shell checks on Windows; <code translate="no">windows-core</code> runs the launcher test only. Linux: shared storage is tested through a stand-in for the clone call, on no real Btrfs or XFS.</td></tr>
 <tr><th scope="row">Not done</th><td>Linux thin Apps and signed update files are published; a switch on an installed copy is not yet observed. The macOS App is thin whenever a release is signed and has the update key; <code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> keeps it full. macOS privacy-grant gate needs a human click.</td></tr>
-<tr><th scope="row">Kept for now</th><td><code translate="no">legacy_app</code>, <code translate="no">delivery/bootstrap.py</code>, the App path of <code translate="no">control/supervisor.py</code>, <code translate="no">repair/owner_repair.py</code>, <code translate="no">owner_terminal.py</code>, until published Apps are thin. <code translate="no">package_protocol.py</code> while <code translate="no">native_checks.py</code> and <code translate="no">ui_checks.py</code> read it.</td></tr>
+<tr><th scope="row">Kept</th><td><code translate="no">control/supervisor.py</code> holds the controller's entry: an installed version starts it by module name. Records of schema 1, from updates that replaced the whole App, still load and list.</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../../capabilities/self-update.html">Self-update for users</a> · <a href="../distribution/automatic-updates.html">Stable release updates</a></p>

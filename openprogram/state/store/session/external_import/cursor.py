@@ -38,7 +38,7 @@ context Cursor adds (``<user_info>``, ``<rules>``, …). ``meta.json`` beside
 it has the title, the times and the folder. As magpie reads them
 (``internal/sessions/cursor.go``, ``cursor_editor.go``; it reads the editor's
 store in place, never a copy of it: ``cursor_snapshot.go``). A turn's id is
-the blob id of the person's message (``turn_ids``), which the Cursor engine
+the blob id of the person's message (``user_turns``), which the Cursor engine
 reads back after its turn so the app sync does not write that turn twice.
 
 An editor chat's turn runs while it is ``generating``; a tool whose status is
@@ -300,8 +300,9 @@ def _editor_conversations(home: Path) -> list[Conversation]:
         finally:
             con.close()
     except sqlite3.Error:
+        # As last listed: a store that cannot be read now is not one whose chats were deleted.
         _log.debug("Cursor's store %s not read", db, exc_info=True)
-        return []
+        updates, mark_by_key = [], {key: () for listed_store, key in _listed if listed_store == store}
     if pending_folders:
         folders = _workspace_folders(home)
         for conv in pending_folders:
@@ -607,6 +608,10 @@ def _written(store: Path) -> float:
     return max(times, default=0.0)
 
 
+#: Each ``cursor-agent`` chat as it was last read, by its store.
+_cli_listed: dict[Path, Conversation] = {}
+
+
 def _cli_conversations(home: Path) -> list[Conversation]:
     found = []
     for store in home.glob(f"chats/*/*/{STORE}"):
@@ -621,12 +626,17 @@ def _cli_conversations(home: Path) -> list[Conversation]:
             finally:
                 con.close()
         except sqlite3.Error:
+            meta = {}
+        if not meta:
+            if (known := _cli_listed.get(store)) is not None:
+                found.append(known)     # being written: not one that was deleted
             continue
         if meta.get("subagentInfo") or not meta.get("latestRootBlobId"):
             continue  # a subagent's chat, part of its parent's; or one nothing was said in
         updated = max(_ms(side.get("updatedAtMs")), _ms(meta.get("createdAt")), _written(store))
         found.append(Conversation(folder.name, store, side.get("cwd") or None,
                                   _title(side.get("title")) or _title(meta.get("name")), updated))
+        _cli_listed[store] = found[-1]
     return found
 
 
@@ -722,9 +732,9 @@ def _user_text(parts: list[dict[str, Any]]) -> str:
     return typed("\n".join(str(p.get("text") or "") for p in parts if p.get("type") == "text"))
 
 
-def turn_ids(store: Path) -> list[str]:
-    """The ids of a ``cursor-agent`` chat's turns in order (``Turn.turn_id``): its messages
-    the person wrote. ``store`` is the chat's ``store.db``."""
+def user_turns(store: Path) -> list[tuple[str, str]]:
+    """A ``cursor-agent`` chat's turns in order: the id (``Turn.turn_id``) and the words of each
+    message the person wrote. ``store`` is the chat's ``store.db``."""
     try:
         con = _connect(store, untouched=True)
         try:
@@ -737,7 +747,7 @@ def turn_ids(store: Path) -> list[str]:
     for message_id, message in entries:
         parts = _parts(message.get("content"))
         if message.get("role") == "user" and (_user_text(parts) or any(_is_picture(p) for p in parts)):
-            found.append(message_id)
+            found.append((message_id, _user_text(parts)))
     return found
 
 
@@ -807,6 +817,7 @@ def parse(conversation: Conversation) -> ExternalSession:
         _parse_cli(conversation, session)
     if not session.title and session.turns:
         session.title = session.turns[0].user_text.strip().splitlines()[0][:80]
+        session.title_is_fallback = True
     return session
 
 

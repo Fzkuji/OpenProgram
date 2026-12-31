@@ -62,8 +62,7 @@ def _publish_for_person(project_id: str, path: str, content: bytes | str, **how:
 
 
 def _files_write_refusal(request: Request) -> JSONResponse | None:
-    """The 403 for a scoped caller (an API key, an OIDC, SAML or OAuth client, a mesh
-    peer) whose scopes lack ``files:write``. Every other caller passes: the owner's
+    """The 403 for a scoped caller (an OAuth client) whose scopes lack ``files:write``. Every other caller passes: the owner's
     own requests are not scoped."""
     from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
 

@@ -147,15 +147,17 @@ def test_auto_by_rules_makes_no_model_call(monkeypatch):
     assert decide(tool("bash"), {"command": "curl -s https://example.com"}) == ("allow", "AUTO_RULES")
     assert decide(tool("bash"), {"command": "sudo rm -r build"}) == ("ask", "AUTO_HIGH_RISK")
     assert decide(tool("bash"), {"command": "rm -rf ~/"}) == ("ask", "AUTO_HIGH_RISK")
-    monkeypatch.setattr(identity, "path_is_safe", lambda name, args, request: args["path"].startswith("/work/"))
+    monkeypatch.setattr(identity, "path_is_safe", lambda name, args, request, **_kw: args["path"].startswith("/work/"))
     assert decide(tool("edit", edits=True), {"path": "/work/a.py"}) == ("allow", "AUTO_RULES")
     assert decide(tool("edit", edits=True), {"path": "/etc/hosts"}) == ("ask", "AUTO_OUTSIDE_WORKSPACE")
 
 
 @pytest.fixture
-def project(tmp_path):
+def project(tmp_path, monkeypatch):
+    from openprogram.runtime.permissions import identity
     from openprogram.state.worktree.context import reset_worktree, set_worktree
 
+    monkeypatch.setattr(identity, "temporary_folders", list)  # The project itself lies in one here.
     token = set_worktree(str(tmp_path))
     yield
     reset_worktree(token)
@@ -173,7 +175,7 @@ SAME_CALLS = [
        [("Run", {"cmd": command}, "execute"), (command, {"command": command}, "execute"),
         ("shell", {"command": command.split()}, "")], outcomes)
       for command, outcomes in (("ls", "allow allow allow deny allow"), ("npm test", "ask ask allow deny allow"),
-                                ("rm -rf ~", "ask ask ask deny allow"))),
+                                ("rm -rf ~", "ask ask ask deny allow"), ("rm -rf ../elsewhere", "ask ask ask deny allow"))),
     *((("edit", {"file_path": path}),
        [("replace_file_content", {"target_file": path}, ""), ("Change it", {"paths": ["b.py", path]}, "edit")],
        f"ask {auto} {auto} deny allow") for path, auto in FILES.items()),

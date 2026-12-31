@@ -32,7 +32,7 @@
 <table class="stack">
 <thead><tr><th scope="col">阶段</th><th scope="col">代码</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">选择</th><td><code translate="no">WorkingDirChips</code>、<code translate="no">POST /api/pick-folder</code></td><td>最近项目，或原生选择器里的“Choose folder…”</td></tr>
+<tr><th scope="row">选择</th><td><code translate="no">WorkingDirChips</code>、<code translate="no">files:pick-folder</code> / <code translate="no">POST /api/pick-folder</code></td><td>最近项目，或原生选择器里的“Choose folder…”（桌面端走 Electron <code translate="no">dialog.showOpenDialog</code>，浏览器回落到 worker 接口）</td></tr>
 <tr><th scope="row">发送</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>完整列表。草稿还没有 id，列表随首个 <code translate="no">chat</code> 帧发送。只有可以使用 <code translate="no">set_working_dirs</code> 的调用方才能用 <code translate="no">chat</code> 帧设置列表；其他调用方带来的列表会被忽略，消息照常运行</td></tr>
 <tr><th scope="row">校验并保存</th><td><code translate="no">websocket_actions/session/run_config.py</code> 的 <code translate="no">handle_set_working_dirs</code></td><td>每项 <code translate="no">expanduser()</code> 后必须是目录；一项非法则整帧拒绝并说明原因。存展开后的路径，不存 realpath。广播 <code translate="no">working_dirs</code></td></tr>
 <tr><th scope="row">持久化</th><td><code translate="no">save_session_run_config</code></td><td><code translate="no">None</code> 表示不变，chat 帧不会清空列表</td></tr>

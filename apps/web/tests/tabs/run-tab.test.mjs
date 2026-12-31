@@ -25,6 +25,7 @@ import {
   summarizeRunTree,
 } from "../../lib/execution/run-dag-layout.ts";
 import {
+  createLiveReader,
   emitRunDagTurnEnd,
   emitRunDagUpdate,
   subscribeRunDagTurnEnd,
@@ -132,19 +133,34 @@ test("layoutRunDag lays out nested nodes without overlapping and computes edges/
   assert.equal(formatIoValue({ ok: true }), '{\n  "ok": true\n}');
 });
 
-test("run-dag event pub-sub delivers updates and isolates unsubscribed listeners", () => {
-  const seen = [];
-  const off = subscribeRunDagUpdate((ev) => seen.push(ev));
-  emitRunDagUpdate({ sessionId: "s1", msgId: "m1", tree: { path: "m1", name: "fn" } });
+test("a change while a run writes without a pause is read again, one read at a time", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  let reads = 0, finish;
+  const live = createLiveReader(() => { reads += 1; return new Promise((resolve) => { finish = resolve; }); });
+  const off = subscribeRunDagUpdate((sessionId) => { if (sessionId === "s1") live.request(); });
+  emitRunDagUpdate("s2");
+  t.mock.timers.tick(1_000);
+  assert.equal(reads, 0, "another conversation's change reads nothing");
+  // A change every 100 ms does not put the read off.
+  for (let i = 0; i < 6; i += 1) { emitRunDagUpdate("s1"); t.mock.timers.tick(100); }
+  assert.equal(reads, 1);
+  t.mock.timers.tick(5_000);
+  assert.equal(reads, 1, "no second read while the first is under way");
+  finish();
+  await settle();
+  t.mock.timers.tick(500);
+  assert.equal(reads, 2, "what changed during the read is read after it");
   off();
-  emitRunDagUpdate({ sessionId: "s1", msgId: "m2", tree: { path: "m2", name: "fn" } });
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].msgId, "m1");
+  finish();
+  await settle();
+  emitRunDagUpdate("s1");
+  t.mock.timers.tick(500);
+  assert.equal(reads, 2);
 
   const ends = [];
   const offEnd = subscribeRunDagTurnEnd((ev) => ends.push(ev));
   emitRunDagTurnEnd({ sessionId: "s1", msgId: "m1", type: "result" });
   offEnd();
-  assert.equal(ends.length, 1);
-  assert.equal(ends[0].type, "result");
+  assert.deepEqual(ends.map((end) => end.type), ["result"]);
 });

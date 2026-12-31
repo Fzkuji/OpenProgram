@@ -516,6 +516,13 @@ class DefaultContextEngine(ContextEngine):
         return resolved_branch, prev_anchor, stage
 
     @staticmethod
+    def _summary_cap(clm_cfg: Any, staged_notes: str) -> int:
+        """Tokens the summary may take of the working state, leaving room for
+        the staged notes that ``_merge_staged_notes`` adds to it."""
+        cap = int(clm_cfg.clm_max_working_state_tokens)
+        return max(cap // 2, cap - _text_tokens(staged_notes))
+
+    @staticmethod
     def _merge_staged_notes(working_state: str, stage: Any) -> str:
         """Guarantee model-staged notes are preserved even if fallback summary omits them."""
         ws = str(working_state or "").strip()
@@ -1157,7 +1164,7 @@ class DefaultContextEngine(ContextEngine):
             held_as=held_as, default_hold=default_hold, started=started,
             tokens_before=tokens_before, reason=reason,
             clm_mode=use_clm_v2, staged_notes=staged_notes,
-            max_working_state_tokens=clm_cfg.clm_max_working_state_tokens if use_clm_v2 else None,
+            max_working_state_tokens=self._summary_cap(clm_cfg, staged_notes) if use_clm_v2 else None,
         )
         if early is not None:
             return self._finish_compaction(
@@ -1496,7 +1503,7 @@ class DefaultContextEngine(ContextEngine):
             "cancel_event": cancel_event,
         }
         if _accepts_kwarg(self.summarizer.summarise_intra_turn, "max_tokens_override"):
-            intra_kwargs["max_tokens_override"] = clm_cfg.clm_max_working_state_tokens
+            intra_kwargs["max_tokens_override"] = self._summary_cap(clm_cfg, staged_notes)
         try:
             summary_text = await self.summarizer.summarise_intra_turn(**intra_kwargs)
         except asyncio.CancelledError:

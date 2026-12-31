@@ -64,10 +64,10 @@ _CLIENT_STANDIN_SOURCES = ("main", "StandIns", "TelegramApi")
 _CLIENT_BACKEND_SOURCES = (
     "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers",
     "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten",
-    "TelegramTurnChoices", "TelegramLive", "TelegramArrangement", "TelegramSearch", "TelegramDemo",
+    "TelegramTurnChoices", "TelegramLive", "TelegramWaiting", "TelegramArrangement", "TelegramSearch", "TelegramDemo",
     "Computers", "ComputerReach", "MyDevices", "TelegramWorld", "TelegramTranscript", "TelegramKept",
     "TelegramToolResults", "TelegramSettings", "TelegramToolWords", "TelegramApproval", "TelegramWaitItem",
-    "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramFileLinks",
+    "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramProjects", "TelegramFileLinks",
     "TelegramIdentity", "Wire.generated",
 )
 _CLIENT_EXTRACTED_SOURCES = (
@@ -312,7 +312,7 @@ class Worker:
                 while not self.answers.is_set():
                     await asyncio.sleep(0.01)
                 return ws.respond(session, "")
-            return ws.respond(404, "")
+            return ws.respond(404, json.dumps({"error": "not_found"}) if path.startswith("/api/execution/command/") else "")
 
         # A client that left the network may never acknowledge a close frame.
         # Finish that handshake timeout before close() checks that the thread exited.
@@ -474,7 +474,7 @@ class Worker:
                 self.deleted.add(chat)
                 news = [{"type": "session_deleted", "session_id": chat}]
             else:
-                new = {name: cmd[name] for name in ("title", "pinned") if name in cmd}
+                new = {name: cmd[name] for name in ("title", "pinned", "archived") if name in cmd}
                 self.rows.setdefault(chat, {}).update(new)
                 news = [{"type": "session_updated", "data": {"id": chat, **new}}]
         if self.leaves:
@@ -513,7 +513,7 @@ class Worker:
 
 class Phone:
     def __init__(self, binary: Path, origin: str | list[str], home: Path, heartbeat: float | None = None,
-                 restart_hold: str | None = None, speed: float | None = None, retry: str | None = None,
+                 speed: float | None = None, retry: str | None = None,
                  wait_limit: float | None = None, credential: str | None = None,
                  join: str | None = None) -> None:
         self.events: list[dict] = []
@@ -524,7 +524,6 @@ class Phone:
             text=True, env={
                 **os.environ, "CFFIXED_USER_HOME": str(home), "NO_PROXY": "*",
                 **({"HEARTBEAT_SECONDS": str(heartbeat)} if heartbeat else {}),
-                **({"RESTART_HOLD_SECONDS": restart_hold} if restart_hold else {}),
                 **({"CLOCK_SPEED": str(speed)} if speed else {}),
                 **({"RETRY_SECONDS": retry} if retry else {}),
                 **({"WAIT_LIMIT_SECONDS": str(wait_limit)} if wait_limit else {}),
@@ -577,10 +576,10 @@ def connect(client_binary, tmp_path):
     open_things: list = []
 
     def start(answer, chat: str = "c", heartbeat: float | None = None,
-              restart_hold: str | None = None, speed: float | None = None, language: str = "en", **worker) -> tuple[Phone, Worker]:
+              speed: float | None = None, language: str = "en", **worker) -> tuple[Phone, Worker]:
         server = Worker(answer, **worker)
         open_things.append(server)
-        phone = Phone(client_binary, [server.origin, "-AppleLanguages", f"({language})"], tmp_path, heartbeat, restart_hold, speed)
+        phone = Phone(client_binary, [server.origin, "-AppleLanguages", f"({language})"], tmp_path, heartbeat, speed)
         open_things.insert(0, phone)
         phone.until("ready")
         phone.do("read", chat=chat)
@@ -638,7 +637,7 @@ def texts(chat: dict) -> list[str]:
 def test_a_lost_ack_repeats_the_send_and_shows_one_message(connect):
     def answer(cmd, number):
         if number == 1:
-            server.turns.append(turn(1, cmd["text"]))
+            server.turns.append(turn(1, cmd["text"], cmd["client_request_id"]))
             return [CLOSE]
         return [refusal(cmd, "request_admitted")]
 
@@ -1114,32 +1113,27 @@ def test_a_setting_is_kept_or_refused_as_the_computer_says(connect):
     assert len(server.changed) == 1
 
 
-def restarted_with_a_queue(connect, run: dict | None, **options):
-    """A turn runs and a message waits behind it as the Worker restarts."""
+def test_an_older_worker_gets_the_next_message_once_its_turn_is_over(connect):
+    """A Worker without ``waiting_messages`` would let it replace the turn, also one that a restart may continue."""
     def answer(cmd, number):
-        server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}} if number == 1 else run
+        server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}}
         return [ack(cmd)]
 
-    phone, server = connect(answer, **options)
+    phone, server = connect(answer)
     phone.do("send", chat="c", text="long work", **{"as": "m"})
     phone.until("sent", **{"as": "m"}, taken=True)
     phone.do("send", chat="c", text="then this", **{"as": "n"})
     assert phone.shown()["waiting"] == 1
-    server.run = run
+    phone.do("archive", chat="c")
+    assert [text.startswith("Messages of this chat have not been sent yet.") for text in phone.alerts()] == [True]
+    server.run = UNDECIDED
     server.drop()
-    assert wait_until(lambda: server.asked)
-    return phone, server
-
-
-def test_a_queued_message_does_not_replace_a_turn_the_restart_continues(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED, speed=20)
-    time.sleep(0.15)  # 3.0 seconds for the app
-    assert phone.shown()["waiting"] == 1
-
-    server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}}
-    server.push(server.run_state())
-    time.sleep(0.15)
-    assert phone.shown()["waiting"] == 1 and len(server.chats) == 1
+    assert wait_until(lambda: server.reads["load_session"] == 2)
+    for run in (server.run, {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}}):
+        server.run = run
+        server.push(server.run_state())
+        time.sleep(0.2)
+        assert phone.shown()["waiting"] == 1 and len(server.chats) == 1
 
     server.run = {"run_active": False}
     server.push({"type": "running_task_clear", "data": {"session_id": "c"}})
@@ -1147,23 +1141,163 @@ def test_a_queued_message_does_not_replace_a_turn_the_restart_continues(connect)
     assert [cmd["text"] for cmd in server.chats] == ["long work", "then this"]
 
 
-def test_a_queued_message_goes_once_the_turn_is_given_up(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED)
-    server.run = {"run_active": False}
-    server.push(server.run_state())
-    phone.until("sent", **{"as": "n"}, taken=True)
+class Keeping:
+    """The Worker's list of waiting messages of ``c``, where a turn runs (``websocket_actions/chat/waiting.py``)."""
+
+    def __init__(self, connect, answer=None) -> None:
+        self.list: list[dict] = []
+        self.revision = 0
+        self.asked: list[dict] = []
+        self.phone, self.server = connect(answer or self.keep, revision=1, capabilities=("repeat_send", "waiting_messages"))
+        reply, self.server._reply = self.server._reply, lambda cmd: (
+            self.changed(cmd) if cmd.get("action") == "waiting_message" else self.with_list(reply(cmd)))
+        self.server.write(turn(1, "long work"))
+        self.server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 3}}
+        self.server.push({"type": "running_task", "data": {"session_id": "c", "execution_id": "e1", "status_version": 3}})
+        assert wait_until(lambda: self.phone.shown()["running"])
+
+    def with_list(self, frames):
+        for frame in frames if isinstance(frames, list) else []:
+            if frame is not CLOSE and frame["type"] == "session_loaded":
+                frame["data"]["waiting_messages"] = self.told()["data"]
+        return frames
+
+    def told(self, **fields) -> dict:
+        self.revision += 1
+        frame = {"type": "waiting_messages", "data": {
+            "session_id": "c", "revision": self.revision, "messages": [dict(entry) for entry in self.list], **fields}}
+        assert check_frame(frame)
+        return frame
+
+    def add(self, request: str, text: str, **fields) -> dict:
+        entry = {"id": request, "branch_id": "b", "text": text, "files": [], "queued_at": 10.0 + len(self.list), "state": "waiting", "waits_for": "turn"}
+        self.list.append({**entry, **fields})
+        return self.list[-1]
+
+    def keep(self, cmd: dict, _number: int) -> list:
+        """As ``chat`` is answered: every client has the list first."""
+        entry = next((entry for entry in self.list if entry["id"] == cmd["client_request_id"]), None)
+        news = [] if entry else [self.told()]
+        entry = entry or self.add(cmd["client_request_id"], cmd["text"])
+        if news:
+            news = [self.told()]
+        return [*news, {"type": "chat_waiting", "data": {
+            "session_id": "c", "client_request_id": entry["id"], "message": entry}}]
+
+    def changed(self, cmd: dict) -> list:
+        assert check_frame(cmd).__name__ == "WaitingMessageCommand"
+        self.asked.append(cmd)
+        entry = next((entry for entry in self.list if entry["id"] == cmd["id"]), None)
+        if entry is None:
+            return [self.told(request_id=cmd["request_id"], code="waiting_message_gone", error="This message no longer waits.")]
+        if cmd["do"] == "withdraw":
+            self.list.remove(entry)
+        elif cmd["do"] == "edit":
+            entry["text"] = cmd["text"]
+        elif cmd["do"] == "start":
+            entry.update(state="waiting")
+            del entry["code"], entry["note"]
+        return [self.told(request_id=cmd["request_id"])]
+
+    def start(self, request: str) -> None:
+        """Its turn begins: it leaves the list, and its row comes to the chat."""
+        entry = next(entry for entry in self.list if entry["id"] == request)
+        self.list.remove(entry)
+        self.server.push(self.told())
+        self.server.write(turn(len(self.server.turns) + 1, entry["text"], request))
+
+    def texts(self) -> list[str]:
+        """What Telegram's screen of the chat's scheduled messages shows."""
+        self.phone.do("waiting", chat="c")
+        return self.phone.until("waiting")["texts"]
 
 
-def test_a_decision_that_is_not_heard_is_asked_for(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED, restart_hold="0.3,12")
-    server.run = {"run_active": False}
-    phone.until("sent", **{"as": "n"}, taken=True)
-    assert server.asked == 2
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_message_to_a_busy_conversation_waits_at_the_computer(connect, lost):
+    """``lost``: the connection ends before the phone has the answer, and the message goes out again."""
+    def answer(cmd, number):
+        frames = keeping.keep(cmd, number)
+        return [CLOSE] if lost and number == 1 else frames
+
+    keeping = Keeping(connect, answer)
+    phone, server = keeping.phone, keeping.server
+    phone.do("send", chat="c", text="and this", random=7, **{"as": "m"})
+    assert wait_until(lambda: len(server.chats) == 1 + lost and keeping.texts() == ["and this"])
+    assert {cmd["wait"] and cmd["now"] for cmd in server.chats} == {True} and len(set(ids(server))) == 1
+    assert (check_frame(server.chats[0]).__name__, outcomes(phone), phone.shown()["waiting"]) == ("ChatCommand", {}, 0)
+
+    # Another device changes it, and writes one of its own.
+    keeping.list[0]["text"] = "and that"
+    keeping.add("other", "from the desktop")
+    server.push(keeping.told())
+    assert wait_until(lambda: keeping.texts() == ["and that", "from the desktop"])
+    assert outcomes(phone) == {}
+    keeping.start(server.chats[0]["client_request_id"])
+    phone.until("sent", **{"as": "m"}, taken=True)
+    assert texts(phone.shown()) == ["long work", "and that"]
+    assert keeping.texts() == ["from the desktop"] and len(server.chats) == 1 + lost and phone.alerts() == []
 
 
-def test_a_queue_does_not_wait_for_good_for_a_decision(connect):
-    phone, server = restarted_with_a_queue(connect, None, restart_hold="0.2,0.6")
-    phone.until("sent", **{"as": "n"}, taken=True)
+def test_a_started_message_whose_row_is_not_seen_is_asked_about(connect):
+    """It left the list: the answer to a repeat says that it was withdrawn on another device, or that it began."""
+    keeping = Keeping(connect)
+    phone, server = keeping.phone, keeping.server
+    for name in ("withdrawn", "begun"):
+        phone.do("send", chat="c", text=name, **{"as": name})
+    assert wait_until(lambda: len(keeping.list) == 2)
+    server.answer = lambda cmd, _number: [refusal(cmd, "request_withdrawn" if cmd["text"] == "withdrawn" else "request_admitted")]
+    keeping.list.clear()
+    server.push(keeping.told())
+    # The first is no message of the chat.
+    assert phone.until("sent", **{"as": "withdrawn"})["messages"] == 0
+    assert phone.until("sent", **{"as": "begun"})["messages"] == 1
+    assert texts(phone.shown()) == ["long work", "begun"] and phone.alerts() == []
+
+
+def test_a_held_message_is_marked_as_not_sent_and_sending_it_again_starts_it(connect):
+    keeping = Keeping(connect)
+    phone, server = keeping.phone, keeping.server
+    phone.do("send", chat="c", text="and this", random=7, **{"as": "m"})
+    assert wait_until(lambda: keeping.list)
+    keeping.list[0].update(state="held", code="not_sent", note="The model of this conversation is not there any more.")
+    server.push(keeping.told())
+    phone.until("sent", **{"as": "m"}, taken=False)
+    assert phone.alerts() == ["Message not sent. The model of this conversation is not there any more."]
+    assert keeping.texts() == ["and this\n\nThe model of this conversation is not there any more."]
+    phone.do("send", chat="c", text="and this", random=8, **{"as": "again"})
+    assert wait_until(lambda: [cmd["do"] for cmd in keeping.asked] == ["start"])
+    keeping.start(server.chats[0]["client_request_id"])
+    phone.until("sent", **{"as": "again"}, taken=True)
+    assert len(server.chats) == 1 and texts(phone.shown()) == ["long work", "and this"]
+
+
+def test_a_waiting_message_is_changed_where_telegram_changes_scheduled_ones(connect):
+    keeping = Keeping(connect)
+    phone, server = keeping.phone, keeping.server
+    phone.do("send", chat="c", text="mine", random=7, **{"as": "m"})
+    assert wait_until(lambda: keeping.list)
+    keeping.add("other", "from the desktop [attachment: a.txt (text/plain, 1 KB) @json \"/x/a.txt\"]", files=[{"name": "a.txt", "path": "/x/a.txt"}])
+    server.push(keeping.told())
+    other = "from the desktop\n\na.txt"
+    assert wait_until(lambda: keeping.texts() == ["mine", other])
+
+    def call(name: str, of: str, **fields) -> dict:
+        phone.do("waiting", chat="c", call=f"messages.{name}", of=of, **fields)
+        phone.until("waiting changed")
+        assert wait_until(lambda: len(keeping.asked) == len(asked) + 1)
+        asked.append({name: value for name, value in keeping.asked[-1].items() if name in ("id", "do", "text")})
+        return asked[-1]
+
+    asked: list[dict] = []
+    edited = other.replace("desktop", "phone")
+    assert call("editMessage", other, text=edited) == {"id": "other", "do": "edit", "text": "from the phone"}
+    assert wait_until(lambda: keeping.texts() == ["mine", edited])
+    assert call("sendScheduledMessages", edited) == {"id": "other", "do": "now"}
+    assert call("deleteScheduledMessages", edited) == {"id": "other", "do": "withdraw"}
+    # A message that is deleted in the chat while it waits.
+    phone.do("withdraw", random=7)
+    assert wait_until(lambda: keeping.asked[-1]["do"] == "withdraw" and keeping.texts() == [])
+    assert phone.alerts() == []
 
 
 def test_a_lost_ack_starts_one_turn_in_the_real_admission(connect, real_agent_chat):  # noqa: F811
@@ -1180,7 +1314,7 @@ def test_a_lost_ack_starts_one_turn_in_the_real_admission(connect, real_agent_ch
         frame["data"]["session_id"] = cmd["session_id"]
         if number == 1:
             assert frame["type"] == "chat_ack"
-            server.turns.append(turn(1, cmd["text"]))
+            server.turns.append(turn(1, cmd["text"], cmd["client_request_id"]))
             return [CLOSE]
         return [frame]
 
@@ -1228,7 +1362,7 @@ def test_the_phones_frames_follow_the_wire_definition(connect):
     chat, stop, answered, declined = server.chats[0], *server.commands
     assert chat == {
         "action": "chat", "text": "see this", "session_id": "c", "client_request_id": chat["client_request_id"],
-        "request_id": chat["request_id"], "permission_mode": "inherit", "attachments": [{
+        "request_id": chat["request_id"], "client": {"name": "ios"}, "permission_mode": "inherit", "attachments": [{
             "type": "document", "data": "dGV4dA==", "media_type": "text/plain", "filename": "notes.txt"}]}
     named = {"type": "execution.command", "execution_id": "e1"}
     assert stop == {**named, "action": "execution.cancel", "command_id": stop["command_id"],
@@ -1299,10 +1433,10 @@ def test_offline_refusal_frames(offline, case):
     else:
         assert phone.alerts() == []
         assert outcomes(phone) == ({"first": True} if case.get("after_ack") else {})
-        assert len(texts(phone.shown("c"))) == 1
+        assert len(texts(phone.shown("c"))) == (1 if case.get("after_ack") else 0)
         phone.do("frame", frame=ack(first))
         assert outcomes(phone) == {"first": True}
-    assert texts(phone.shown("d")) == [""]
+    assert texts(phone.shown("d")) == []
     phone.do("frame", frame=ack(other))
     assert outcomes(phone)["other"] is True
 
@@ -1368,10 +1502,9 @@ def test_offline_an_error_of_another_turn_is_not_this_messages_refusal(offline, 
                  "session_id": "d", "client_request_id": first["client_request_id"]}}[about]
     phone.do("frame", frame={"type": "chat_response", "data": {
         "type": "error", "session_id": "c", "code": "locked", "content": "late", **named}})
-    assert (outcomes(phone), phone.alerts(), texts(phone.shown("c"))) == ({}, [], ["first"])
-    assert texts(phone.shown("d")) == []
+    assert (outcomes(phone), phone.alerts(), texts(phone.shown("c"))) == ({}, [], [])
     phone.do("frame", frame=ack(first))
-    assert outcomes(phone) == {"first": True}
+    assert (outcomes(phone), texts(phone.shown("c"))) == ({"first": True}, ["first"])
 
 
 def test_offline_an_acknowledged_message_is_not_rolled_back(offline):
@@ -1681,6 +1814,8 @@ def test_a_message_another_came_before_is_numbered_after_it(connect):
     assert wait_until(lambda: server.chats)
     server.write(answered(2, "asked elsewhere", "answered meanwhile", now + 60))
     assert wait_until(lambda: "answered meanwhile" in texts(phone.shown()))
+    server.push(ack(server.chats[0]))
+    phone.until("sent", taken=True)
     phone.do("messages", chat="c")
     found = phone.until("messages")["messages"]
     assert [message["text"] for message in found] == ["hello", "read", "asked elsewhere", "answered meanwhile", "next"]
@@ -3144,7 +3279,8 @@ def as_shown(phone: Phone, chat: str) -> tuple | None:
     return None if found.get("gone") else (found["title"], found["pinned"])
 
 
-CHANGES = [("rename", {"title": "Mine"}, ("Mine", False)), ("pin", {"pinned": True}, ("Chat", True)), ("delete", {}, None)]
+CHANGES = [("rename", {"title": "Mine"}, ("Mine", False)), ("pin", {"pinned": True}, ("Chat", True)), ("delete", {}, None),
+           ("archive", {}, None)]
 
 
 @pytest.mark.parametrize(("change", "fields", "after"), CHANGES)
@@ -3236,7 +3372,7 @@ def test_a_change_whose_answer_was_lost_does_not_undo_a_later_one(connect, tmp_p
     ("forbidden", "one does not allow this phone to do that."), ("not_saved", "one could not save it.")])
 @pytest.mark.parametrize(("change", "fields", "said"), [
     ("rename", {"title": "Mine"}, "The chat was not renamed to “Mine”"), ("pin", {"pinned": True}, "“Chat” was not pinned"),
-    ("delete", {}, "“Chat” was not deleted")])
+    ("delete", {}, "“Chat” was not deleted"), ("archive", {}, "“Chat” was not archived")])
 def test_a_refused_change_is_undone_and_says_why(connect, tmp_path, change, fields, said, code, reason):
     phone, server = connect(lambda cmd, number: [])
     server.refuses = code
@@ -3932,3 +4068,385 @@ def test_offline_permission_second_conflict_keeps_latest_snapshot_without_retry(
     phone.do("set", chat="c", kind="permission", value="auto")
     _, _, manual = _permissions(phone)
     assert (manual["branch_id"], manual["expected_version"], manual["mode"]) == ("A", 3, "auto")
+
+
+def test_ios_voice_note_sends_explicit_audio_metadata_and_receives_live_transcription(connect):
+    """Voice notes upload with explicit audio/voice/duration metadata and push Telegram transcription updates."""
+    audio_path = "/tmp/c/files/voice_001.m4a"
+    pending_att = {
+        "attachmentId": "att_ios_1",
+        "sha256": "abc123",
+        "path": audio_path,
+        "filename": "voice_001.m4a",
+        "mimeType": "audio/mp4",
+        "sizeBytes": 12,
+        "durationMs": 8000,
+        "kind": "voice",
+        "origin": "ios_voice_note",
+        "trustLevel": "user_voice_note",
+        "transcription": {
+            "status": "transcribing",
+            "text": "",
+            "language": "auto",
+            "engine": "",
+            "model": "",
+            "updatedAt": 100.0,
+        },
+    }
+    completed_att = {
+        **pending_att,
+        "transcription": {
+            "status": "completed",
+            "text": "Please check the build",
+            "language": "en",
+            "engine": "local",
+            "model": "large-v3-turbo-q5_0",
+            "updatedAt": 105.0,
+        },
+    }
+
+    def answer(cmd, _number):
+        stored = f'[attachment: voice_001.m4a (m4a, 1 KB) @json "{audio_path}"]\n\n(see attachment)'
+        return [
+            {
+                "type": "chat_ack",
+                "data": {
+                    "session_id": cmd["session_id"],
+                    "msg_id": "m_voice_1",
+                    "client_request_id": cmd["client_request_id"],
+                    "text": stored,
+                    "audioAttachments": [pending_att],
+                },
+            },
+            {
+                "type": "chat_response",
+                "data": {
+                    "type": "audio_transcription_updated",
+                    "session_id": cmd["session_id"],
+                    "msg_id": "m_voice_1",
+                    "attachment_id": "att_ios_1",
+                    "attachment": completed_att,
+                },
+            },
+        ]
+
+    phone, worker = connect(answer)
+    phone.do("read", chat="c")
+    assert phone.until("read")["found"] is True
+
+    phone.do(
+        "send",
+        chat="c",
+        text="",
+        **{"as": "voice"},
+        files=[{
+            "name": "voice_001.m4a",
+            "content": "fake-m4a-data",
+            "media_type": "audio/mp4",
+            "seconds": 8,
+            "voice": True,
+        }],
+    )
+    assert phone.until("sent", **{"as": "voice"})["taken"] is True
+
+    chat_cmd = worker.chats[0]
+    check_frame(chat_cmd)
+    assert chat_cmd.get("client") == {"name": "ios"}
+    assert len(chat_cmd["attachments"]) == 1
+    att = chat_cmd["attachments"][0]
+    assert att["type"] == "audio"
+    assert att["voice"] is True
+    assert att["duration_ms"] == 8000
+    assert att["media_type"] == "audio/mp4"
+
+    # Wait for the live completed updateTranscribedAudio push
+    final_tx = phone.until("transcribed", pending=False)
+    assert final_tx["text"] == "Please check the build"
+    assert final_tx["transcription_id"] > 0
+
+
+def test_ios_voice_cloud_policy_syncs_local_only_dictation_flag(offline):
+    """voice_policy_changed frames keep UserDefaults openprogram.voice.localOnly in sync."""
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("frame", frame={"type": "voice_policy_changed", "data": {"cloud_policy": "local_only"}})
+    phone.do("voice local only")
+    assert phone.until("voice local only")["localOnly"] is True
+
+    phone.do("frame", frame={"type": "voice_policy_changed", "data": {"cloud_policy": "ask_before_cloud"}})
+    phone.do("voice local only")
+    assert phone.until("voice local only")["localOnly"] is False
+
+    # Multi-computer persistence: computer "one" is local_only; adding/updating "two" to ask_before_cloud
+    # must NOT clear localOnly while "one" remains local_only.
+    phone.do("frame", frame={"type": "voice_policy_changed", "data": {"cloud_policy": "local_only"}})
+    phone.do("add", id="two")
+    phone.do("frame", on="two", frame={"type": "voice_policy_changed", "data": {"cloud_policy": "ask_before_cloud"}})
+    phone.do("voice local only")
+    assert phone.until("voice local only")["localOnly"] is True
+
+    # Reset back to ask_before_cloud for clean state.
+    phone.do("frame", on="one", frame={"type": "voice_policy_changed", "data": {"cloud_policy": "ask_before_cloud"}})
+    phone.do("voice local only")
+    assert phone.until("voice local only")["localOnly"] is False
+
+
+def test_ios_messages_transcribe_audio_rpc_and_isolation(again):
+    """messages.transcribeAudio handles pending/retry/cache over HTTP POST, and updates stay isolated and monotonic."""
+    shared_path = "/tmp/c/files/same.m4a"
+    att1_failed = {
+        "attachmentId": "att_1",
+        "sha256": "deadbeef",
+        "path": shared_path,
+        "filename": "voice_a.m4a",
+        "mimeType": "audio/mp4",
+        "sizeBytes": 16,
+        "durationMs": 5000,
+        "kind": "voice",
+        "origin": "ios_voice_note",
+        "trustLevel": "user_voice_note",
+        "transcription": {
+            "status": "failed",
+            "text": "",
+            "errorCode": "local",
+            "errorMessage": "Retry me",
+            "updatedAt": 100.0,
+        },
+    }
+    att2_running = {
+        **att1_failed,
+        "attachmentId": "att_2",
+        "filename": "voice_b.m4a",
+        "transcription": {
+            "status": "transcribing",
+            "text": "",
+            "updatedAt": 100.0,
+        },
+    }
+    att1_done = {
+        **att1_failed,
+        "transcription": {
+            "status": "completed",
+            "text": "First message transcript",
+            "language": "en",
+            "engine": "local",
+            "updatedAt": 120.0,
+        },
+    }
+    att2_done = {
+        **att2_running,
+        "transcription": {
+            "status": "completed",
+            "text": "Second message transcript",
+            "language": "en",
+            "engine": "local",
+            "updatedAt": 130.0,
+        },
+    }
+    turns = [
+        {
+            "id": "m1",
+            "rows": [{
+                "id": "m1",
+                "role": "user",
+                "rowKind": "user",
+                "content": f'[attachment: voice_a.m4a (m4a, 1 KB) @json "{shared_path}"]\n\n(see attachment)',
+                "timestamp": 1000.0,
+                "audioAttachments": [att1_failed],
+            }],
+        },
+        {
+            "id": "m2",
+            "rows": [{
+                "id": "m2",
+                "role": "user",
+                "rowKind": "user",
+                "content": f'[attachment: voice_b.m4a (m4a, 1 KB) @json "{shared_path}"]\n\n(see attachment)',
+                "timestamp": 1010.0,
+                "audioAttachments": [att2_running],
+            }],
+        },
+        {
+            "id": "m3",
+            "rows": [{
+                "id": "m3",
+                "role": "user",
+                "rowKind": "user",
+                "content": '[attachment: bad.m4a (m4a, 1 KB) @json "/tmp/c/files/bad.m4a"]\n\n(see attachment)',
+                "timestamp": 1020.0,
+                "audioAttachments": [{
+                    **att1_failed,
+                    "attachmentId": "../escape",
+                    "path": "/tmp/c/files/bad.m4a",
+                    "filename": "bad.m4a",
+                }],
+            }],
+        },
+    ]
+
+    worker = Worker(lambda cmd, _n: [], turns=turns)
+    worker_port = int(worker.origin.rsplit(":", 1)[1])
+    post_calls: list[tuple[str, dict]] = []
+    post_routes = {
+        "/api/sessions/c/audio/att_1/transcribe": (
+            200,
+            {"session_id": "c", "msg_id": "m1", "public_attachment": att1_done},
+        ),
+    }
+
+    # Lightweight TCP front-end: answers HTTP POST locally (websockets.server rejects POST)
+    # and proxies GET / WebSocket connections transparently to ``worker``.
+    proxy_ready = threading.Event()
+    proxy_port_box: list[int] = []
+    proxy_stop_box: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+    async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while chunk := await reader.read(65536):
+                writer.write(chunk)
+                await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _handle_conn(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+        except Exception:
+            writer.close()
+            return
+        first_line = head.split(b"\r\n", 1)[0].decode("latin-1")
+        parts = first_line.split(" ")
+        method = parts[0] if parts else ""
+        path = (parts[1] if len(parts) > 1 else "").partition("?")[0]
+        if method == "POST":
+            headers_raw = head.decode("latin-1").split("\r\n")[1:]
+            content_len = 0
+            for line in headers_raw:
+                if line.lower().startswith("content-length:"):
+                    content_len = int(line.split(":", 1)[1].strip())
+            body_bytes = await reader.readexactly(content_len) if content_len > 0 else b""
+            payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+            post_calls.append((path, payload))
+            status, resp_obj = post_routes.get(path, (404, {"error": "not_found"}))
+            resp_bytes = json.dumps(resp_obj).encode("utf-8")
+            writer.write(
+                f"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(resp_bytes)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                + resp_bytes
+            )
+            await writer.drain()
+            writer.close()
+            return
+        try:
+            up_r, up_w = await asyncio.open_connection("127.0.0.1", worker_port)
+        except Exception:
+            writer.close()
+            return
+        up_w.write(head)
+        await up_w.drain()
+        await asyncio.gather(_pipe(reader, up_w), _pipe(up_r, writer))
+
+    async def _serve_proxy() -> None:
+        stop = asyncio.Event()
+        proxy_stop_box.append((asyncio.get_running_loop(), stop))
+        srv = await asyncio.start_server(_handle_conn, "127.0.0.1", 0)
+        proxy_port_box.append(srv.sockets[0].getsockname()[1])
+        proxy_ready.set()
+        async with srv:
+            await stop.wait()
+
+    proxy_thread = threading.Thread(target=lambda: asyncio.run(_serve_proxy()), daemon=True)
+    proxy_thread.start()
+    assert proxy_ready.wait(5)
+    proxy_origin = f"http://127.0.0.1:{proxy_port_box[0]}"
+
+    try:
+        phone = again(proxy_origin)
+        # Seed file facts by opening the chat and handing messages to Telegram.
+        phone.do("read", chat="c")
+        assert phone.until("read")["found"] is True
+        phone.do("messages", chat="c")
+        msgs = phone.until("messages")["messages"]
+        assert len(msgs) >= 3
+        id1, id2, id3 = msgs[0]["id"], msgs[1]["id"], msgs[2]["id"]
+
+        # 1. Mid-flight attachment returns pending without firing a duplicate HTTP transcribe request.
+        phone.do("transcribe", chat="c", msg_id=id2)
+        rpc2 = phone.until("transcribe_rpc")
+        assert rpc2["pending"] is True
+        assert post_calls == []
+
+        # 2. Failed attachment invokes POST /api/sessions/c/audio/att_1/transcribe and returns completed text.
+        phone.do("transcribe", chat="c", msg_id=id1)
+        rpc1 = phone.until("transcribe_rpc")
+        assert rpc1["pending"] is False
+        assert rpc1["text"] == "First message transcript"
+        assert post_calls == [("/api/sessions/c/audio/att_1/transcribe", {"force": True})]
+
+        # 3. Calling transcribe again on completed m1 serves cached transcript without another HTTP call.
+        phone.do("transcribe", chat="c", msg_id=id1)
+        rpc1_cached = phone.until("transcribe_rpc")
+        assert rpc1_cached["text"] == "First message transcript"
+        assert len(post_calls) == 1
+
+        # 4. Out-of-order stale frame (updatedAt=105 < 120, even with cloud_blocked) must NOT regress m1 or lock local_only.
+        worker.push({
+            "type": "chat_response",
+            "data": {
+                "type": "audio_transcription_updated",
+                "session_id": "c",
+                "msg_id": "m1",
+                "attachment_id": "att_1",
+                "attachment": {
+                    **att1_failed,
+                    "transcription": {
+                        "status": "blocked_by_privacy",
+                        "errorCode": "cloud_blocked",
+                        "text": "",
+                        "updatedAt": 105.0,
+                    },
+                },
+            },
+        })
+        # 5. Live completion for m2 (same shared_path!) updates m2 and leaves m1 intact.
+        worker.push({
+            "type": "chat_response",
+            "data": {
+                "type": "audio_transcription_updated",
+                "session_id": "c",
+                "msg_id": "m2",
+                "attachment_id": "att_2",
+                "attachment": att2_done,
+            },
+        })
+        tx2 = phone.until("transcribed", msg_id=id2, pending=False)
+        assert tx2["text"] == "Second message transcript"
+
+        phone.do("voice local only")
+        assert phone.until("voice local only")["localOnly"] is False
+
+        phone.do("transcribe", chat="c", msg_id=id1)
+        assert phone.until("transcribe_rpc")["text"] == "First message transcript"
+
+        # 6. Unknown message ID returns MSG_ID_INVALID.
+        phone.do("transcribe", chat="c", msg_id=999999)
+        assert phone.until("transcribe_rpc")["error"] == "MSG_ID_INVALID"
+
+        # 7. Path-traversal attachmentId ("../escape") must be rejected with MSG_ID_INVALID and zero HTTP POST.
+        post_count_before = len(post_calls)
+        phone.do("transcribe", chat="c", msg_id=id3)
+        assert phone.until("transcribe_rpc")["error"] == "MSG_ID_INVALID"
+        assert len(post_calls) == post_count_before
+    finally:
+        if proxy_stop_box:
+            loop, ev = proxy_stop_box[0]
+            loop.call_soon_threadsafe(ev.set)
+        proxy_thread.join(5)
+        worker.close()
+
+

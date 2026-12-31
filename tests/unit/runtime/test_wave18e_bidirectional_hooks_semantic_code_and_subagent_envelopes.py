@@ -9,22 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from fastapi import FastAPI
-import httpx
 import pytest
 
 from openprogram.extensions.plugins.hooks import CLAUDE_EVENTS, command_hooks
-from openprogram.interfaces.sdk.client import AsyncOpenProgram
-from openprogram.interfaces.sdk.sync import OpenProgram
-from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-from openprogram.interfaces.server.rbac import (
-    get_api_key_store,
-    request_usage_scope,
-    reset_api_key_store,
-)
-from openprogram.interfaces.server.routes.execution import (
-    code_search as _routes_code_search,
-)
 from openprogram.models.providers.types import (
     AgentTool,
     AgentToolResult,
@@ -67,8 +54,6 @@ from openprogram.state.code_index import (
     register_tree_sitter_language,
 )
 
-_OWNER_RAW = bytes.fromhex("cd" * 32)
-
 
 def _dummy_model() -> Model:
     return Model(
@@ -81,25 +66,6 @@ def _dummy_model() -> Model:
         context_window=128000,
         max_tokens=4096,
     )
-
-
-def _make_auth_app() -> tuple[FastAPI, OwnerAuthState, Any]:
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _attach_usage(request, call_next):
-        with request_usage_scope(request.scope):
-            return await call_next(request)
-
-    _routes_code_search.register(app)
-    auth_state = OwnerAuthState.from_raw_token(
-        _OWNER_RAW,
-        owner_principal_id="owner/install/0123456789abcdef",
-        bind_host="127.0.0.1",
-        port=18200,
-        allowed_origins=(),
-    )
-    return app, auth_state, OwnerAuthMiddleware(app, auth_state)
 
 
 def test_bidirectional_hook_protocol_parsing_merging_and_events(
@@ -314,12 +280,11 @@ def test_tool_dispatch_executes_bidirectional_hook_directives_and_tool_failed() 
         unsub_fail()
 
 
-def test_semantic_code_search_rrf_tree_sitter_rest_and_sdk_v2(
+def test_semantic_code_search_rrf_and_tree_sitter(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    reset_api_key_store()
     clear_tree_sitter_languages()
 
     repo = tmp_path / "sample_repo"
@@ -439,60 +404,8 @@ func persistTarArchive(path string) error {
     assert tool_res["action"] == "semantic_search"
     assert tool_res["symbols"][0]["name"] == "scheduleNextAttempt"
 
-    # 7) REST route + workspace isolation + SDK v2 async/sync parity
-    _app, auth_state, wrapped = _make_auth_app()
-    headers = {"Authorization": f"Bearer {auth_state.token}"}
-    scoped_key, _ = get_api_key_store().issue_key("scoped", workspace_id="ws-1", scopes=("executions:read",))
 
-    class _ASGINativeConn:
-        def __init__(self) -> None:
-            self._client = httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=wrapped),
-                base_url="http://127.0.0.1:18200",
-                headers=headers,
-            )
-
-        async def http(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-            resp = await self._client.request(method, path, json=body)
-            resp.raise_for_status()
-            return resp.json()
-
-        async def close(self) -> None:
-            await self._client.aclose()
-
-    async def _run_rest_sdk() -> None:
-        # Scoped key without explicit session boundary gets 403 on arbitrary root
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=wrapped),
-            base_url="http://127.0.0.1:18200",
-            headers={"Authorization": f"Bearer {scoped_key}"},
-        ) as scoped_c:
-            r403 = await scoped_c.post("/api/code/semantic-search", json={"query": "backoff", "root": str(repo)})
-            assert r403.status_code == 403
-
-        conn = _ASGINativeConn()
-        sdk = AsyncOpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
-        monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=conn))
-        res = await sdk.code.search("circuit breaker", root=str(repo), limit=5)
-        assert res["count"] >= 1
-        assert res["results"][0]["name"] == "scheduleNextAttempt"
-        await conn.close()
-
-    asyncio.run(_run_rest_sdk())
-
-    sync_client = OpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
-    try:
-        async def _fake_sem(query, *, root=None, kind=None, limit=20, focus_paths=None):
-            return {"query": query, "root": root, "limit": limit, "results": [{"name": "ok"}]}
-
-        monkeypatch.setattr(sync_client._client.code, "search", _fake_sem)
-        out = sync_client.code.search("retry logic", root=str(repo), limit=7)
-        assert out["limit"] == 7 and out["results"][0]["name"] == "ok"
-    finally:
-        sync_client.close()
-
-
-def test_subagent_budget_envelope_narrowing_rollup_loop_and_rest_sdk_v2(
+def test_subagent_budget_envelope_narrowing_rollup_and_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clear_envelope_trackers()
@@ -671,51 +584,6 @@ def test_subagent_budget_envelope_narrowing_rollup_loop_and_rest_sdk_v2(
         assert any(s.get("execution_id") == "job_env_123" for s in stop_events)
     finally:
         unsub_stop()
-
-    # 5) Envelope REST endpoint + workspace isolation + SDK v2 parity
-    _app, auth_state, wrapped = _make_auth_app()
-    other_key, _ = get_api_key_store().issue_key("ws-other", workspace_id="ws-2", scopes=("executions:read",))
-
-    async def _check_env_rest_sdk() -> None:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=wrapped),
-            base_url="http://127.0.0.1:18200",
-            headers={"Authorization": f"Bearer {other_key}"},
-        ) as c_other:
-            r403 = await c_other.get("/api/executions/exec-child/envelope")
-            assert r403.status_code == 403
-
-        conn_client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=wrapped),
-            base_url="http://127.0.0.1:18200",
-            headers={"Authorization": f"Bearer {auth_state.token}"},
-        )
-
-        class _Conn:
-            async def http(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-                resp = await conn_client.request(method, path, json=body)
-                resp.raise_for_status()
-                return resp.json()
-
-        sdk = AsyncOpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
-        monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=_Conn()))
-        env_res = await sdk.executions.get_envelope("exec-child")
-        assert env_res["execution_id"] == "exec-child"
-        assert env_res["envelope"]["usage"]["tokens_used"] == 250
-        await conn_client.aclose()
-
-    asyncio.run(_check_env_rest_sdk())
-
-    sync_client = OpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
-    try:
-        async def _fake_get_env(exec_id: str):
-            return {"execution_id": exec_id, "envelope": {"usage": {"turns_used": 1}}}
-
-        monkeypatch.setattr(sync_client._client.executions, "get_envelope", _fake_get_env)
-        s_env = sync_client.executions.get_envelope("exec-child")
-        assert s_env["envelope"]["usage"]["turns_used"] == 1
-    finally:
-        sync_client.close()
 
 
 async def _drain_stream(stream: Any) -> list[Any]:

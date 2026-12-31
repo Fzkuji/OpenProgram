@@ -18,7 +18,8 @@ export function isHtmlPath(path: string): boolean {
 export function canBrowseLocalFiles(): boolean {
   if (typeof window === "undefined") return false;
   if (!(window as { openprogramDesktop?: unknown }).openprogramDesktop) return false;
-  return isLoopbackHost(window.location.hostname);
+  const host = window.location?.hostname;
+  return typeof host === "string" && isLoopbackHost(host);
 }
 
 /** file:// URL of an absolute path; each segment is escaped, so "#", "?" and

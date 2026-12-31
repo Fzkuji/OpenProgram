@@ -44,7 +44,7 @@
 <tr><th scope="row">唤醒计划</th><td><code translate="no">ticker.py</code></td><td>Worker 服务启动</td></tr>
 <tr><th scope="row">安静时段、唤醒日</th><td><code translate="no">schedule.py</code></td><td>本地时钟</td></tr>
 <tr><th scope="row">检查</th><td>后台轮次</td><td><code translate="no">CanonicalAgentAdapter</code>、<code translate="no">TurnRequest</code></td></tr>
-<tr><th scope="row">汇报</th><td>汇报文件、主链消息、帧</td><td>桌面通知桥、<code translate="no">SessionStore.append_message</code></td></tr>
+<tr><th scope="row">汇报</th><td>汇报文件、主链消息、帧</td><td><a href="../integrations/remote-openprogram.zh.html#notices">告诉所有者的通知</a>、<code translate="no">SessionStore.append_message</code></td></tr>
 <tr><th scope="row">汇报偏好</th><td><code translate="no">preferences.json</code></td><td>新增</td></tr>
 <tr><th scope="row">成本</th><td><code translate="no">last_wake.cost</code>、每日花费</td><td>用量账本</td></tr>
 <tr><th scope="row">渠道投递</th><td><code translate="no">delivery.py</code></td><td><code translate="no">runtime.channel_link</code>、绑定、渠道会话</td></tr>
@@ -212,7 +212,6 @@
 <tr><th scope="row">在自己进程里的运行的页面</th><td>进程在退出前亲自关闭并等它完成（<code translate="no">scheduler/worker.py</code>），因为交给线程的关闭会被进程退出打断</td></tr>
 <tr><th scope="row">上一次运行还没结束</th><td>记录为 <code translate="no">skipped</code>：不影响失败计数，连续跳过共用一行。Webhook 返回 409 <code translate="no">previous_run_active</code>；监视把这次变化留给下一次检查。执行存储里未结束的运行，只要进程还在或处于暂停，也算，所以 Worker 重启后保护依然有效，子进程死掉也不会挡住之后的触发</td></tr>
 <tr><th scope="row">上一次命令还没结束</th><td>遵循同一规则：<code translate="no">running-commands.json</code> 中记录的上一次命令，只要该进程（启动时间一致）仍在运行就算未结束</td></tr>
-<tr><th scope="row">工作流任务</th><td>在单独的线程中运行，同一分钟到期的其他任务按时启动。工作流结束时才记录这次运行；超过 2 小时上限则取消并记为失败。被 Worker 重启打断的工作流由工作流引擎在启动时结束</td></tr>
 <tr><th scope="row">会话已归档</th><td>不启动轮次，也不动任务分支。记录为 <code translate="no">skipped</code>，这次触发算用掉。唤醒提醒只发通知，不启动轮次</td></tr>
 <tr><th scope="row">回合创建的一次性提醒</th><td>签名的唤醒请求记录发起执行。若原执行已被取消，或无法在本会话核实其身份，仍送达提醒，但不启动回合。周期性任务和独立创建的提醒保留各自的调度周期。</td></tr>
 <tr><th scope="row">等待中的提醒</th><td>提醒等待期间，如果用户停止前台回合、已有用户消息排队，或提交了新消息，本次提醒只通知。准入前再次核对。下一次定时触发独立判断。</td></tr>
@@ -342,8 +341,7 @@
 <tbody>
 <tr><th scope="row">汇报文件</th><td>追加，带类型和轮次的执行 id</td></tr>
 <tr><th scope="row">帧</th><td><code translate="no">always_on_report</code>，带 <code translate="no">session_id</code>、<code translate="no">kind</code>、<code translate="no">notify_desktop</code></td></tr>
-<tr><th scope="row">桌面</th><td>注意力桥，类型 <code translate="no">report</code>，按汇报 id 去重；仅在没有 App 窗口聚焦且 <code translate="no">notify_desktop</code> 为真时。点击打开对话。</td></tr>
-<tr><th scope="row">回退</th><td>App 用汇报 id 回答 <code translate="no">reminder_shown</code>。6 秒内没有回答且对话不在屏幕上：Worker 发一条系统通知。<code translate="no">notify_desktop</code> 为假：不发。</td></tr>
+<tr><th scope="row">通知</th><td><code translate="no">notify_desktop</code> 为真时调用 <code translate="no">interface_link.tell_owner()</code>，按汇报 id 去重：只发一条，由 App、手机或 Worker 发出；对话在屏幕上时不发（<a href="../integrations/remote-openprogram.zh.html#notices">在哪里告诉所有者</a>）</td></tr>
 <tr><th scope="row">未读圆点</th><td><code translate="no">turn_writer.mark_session_unread()</code>，立即，除非有客户端在未隐藏的窗口中显示该对话。隐藏窗口保留焦点，在其中打开对话不会清除任何内容</td></tr>
 <tr><th scope="row">来源</th><td><code translate="no">report_source</code> 在定时结果上是 <code translate="no">task</code>；只有报告的执行正是运行中的巡检时才是 <code translate="no">check_in</code>（报告时读取并存在记录上）；其余情况没有。聊天视图的时间行由它得出短语；没有 <code translate="no">report_title</code> 的消息是旧报告，只显示时间。</td></tr>
 <tr><th scope="row">消息</th><td><code translate="no">post_report_message()</code>：head 后的助手消息，带 Agent id、元数据 <code translate="no">always_on_report</code>、<code translate="no">kind</code>、<code translate="no">report_title</code> 和 <code translate="no">report_source</code>，文本来自 <code translate="no">delivery.report_message()</code>（正文加带标签的链接；只有标题的报告仍用 <code translate="no">report_markdown()</code>；渠道保持原样）。</td></tr>
@@ -597,7 +595,7 @@
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row">范围</th><td>一个 worktree、一个 Agent、一次合入；只跑受影响的测试；行为变化时同步更新两种语言的文档</td></tr>
-<tr><th scope="row">发布</th><td>部署到开发版，在开发版验证，归档测试对话。检查项写明演练或杀进程恢复的批次先做完，通过后才部署。稳定版随下一个正式发布版得到它</td></tr>
+<tr><th scope="row">发布</th><td><a href="../repository/integration.zh.html#delivery">安装到稳定版 App</a>，在那里验证，删除测试对话。检查项写明演练或杀进程恢复的批次先在测试数据上做完，通过后才安装</td></tr>
 <tr><th scope="row">演练</th><td>在空环境下，用不含 <code translate="no">auth/</code>、密钥、<code translate="no">channels/</code>、<code translate="no">mcp_tokens/</code> 和 <code translate="no">mcp_servers.json</code> 的数据副本启动 Worker 并驱动 tick 路径，不增加端口或 profile；断言没有渠道适配器启动</td></tr>
 <tr><th scope="row">对比</th><td>写代码前先给新旧对比页并得到同意，每波一页；任何行为变化都需要，不只是可见变化；示意图保持真实外观</td></tr>
 <tr><th scope="row">同类项目</th><td>借鉴之前先拉取该克隆，读最新提交里的对应文件</td></tr>
@@ -800,7 +798,7 @@
 <tr><th scope="row">A42</th><td>两条用户消息之间的汇报段无法压缩</td><td><code translate="no">compaction/summarize.py</code></td><td>汇报作为压缩边界，保留第一个尾部放得下的边界</td><td>按审计用例，加下一轮用例</td><td>9</td></tr>
 <tr><th scope="row">A43</th><td>投递永远显示发送中；失败从不重试；等待中的汇报在重启时丢失</td><td><code translate="no">always_on/delivery.py</code> <code translate="no">always-on-labels.ts</code> <code translate="no">channels/delivery/_transport.py</code></td><td>启动时按一小时规则扫描；连接失败在 1 和 10 分钟重试；空闲时发布</td><td>扫描幂等；旧行标记失败；非连接错误不重试</td><td>39</td></tr>
 <tr><th scope="row">A44</th><td>后台窗口吞掉圆点并清除新消息</td><td><code translate="no">session/lifecycle.py</code> <code translate="no">runtime/interface_link.py</code> <code translate="no">always_on/runtime.py</code> <code translate="no">app-shell.tsx</code></td><td>单独的每连接隐藏标记，只由在屏判断读取；重连时重发</td><td>隐藏：不算在屏；断开信号不变</td><td>48</td></tr>
-<tr><th scope="row">A45</th><td>没有 App 连接时没有桌面通知</td><td><code translate="no">always_on/runtime.py</code> <code translate="no">use-ws.ts</code> <code translate="no">scheduler/reminders.py</code></td><td>用提醒结果回退；在屏时跳过</td><td>无应答：一次。有应答或桌面通知关闭：没有</td><td>49</td></tr>
+<tr><th scope="row">A45</th><td>没有 App 连接时没有桌面通知</td><td><code translate="no">always_on/runtime.py</code> <code translate="no">interfaces/server/owner_notices.py</code></td><td>由 Worker 决定在哪里告诉所有者；在屏时不发</td><td>无应答：一次。有应答或桌面通知关闭：没有</td><td>49</td></tr>
 <tr><th scope="row">A46</th><td>试用草稿变成真正的常驻对话</td><td><code translate="no">always_on/runtime.py</code> <code translate="no">always_on/ticker.py</code> <code translate="no">session_store/service.py</code></td><td>索引该字段，主人查找时拒绝，到期前再查</td><td>试用既不加入也不唤醒，过期索引行也一样</td><td>12</td></tr>
 <tr><th scope="row">A47</th><td>立即唤醒抹掉自设唤醒；自唤醒标记被清除</td><td><code translate="no">always_on/runtime.py</code></td><td>保护记录，这些路径保留原因</td><td>手动唤醒后，未来的自设唤醒不变</td><td>12</td></tr>
 <tr><th scope="row">A48</th><td>被保留或规则拦截的调用，拒绝说明给出做不到的建议</td><td><code translate="no">permissions/refusal.py</code> <code translate="no">permissions/policy.py</code></td><td>保留：把完整草稿写进最终消息。规则：写出规则名</td><td>两段文字都不建议无限制模式</td><td>20</td></tr>
@@ -847,7 +845,7 @@
 <table class="stack">
 <thead><tr><th scope="col">#</th><th scope="col">结果</th><th scope="col">验证</th><th scope="col">顺序</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>持久的重启意图；检查永不恢复；后来的检查不会覆盖用户暂停的对话</td><td>演练；在开发版杀进程后恢复</td><td>队列；在 2 之前</td><td>已实现；待演练</td></tr>
+<tr><th scope="row">1</th><td>持久的重启意图；检查永不恢复；后来的检查不会覆盖用户暂停的对话</td><td>演练；杀进程后恢复</td><td>队列；在 2 之前</td><td>已实现；待演练</td></tr>
 <tr><th scope="row">2</th><td>重启关卡忽略运行自身的祖先和无主的暂停行</td><td>演练</td><td>在 1 之后</td><td>未开始</td></tr>
 <tr><th scope="row">3</th><td>渠道只上传工具调用记录过的文件</td><td>单元测试</td><td>与 26、37 协调</td><td>已实现</td></tr>
 <tr><th scope="row">4</th><td>检查工具安全：网页不能写 Agent 全局规则，不能访问私有地址或危险路径，以往汇报加围栏且按行限长</td><td>单元测试；一次真实检查</td><td>队列；在 33 之前</td><td>已实现；待真实检查</td></tr>
@@ -864,9 +862,9 @@
 <thead><tr><th scope="col">#</th><th scope="col">结果</th><th scope="col">验证</th><th scope="col">顺序</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">10</th><td>归档和关闭真正停止自动 Goal；撤销可恢复</td><td>用测试 Goal 验证归档和关闭；对比</td><td>队列；在 5 之后</td><td>已实现</td></tr>
-<tr><th scope="row">11</th><td>失败、停滞或预算耗尽的 Goal 不再无声阻塞唤醒</td><td>在开发版强制失败；对比</td><td>队列；在 5、10 之后</td><td>已实现</td></tr>
+<tr><th scope="row">11</th><td>失败、停滞或预算耗尽的 Goal 不再无声阻塞唤醒</td><td>强制失败；对比</td><td>队列；在 5、10 之后</td><td>已实现</td></tr>
 <tr><th scope="row">12</th><td>检查关闭时拒绝自设查看；试用草稿不唤醒；立即唤醒保留自设唤醒</td><td>单元测试</td><td>队列</td><td>已实现</td></tr>
-<tr><th scope="row">13</th><td>失败的检查不算查看；第三次失败时通知</td><td>在开发版用过期密钥；对比</td><td>队列；在 41 之前</td><td>已实现</td></tr>
+<tr><th scope="row">13</th><td>失败的检查不算查看；第三次失败时通知</td><td>用过期密钥；对比</td><td>队列；在 41 之前</td><td>已实现</td></tr>
 <tr><th scope="row">14</th><td>汇报送达绑定聊天；遵守通知设置</td><td>一次真实 Telegram 汇报</td><td>队列</td><td>已实现</td></tr>
 <tr><th scope="row">15</th><td>待办保持真实：自动轮次不清除待决事项，关闭不清空</td><td>单元测试；对比</td><td>在 21、22 之前</td><td>已实现</td></tr>
 </tbody>
@@ -890,9 +888,9 @@
 <thead><tr><th scope="col">#</th><th scope="col">结果</th><th scope="col">验证</th><th scope="col">顺序</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">52</th><td>未修改的内置 Agent 会更新，改过的不变</td><td>演练；对比</td><td>在 24、33 之前</td><td>已实现；待演练</td></tr>
-<tr><th scope="row">21</th><td>暂停的交接只返回一次真实回答；目标失败时说明原因</td><td>在开发版做一次需要审批的交接</td><td>在 15 之后</td><td>已实现；待实机检查</td></tr>
+<tr><th scope="row">21</th><td>暂停的交接只返回一次真实回答；目标失败时说明原因</td><td>做一次需要审批的交接</td><td>在 15 之后</td><td>已实现；待实机检查</td></tr>
 <tr><th scope="row">22</th><td>等待中的交接跨重启；被中断的交接只结清自己的链</td><td>演练</td><td>在 1、21 之后</td><td>已实现；待演练</td></tr>
-<tr><th scope="row">23</th><td>回复穿过长交接链；跳数限制覆盖 Goal；归档对话不被唤醒</td><td>在开发版验证 A 到 B 到 C</td><td>在 22 之后</td><td>已构建；待实机验证</td></tr>
+<tr><th scope="row">23</th><td>回复穿过长交接链；跳数限制覆盖 Goal；归档对话不被唤醒</td><td>验证 A 到 B 到 C</td><td>在 22 之后</td><td>已构建；待实机验证</td></tr>
 <tr><th scope="row">24</th><td>内置安装是原子的，文案和行为一致，检查遵守网页选择</td><td>单元测试</td><td>队列；在 52 之后</td><td>已构建</td></tr>
 </tbody>
 </table>
@@ -918,7 +916,7 @@
 <tr><th scope="row">32</th><td>间距和视图切换过渡</td><td>在多个主题下测量；对比</td><td>无</td><td>已构建；待实机检查</td></tr>
 <tr><th scope="row">33</th><td>提示、消息指南、内置文案、文件卡片、定时任务的安静判断</td><td>未修改的内置 Agent 拿到新提示；对比</td><td>队列；在 4、6、7、24、52 之后</td><td>已完成；未修改的内置 Agent 随 52 更新</td></tr>
 <tr><th scope="row">34</th><td>流式过程中气泡稳定</td><td>每个流式前缀的气泡数不减少；对比</td><td>在 35 之前</td><td>已完成</td></tr>
-<tr><th scope="row">35</th><td>实时状态：工作圆点、重启衔接、失败行、引用、图片</td><td>在开发版杀进程后恢复；对比</td><td>在 34 之后</td><td>已实现；待杀进程恢复验证</td></tr>
+<tr><th scope="row">35</th><td>实时状态：工作圆点、重启衔接、失败行、引用、图片</td><td>杀进程后恢复；对比</td><td>在 34 之后</td><td>已实现；待杀进程恢复验证</td></tr>
 <tr><th scope="row">36</th><td>汇报说明、来源和标题</td><td>历史重载、行复用、视图切换；对比</td><td>队列；在 39、40 之前</td><td>已构建；待实机检查</td></tr>
 <tr><th scope="row">37</th><td>渠道形态：表格扁平化，流式时暂存表格</td><td>一次真实投递；对比</td><td>在 26、31 之后</td><td>已构建；待实机检查</td></tr>
 <tr><th scope="row">38</th><td>气泡使用主题 token。说话者间距不改：回复内 6 px，换说话者时 17 和 29 px</td><td>多个主题；蓝白主题不变；对比</td><td>无</td><td>已构建；待实机检查</td></tr>

@@ -37,9 +37,9 @@
 <tr><th scope="row">滚动和粘贴</th><td>滚动用 <code translate="no">page_actions.SCROLL_SCRIPT</code>，<code translate="no">paste</code> 用 <code translate="no">PASTE_SCRIPT</code>。</td></tr>
 <tr><th scope="row">坐标</th><td>按 <code translate="no">x</code>、<code translate="no">y</code> 点击时，用截图时测得的比例把截图像素换算成 CSS 像素，前提是截图仍然有效（<a href="tab-driver.zh.html#坐标">坐标</a>）。</td></tr>
 <tr><th scope="row">光标</th><td>点击前会激活 App 的 agent 光标并把它放到元素上。</td></tr>
-<tr><th scope="row">导航</th><td>动作之后，驱动最多等 0.3 秒看是否开始导航。</td></tr>
-<tr><th scope="row">加载</th><td>开始了就等 <code translate="no">domcontentloaded</code>。</td></tr>
-<tr><th scope="row">请求</th><td>之后再最多等 2 秒，让动作发起的 fetch/XHR 请求完成。</td></tr>
+<tr><th scope="row">页面静止</th><td>动作之后，页面静止且已出现变化时读取；0.3 秒内没有变化也读取；打字之后立即读取。</td></tr>
+<tr><th scope="row">加载</th><td>动作前往的文档最多等 3 秒，调用本身打开的文档最多等 10 秒。仍未到达时，结果写明还在加载的地址。</td></tr>
+<tr><th scope="row">请求</th><td>动作发起的请求最多等 2 秒（<a href="tab-driver.zh.html">时限和轮询</a>）。</td></tr>
 <tr><th scope="row">返回</th><td>然后返回变化；URL 变了或文档是新的时，返回整页。</td></tr>
 <tr><th scope="row">异常</th><td>异常会变成带原因码和页面当前状态的结果，从不以原始错误返回。</td></tr>
 </tbody>

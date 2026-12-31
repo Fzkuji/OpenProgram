@@ -1,8 +1,6 @@
 """Owner-authenticated Goal projection and mutation endpoints."""
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
@@ -13,19 +11,15 @@ from openprogram.interfaces.server.rbac import authorize_session_request
 
 def goal_turn_actor(actor: dict, session_id: str | None) -> dict | None:
     """Bind a Goal turn to the authenticated caller, never to client-supplied fields."""
-    from openprogram.runtime.permissions.authority import restricted_mesh_peer_authority
     from openprogram.state.authority import extract_tenant_context, is_scoped_principal, normalize_authority
 
     identity = normalize_authority(actor)
     if not identity:
         return None
-    peer = restricted_mesh_peer_authority()
-    if not is_scoped_principal(actor) and peer is None:
+    if not is_scoped_principal(actor):
         return identity
     if not isinstance(session_id, str) or not session_id.strip():
         return None
-    if peer is not None:
-        return None if is_scoped_principal(actor) else {**peer, "session_ids": [session_id]}
     # TurnRequest enforces the host capability tier. It cannot restrict an
     # owner's file/process access to a tenant, even with a session binding.
     if identity["authority_tier"] != "paired":
@@ -86,16 +80,6 @@ def register(app):
             if not chat.recover_unsettled(session_id, goal):
                 chat.continue_after_failure(session_id, goal)
         return JSONResponse(content=goal_module.goal_projection(goal, session_id))
-
-    @app.post("/api/sessions/{session_id}/goal/queue")
-    async def goal_queue(session_id: str, request: Request, body: dict = None):
-        """The client's send queue holds a message for this conversation's next turn."""
-        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:write")
-        if auth_err is not None:
-            return auth_err
-        from openprogram.programs.tools.planning.goal import chat
-        chat.note_user_waiting(session_id, bool((body or {}).get("waiting")))
-        return JSONResponse(content={"ok": True})
 
     @app.post("/api/sessions/{session_id}/goal")
     def mutate_goal(session_id: str, request: Request, body: dict = None):

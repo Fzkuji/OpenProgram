@@ -584,7 +584,7 @@ def _wrap_entry_match(fn, entry: dict):
         return fn
     from openprogram.runtime.events.claude_hooks import condition_holds, matches
     from openprogram.runtime.events.cursor_hooks import LOOP_LIMIT, fits, spent
-    from openprogram.runtime.events.rule_engine import matches_condition
+    from openprogram.runtime.events.hook_match import matches_condition
 
     def _filtered(ev):
         chosen = fits(cursor_event, matcher, ev) if cursor_event else matches(matcher, ev)

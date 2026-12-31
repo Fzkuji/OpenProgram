@@ -146,7 +146,6 @@ def checked(arguments: dict[str, Any]) -> bool:
 
 def find_lines(outline: str, text: str = "", role: str = "") -> list[str]:
     """The lines of a page outline that hold ``text`` (any case) and are elements of ``role``."""
-    import re
     wanted, kind = text.strip().lower(), role.strip().lower()
     found = []
     for line in outline.splitlines():
@@ -653,6 +652,25 @@ PASTE_SCRIPT = r"""
 """
 
 
+_LOG_STEP = re.compile(r"(?:\d+ × )?(?:waiting for element to be |element is visible, enabled and stable|"
+                       r"scrolling into view|done scrolling|retrying |waiting \d+ms|attempting )")
+
+
+def failure_text(said: str) -> str:
+    """Playwright's error with the lines of its call log that give a reason, each once: a covered or disabled
+    element is tried again and again, and the log says so every time."""
+    head, found, rest = said.partition("Call log:\n")
+    if not found:
+        return said
+    log, _, after = rest.partition("\n\n")
+    lines = [re.sub(r"^\s*-? ?", "", line).strip() for line in log.splitlines()]
+    reasons = dict.fromkeys(line for line in lines if line and not _LOG_STEP.match(line))
+    tried = re.search(r"attempting (\w+) action", log)
+    unsent = tried is not None and f"performing {tried.group(1)} action" not in log
+    return (head.rstrip() + "".join(f"\n- {reason}" for reason in reasons)
+            + ("\nNothing was sent to the page." if unsent else "") + (f"\n\n{after}" if after.strip() else ""))
+
+
 def bound_call(script: str, options: dict[str, Any], *, with_element: bool = True, require: str = "",
                at_point: bool = False) -> str:
     """A function an MCP ``evaluate`` can run, with the options inlined as JSON.
@@ -678,6 +696,6 @@ def bound_call(script: str, options: dict[str, Any], *, with_element: bool = Tru
 __all__ = [
     "AT_POINT", "CENTER_SCRIPT", "CHECK_SCRIPT", "DRAG_SCRIPT", "FILE_DROP_SCRIPT", "HOLD_SCRIPT", "ActionError", "EVALUATE_ACTION", "FIELD_KIND_SCRIPT", "HOVER_SCRIPT", "INSERT_TEXT_SCRIPT", "MAX_RESULT_CHARS",
     "MAX_SCRIPT_CHARS", "PAGE_SHARE", "PASTE_SCRIPT", "POINTER_SCRIPT", "SCROLL_SCRIPT", "bound_call", "checked",
-    "click_options", "evaluate_source", "evaluation_text", "find_lines", "modifiers", "mouse_options",
+    "click_options", "evaluate_source", "evaluation_text", "failure_text", "find_lines", "modifiers", "mouse_options",
     "option_values", "paste_payload", "scroll_delta", "user_browser_url",
 ]

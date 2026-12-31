@@ -3,6 +3,7 @@
  *  Pure: it returns the view's next rows and says what the caller must do, so
  *  a test feeds it the same frames the server sends. No row is ever created
  *  from a change that names a row this view does not hold. */
+import { mergeAudioAttachmentLists } from "../audio-attachments.ts";
 import type { WireTurn } from "./history-window.ts";
 import { isSettled, isUnsentUserRow } from "./row-status.ts";
 import type { ChatMsg } from "./rows.ts";
@@ -67,6 +68,10 @@ export function withFrameOnlyFields(next: ChatMsg, held: ChatMsg | undefined): C
   const kept: Partial<ChatMsg> = {};
   for (const field of FRAME_ONLY_FIELDS) {
     if (held[field] !== undefined && next[field] === undefined) kept[field] = held[field] as never;
+  }
+  if (held.audioAttachments?.length || next.audioAttachments?.length) {
+    const mergedAudio = mergeAudioAttachmentLists(held.audioAttachments, next.audioAttachments);
+    if (mergedAudio) kept.audioAttachments = mergedAudio;
   }
   return Object.keys(kept).length ? { ...next, ...kept } : next;
 }

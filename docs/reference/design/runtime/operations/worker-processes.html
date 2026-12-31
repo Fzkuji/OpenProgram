@@ -180,7 +180,7 @@
 <thead><tr><th scope="col">Step</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Slow is not taken for broken</th><td>Done: while the Worker's process is alive, the App waits up to ten minutes for an answer and only then restarts it, once; after 20 s without one the wait page offers a restart button. A Worker that restores a backup (<code translate="no">.restore-running.json</code>) gets up to two hours from its last step, and the wait page says so without the button. A Worker that the App started itself and that has never answered is not restarted: after the same ten minutes the recovery page opens. With no live process, the restart comes after 12 s. A request waits while the socket is open</td></tr>
-<tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker bound at 2.4 s instead of 4.7 s, measured before conversations became records</td></tr>
+<tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service and cryptography load on first use; on a Mac the Worker bound at 2.4 s instead of 4.7 s, measured before conversations became records</td></tr>
 <tr><th scope="row">Stored token counts and the open-runs registry</th><td>In progress</td></tr>
 <tr><th scope="row">The list, the search index and reads by query</th><td>Done: <a href="#data">what is made from a record</a></td></tr>
 <tr><th scope="row">Utility host and its jobs</th><td>In progress: <a href="#utility-host">both processes</a>. The other loops still run in the Worker</td></tr>

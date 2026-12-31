@@ -182,6 +182,6 @@ test("a failure says whether the earlier state is back", () => {
 
 test("the page is in the Settings navigation", () => {
   const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-  assert.match(read("components/settings/settings-tabs-layout.tsx"), /href: "\/settings\/backup"/);
+  assert.match(read("components/settings/settings-tabs.ts"), /id: "backup"/);
   assert.match(read("app/(shell)/settings/backup/page.tsx"), /BackupSettings/);
 });

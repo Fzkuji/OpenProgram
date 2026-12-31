@@ -1,7 +1,7 @@
 // Websites in web tabs see what this shell is: Chromium in Electron. Only the
 // token Electron adds for the App itself (its name and version before
-// "Chrome/", such as "openprogram-desktop/x" or "OpenProgramDev/x") is
-// dropped. "Electron/x" stays, with the full Chrome version: the page's
+// "Chrome/", such as "openprogram-desktop/x") is dropped.
+// "Electron/x" stays, with the full Chrome version: the page's
 // navigator.userAgentData names Chromium, not Google Chrome, and bot defenses
 // such as Cloudflare treat a User-Agent that claims plain Chrome without
 // Chrome's brands as forged and keep the visitor in their challenge.

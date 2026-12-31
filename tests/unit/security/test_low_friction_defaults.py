@@ -1,4 +1,4 @@
-"""Unit tests for low-friction personal defaults and zero-overhead disabled enterprise guards."""
+"""Unit tests for low-friction personal defaults and zero-overhead disabled guards."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,8 +11,6 @@ from openprogram.extensions.mcp import config as mcp_config
 from openprogram.extensions.mcp.pinning import verify_remote_mcp_tool
 from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent, ToolCall
 from openprogram.runtime import program_host
-from openprogram.runtime.permissions import policy
-from openprogram.runtime.permissions.approvals.quorum import QuorumApprovalEvaluator
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 from openprogram.runtime.permissions.file_safety import (
@@ -24,7 +22,7 @@ from openprogram.runtime.permissions.file_safety import (
 from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.runtime.security.taint import _SESSIONS as _TAINT_CACHE, clear_session_taint
 from openprogram.runtime.tool_calls import screening
-from openprogram.state import abac_policy, org_hierarchy, paths
+from openprogram.state import paths
 from openprogram.state.safeguards import dlp, mcp_supply_chain, taint_ledger
 
 
@@ -37,15 +35,11 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _TAINT_CACHE.clear()
     taint_ledger.reset_taint_ledger()
     mcp_supply_chain.reset_mcp_supply_chain_store()
-    abac_policy.reset_abac_policy_engine()
-    org_hierarchy.reset_org_hierarchy_store()
     dlp.reset_dlp_engine()
     yield state
     _TAINT_CACHE.clear()
     taint_ledger.reset_taint_ledger()
     mcp_supply_chain.reset_mcp_supply_chain_store()
-    abac_policy.reset_abac_policy_engine()
-    org_hierarchy.reset_org_hierarchy_store()
     dlp.reset_dlp_engine()
 
 
@@ -170,11 +164,8 @@ def test_mcp_pin_policy_off_by_default_creates_no_db_and_audit_only_does_not_blo
     assert dec_tofu.outcome == "deny" and dec_tofu.rule == "mcp_pin:quarantined"
 
 
-def test_enterprise_org_abac_quorum_and_dlp_are_zero_db_noops_and_fail_open_for_local_owner(
-    _isolated_state: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    # No enterprise DBs exist initially; permission_decision + screening + quorum must create none.
+def test_dlp_is_a_zero_db_noop_for_the_local_owner(_isolated_state: Path):
+    # No audit DBs exist initially; permission_decision + screening must create none.
     req = _owner_req(mode="auto")
     dec = permission_decision(_tool("bash"), req, {"command": "pytest -q"})
     assert (dec.outcome, dec.code) == ("allow", "AUTO_RULES")
@@ -186,31 +177,10 @@ def test_enterprise_org_abac_quorum_and_dlp_are_zero_db_noops_and_fail_open_for_
     )
     assert screened.content[0].text == "alice@example.com"
 
-    assert QuorumApprovalEvaluator().check_policy_quorum(
-        actor={"principal_id": req.principal_id},
-        action="tool:execute",
-        resource={"tool": "bash"},
-    ) == 1
-
-    assert not (_isolated_state / "identity" / "org_hierarchy.db").exists()
-    assert not (_isolated_state / "audit" / "abac_policies.sqlite").exists()
     assert not (_isolated_state / "audit" / "dlp_policies.sqlite").exists()
     assert not (_isolated_state / "audit" / "taint_ledger.sqlite").exists()
     assert not (_isolated_state / "audit" / "mcp_supply_chain.sqlite").exists()
-    assert abac_policy._DEFAULT_ENGINE is None
     assert dlp._DEFAULT_DLP_ENGINE is None
-
-    # Fail-open for local owner when unconfigured org/ABAC checks raise unexpectedly.
-    monkeypatch.setattr(policy, "_org_hierarchy_configured", lambda: (_ for _ in ()).throw(RuntimeError("fs hiccup")))
-    monkeypatch.setattr(policy, "_abac_configured", lambda: (_ for _ in ()).throw(RuntimeError("fs hiccup")))
-    dec_open = permission_decision(_tool("bash"), req, {"command": "pytest -q"})
-    assert (dec_open.outcome, dec_open.code) == ("allow", "AUTO_RULES")
-
-    # Non-local-owner still fails closed on org/ABAC check error.
-    foreign_req = _owner_req(mode="auto", principal_id="external/other-principal")
-    foreign_req.authority = {**foreign_req.authority, "principal_id": "external/other-principal"}
-    dec_closed = permission_decision(_tool("bash"), foreign_req, {"command": "pytest -q"})
-    assert dec_closed.outcome == "deny" and dec_closed.rule == "org_policy_error"
 
 
 def test_file_safety_and_risk_tier_and_standalone_mcp_low_friction(tmp_path: Path):

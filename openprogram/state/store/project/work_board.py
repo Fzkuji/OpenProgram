@@ -77,15 +77,6 @@ _WORK_BOARD_MIGRATIONS = (
             "CREATE INDEX IF NOT EXISTS idx_work_items_execution ON work_items (execution_id);"
             "CREATE TABLE IF NOT EXISTS board_settings (name TEXT PRIMARY KEY, value_json TEXT NOT NULL);"
         ),
-        sql_postgres=(
-            "ALTER TABLE work_items ADD COLUMN IF NOT EXISTS session_id TEXT;"
-            "ALTER TABLE work_items ADD COLUMN IF NOT EXISTS execution_id TEXT;"
-            "ALTER TABLE work_items ADD COLUMN IF NOT EXISTS position DOUBLE PRECISION;"
-            "UPDATE work_items SET position = created_at;"
-            "CREATE INDEX IF NOT EXISTS idx_work_items_session ON work_items (session_id);"
-            "CREATE INDEX IF NOT EXISTS idx_work_items_execution ON work_items (execution_id);"
-            "CREATE TABLE IF NOT EXISTS board_settings (name TEXT PRIMARY KEY, value_json TEXT NOT NULL);"
-        ),
     ),
 )
 
@@ -164,7 +155,7 @@ class WorkBoardSummary:
 
 
 class ProjectWorkBoard:
-    """Thread-safe WAL SQLite / PostgreSQL work board supporting dependencies, leases, and handoffs."""
+    """Thread-safe WAL SQLite work board supporting dependencies, leases, and handoffs."""
 
     def __init__(self, db_path: str | Path, *, store: RelationalStore | None = None) -> None:
         self.db_path = Path(db_path)

@@ -9,6 +9,8 @@ import pytest
 from openprogram.host._platform import runtime_layout
 from openprogram.operations.self_update.versions import pointer, retention, store
 from openprogram.operations.worker import runner
+from openprogram.state.worktree.store import load_worktree, save_worktree
+from openprogram.state.worktree.types import Worktree, WorktreeStatus
 from tests.support.sealed_versions import BASE, make_layout, make_version, point_at
 
 COMMIT = "a" * 40
@@ -208,9 +210,15 @@ def test_finished_work_goes_and_aborted_work_after_fourteen_days(layout, state, 
     assert retention.plan(layout, state).work == ["done"]
     later = time.time() + retention.ABORTED_WORK_SECONDS + 1
     assert retention.plan(layout, state, now=later).work == ["done", "failed"]
+    for task in ("done", "open"):
+        save_worktree(Worktree(id=f"wt_{task}", source_repo=str(layout.repo), worktree_path=str(layout.work / task),
+                               branch_name=task, base_ref="local", parent_session="s1"))
     retention.run(layout, state)
     assert not (layout.work / "done").exists()
     assert (layout.work / "open").is_dir()
+    # The conversation that made it no longer works there.
+    assert load_worktree("wt_done").status is WorktreeStatus.KEPT
+    assert load_worktree("wt_open").status is WorktreeStatus.ACTIVE
 
 
 def test_unknown_history_deletes_nothing(layout, state, monkeypatch):

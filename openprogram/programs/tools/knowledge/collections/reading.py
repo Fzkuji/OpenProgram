@@ -213,7 +213,9 @@ def _text(native: str, suffix: str, size: int, head: bytes) -> tuple[str, Iterat
         data = stream.read()
     text = shown_text(data)[0]
     if suffix in (".html", ".htm", ".xhtml"):
-        title, body = html_text(text)
+        from openprogram.programs.tools.web._page_text import page_markdown
+
+        title, body = page_markdown(text)
         return title, divided(enumerate(body.split("\n"), 1), markdown=True, place={})
     if suffix == ".ipynb":
         try:
@@ -494,6 +496,8 @@ def _epub(native: str, alive: Callable[..., None]) -> tuple[str, Iterator[Passag
     import xml.etree.ElementTree as ET
     from urllib.parse import unquote
 
+    from openprogram.programs.tools.web._page_text import page_markdown
+
     def local(element: Any) -> str:
         return element.tag.rpartition("}")[2]
 
@@ -519,49 +523,12 @@ def _epub(native: str, alive: Callable[..., None]) -> tuple[str, Iterator[Passag
                     continue
                 if info.file_size > MOST_TEXT:
                     continue
-                name, text = html_text(archive.read(info).decode("utf-8", "replace"))
+                name, text = page_markdown(archive.read(info).decode("utf-8", "replace"))
                 yield from divided(enumerate(text.split("\n"), 1), markdown=True, place={"chapter": number}, heading=name)
     return title, chapters()
 
 
 # -- web pages -------------------------------------------------------------
-
-
-def html_text(source: str) -> tuple[str, str]:
-    """``(title, text)`` of an HTML page: its headings as Markdown, without scripts and navigation."""
-    import html
-
-    from openprogram.programs.tools.web.web_fetch import _strip_with_trafilatura
-
-    found = re.search(r"<title[^>]*>(.*?)</title>", source[:200_000], re.IGNORECASE | re.DOTALL)
-    title = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", found[1])).split()) if found else ""
-    text = _strip_with_trafilatura(source, "markdown") if len(source) < 2_000_000 else None
-    return title[:200], text or _page_as_markdown(source)
-
-
-def _page_as_markdown(source: str) -> str:
-    from openprogram.programs.tools.web.web_fetch import _StripTagsParser
-
-    class Parser(_StripTagsParser):
-        _DROP = _StripTagsParser._DROP | {"nav", "footer", "template", "svg", "button", "select"}
-
-        def handle_starttag(self, tag: str, attrs: list) -> None:
-            super().handle_starttag(tag, attrs)
-            if not self._drop_depth:
-                if len(tag) == 2 and tag[0] == "h" and tag[1] in "123456":
-                    self._out.append("#" * int(tag[1]) + " ")
-                elif tag == "li":
-                    self._out.append("- ")
-                elif tag in ("td", "th"):
-                    self._out.append("\t")
-
-    parser = Parser(keep_links=False)
-    try:
-        parser.feed(source)
-        parser.close()
-    except (ValueError, AssertionError):    # it keeps what it parsed before
-        pass
-    return parser.result()
 
 
 def _host(address: str) -> str | None:
@@ -581,6 +548,7 @@ def fetch_page(address: str) -> tuple[str, str]:
 
     from openprogram.host.security.url_policy import URLPolicyError
     from openprogram.programs.tools.web import web_fetch
+    from openprogram.programs.tools.web._page_text import page_markdown, page_source
     from openprogram.state.user.config import read_config
 
     # The owner names the address, so it may be one of the own network unless the setting keeps fetches out of it.
@@ -601,37 +569,24 @@ def fetch_page(address: str) -> tuple[str, str]:
         raise CannotRead("denied", f"the address may not be fetched ({exc.reason})") from exc
     except (httpx.HTTPError, OSError, RuntimeError) as exc:
         raise CannotRead("unreachable", f"the server cannot be reached ({type(exc).__name__})") from exc
-    if "pdf" in kind or body.startswith(b"%PDF-"):
+    if web_fetch.is_pdf(kind, body):
         if cut:
-            raise CannotRead("too_large", "it is a PDF larger than 5 MB; download it and add the file")
+            raise CannotRead("too_large", "it is a PDF larger than 32 MB; download it and add the file")
         title, passages = _pdf(io.BytesIO(body), _quiet)
         pages: dict[int, list[str]] = {}
         for passage in passages:
             pages.setdefault(passage.place["page"], []).append(passage.content)
         text = "\n\n".join(f"## Page {number}\n\n" + "\n\n".join(parts) for number, parts in pages.items())
     elif not kind or kind.startswith("text/") or "html" in kind or "xml" in kind or "json" in kind:
-        text = _decoded_page(body, kind)
+        text, _known = page_source(body, kind)
         title = ""
         if "html" in kind or "<html" in text[:512].lower():
-            title, text = html_text(text)
+            title, text = page_markdown(text)
     else:
         raise CannotRead("damaged", f"it is no page with text ({kind.split(';')[0]})")
     if not _WORD.search(text):
         raise CannotRead("damaged", "the page holds no text; it may be made by a program in the browser")
     return title or final, text
-
-
-def _decoded_page(body: bytes, kind: str) -> str:
-    """The page in the encoding the server names, else the one it declares itself."""
-    from openprogram.programs.tools.web.web_fetch import _decode_body
-    from openprogram.state.files.text_encoding import UndecodableText, file_text
-
-    if "charset=" not in kind:
-        try:
-            return file_text(body).text
-        except UndecodableText:
-            pass
-    return _decode_body(body, kind)
 
 
 def page_passages(title: str, text: str) -> Reading:
@@ -640,5 +595,5 @@ def page_passages(title: str, text: str) -> Reading:
     return _reading(title, kept, more)
 
 
-__all__ = ["CannotRead", "MOST_BYTES", "MOST_PASSAGES", "Reading", "divided", "fetch_page", "html_text", "is_left_out",
+__all__ = ["CannotRead", "MOST_BYTES", "MOST_PASSAGES", "Reading", "divided", "fetch_page", "is_left_out",
            "page_passages", "page_text", "read_file"]

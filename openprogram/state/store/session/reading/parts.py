@@ -328,8 +328,7 @@ def call_states_of(node: Any) -> list[dict[str, str] | None]:
 
 def written_form(row: Mapping[str, Any]) -> dict[str, Any]:
     """What a message records beside its text, as it is written. A finished Goal
-    keeps a digest of it, which still has to match years later, and the mesh
-    copies the list of calls."""
+    keeps a digest of it, which still has to match years later."""
     return {"extra": row.get("extra"), "tool_calls": row.get("tool_calls")}
 
 

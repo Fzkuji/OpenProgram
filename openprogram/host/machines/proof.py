@@ -124,6 +124,13 @@ def admits(route: str, token: str, *, timeout: float | None = None, **through: A
     return machine is None or not machine.proves
 
 
+def heard(route: str, token: str) -> None:
+    """The signed-in connection to ``route`` answered: what it proved when it was made holds from now on again."""
+    key = (route, row_of(token))
+    if key in _recent:
+        _recent[key] = time.monotonic()
+
+
 def trusted(route: str, token: str, *, timeout: float | None = None, **through: Any) -> bool:
     """``admits`` for one of many requests: a proof holds for ``RECENT_SECONDS``, and a computer that has never
     proved itself is not asked."""
@@ -134,4 +141,4 @@ def trusted(route: str, token: str, *, timeout: float | None = None, **through: 
     return machine is None or not machine.proves or admits(route, token, timeout=timeout, **through)
 
 
-__all__ = ["PAIRED", "REVOKED", "UNKNOWN", "admits", "ask", "prove", "row_of", "trusted"]
+__all__ = ["PAIRED", "REVOKED", "UNKNOWN", "admits", "ask", "heard", "prove", "row_of", "trusted"]

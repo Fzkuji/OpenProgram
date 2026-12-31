@@ -1,61 +1,23 @@
-"""Component tests for Feishu / Lark & DingTalk gateways: FastAPI webhook ingress,
-owner_auth exemption + fail-closed signature verification, concurrent token coalescing,
-durable _journal recording, and adapter lifecycle.
+"""Feishu / Lark and DingTalk against a local platform: the connection each opens,
+the message that arrives on it, the answer it gets, and the next connection.
 """
 from __future__ import annotations
 
-import base64
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 from pathlib import Path
-import socket
+import queue
 import threading
 import time
 from typing import Any
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 import pytest
+from websockets.sync.server import serve
 
-from openprogram.interfaces.channels import accounts
+from openprogram.interfaces.channels import _heartbeats, accounts, build_channel
 from openprogram.interfaces.channels.implementations import dingtalk, feishu
-from openprogram.interfaces.channels.inbound import _access, _journal, _room
-from openprogram.interfaces.server.routes.settings import channels as channels_routes
-
-
-def _encrypt_feishu(payload: dict[str, Any], encrypt_key: str) -> str:
-    from cryptography.hazmat.primitives import padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    iv = b"fedcba9876543210"
-    key = hashlib.sha256(encrypt_key.encode("utf-8")).digest()
-    padder = padding.PKCS7(128).padder()
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    padded = padder.update(raw) + padder.finalize()
-    enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
-    ct = enc.update(padded) + enc.finalize()
-    return base64.b64encode(iv + ct).decode("ascii")
-
-
-def _feishu_headers(raw_body: bytes, encrypt_key: str, *, ts: int | None = None, nonce: str = "n1") -> dict[str, str]:
-    timestamp = str(int(time.time()) if ts is None else ts)
-    sig = hashlib.sha256(f"{timestamp}{nonce}{encrypt_key}".encode("utf-8") + raw_body).hexdigest()
-    return {
-        "X-Lark-Request-Timestamp": timestamp,
-        "X-Lark-Request-Nonce": nonce,
-        "X-Lark-Signature": sig,
-        "Content-Type": "application/json",
-    }
-
-
-def _dingtalk_headers(app_secret: str, *, ts_ms: int | None = None) -> dict[str, str]:
-    timestamp = str(int(time.time() * 1000) if ts_ms is None else ts_ms)
-    return {
-        "timestamp": timestamp,
-        "sign": dingtalk.compute_dingtalk_signature(timestamp, app_secret),
-        "Content-Type": "application/json",
-    }
+from openprogram.interfaces.channels.implementations._feishu_frames import DATA, Frame
+from openprogram.interfaces.channels.inbound import _journal, _room
 
 
 class _FakeResponse:
@@ -84,127 +46,6 @@ def _tmp_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     dingtalk.clear_state()
     _room.reset_state()
     _journal.reset_state()
-
-
-def test_server_webhook_routes_feishu_and_dingtalk_end_to_end(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    accounts.create("feishu", "default")
-    accounts.save_credentials("feishu", "default", {
-        "app_id": "cli_fs",
-        "app_secret": "sec_fs",
-        "verification_token": "vt_fs",
-        "encrypt_key": "enc_fs",
-        "bot_open_id": "ou_bot",
-    })
-    accounts.create("dingtalk", "default")
-    accounts.save_credentials("dingtalk", "default", {
-        "app_key": "ak_dt",
-        "app_secret": "as_dt",
-    })
-
-    dispatched: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        "openprogram.interfaces.channels.inbound._conversation.dispatch_inbound",
-        lambda **kw: dispatched.append((kw["channel"], kw["peer_id"], kw["user_text"])) or None,
-    )
-    _access.approve_user("feishu", "default", "ou_owner")
-    _access.approve_user("dingtalk", "default", "staff_owner")
-
-    app = FastAPI()
-    channels_routes.register(app)
-    client = TestClient(app)
-
-    # Unknown platform or unconfigured account returns 404.
-    assert client.post("/hooks/channels/telegram/default", json={}).status_code == 404
-    assert client.post("/hooks/channels/feishu/missing", json={}).status_code == 404
-
-    # Feishu url_verification through FastAPI route.
-    challenge_body = json.dumps({
-        "encrypt": _encrypt_feishu({"type": "url_verification", "challenge": "ok-ch", "token": "vt_fs"}, "enc_fs"),
-    }).encode("utf-8")
-    r_ch = client.post(
-        "/hooks/channels/feishu/default",
-        content=challenge_body,
-        headers=_feishu_headers(challenge_body, "enc_fs"),
-    )
-    assert r_ch.status_code == 200
-    assert r_ch.json() == {"challenge": "ok-ch"}
-
-    # Feishu invalid signature rejected with 401.
-    bad_hdrs = _feishu_headers(challenge_body, "wrong_key")
-    assert client.post("/hooks/channels/feishu/default", content=challenge_body, headers=bad_hdrs).status_code == 401
-
-    # Feishu DM event dispatched through live active adapter -> _journal -> dispatch_inbound.
-    fs_adapter = feishu.FeishuChannel("default")
-    with feishu._ACTIVE_LOCK:
-        feishu._ACTIVE_ADAPTERS["default"] = fs_adapter
-    try:
-        msg_body = json.dumps({
-            "encrypt": _encrypt_feishu({
-                "schema": "2.0",
-                "header": {"event_id": "evt_comp_1", "event_type": "im.message.receive_v1", "token": "vt_fs"},
-                "event": {
-                    "sender": {"sender_type": "user", "sender_id": {"open_id": "ou_owner"}},
-                    "message": {
-                        "message_id": "om_comp_1",
-                        "chat_id": "oc_dm_owner",
-                        "chat_type": "p2p",
-                        "message_type": "text",
-                        "content": json.dumps({"text": "ping from feishu"}),
-                    },
-                },
-            }, "enc_fs"),
-        }).encode("utf-8")
-        r_fs = client.post(
-            "/hooks/channels/feishu/default",
-            content=msg_body,
-            headers=_feishu_headers(msg_body, "enc_fs"),
-        )
-        assert r_fs.status_code == 200 and r_fs.json()["ok"] is True
-        fs_adapter.shutdown_executor(wait=True)
-    finally:
-        with feishu._ACTIVE_LOCK:
-            feishu._ACTIVE_ADAPTERS.pop("default", None)
-
-    # DingTalk DM callback through FastAPI route -> _journal -> dispatch_inbound.
-    dt_adapter = dingtalk.DingTalkChannel("default")
-    with dingtalk._ACTIVE_LOCK:
-        dingtalk._ACTIVE_ADAPTERS["default"] = dt_adapter
-    try:
-        dt_payload = {
-            "msgId": "dt_comp_1",
-            "conversationId": "cid_dm",
-            "conversationType": "1",
-            "senderStaffId": "staff_owner",
-            "senderNick": "Owner",
-            "msgtype": "text",
-            "text": {"content": "ping from dingtalk"},
-            "sessionWebhook": "https://oapi.dingtalk.com/robot/sendBySession?session=comp",
-            "sessionWebhookExpiredTime": int((time.time() + 120) * 1000),
-        }
-        dt_body = json.dumps(dt_payload).encode("utf-8")
-        r_dt = client.post(
-            "/hooks/channels/dingtalk/default",
-            content=dt_body,
-            headers=_dingtalk_headers("as_dt"),
-        )
-        assert r_dt.status_code == 200 and r_dt.json()["ok"] is True
-
-        # Replay with stale timestamp rejected with 401.
-        r_stale = client.post(
-            "/hooks/channels/dingtalk/default",
-            content=dt_body,
-            headers=_dingtalk_headers("as_dt", ts_ms=int((time.time() - 600) * 1000)),
-        )
-        assert r_stale.status_code == 401
-        dt_adapter.shutdown_executor(wait=True)
-    finally:
-        with dingtalk._ACTIVE_LOCK:
-            dingtalk._ACTIVE_ADAPTERS.pop("default", None)
-
-    assert ("feishu", "oc_dm_owner", "ping from feishu") in dispatched
-    assert ("dingtalk", "staff_owner", "ping from dingtalk") in dispatched
 
 
 def test_token_managers_coalesce_concurrent_fetches(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,256 +97,121 @@ def test_token_managers_coalesce_concurrent_fetches(monkeypatch: pytest.MonkeyPa
     assert dingtalk_fetches == 1
 
 
-def test_adapter_run_registers_active_receiver_and_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
-    accounts.create("feishu", "svc")
-    accounts.save_credentials("feishu", "svc", {
-        "app_id": "cli_svc",
-        "app_secret": "sec_svc",
-        "verification_token": "vt_svc",
-    })
+def _feishu_messages() -> tuple[bytes, bytes]:
+    def frame(event_id: str, text: str) -> bytes:
+        event = {
+            "header": {"event_id": event_id, "event_type": "im.message.receive_v1"},
+            "event": {"sender": {"sender_type": "user", "sender_id": {"open_id": "ou_owner"}},
+                      "message": {"message_id": f"om_{event_id}", "chat_id": "oc_dm", "chat_type": "p2p",
+                                  "message_type": "text", "content": json.dumps({"text": text})}},
+        }
+        return Frame(service=5, method=DATA, headers=(("type", "event"), ("message_id", event_id), ("sum", "1")),
+                     payload=json.dumps(event).encode()).encode()
+    return frame("e1", "one"), frame("e2", "two")
+
+
+def _dingtalk_messages() -> tuple[str, str]:
+    def frame(message_id: str, text: str) -> str:
+        return json.dumps({
+            "type": "CALLBACK", "headers": {"topic": dingtalk.MESSAGES_TOPIC, "messageId": message_id},
+            "data": json.dumps({"msgId": message_id, "conversationId": "cid", "conversationType": "1",
+                                "senderStaffId": "staff_owner", "msgtype": "text", "text": {"content": text}}),
+        })
+    return frame("e1", "one"), frame("e2", "two")
+
+
+@pytest.mark.parametrize("platform", ["feishu", "dingtalk"])
+def test_messages_arrive_on_a_connection_opened_from_here(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    """Two fields are enough: no public address, no port, no verification key.
+    A platform that ends the connection is dialed again at once."""
+    accounts.create(platform, "svc")
+    accounts.save_credentials(platform, "svc", {"app_id": "id", "app_key": "id", "app_secret": "secret"})
+    first, second = _feishu_messages() if platform == "feishu" else _dingtalk_messages()
+    asked: list[tuple[str, Any]] = []
+    answers: queue.Queue = queue.Queue()
+    paths: list[str] = []
+
+    def platform_side(socket) -> None:
+        paths.append(socket.request.path)
+        if len(paths) == 1:
+            socket.send(first)
+            answers.put(next(raw for raw in socket if platform == "dingtalk" or Frame.decode(raw).method == DATA))
+            if platform == "dingtalk":
+                socket.send(json.dumps({"type": "SYSTEM", "headers": {"topic": "ping", "messageId": "p"},
+                                        "data": '{"opaque": "x"}'}))
+                assert json.loads(socket.recv())["data"] == '{"opaque": "x"}'
+                socket.send(json.dumps({"type": "SYSTEM", "headers": {"topic": "disconnect"}, "data": "{}"}))
+            for _raw in socket:
+                pass
+            return
+        socket.send(second)
+        for raw in socket:
+            answers.put(raw)
+
+    with serve(platform_side, "127.0.0.1", 0) as server:
+        address = f"ws://127.0.0.1:{server.socket.getsockname()[1]}/stream"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        class _Client:
+            def __init__(self, consumer: str) -> None:
+                assert consumer == f"channel.{platform}.api"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc) -> bool:
+                return False
+
+            def post(self, url: str, **kwargs: Any):
+                asked.append((url, kwargs.get("json")))
+                if url.endswith("/callback/ws/endpoint"):
+                    return _FakeResponse(200, {"code": 0, "data": {
+                        "URL": f"{address}?device_id=d&service_id=5", "ClientConfig": {"PingInterval": 120}}})
+                if url.endswith("/connections/open"):
+                    return _FakeResponse(200, {"endpoint": address, "ticket": "t/1+"})
+                return _FakeResponse(200, {"code": 0, "tenant_access_token": "t", "expire": 7200,
+                                           "accessToken": "d", "expireIn": 7200})
+
+            def get(self, url: str, **kwargs: Any):
+                return _FakeResponse(200, {"code": 0, "bot": {"open_id": "ou_bot", "app_name": "Bot"}})
+
+        monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", _Client)
+        channel = build_channel(platform, "svc")
+        texts: queue.Queue = queue.Queue()
+        monkeypatch.setattr(channel, "_submit", lambda message, entry: texts.put((message.text, entry.path.is_file())))
+        _heartbeats.record_retry(platform, "svc")
+        stop = threading.Event()
+        running = threading.Thread(target=channel.run, args=(stop,), daemon=True)
+        running.start()
+        try:
+            assert texts.get(timeout=20) == ("one", True)
+            assert not _heartbeats.is_retrying(platform, "svc")
+            answer = answers.get(timeout=20)
+            payload = json.loads(Frame.decode(answer).payload if platform == "feishu" else answer)
+            assert payload["code"] == 200
+            if platform == "dingtalk":
+                assert texts.get(timeout=20) == ("two", True)
+                assert len(paths) == 2 and paths[0] == "/stream?ticket=t%2F1%2B"
+            else:
+                assert "service_id=5" in paths[0]
+        finally:
+            stop.set()
+            running.join(timeout=20)
+            server.shutdown()
+    assert not running.is_alive()
+
+
+def test_a_connection_that_ends_at_once_is_not_dialed_in_a_tight_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     accounts.create("dingtalk", "svc")
-    accounts.save_credentials("dingtalk", "svc", {
-        "app_key": "ak_svc",
-        "app_secret": "as_svc",
-    })
-
-    class _RunClient:
-        def __init__(self, consumer: str) -> None:
-            self.consumer = consumer
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc) -> bool:
-            return False
-
-        def post(self, url: str, **kwargs: Any):
-            if self.consumer == "channel.feishu.api":
-                return _FakeResponse(200, {"code": 0, "tenant_access_token": "t-ok", "expire": 7200})
-            return _FakeResponse(200, {"accessToken": "d-ok", "expireIn": 7200})
-
-        def get(self, url: str, **kwargs: Any):
-            return _FakeResponse(200, {"code": 0, "bot": {"open_id": "ou_svc_bot", "app_name": "SvcBot"}})
-
-    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", _RunClient)
-
-    fs = feishu.FeishuChannel("svc")
-    dt = dingtalk.DingTalkChannel("svc")
-    stop = threading.Event()
-    t_fs = threading.Thread(target=fs.run, args=(stop,), daemon=True)
-    t_dt = threading.Thread(target=dt.run, args=(stop,), daemon=True)
-    t_fs.start()
-    t_dt.start()
-
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if feishu.get_active_adapter("svc") is fs and dingtalk.get_active_adapter("svc") is dt:
-            break
-        time.sleep(0.01)
-
-    assert feishu.get_active_adapter("svc") is fs
-    assert fs.bot_open_id == "ou_svc_bot"
-    assert dingtalk.get_active_adapter("svc") is dt
-    assert fs.awaiting_platform is True
-    assert dt.awaiting_platform is True
-
-    stop.set()
-    t_fs.join(timeout=5.0)
-    t_dt.join(timeout=5.0)
-    assert not t_fs.is_alive()
-    assert not t_dt.is_alive()
-    assert feishu.get_active_adapter("svc") is None
-    assert dingtalk.get_active_adapter("svc") is None
-
-
-def test_owner_auth_middleware_allows_only_channel_webhook_posts_and_enforces_size_limit() -> None:
-    from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-
-    accounts.create("feishu", "auth1")
-    accounts.save_credentials("feishu", "auth1", {
-        "app_id": "cli_a",
-        "app_secret": "sec_a",
-        "verification_token": "vt_a",
-    })
-    app = FastAPI()
-    channels_routes.register(app)
-    auth_state = OwnerAuthState.from_raw_token(
-        b"z" * 32,
-        owner_principal_id="owner/install/0123456789abcdef",
-        bind_host="127.0.0.1",
-        port=18100,
-        allowed_origins=("http://127.0.0.1:18100",),
-    )
-    wrapped = OwnerAuthMiddleware(app, auth_state)
-    client = TestClient(wrapped, base_url="http://127.0.0.1:18100")
-
-    # POST /hooks/channels/feishu/auth1 bypasses owner token and runs Feishu verification.
-    ok_res = client.post(
-        "/hooks/channels/feishu/auth1",
-        json={"type": "url_verification", "challenge": "ch-ok", "token": "vt_a"},
-    )
-    assert ok_res.status_code == 200 and ok_res.json() == {"challenge": "ch-ok"}
-
-    # Bad verification token fails closed with 401.
-    bad_res = client.post(
-        "/hooks/channels/feishu/auth1",
-        json={"type": "url_verification", "challenge": "ch-bad", "token": "wrong"},
-    )
-    assert bad_res.status_code == 401
-
-    # Oversized body (>256 KiB) rejected with 413.
-    big_res = client.post(
-        "/hooks/channels/feishu/auth1",
-        content=b"x" * (256 * 1024 + 1),
-        headers={"Content-Type": "application/json"},
-    )
-    assert big_res.status_code == 413
-
-    # Non-POST or extra path depth still blocked by OwnerAuthMiddleware.
-    assert client.get("/hooks/channels/feishu/auth1").status_code == 401
-    assert client.post("/hooks/channels/feishu/auth1/extra", json={}).status_code == 401
-
-
-def test_server_webhook_route_sanitizes_misconfigured_account_and_requires_active_adapter() -> None:
-    accounts.create("feishu", "badcfg")
-    accounts.save_credentials("feishu", "badcfg", {
-        "app_id": "cli_bad",
-        "app_secret": "sec_bad",
-        "api_base": "https://evil.example",
-        "verification_token": "vt_bad",
-    })
-    accounts.create("feishu", "idle")
-    accounts.save_credentials("feishu", "idle", {
-        "app_id": "cli_idle",
-        "app_secret": "sec_idle",
-        "verification_token": "vt_idle",
-    })
-    accounts.create("dingtalk", "idle")
-    accounts.save_credentials("dingtalk", "idle", {
-        "app_key": "ak_idle",
-        "app_secret": "as_idle",
-    })
-
-    app = FastAPI()
-    channels_routes.register(app)
-    client = TestClient(app)
-
-    # Misconfigured api_base returns sanitized 503 JSON (never raw HTTP 500).
-    r_bad = client.post(
-        "/hooks/channels/feishu/badcfg",
-        json={"type": "url_verification", "challenge": "x", "token": "vt_bad"},
-    )
-    assert r_bad.status_code == 503
-    assert r_bad.json() == {"error": "channel_account_misconfigured"}
-
-    # Inactive Feishu account accepts url_verification statelessly, returns 503 for events.
-    r_ch = client.post(
-        "/hooks/channels/feishu/idle",
-        json={"type": "url_verification", "challenge": "ok", "token": "vt_idle"},
-    )
-    assert r_ch.status_code == 200 and r_ch.json() == {"challenge": "ok"}
-
-    r_evt = client.post(
-        "/hooks/channels/feishu/idle",
-        json={
-            "schema": "2.0",
-            "header": {"event_id": "e_idle", "event_type": "im.message.receive_v1", "token": "vt_idle"},
-            "event": {},
-        },
-    )
-    assert r_evt.status_code == 503
-    assert r_evt.json() == {"error": "channel_adapter_not_running"}
-
-    # Inactive DingTalk account enforces signature first (401), then returns 503 when authenticated.
-    r_dt_unauth = client.post("/hooks/channels/dingtalk/idle", json={"msgId": "m1"})
-    assert r_dt_unauth.status_code == 401
-    r_dt_auth = client.post(
-        "/hooks/channels/dingtalk/idle",
-        content=b'{"msgId":"m1"}',
-        headers=_dingtalk_headers("as_idle"),
-    )
-    assert r_dt_auth.status_code == 503
-    assert r_dt_auth.json() == {"error": "channel_adapter_not_running"}
-
-
-def _raw_http_post(port: int, raw_request: bytes) -> tuple[int, dict[str, Any]]:
-    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
-        sock.sendall(raw_request)
-        chunks: list[bytes] = []
-        while True:
-            data = sock.recv(4096)
-            if not data:
-                break
-            chunks.append(data)
-    raw_resp = b"".join(chunks)
-    head, _, body = raw_resp.partition(b"\r\n\r\n")
-    status_line = head.split(b"\r\n", 1)[0].decode("ascii")
-    status = int(status_line.split(" ", 2)[1])
-    return status, json.loads(body.decode("utf-8"))
-
-
-def test_local_webhook_servers_enforce_socket_timeout_and_reject_chunked_encoding() -> None:
-    accounts.create("feishu", "local")
-    accounts.save_credentials("feishu", "local", {
-        "app_id": "cli_l",
-        "app_secret": "sec_l",
-        "verification_token": "vt_local",
-        "webhook_host": "127.0.0.1",
-        "webhook_port": 0,
-    })
-    accounts.create("dingtalk", "local")
-    accounts.save_credentials("dingtalk", "local", {
-        "app_key": "ak_l",
-        "app_secret": "as_l",
-        "webhook_host": "127.0.0.1",
-        "webhook_port": 0,
-    })
-
-    fs = feishu.FeishuChannel("local")
-    dt = dingtalk.DingTalkChannel("local")
-    fs_srv, fs_thread = fs._start_local_webhook_server()
-    dt_srv, dt_thread = dt._start_local_webhook_server()
-    try:
-        for srv in (fs_srv, dt_srv):
-            assert srv.daemon_threads is True
-            assert srv.RequestHandlerClass.timeout == 10.0
-
-        fs_port = fs_srv.server_address[1]
-        dt_port = dt_srv.server_address[1]
-
-        chunked_req = (
-            b"POST / HTTP/1.1\r\n"
-            b"Host: 127.0.0.1\r\n"
-            b"Transfer-Encoding: chunked\r\n"
-            b"Connection: close\r\n\r\n"
-            b"0\r\n\r\n"
-        )
-        missing_len_req = (
-            b"POST / HTTP/1.1\r\n"
-            b"Host: 127.0.0.1\r\n"
-            b"Connection: close\r\n\r\n"
-        )
-        for port in (fs_port, dt_port):
-            st_chunk, body_chunk = _raw_http_post(port, chunked_req)
-            assert st_chunk == 411 and body_chunk == {"error": "length_required"}
-            st_nolen, body_nolen = _raw_http_post(port, missing_len_req)
-            assert st_nolen == 411 and body_nolen == {"error": "length_required"}
-
-        # Valid Content-Length request succeeds normally.
-        ok_body = json.dumps({"type": "url_verification", "challenge": "local-ok", "token": "vt_local"}).encode("utf-8")
-        ok_req = (
-            b"POST / HTTP/1.1\r\n"
-            b"Host: 127.0.0.1\r\n"
-            b"Content-Type: application/json\r\n"
-            + f"Content-Length: {len(ok_body)}\r\n".encode("ascii")
-            + b"Connection: close\r\n\r\n"
-            + ok_body
-        )
-        st_ok, body_ok = _raw_http_post(fs_port, ok_req)
-        assert st_ok == 200 and body_ok == {"challenge": "local-ok"}
-    finally:
-        for srv, thr in ((fs_srv, fs_thread), (dt_srv, dt_thread)):
-            srv.shutdown()
-            srv.server_close()
-            thr.join(timeout=2.0)
-
+    accounts.save_credentials("dingtalk", "svc", {"app_key": "id", "app_secret": "secret"})
+    channel = build_channel("dingtalk", "svc")
+    monkeypatch.setattr(channel, "get_access_token", lambda: "d")
+    with serve(lambda socket: None, "127.0.0.1", 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(channel, "_address", lambda: f"ws://127.0.0.1:{server.socket.getsockname()[1]}")
+        try:
+            # run_forever waits and marks the account reconnecting.
+            with pytest.raises(ConnectionError):
+                channel.run(threading.Event())
+        finally:
+            server.shutdown()

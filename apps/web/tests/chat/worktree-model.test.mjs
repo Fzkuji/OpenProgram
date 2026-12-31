@@ -72,6 +72,11 @@ test("what Git ignores is named with where it went", () => {
     "Git ignores these, so the folder /w was kept: runs. Git ignores these, so they went to the trash: a.csv");
 });
 
+test("a discarded worktree names its last unmerged commit", () => {
+  assert.match(markerText(row({ status: "discarded", discarded_commits: ["0123456789abcdef"] }), text),
+    /^Worktree discarded · Its last commit 0123456789ab stays reachable for 30 days/);
+});
+
 test("refusals read in the person's words", () => {
   assert.equal(errorCode("merge_conflict: CONFLICT (content)"), "merge_conflict");
   assert.match(errorText("merge_conflict: x", text), /conflict with the checkout/);

@@ -58,13 +58,14 @@ WINDOW_USERS: dict[str, tuple[str, str]] = {
         ("window", "the windows' own end of the link"),
     "openprogram/interfaces/server/websocket_actions/interface.py":
         ("window", "the windows' own end of interface commands"),
+    "openprogram/interfaces/server/websocket_actions/chat/waiting.py":
+        ("fallback", "a message that waited starts with the window it was sent from, or without one when "
+                     "that has closed"),
     "openprogram/interfaces/server/server_runtime/websocket_dispatch.py":
         ("window", "forgets a window when its connection closes"),
     "openprogram/interfaces/server/routes/control/framework.py":
         ("refuses", "an interface command names one connected window or is refused; a run with no window "
                     "is refused before the request (programs/_host/framework/client.py)"),
-    "openprogram/operations/self_update/verification/ui_checks.py":
-        ("refuses", "an update's screen check needs the one main window and raises without it"),
 }
 
 

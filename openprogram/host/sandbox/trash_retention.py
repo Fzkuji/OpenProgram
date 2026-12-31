@@ -2,9 +2,10 @@
 
 A run folder (``trash/<owner>/<run>``, or ``trash/containers/<name>/<owner>/<run>``
 for a Docker container) goes as a whole: once nothing was written to it for
-``execution.trash_retention_days`` days, and, oldest first, while the trash
-holds more than ``execution.trash_max_mb``. The run starting now is never
-removed. ``trash/sessions`` holds no runs: the third-party harness sessions
+``execution.trash_retention_days`` days, and while the trash holds more than
+``execution.trash_max_mb``: first a run that alone holds more, then the oldest.
+The size never removes a run something was written to in the last 24 hours, and
+the run starting now is never removed. ``trash/sessions`` holds no runs: the third-party harness sessions
 there stay until the user empties their trash, and do not count towards the
 size. Claude Code keeps its checkpoints the same way (``cleanupPeriodDays``,
 30 days by default); an operating system's trash adds the size bound.
@@ -16,6 +17,7 @@ SSH prunes its own trash by age in the command prelude
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -24,8 +26,12 @@ from pathlib import Path
 from openprogram.host._platform.filesystem import deep_directory, remove_tree
 from openprogram.host.sandbox.windows_entries import is_junction
 
+_log = logging.getLogger(__name__)
+
 STAMP = ".pruned"
 INTERVAL_SECONDS = 3600.0
+#: Whatever its size, a deletion can be taken back this long.
+KEPT_SECONDS = 86400.0
 
 
 @dataclass(frozen=True)
@@ -117,16 +123,17 @@ def prune(base: Path, policy: Policy, *, keep: Path | None = None,
             if written < cutoff:
                 remove(run)
     if policy.max_bytes > 0:
-        alive = sorted(((run, written) for run, written in runs if run not in removed),
-                       key=lambda item: item[1])
-        sizes = {run: _size(run) for run, _ in alive}
-        total = sum(sizes.values()) + (_size(Path(keep_path)) if keep_path else 0)
-        for run, _ in alive:
+        # What has to stay does not count: older runs would go for it, and the trash would be as full.
+        old = {run: written for run, written in runs if run not in removed and now - written >= KEPT_SECONDS}
+        sizes = {run: _size(run) for run in old}
+        total = sum(sizes.values())
+        for run in sorted(old, key=lambda run: (sizes[run] <= policy.max_bytes, old[run])):
             if total <= policy.max_bytes:
                 break
             remove(run)
             if run in removed:
                 total -= sizes[run]
+                _log.info("the trash was above its size limit: %s is deleted for good, %d bytes", run, sizes[run])
     return [base / run.relative_to(root) for run in removed]
 
 
@@ -146,4 +153,4 @@ def prune_if_due(base: Path, *, keep: Path | None = None) -> None:
     prune(base, Policy.from_settings(), keep=keep)
 
 
-__all__ = ["INTERVAL_SECONDS", "Policy", "prune", "prune_if_due"]
+__all__ = ["INTERVAL_SECONDS", "KEPT_SECONDS", "Policy", "prune", "prune_if_due"]

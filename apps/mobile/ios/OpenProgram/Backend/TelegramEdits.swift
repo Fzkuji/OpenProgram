@@ -41,27 +41,72 @@ extension TelegramWorld {
                 completion(zh ? "无法从电脑读取这条消息的图片，消息没有修改。" : "The pictures of this message could not be read from the computer. It was not changed.")
                 return
             }
-            self.connection.http("/api/chat/edit", body: [
-                "session_id": chat.id,
+            self.ask("/api/chat/edit", [
                 "msg_id": row.id,
                 "content": (kept.markers + [text]).filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 "attachments": kept.pictures,
                 "client_request_id": UUID().uuidString.lowercased(),
-            ]) { [weak self, weak chat] value in
-                guard let answer = value as? [String: Any] else {
-                    completion(zh ? "电脑没有确认这次修改，请查看对话后再试。" : "The computer did not confirm the change. Look at the chat before you try again.")
-                    return
-                }
-                if answer["error"] != nil || answer["detail"] != nil {
-                    completion(AppLanguage.reason(answer).map { (zh ? "消息没有修改：" : "The message was not changed: ") + $0 } ?? (zh ? "消息没有修改。" : "The message was not changed."))
-                    return
-                }
-                completion(nil)
-                if let self, let chat {
-                    self.refresh(chat)
-                }
+            ], of: chat, refused: zh ? "消息没有修改" : "The message was not changed", completion: completion)
+        }
+    }
+
+    /// Has the computer change which messages the chat shows, and reads it.
+    /// `completion` gets why it did not, beginning with `refused`, or nil.
+    private func ask(_ path: String, _ body: [String: Any], of chat: Chat, refused: String, completion: @escaping (String?) -> Void) {
+        let zh = AppLanguage.isChinese
+        self.connection.http(path, body: body.merging(["session_id": chat.id]) { $1 }) { [weak self, weak chat] value in
+            guard let answer = value as? [String: Any] else {
+                completion(zh ? "电脑没有确认这次修改，请查看对话后再试。" : "The computer did not confirm the change. Look at the chat before you try again.")
+                return
+            }
+            if answer["error"] != nil || answer["detail"] != nil {
+                completion(AppLanguage.reason(answer).map { refused + (zh ? "：" : ": ") + $0 } ?? refused + (zh ? "。" : "."))
+                return
+            }
+            completion(nil)
+            if let self, let chat {
+                self.refresh(chat)
             }
         }
+    }
+
+    /// The row is a reply the agent can write anew: another version of it.
+    func canRegenerate(_ row: Row?, in chat: Chat) -> Bool {
+        return !self.isDemo && row?.role == "assistant" && row?.source != nil && !chat.runActive && self.connected
+    }
+
+    func regenerate(_ row: Row, in chat: Chat, completion: @escaping (String?) -> Void) {
+        self.ask("/api/chat/retry", ["msg_id": row.id, "client_request_id": UUID().uuidString.lowercased()], of: chat,
+                 refused: AppLanguage.isChinese ? "没有重新生成回复" : "The reply was not regenerated", completion: completion)
+    }
+
+    /// The versions a message of the chat has. A reply that was regenerated has
+    /// those of the question it answers.
+    struct Versions: Equatable {
+        /// From 1.
+        let index: Int
+        let total: Int
+        /// The messages the computer shows the neighbours by.
+        let previous: String?
+        let next: String?
+    }
+
+    func versions(_ row: Row?, in chat: Chat) -> Versions? {
+        guard !self.isDemo, let row, let turn = chat.transcript.turns.last(where: { $0.rows.contains(where: { $0.id == row.id }) }) else {
+            return nil
+        }
+        let rows = turn.rows.filter { $0.id == row.id } + turn.rows.prefix(1)
+        return rows.lazy.map(\.fields).compactMap { fields -> Versions? in
+            guard let index = fields["siblingIndex"] as? Int, let total = fields["siblingTotal"] as? Int, total > 1 else {
+                return nil
+            }
+            return Versions(index: index, total: total, previous: fields["prevSiblingId"] as? String, next: fields["nextSiblingId"] as? String)
+        }.first
+    }
+
+    func show(version id: String, in chat: Chat, completion: @escaping (String?) -> Void) {
+        self.ask("/api/chat/checkout", ["msg_id": id], of: chat,
+                 refused: AppLanguage.isChinese ? "没有切换到另一个版本" : "The other version is not shown", completion: completion)
     }
 
     /// The files of a message, to go with its new words: a picture a model

@@ -14,7 +14,7 @@ installLoader({
     "@/lib/clipboard": "export const copyText = async (value) => { (globalThis.__copied ??= []).push(value); return true; };",
     "@/lib/format-utils/toast": "export const showToast = () => {};",
     "@/lib/files/local-file-url": "export const canBrowseLocalFiles = () => globalThis.__local;",
-    "@/lib/files/reveal-file": "export const canRevealFiles = () => globalThis.__local; export const revealLabel = () => 'Reveal in Finder'; export const revealAbsolutePath = async (path) => { (globalThis.__revealed ??= []).push(path); return true; };",
+    "@/lib/files/reveal-file": "export const canRevealFiles = () => globalThis.__local; export const revealLabel = () => 'Reveal in Finder'; export const openFolderLabel = () => 'Open in Finder'; export const revealAbsolutePath = async (path) => { (globalThis.__revealed ??= []).push(path); return true; };",
   },
 });
 installDom({ pathname: "/chat" });
@@ -31,7 +31,7 @@ const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 
 const NO_EDITORS = { editors: [], current: null };
 
-async function openMenu(local, { editors = NO_EDITORS, line } = {}) {
+async function openMenu(local, { editors = NO_EDITORS, line, kind = "file", path = "/work/repo/exports/plan.pptx" } = {}) {
   globalThis.__local = local;
   window.openprogramDesktop = local ? {
     openFileInDefaultApp: async (path) => { (globalThis.__defaultOpened ??= []).push(path); return true; },
@@ -44,7 +44,7 @@ async function openMenu(local, { editors = NO_EDITORS, line } = {}) {
   await refreshCodeEditors();
   const opened = [];
   const view = await render(createElement(FilePathContextMenu, {
-    path: "/work/repo/exports/plan.pptx", line, sessionId: "s1", project: { id: "p1", path: "/work/repo" }, onOpen: () => opened.push(1),
+    path, kind, line, sessionId: "s1", project: { id: "p1", path: "/work/repo" }, onOpen: () => opened.push(1),
   }, createElement("figure", { id: "card" }, "plan.pptx")));
   await view.act(async () => {
     const event = new window.Event("contextmenu", { bubbles: true, cancelable: true });
@@ -105,4 +105,28 @@ test("attach adds the file to the message box as a mention", async () => {
   assert.deepEqual(globalThis.__composer.at(-1), ["s1", "@exports/plan.pptx"]);
   assert.equal(fileMention("/a/Q3 deck.pptx"), '@"/a/Q3 deck.pptx"');
   await view.unmount();
+});
+
+test("folder menu offers Open in Finder, Copy, Reveal, folder-capable editors and Attach, never default app or pin", async () => {
+  const editors = {
+    editors: [
+      { id: "vscode", name: "VS Code", folders: true },
+      { id: "notepad", name: "Notepad", folders: false },
+    ],
+    current: "notepad",
+  };
+  const { view, labels, opened } = await openMenu(true, {
+    kind: "folder",
+    path: "/work/repo/2026-12-30_RAP_Appointment",
+    editors,
+  });
+  assert.deepEqual(labels(), ["Open in Finder", "Copy", "Reveal in Finder", "Open in VS Code", "Attach as context"]);
+  const openItem = [...document.querySelectorAll('[data-slot="context-menu-item"]')].find(row => row.textContent === "Open in Finder");
+  await view.act(async () => { openItem.click(); });
+  assert.deepEqual(opened, [1]);
+  await view.unmount();
+
+  const remote = await openMenu(false, { kind: "folder", path: "/work/repo/2026-12-30_RAP_Appointment", editors });
+  assert.deepEqual(remote.labels(), ["Copy", "Attach as context"]);
+  await remote.view.unmount();
 });

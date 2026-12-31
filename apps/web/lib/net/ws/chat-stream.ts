@@ -17,6 +17,8 @@
  */
 
 import type { PastedTextElement } from "../../chat/send/paste-elements.ts";
+import { mergeAudioAttachmentList, mergeAudioAttachmentLists } from "../../chat/transcript/audio-attachments.ts";
+import type { AudioAttachment } from "../../chat/transcript/model/rows.ts";
 import {
   applyExecutionStreamFromChat,
   useExecutionStreamStore,
@@ -31,19 +33,15 @@ import { settleAgentInvocation } from "@/lib/agents/settle-agent-invocation";
 import { adoptDraftContextBreakdown } from "@/lib/chat/context-breakdown-cache";
 import {
   acknowledgePendingUserText,
-  clearPendingUserText,
   clearPendingFirstAck,
   getPendingUserTimestamp,
   getPendingUserMessageId,
   getPendingUserRequestId,
   hasPendingUserText,
   getPendingUserText,
-  pendingUserHasAttachments,
-  rejectPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
 import { hasObservedExecution } from "@/lib/chat/send/chat-admission";
-import { finishStoppedSend } from "@/lib/chat/run/pending-stop";
-import { admitSendBranch, observeBusyRefusal, requeueRejected } from "@/lib/chat/send/send-queue";
+import { admitSendBranch, observeBusyRefusal } from "@/lib/chat/send/send-queue";
 import { conflictsWithPendingAck, frameNamesPendingSend, rejectUnadmittedSend } from "./unacked-sends";
 import { offSelectedBranch } from "../../chat/run/selected-branch.ts";
 import {
@@ -56,6 +54,7 @@ import {
 } from "../../chat/tool-preparing.ts";
 import { noteToolProgress } from "../../chat/tool-progress.ts";
 import { appendCredentialNotice, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
+import { forgetJobDoing, noteJobEvent, useJobDoing } from "../../chat/transcript/job-doing.ts";
 import { normalizeCitations } from "../../chat/transcript/web-sources.ts";
 import { diskFullRefusal } from "../../settings/disk-full.ts";
 import { translateText } from "../../i18n/index.ts";
@@ -141,9 +140,6 @@ interface ChatResponseData {
   /** Rejection code. ``"run_active"`` means the backend refused the turn
    *  because that session already had one running. */
   code?: string;
-  /** A busy refusal may echo the rejected text. Only the original
-   *  pending message in this client is eligible for automatic retry. */
-  retry_query?: string;
   /** Set on every frame of a Job's turn: a sub-agent working in this session. */
   job_id?: string;
   /** Echo of the chat frame's `client_request_id`: names the exact send an
@@ -173,6 +169,7 @@ const sessionByMsgId = new Map<string, string>();
 export function clearSessionByMsgId(): void {
   sessionByMsgId.clear();
   clearAllToolPreparing();
+  useJobDoing.setState({}, true);
 }
 
 function isTurnEnd(type: string): boolean {
@@ -181,7 +178,16 @@ function isTurnEnd(type: string): boolean {
 
 export function applyChatWsMessage(msg: WsEnvelope): void {
   if (msg.type === "chat_ack") {
-    handleAck(msg.data as { session_id?: string; msg_id?: string; job_id?: string; starts_goal?: boolean });
+    handleAck(msg.data as {
+      session_id?: string;
+      msg_id?: string;
+      text?: string;
+      job_id?: string;
+      client_request_id?: string;
+      admitted_branch_id?: string;
+      starts_goal?: boolean;
+      audioAttachments?: AudioAttachment[];
+    });
     return;
   }
   if (msg.type === "chat_response") {
@@ -195,11 +201,39 @@ export function applyChatWsMessage(msg: WsEnvelope): void {
   }
 }
 
+export function applyAudioTranscriptionUpdated(data: {
+  session_id?: string;
+  msg_id?: string;
+  attachment?: AudioAttachment;
+}): boolean {
+  const sid = data.session_id || (data.msg_id ? sessionByMsgId.get(data.msg_id) : undefined);
+  const msgId = data.msg_id;
+  const incoming = data.attachment;
+  if (!sid || !msgId || !incoming || typeof incoming !== "object" || !incoming.attachmentId) {
+    return false;
+  }
+  const store = useSessionStore.getState();
+  const row = selectRow(sid, msgId)(store);
+  if (!row) return false;
+  const next = mergeAudioAttachmentList(row.audioAttachments, incoming);
+  store.applyLocalChange(sid, { kind: "local_patch", rowId: msgId, fields: { audioAttachments: next } });
+  return true;
+}
+
 /** A `chat_ack` tells us which conversation the turn belongs to — for a
  *  brand-new chat that's the first time the server-assigned id is known.
  *  The locally stashed user turn takes the server's id here. */
 function handleAck(
-  d: { session_id?: string; msg_id?: string; text?: string; job_id?: string; client_request_id?: string; admitted_branch_id?: string; starts_goal?: boolean } | undefined,
+  d: {
+    session_id?: string;
+    msg_id?: string;
+    text?: string;
+    job_id?: string;
+    client_request_id?: string;
+    admitted_branch_id?: string;
+    starts_goal?: boolean;
+    audioAttachments?: AudioAttachment[];
+  } | undefined,
 ): void {
   // A Job's ack names the Job's own turn; numbered updates draw it.
   if (!d?.session_id || d.job_id) return;
@@ -238,26 +272,51 @@ function handleAck(
   const text = ours ? getPendingUserText(sid) : undefined;
   const timestamp = getPendingUserTimestamp(sid);
   const pendingId = getPendingUserMessageId(sid);
-  if (d.msg_id && typeof text === "string" && text) {
+  const ackAudio = Array.isArray(d.audioAttachments) && d.audioAttachments.length > 0
+    ? { audioAttachments: d.audioAttachments }
+    : {};
+  const hasAckContent = typeof d.text === "string" && d.text.length > 0;
+  const hasAckAudio = Boolean(ackAudio.audioAttachments?.length);
+  if (d.msg_id && ((typeof text === "string" && text) || (ours && (hasAckContent || hasAckAudio)))) {
     // The ack echoes the STORED text, which differs from the draft in
     // one way that matters: attachment mentions now carry the absolute
     // path the backend wrote once the bytes hit disk.
-    const content = typeof d.text === "string" && d.text ? d.text : text;
+    const content = hasAckContent ? d.text! : (text ?? "");
     // A /goal's message is its objective, labelled Goal from the ack on.
     const goal = d.starts_goal === true ? { startsGoal: true } : {};
     const store = useSessionStore.getState();
     const local = pendingId ? selectRow(sid, pendingId)(store) : undefined;
-    if (selectRow(sid, d.msg_id)(store)) {
+    const existing = selectRow(sid, d.msg_id)(store);
+    if (existing) {
       // The server's own row beat this ack and already replaced the local one.
       if (local) store.applyLocalChange(sid, { kind: "local_remove", rowId: pendingId! });
+      if (ackAudio.audioAttachments) {
+        const mergedAudio = mergeAudioAttachmentLists(existing.audioAttachments, ackAudio.audioAttachments);
+        if (mergedAudio) {
+          store.applyLocalChange(sid, { kind: "local_patch", rowId: d.msg_id, fields: { audioAttachments: mergedAudio } });
+        }
+      }
     } else if (local) {
+      const mergedAudio = ackAudio.audioAttachments
+        ? mergeAudioAttachmentLists(local.audioAttachments, ackAudio.audioAttachments)
+        : local.audioAttachments;
       store.applyLocalChange(sid, {
         kind: "local_replace", rowId: pendingId!,
-        row: { ...local, content, status: "done", ...goal, ...(timestamp === undefined ? {} : { timestamp }), id: d.msg_id, localAnchor: undefined },
+        row: {
+          ...local,
+          content,
+          status: "done",
+          ...goal,
+          ...(mergedAudio ? { audioAttachments: mergedAudio } : {}),
+          ...(timestamp === undefined ? {} : { timestamp }),
+          id: d.msg_id,
+          localAnchor: undefined,
+        },
       });
     } else {
       appendLocalUserTurn(sid, d.msg_id, content, undefined, timestamp, "done", undefined, d.client_request_id);
-      if (d.starts_goal === true) store.applyLocalChange(sid, { kind: "local_patch", rowId: d.msg_id, fields: goal });
+      const patch = { ...goal, ...ackAudio };
+      if (Object.keys(patch).length) store.applyLocalChange(sid, { kind: "local_patch", rowId: d.msg_id, fields: patch });
     }
   }
   // The frame is the backend's durable acceptance boundary. Run the
@@ -285,13 +344,25 @@ function handleResponse(d: ChatResponseData | undefined): void {
   // A turn on a branch other than the selected one is not drawn: its rows
   // are not in this transcript, and switching to it loads them.
   // A pre-admission refusal still belongs to the original local request
-  // after checkout. It can restore that draft without drawing a turn.
-  const refusedPending = d.type === "error" && d.code === "run_active" && d.client_request_id
+  // after checkout, or to a row sent to another branch.
+  const refusedPending = d.type === "error" && d.client_request_id
     && d.client_request_id === getPendingUserRequestId(sid);
   if (!refusedPending && offSelectedBranch(d.branch_id,
     useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id)) {
     if (d.msg_id && isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
     return;
+  }
+  if (d.type === "audio_transcription_updated") {
+    applyAudioTranscriptionUpdated(d as unknown as {
+      session_id?: string;
+      msg_id?: string;
+      attachment?: AudioAttachment;
+    });
+    return;
+  }
+  if (d.job_id) {
+    if (isTurnEnd(d.type)) forgetJobDoing(d.job_id);
+    else if (d.type === "stream_event" && d.event) noteJobEvent(d.job_id, d.event);
   }
   if (d.type === "tool_preparing") {
     noteToolPreparing(sid, d.row_id, d as unknown as ToolPreparingEvent);
@@ -318,72 +389,29 @@ function handleResponse(d: ChatResponseData | undefined): void {
   const ownsTurn = sessionByMsgId.has(d.msg_id)
     || (!!d.row_id && !!selectRow(sid, d.row_id)(useSessionStore.getState()));
   const answersSend = !ownsTurn && frameNamesPendingSend(sid, d);
-  const pendingId = getPendingUserMessageId(sid);
   if (isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
 
 
-  // The Worker rejected this send because a different turn owns the slot.
-  // Resolve the matching Stop before dropping admission state. Deferring
-  // either operation could move a cancelled draft ahead of its follow-up,
-  // or consume the next send's Stop.
-  if (d.type === "error" && d.code === "run_active") {
+  // A refusal of this send, not the end of a turn. Its bubble goes and its
+  // row in the send queue says why; one refused because a turn is running
+  // there (a Worker that keeps no messages) goes when that turn ends.
+  if (d.type === "error" && answersSend && hasPendingUserText(sid)) {
     const requestId = getPendingUserRequestId(sid);
-    if (!answersSend || !hasPendingUserText(sid)) return;
-    if (requestId && (requestId !== d.client_request_id || hasObservedExecution(sid, requestId))) return;
-    const stopped = requestId && finishStoppedSend(sid, requestId);
-    const text = getPendingUserText(sid);
-    clearPendingFirstAck(sid);
+    const busy = d.code === "run_active";
+    if (busy && requestId && (requestId !== d.client_request_id || hasObservedExecution(sid, requestId))) return;
     useCenterTabs.getState().markSessionSent(sid, false);
-    if (!stopped && requestId && text && typeof d.retry_query === "string" && d.retry_query && !pendingUserHasAttachments(sid)) {
-      // Move the local payload into FIFO before an idle frame can drain
-      // later entries. Never send text supplied only by a server frame.
-      requeueRejected(sid, text);
-      clearPendingUserText(sid);
-      if (pendingId) useSessionStore.getState().applyLocalChange(sid, { kind: "local_remove", rowId: pendingId });
-    } else {
-      // A stopped send, its files or an incomplete response stay available
-      // for explicit retry through the original composer's rejection path.
-      if (pendingId) useSessionStore.getState().applyLocalChange(sid, {
-        kind: "local_patch", rowId: pendingId,
-        fields: { status: "error", rawType: "error", errorReason: "run_active", ...notSentDetail(d) },
-      });
-      rejectPendingUserText(sid, { code: stopped ? "stopped_before_admission" : "run_active" });
-    }
-    observeBusyRefusal(sid, requestId);
+    rejectUnadmittedSend(sid, d.code, diskFullRefusal(d.code, translateText) ?? refusalText(d));
+    if (busy) observeBusyRefusal(sid, requestId);
     return;
   }
-
-  // A terminal backend rejection is not an ACK. Release only the internal
-  // ACK reservation so the user can submit the unchanged composer draft
-  // again; the composer cleanup callback is deliberately discarded.
-  if (d.type === "error" && answersSend) {
-    const hadSend = !!pendingId || hasPendingUserText(sid);
-    // With a notice that names the page that frees space.
-    const diskFull = diskFullRefusal(d.code, translateText);
-    if (pendingId) useSessionStore.getState().applyLocalChange(sid, {
-      kind: "local_patch", rowId: pendingId,
-      fields: { status: "error", rawType: "error", errorReason: diskFull ? "disk_full" : d.reason, errorRetryable: d.retryable, ...notSentDetail(d) },
-    });
-    // With no bubble to carry "Not sent", the refusal would be invisible:
-    // the draft just stays in the composer. Say why.
-    if (!pendingId) {
-      void import("@/lib/format-utils/toast").then((m) =>
-        m.showToast(diskFull ?? String(d.content || translateText("The message was not sent.", "消息未发送。")), { tone: "error" }),
-      );
-    }
-    useCenterTabs.getState().markSessionSent(sid, false);
-    rejectUnadmittedSend(sid, d.code);
-    // The local row says why; the turn never started, so no reply stands behind it.
-    if (hadSend) return;
-  }
+  if (d.type === "error" && d.code === "run_active") return;
 
   if (isTurnEnd(d.type)) endTurn(sid, d, answersSend);
 }
 
-/** The server's words for a refused send, shown after "Not sent". */
-function notSentDetail(d: ChatResponseData): { errorDetail?: string } {
-  const text = d.error_detail ?? d.content ?? d.text;
-  return typeof text === "string" && text ? { errorDetail: text } : {};
+/** The server's words for a refused send. */
+function refusalText(d: ChatResponseData): string | undefined {
+  return d.error_detail || d.content || d.text || undefined;
 }
 
 function applyStreamFrame(sid: string, d: ChatResponseData, event: StreamEvent): void {
@@ -465,8 +493,7 @@ function endTurn(sid: string, d: ChatResponseData, answersSend: boolean): void {
  *  on the next update tick, after this frame. Only a reply already settled
  *  as done says the error is a late one of a finished turn. The server's
  *  own clear usually lands a beat later and finds nothing to do; if the
- *  run really is still held, the send comes back as `run_active` and
- *  re-queues on its own. */
+ *  run really is still held, the Worker keeps the message until it ends. */
 function releaseTurnAfterError(sid: string, msgId: string, rowId: string | undefined): void {
   const store = useSessionStore.getState();
   if (rowId && selectRow(sid, rowId)(store)?.status === "done") return;
@@ -475,16 +502,6 @@ function releaseTurnAfterError(sid: string, msgId: string, rowId: string | undef
   void import("@/lib/net/ws/frames/runs").then(({ handleRunningTaskClear }) =>
     handleRunningTaskClear(sid, { msg_id: msgId, execution_id: current.execution_id }),
   );
-}
-
-function dropLocalSend(sessionId: string, requestId: string): void {
-  const store = useSessionStore.getState();
-  for (const id of store.messageOrder[sessionId] ?? []) {
-    const row = selectRow(sessionId, id)(store);
-    if (row?.localAnchor && row.clientRequestId === requestId) {
-      store.applyLocalChange(sessionId, { kind: "local_remove", rowId: id });
-    }
-  }
 }
 
 /**
@@ -503,8 +520,6 @@ export function appendLocalUserTurn(
 ): void {
   const store = useSessionStore.getState();
   if (selectRow(sessionId, msgId)(store)) return;
-  // A send repeated under its id replaces the row that says "Not sent".
-  if (clientRequestId) dropLocalSend(sessionId, clientRequestId);
   // The composer's optimistic turn: a draft holding it is no longer an
   // empty New chat, even before the backend acknowledges it.
   if (status === "pending") useCenterTabs.getState().markSessionSent(sessionId);

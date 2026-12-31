@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -42,8 +43,8 @@ def is_runtime_prompt(req: "TurnRequest") -> bool:
 
     Such a prompt is still sent to the model, but the chat does not draw it
     as a message: a restart resume, for one, reads as the interrupted reply
-    simply carrying on."""
-    return bool(req.source in RUNTIME_PROMPT_SOURCES or req.goal_trigger
+    simply carrying on, and so does the turn a stop hook asked for."""
+    return bool(req.source in RUNTIME_PROMPT_SOURCES or req.source == "hook_continue" or req.goal_trigger
                 or req.restart_resume or continues_after_limit(req))
 
 
@@ -148,7 +149,6 @@ def _prefetch_code_context(
     from openprogram.state.authority import normalize_authority
     from openprogram.state.code_index import get_pooled_repo_index, names_as_code
     from openprogram.state.paths import get_state_dir
-    from openprogram.state.relational import configured_relational_dialect
     from openprogram.state.safeguards.taint_ledger import contains_secret_material
 
     flag = os.environ.get("OPENPROGRAM_PROACTIVE_CODE_PREFETCH", "1").strip().lower()
@@ -182,21 +182,20 @@ def _prefetch_code_context(
     if not root.is_dir():
         return ""
     repo_hash = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
-    if configured_relational_dialect() != "postgres":
-        db_file = get_state_dir() / "repo_index" / f"{repo_hash}.sqlite"
-        if not db_file.exists():
-            if _may_schedule_auto_warm(root):
-                override = sandbox_override_for_turn(req, db)
-                policy = sandbox.resolve_policy(session_enabled=override) or sandbox.SandboxPolicy()
-                if (not sandbox.read_is_denied(str(root), policy)
-                        and _reader_may_prefetch(req, root)[0] is not None):
-                    from openprogram.state.code_index_warmup import schedule_repo_index_warmup
+    db_file = get_state_dir() / "repo_index" / f"{repo_hash}.sqlite"
+    if not db_file.exists():
+        if _may_schedule_auto_warm(root):
+            override = sandbox_override_for_turn(req, db)
+            policy = sandbox.resolve_policy(session_enabled=override) or sandbox.SandboxPolicy()
+            if (not sandbox.read_is_denied(str(root), policy)
+                    and _reader_may_prefetch(req, root)[0] is not None):
+                from openprogram.state.code_index_warmup import schedule_repo_index_warmup
 
-                    schedule_repo_index_warmup(root)
-            return ""
-        warmup_mod = sys.modules.get("openprogram.state.code_index_warmup")
-        if warmup_mod is not None and warmup_mod.is_repo_index_warming(root):
-            return ""
+                schedule_repo_index_warmup(root)
+        return ""
+    warmup_mod = sys.modules.get("openprogram.state.code_index_warmup")
+    if warmup_mod is not None and warmup_mod.is_repo_index_warming(root):
+        return ""
     if not has_code_names:
         return ""
 
@@ -266,6 +265,88 @@ def _prefetch_code_context(
         return ""
     lines.append("</proactive-code-context>")
     return "\n".join(lines)
+
+
+_ANAPHORIC_RE = re.compile(
+    r"(上次|那个|这个|那些|这些|他|她|它|按.{0,6}说|前面|刚才|上面|那份|那位|那个方案|那个人"
+    r"|\b(?:that|this|it|its|they|them|their|he|she|him|her|previous|last one|same|above|earlier)\b)",
+    re.IGNORECASE,
+)
+_PURE_ACK_RE = re.compile(
+    r"^\s*(?:(?:ok|okay|k|kk|yes|yep|yeah|sure|fine|cool|great|nice|good|thanks|thank you|thx|ty|"
+    r"got it|sounds good|makes sense|that(?:'s| is) (?:fine|good|great|ok|okay)|that works|"
+    r"continue|go on|go ahead|keep going|"
+    r"好的|好吧|好|嗯|嗯嗯|行|行吧|可以|对|对的|是的|谢谢|多谢|收到|明白|知道了|没问题|继续)[\s,!！.。，、~]*)+$",
+    re.IGNORECASE,
+)
+_MAX_CONTEXT_TERMS = 6
+
+
+def _message_plain_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            str(block.get("text") or "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    return ""
+
+
+def _enrich_recall_context_terms(
+    user_text: str, history: list[dict[str, Any]],
+) -> list[str]:
+    """Zero-LLM contextual terms from the last 1-2 turns for short/anaphoric follow-ups.
+
+    Keeps pure acknowledgements/greetings (e.g. ``"ok 继续"``, ``"thanks"``,
+    ``"ok, got it"``) silent by returning ``[]``.
+    """
+    if not user_text or not history:
+        return []
+    if _PURE_ACK_RE.match(user_text):
+        return []
+    from openprogram.state.memory.chat_references import is_runtime_turn
+    from openprogram.state.memory.retrieval.words import content_terms
+
+    primary = content_terms(user_text)
+    anaphoric = bool(_ANAPHORIC_RE.search(user_text))
+    if not primary and not anaphoric:
+        return []
+    if len(primary) > 3 and not anaphoric:
+        return []
+
+    seen = set(primary)
+    selected: list[str] = []
+    # Prefer the most recent 2 user turns first, then the latest assistant reply.
+    recent_users: list[str] = []
+    last_assistant = ""
+    for row in reversed(history):
+        if not isinstance(row, dict) or is_runtime_turn(row):
+            continue
+        role = row.get("role")
+        if role == "user" and len(recent_users) < 2:
+            text = _message_plain_text(row).strip()
+            if text:
+                recent_users.append(text)
+        elif role == "assistant" and not last_assistant:
+            text = _message_plain_text(row).strip()
+            if text:
+                last_assistant = text[:400]
+        if len(recent_users) >= 2 and last_assistant:
+            break
+
+    for source_text in (*recent_users, last_assistant):
+        if not source_text:
+            continue
+        for term in content_terms(source_text):
+            if term not in seen:
+                seen.add(term)
+                selected.append(term)
+                if len(selected) >= _MAX_CONTEXT_TERMS:
+                    return selected
+    return selected
 
 
 def prepare_turn(
@@ -354,15 +435,36 @@ def prepare_turn(
             from openprogram.state.authority import normalize_authority
             from openprogram.state.memory import get_backend
 
+            context_terms = (
+                _enrich_recall_context_terms(recall_query, history)
+                if req.recall_query is None else []
+            )
+            backend = get_backend()
+            tier = normalize_authority(req).get("authority_tier")
             # The tier of the turn being prepared, resolved here and passed
             # down. The backend must not re-derive it: by the time recall
             # runs, a pairing could have changed, and the answer belongs to
             # the request as it was authorized.
-            memory_prefetch = get_backend().search(
-                recall_query,
-                session_id=req.session_id,
-                tier=normalize_authority(req).get("authority_tier"),
-            ) or ""
+            if context_terms:
+                try:
+                    memory_prefetch = backend.search(
+                        recall_query,
+                        session_id=req.session_id,
+                        tier=tier,
+                        context_terms=context_terms,
+                    ) or ""
+                except TypeError:
+                    memory_prefetch = backend.search(
+                        recall_query,
+                        session_id=req.session_id,
+                        tier=tier,
+                    ) or ""
+            else:
+                memory_prefetch = backend.search(
+                    recall_query,
+                    session_id=req.session_id,
+                    tier=tier,
+                ) or ""
         except Exception as exc:
             from openprogram.state.memory.policy import require_or_empty
             require_or_empty(exc)

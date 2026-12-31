@@ -10,7 +10,7 @@ what the commands are for:
                       permissions, machines
     background_processes/ — Web server, ACP, cron, channels and channel setup
     maintenance/    — backup, diagnostics, doctor, logs, rescue, trash
-    updates/        — upgrade, self-update, versions, development instance
+    updates/        — upgrade, versions
     providers/      — the credential command tree
     completion.py   — shell completion over the whole parser
 

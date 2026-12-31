@@ -7,8 +7,7 @@ running: ``adopt`` points every reader here at that version's files. The code
 stays the one loaded, which is the same in both.
 
 ``serving.json`` under the version store says which versions a running worker
-still needs, so cleaning up never removes them. The releases of the
-development runtime (``dev_releases``) are served and recorded the same way.
+still needs, so cleaning up never removes them.
 """
 from __future__ import annotations
 
@@ -18,7 +17,7 @@ import os
 from pathlib import Path
 import threading
 
-from . import dev_releases, runtime_layout
+from . import runtime_layout
 from .filesystem import is_directory_link, link_directory, replace_file, resolved_path, write_json_atomic
 from .runtime_layout import CurrentRuntime, Layout
 
@@ -42,8 +41,6 @@ def _bundled_docs_dir() -> Path | None:
 
 def _pointed_version(runtime: CurrentRuntime) -> str | None:
     """The version currently named by ``runtime``'s pointer, or ``None`` if unavailable."""
-    if isinstance(runtime.layout, dev_releases.Releases):
-        return runtime.layout.named()
     try:
         text = runtime.layout.pointer.read_text(encoding="ascii")
     except (OSError, UnicodeDecodeError):
@@ -120,7 +117,7 @@ def _via_current_symlink(site: Path) -> Path | None:
 def docs_dir() -> Path | None:
     """Version-invariant path to this install's bundled docs, or ``None`` when absent.
 
-    In a managed runtime (sealed versions or development releases), maintains a
+    In a managed runtime (sealed versions), maintains a
     stable ``<runtime>/docs`` link pointing at the served version's bundled
     docs so deploys and live takeovers never change the system-prompt path.
     Outside a managed runtime, prefers an existing ``current`` symlink beside
@@ -147,8 +144,8 @@ def docs_dir() -> Path | None:
 
 
 def running() -> CurrentRuntime | None:
-    """The version whose code this process loads: a sealed version or a development release."""
-    return runtime_layout.current_runtime() or dev_releases.running()
+    """The sealed version whose code this process loads."""
+    return runtime_layout.current_runtime()
 
 
 def serving() -> CurrentRuntime | None:

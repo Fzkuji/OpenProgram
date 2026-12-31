@@ -129,7 +129,7 @@ def test_packaged_app_opens_real_terminal_and_claude_code():
         pytest.skip("set OPENPROGRAM_TEST_LIVE=1 to inspect the installed App")
 
     cdp_url = os.environ.get("OPENPROGRAM_E2E_CDP_URL", "http://127.0.0.1:9223")
-    app_url = os.environ.get("OPENPROGRAM_LIVE_APP_URL", "http://127.0.0.1:18200").rstrip("/")
+    app_url = os.environ.get("OPENPROGRAM_LIVE_APP_URL", "http://127.0.0.1:18100").rstrip("/")
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as runtime:
         browser = attach_to_app(runtime, cdp_url)

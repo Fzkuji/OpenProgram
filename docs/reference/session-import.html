@@ -119,8 +119,9 @@
 <h2>Conversations in other apps</h2>
 <p>Conversations in the Codex app and the Codex CLI, the Claude app's Code tab, DeepSeek Harness, Antigravity (the app and <code translate="no">agy</code>), Cursor (the editor's agent chats and <code translate="no">cursor-agent</code>) and Hermes Agent need no import.</p>
 <p>They show up in the sidebar and on the History page by themselves (the Source filter picks one app). A Codex conversation carries the Codex logo at the row's end.</p>
-<p>With Sync conversations from other apps enabled, OpenProgram watches local files, checks recently active files every second and reconciles the list every minute. Writes, busy apps and rescans can delay updates.</p>
-<p>Archiving or deleting a conversation in its app archives it here. Codex compressing its transcript does not. Sync archive state to external harnesses separately controls changes in the other direction for Codex, Claude Desktop’s Code tab, the Antigravity app and DeepSeek Harness desktop. Turning off incoming sync leaves that setting unchanged.</p>
+<p>With Sync conversations from other apps enabled, OpenProgram watches local files, checks recently active files every second and reconciles the list every five minutes. Writes, busy apps and rescans can delay updates.</p>
+<p>Archiving or deleting a conversation in its app archives it here. Codex compressing its transcript does not. Turning off incoming sync does not turn off the other direction.</p>
+<p>Archiving or renaming here goes the other way, to Codex, Claude Desktop’s Code tab and the Antigravity app, which takes pins too; DeepSeek Harness desktop takes the archive. A change waits for an app that cannot take it yet: Claude Desktop and DeepSeek Harness get it once they are closed, Antigravity once it is open. The setting Sync archive, name and pin to other apps turns this direction off.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">You want to</th><th scope="col">Do</th></tr></thead>
 <tbody>

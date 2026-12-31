@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useTranslation } from "@/lib/i18n";
 import { queueFor, sendFromTranscript } from "@/lib/chat/send/send-queue";
+import { useWaitingMessages, waitingIn } from "@/lib/chat/send/waiting-messages";
 import {
   FALLBACK_HEIGHT,
   createBridge,
@@ -63,7 +64,7 @@ export function McpAppView({ app, input, sessionId, viewId, ended }: {
     const iframe = ref.current;
     if (!iframe) return;
     setHeight(FALLBACK_HEIGHT);
-    let lastMessage: string | null = null;
+    let lastMessage: { rowId: string; requestId?: string } | null = null;
     const conversation = () => {
       if (!sessionId) throw new Error("no conversation");
       return sessionId;
@@ -74,10 +75,12 @@ export function McpAppView({ app, input, sessionId, viewId, ended }: {
       readResource: async (uri) => readServerResource(conversation(), app.server, uri),
       sendMessage: (message) => {
         if (!sessionId) return false;
-        lastMessage = sendFromTranscript(sessionId, message);
-        return lastMessage !== null;
+        const rowId = sendFromTranscript(sessionId, message);
+        lastMessage = rowId ? { rowId, requestId: queueFor(sessionId).find((row) => row.id === rowId)?.request.requestId } : null;
+        return rowId !== null;
       },
-      messageWaiting: () => !!sessionId && !!lastMessage && queueFor(sessionId).some((row) => row.id === lastMessage),
+      messageWaiting: () => !!sessionId && !!lastMessage && (queueFor(sessionId).some((row) => row.id === lastMessage?.rowId)
+        || waitingIn(sessionId)(useWaitingMessages.getState()).some(({ id }) => id === lastMessage?.requestId)),
       updateContext: async (content, structuredContent) => {
         await post("/api/mcp/apps/context", {
           session_id: conversation(), server: app.server, tool: app.tool,

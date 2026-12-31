@@ -82,7 +82,7 @@
 
 <h2 id="settings-guide">系统设置引导</h2>
 <p>屏幕录制和辅助功能（注册表标记 <code translate="no">settings_list</code>，行字段 <code translate="no">settings_guide</code>）没有能授权的对话框：授权是系统设置里应用列表中的一个开关，只打开面板会让用户自己找条目。</p>
-<p>OpenAI 的 Codex Computer Use 用一个贴在系统设置窗口上的小辅助窗口解决这个问题（<code translate="no">SystemSettingsAccessoryWindow</code>、<code translate="no">DraggableApplicationView</code>、<code translate="no">DragHintView</code>）。OpenProgram 采用一致方案，并以宿主桌面应用（<code translate="no">/Applications/OpenProgram.app</code> 或 <code translate="no">/Applications/OpenProgram Dev.app</code>）作为唯一 TCC 主体与拖拽图标。</p>
+<p>OpenAI 的 Codex Computer Use 用一个贴在系统设置窗口上的小辅助窗口解决这个问题（<code translate="no">SystemSettingsAccessoryWindow</code>、<code translate="no">DraggableApplicationView</code>、<code translate="no">DragHintView</code>）。OpenProgram 采用一致方案，并以宿主桌面应用（<code translate="no">/Applications/OpenProgram.app</code>）作为唯一 TCC 主体与拖拽图标。</p>
 <figure>
 <svg viewBox="0 0 520 250" role="img" aria-label="引导面板贴在系统设置窗口下方，用户把应用图标拖进上方列表">
 <rect x="70" y="10" width="380" height="170" rx="10" fill="none" stroke="currentColor" opacity=".5"/>
@@ -104,8 +104,8 @@
 <tbody>
 <tr><th scope="row">面板</th><td>打开确切的隐私面板（<code translate="no">Privacy_ScreenCapture</code>、<code translate="no">Privacy_Accessibility</code>）</td></tr>
 <tr><th scope="row">窗口</th><td>无边框、不激活的浮动面板，居中贴在系统设置窗口下方；屏幕下方没有空间时盖在窗口底边上。每 0.2 秒跟随窗口移动，窗口不在屏幕上时隐藏。用 <code translate="no">CGWindowListCopyWindowInfo</code> 按 <code translate="no">com.apple.systempreferences</code> 的 pid 找系统设置窗口</td></tr>
-<tr><th scope="row">图标</th><td>宿主桌面应用的图标（<code translate="no">/Applications/OpenProgram.app</code> 或 <code translate="no">OpenProgram Dev.app</code>），是一个 <code translate="no">NSDraggingSource</code>，把应用的文件 URL 拖进列表。第二行提示：应用已在列表里就打开开关</td></tr>
-<tr><th scope="row">身份</th><td>worker 启动的短命辅助进程（<code translate="no">openprogram.host.system_access.guide</code>）运行在桌面宿主包装之下，因此 macOS 把它的检查直接归属到 <code translate="no">ai.openprogram.desktop</code>（或 <code translate="no">ai.openprogram.desktop.dev</code>），并通过 <code translate="no">OPENPROGRAM_GRANTED_APP</code> 展示匹配的宿主应用图标</td></tr>
+<tr><th scope="row">图标</th><td>宿主桌面应用的图标（<code translate="no">/Applications/OpenProgram.app</code>），是一个 <code translate="no">NSDraggingSource</code>，把应用的文件 URL 拖进列表。第二行提示：应用已在列表里就打开开关</td></tr>
+<tr><th scope="row">身份</th><td>worker 启动的短命辅助进程（<code translate="no">openprogram.host.system_access.guide</code>）运行在桌面宿主包装之下，因此 macOS 把它的检查直接归属到 <code translate="no">ai.openprogram.desktop</code>，并通过 <code translate="no">OPENPROGRAM_GRANTED_APP</code> 展示匹配的宿主应用图标</td></tr>
 <tr><th scope="row">关闭</th><td>授权后（每 0.75 秒重新检查）、点 ×、系统设置关闭、或 10 分钟后。若 <code translate="no">screen_recording</code> 刚授权但当前进程令牌仍旧，则触发重启 worker；其他关闭方式结束这一批</td></tr>
 <tr><th scope="row">批次</th><td>同时只有一个引导；新的请求替换正在运行的。对话框类能力（日历、提醒事项、麦克风、摄像头）先走 macOS 对话框，列表类能力随后且 <code translate="no">screen_recording</code> 排在最后</td></tr>
 </tbody>
@@ -115,7 +115,7 @@
 <h2 id="identity-and-recovery">身份和恢复</h2>
 <ul>
 <li>macOS 把进程的隐私检查归属到它的“负责进程”（在 <code translate="no">tccd</code> 日志中为 <code translate="no">AUTHREQ_SUBJECT</code>）。过去 worker 位于 <code translate="no">~/.openprogram/runtime/identity/OpenProgram.app</code>（<code translate="no">ai.openprogram.runtime</code>），从 Electron 拉起时 macOS 把权限检查算在 <code translate="no">ai.openprogram.desktop</code> 上，但引导窗口让用户拖入的却是 <code translate="no">ai.openprogram.runtime</code>，从而导致系统设置出现重复条目、“退出并重新打开”无效以及授权后仍无法录屏的问题。</li>
-<li>现在通过 <code translate="no">openprogram.host.system_access.macos_identity</code>，所有启动路径（Electron <code translate="no">spawnManagedWorker</code>、带 <code translate="no">AssociatedBundleIdentifiers</code> 的 <code translate="no">launchd</code> plist、以及分离启动 <code translate="no">spawn_detached</code>）都经由 <code translate="no">&lt;DesktopApp&gt;/Contents/MacOS/OpenProgram -e WORKER_HOST_JS -- ...</code> 配合 <code translate="no">ELECTRON_RUN_AS_NODE=1</code> 和 <code translate="no">OPENPROGRAM_RESPONSIBLE_APP</code> 启动。以 Node 模式运行使所有 worker 与探测子进程稳定归属到单一宿主应用身份（正式版 <code translate="no">ai.openprogram.desktop</code>、开发版 <code translate="no">ai.openprogram.desktop.dev</code>），同时不向 <code translate="no">NSRunningApplication</code> 注册重复图形界面进程。</li>
+<li>现在通过 <code translate="no">openprogram.host.system_access.macos_identity</code>，所有启动路径（Electron <code translate="no">spawnManagedWorker</code>、带 <code translate="no">AssociatedBundleIdentifiers</code> 的 <code translate="no">launchd</code> plist、以及分离启动 <code translate="no">spawn_detached</code>）都经由 <code translate="no">&lt;DesktopApp&gt;/Contents/MacOS/OpenProgram -e WORKER_HOST_JS -- ...</code> 配合 <code translate="no">ELECTRON_RUN_AS_NODE=1</code> 和 <code translate="no">OPENPROGRAM_RESPONSIBLE_APP</code> 启动。以 Node 模式运行使所有 worker 与探测子进程稳定归属到单一宿主应用身份（<code translate="no">ai.openprogram.desktop</code>），同时不向 <code translate="no">NSRunningApplication</code> 注册重复图形界面进程。</li>
 <li>由于宿主桌面应用的 designated requirement 基于签名证书和 Team ID（<code translate="no">P7U5M4PX5L</code> 或 <code translate="no">OpenProgram Local Development</code>）而非逐次编译的 cdhash，已授予的 TCC 权限在版本更新、重新构建与重装后都会持久保留。</li>
 <li>读取状态、启动对账、重试和重复事件都不运行 <code translate="no">tccutil</code>，也不重置其他应用。</li>
 <li>经验证的过期回执可授权一次针对固定 OpenProgram bundle 身份的显式迁移；系统调用前写入的标记防止循环。</li>
@@ -150,11 +150,11 @@
 <li>重复报告、重连、回放和模型输出不产生提示。已授权行不产生请求。</li>
 <li>缺少桌面能力的 GUI 任务在规划前暂停，两项都授权后（若 <code translate="no">restart_required</code> 则先重启 worker）同一执行恰好恢复一次，不使用提问或审批 API。</li>
 <li>在 macOS、Windows 和 Linux 上，unknown、unavailable、unsupported 与拒绝清晰区分。可选项失败不影响安装或聊天的健康状态。</li>
-<li>开发版实例（<code translate="no">/Applications/OpenProgram Dev.app</code>，端口 <code translate="no">18200</code>）在 <code translate="no">tccd</code> 日志中确认统一归属为 <code translate="no">ai.openprogram.desktop.dev</code>，并具无 ad-hoc hash 的证书级 designated requirement。</li>
+<li>已安装的 App（<code translate="no">/Applications/OpenProgram.app</code>）在 <code translate="no">tccd</code> 日志中确认统一归属为 <code translate="no">ai.openprogram.desktop</code>，并具无 ad-hoc hash 的证书级 designated requirement。</li>
 <li>自动化：注册表、macOS 身份包装器、探测和请求路由、引导排序、等待重启把关、Web 渲染、不自动请求。</li>
 </ul>
 </details>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已实现：单一宿主桌面应用 TCC 身份（<code translate="no">macos_identity.py</code>、Electron <code translate="no">ELECTRON_RUN_AS_NODE=1</code> 宿主包装、<code translate="no">launchd</code> 与 <code translate="no">spawn_detached</code> 集成）、基于证书的开发版运行时签名、分组排序引导（<code translate="no">screen_recording</code> 置后）、屏幕录制令牌过期自动重启 worker 与桌面外壳、首次启动 macOS 引导弹窗、Windows ConsentStore 与桌面探测、Linux X11/Wayland/媒体探测、iOS 简体中文权限说明、相机预检、Telegram <code translate="no">system_access</code> 等待卡片与设置页本机权限管理。</p>
+<p>已实现：单一宿主桌面应用 TCC 身份（<code translate="no">macos_identity.py</code>、Electron <code translate="no">ELECTRON_RUN_AS_NODE=1</code> 宿主包装、<code translate="no">launchd</code> 与 <code translate="no">spawn_detached</code> 集成）、本机构建的运行时使用证书签名、分组排序引导（<code translate="no">screen_recording</code> 置后）、屏幕录制令牌过期自动重启 worker 与桌面外壳、首次启动 macOS 引导弹窗、Windows ConsentStore 与桌面探测、Linux X11/Wayland/媒体探测、iOS 简体中文权限说明、相机预检、Telegram <code translate="no">system_access</code> 等待卡片与设置页本机权限管理。</p>
 <p>待完成：在 macOS/Windows/Linux/iOS 真实发行版本上的真机物理拖拽与系统重启流程持续回归验证。</p>

@@ -67,13 +67,14 @@ def test_googles_limit_per_minute_is_waited_for_and_the_reply_completes(store, s
     assert store.get("google").credentials[0].status == "ready"
 
 
-def test_googles_daily_quota_holds_the_key_for_a_day(store, sse_server):  # noqa: F811
+def test_googles_daily_quota_of_a_model_holds_that_model_for_a_day(store, sse_server):  # noqa: F811
     server = sse_server(_google_429("Day", "0.3s"))
     with pytest.raises(Exception):
         asyncio.run(_send("google", server))
     row = store.get("google").credentials[0]
-    assert server.requests == 1 and row.status == "quota"
-    assert row.cooldown_until_ms - time.time() * 1000 > 23 * 3600 * 1000
+    assert server.requests == 1 and row.status == "ready"
+    assert row.blocked_models[_MODELS["google"][1]] - time.time() * 1000 > 23 * 3600 * 1000
+    assert selection.choose("google", "gemini-2.5-pro", record=False).id == row.id
 
 
 _CLAUDE_429 = (429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Rate limited"}})

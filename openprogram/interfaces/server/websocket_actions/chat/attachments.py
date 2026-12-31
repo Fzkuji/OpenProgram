@@ -47,8 +47,8 @@ MAX_TURN_ATTACH_BYTES = 64 * 1024 * 1024
 
 
 # Bytes of head text delivered once, on the turn a file is attached, as a
-# first-look preview. The agent pages the rest with its bounded read/pdf
-# tools — so prompt cost stays O(1) per file regardless of file size.
+# first-look preview. The agent pages the rest with its bounded read
+# tool — so prompt cost stays O(1) per file regardless of file size.
 PREVIEW_CAP = 4096
 
 
@@ -201,32 +201,70 @@ def _attachment_name(d: dict, index: int) -> str:
 
 
 def _persist_attachments(session_id: str, incoming: list, text: str, *, named_here: bool = True) -> str:
-    """Keep base64 attachments in the conversation's ``files/``, so the agent's
-    own file tools (``pdf`` / ``read`` / ``bash``) can reach them, and rewrite
-    (or append) the ``[attachment: name (type, KB)]`` mention in ``text`` to
-    embed the absolute path. The record stores that path without the folder.
+    """Keep base64 attachments in the conversation's ``files/`` and return updated ``text``."""
+    updated_text, _audio = persist_attachments_with_audio(
+        session_id, incoming, text, named_here=named_here,
+    )
+    return updated_text
 
-    An image also goes to the model as an ImageContent block; the path in the
-    message is what lets the chat show it again after a reload.
 
-    The same content is kept once. A desktop upload already carries the
-    original path: the marker keeps it for the agent and adds the kept copy
-    for previews. The agent reads the path on demand; the body of a file is
-    never put into the prompt.
+def _voice_ingest_prefs() -> tuple[bool, str]:
+    """Return ``(auto_transcribe_voice_messages, audio_attachment_mode)``."""
+    try:
+        from openprogram.state.user.config import read_config
+        voice_cfg = read_config().get("voice") or {}
+    except Exception:
+        voice_cfg = {}
+    auto_voice = voice_cfg.get("auto_transcribe_voice_messages")
+    auto_voice_bool = True if auto_voice is None else bool(auto_voice)
+    mode = str(voice_cfg.get("audio_attachment_mode") or "auto").strip().lower()
+    if mode not in ("auto", "transcribe", "native", "path_only"):
+        mode = "auto"
+    return auto_voice_bool, mode
 
-    (Files that already live on disk, ``@``-mentions and typed paths, do not
-    come here: the frontend emits the absolute path directly, no copy. See
-    ``at-mention.ts`` / ``/api/file-resolve``.)
 
-    Without ``named_here`` the files that ``text`` only names stay unread
-    (``files_of_this_computer``).
+def _markers(text: str) -> list[tuple[str, str]]:
+    from openprogram.state.messages.attachment_markers import find_markers
 
-    A save failure rejects the send so the composer can retain the draft.
+    return [(whole, path) for whole, _name, path in find_markers(text)]
+
+
+def client_surface(cmd: dict) -> str:
+    """The kind of client a ``chat`` command says it comes from, in lower case."""
+    client = cmd.get("client") if isinstance(cmd.get("client"), dict) else {}
+    return str(client.get("platform") or client.get("kind") or client.get("name") or "").strip().lower()
+
+
+def persist_attachments_with_audio(
+    session_id: str,
+    incoming: list,
+    text: str,
+    *,
+    named_here: bool = True,
+    client_surface: str = "",
+    kept: list[dict] | None = None,
+) -> tuple[str, list[dict]]:
+    """Keep base64 attachments in the conversation's ``files/``, embed path
+    markers into ``text``, and build initial structured ``audio_attachments``
+    records WITHOUT running speech-to-text synchronously.
+
+    Fast disk I/O + header-only duration probing keeps ``chat_ack`` latency
+    bounded regardless of audio length or STT engine readiness.
+
+    ``kept`` is given one record for each file: its ``name``, ``type``,
+    ``media_type``, ``size``, the ``path`` it is kept at and the path its marker
+    names (``named``), which can be the original's.
     """
     import base64
+    import hashlib
+    from pathlib import Path
+
+    from openprogram.state import audio_attachments as aa
 
     new_text = text
     turn_bytes = 0
+    audio_entries: list[dict] = []
+    auto_voice, audio_mode = _voice_ingest_prefs()
 
     for idx, d in enumerate(incoming, start=1):
         data = d.get("data")
@@ -242,7 +280,8 @@ def _persist_attachments(session_id: str, incoming: list, text: str, *, named_he
                                                             f"附件超出大小限制：{name}"))
         turn_bytes += len(raw)
 
-        dest = _keep(session_id, raw, name, d.get("original_media_type") or d.get("media_type"))
+        mime = d.get("original_media_type") or d.get("media_type") or ""
+        dest = _keep(session_id, raw, name, mime)
         kind = _decoded_kind(raw, name)
         # Documents are read by tools on demand, never inserted into the prompt.
         count_str = _count_and_preview(raw, "text")[0] if kind == "text" else None
@@ -254,13 +293,55 @@ def _persist_attachments(session_id: str, incoming: list, text: str, *, named_he
         source_path = raw_source_path if isinstance(raw_source_path, str) else ""
         # Images always belong to the chat as a saved version. A later read
         # must not switch to a modified or removed desktop original.
+        before = _markers(new_text) if kept is not None else ()
         new_text = _inject_mention(new_text, name, dest, count_str,
                                    oversize=False, size_bytes=len(raw),
                                    mime=d.get("media_type") or "",
                                    source_path=source_path,
                                    saved_version=d.get("type") == "image")
+        if kept is not None:
+            named = next((path for whole, path in _markers(new_text) if (whole, path) not in before), str(dest))
+            kept.append({"name": name, "type": d.get("type") or "file", "media_type": d.get("media_type") or mime,
+                         "size": len(raw), "path": str(dest), "named": named})
 
-    return files_of_this_computer(session_id, new_text) if named_here else new_text
+        if aa.is_audio_attachment({**d, "filename": name, "media_type": mime}):
+            from openprogram.interfaces.speech.audio import probe_duration_ms
+
+            sha = hashlib.sha256(raw).hexdigest()
+            client_dur = d.get("duration_ms")
+            duration_ms = (
+                int(client_dur)
+                if isinstance(client_dur, int) and not isinstance(client_dur, bool) and client_dur >= 0
+                else probe_duration_ms(Path(dest))
+            )
+            voice_note = aa.is_voice_note_attachment({**d, "filename": name, "media_type": mime}, user_text=text)
+            if voice_note:
+                audio_kind = "voice"
+                origin = "ios_voice_note" if client_surface == "ios" else "voice_note"
+                trust = aa.TRUST_VOICE_NOTE
+                initial_status = "pending" if auto_voice else "skipped"
+            else:
+                audio_kind = "audio"
+                origin = f"{client_surface}_upload" if client_surface else "web_upload"
+                trust = aa.TRUST_UPLOADED_FILE
+                initial_status = "skipped" if audio_mode == "path_only" else "pending"
+            audio_entries.append(
+                aa.make_audio_attachment(
+                    sha256=sha,
+                    stored_path=str(dest),
+                    filename=name,
+                    mime_type=mime or "application/octet-stream",
+                    size_bytes=len(raw),
+                    duration_ms=duration_ms,
+                    kind=audio_kind,
+                    origin=origin,
+                    trust_level=trust,
+                    status=initial_status,
+                )
+            )
+
+    final_text = files_of_this_computer(session_id, new_text) if named_here else new_text
+    return final_text, audio_entries
 
 
 def files_of_this_computer(session_id: str, text: str) -> str:
@@ -319,35 +400,52 @@ def files_of_this_computer(session_id: str, text: str) -> str:
     return text
 
 
-async def _persist_attachments_async(session_id: str, incoming: list,
-                                     text: str, *, named_here: bool = True) -> str:
-    """Persist one attachment batch without blocking or cancelling its IO."""
-    task = asyncio.create_task(asyncio.to_thread(
-        _persist_attachments, session_id, incoming, text, named_here=named_here,
-    ))
+async def _run_shielded_attachment_io(fn, *args, **kwargs):
+    """Run synchronous attachment IO off the event loop without cancelling mid-write."""
+    task = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        # The worker may already have created the session copy.  Wait for the
-        # bounded operation before propagating cancellation so callers can
-        # safely give the branch back and retry the draft.
         while not task.done():
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
-                # A second cancellation must not release the caller's
-                # claim while the worker still owns filesystem IO.
                 continue
-        # Observe the worker result (and any worker exception) before the
-        # original cancellation is propagated to the caller.
         try:
             task.result()
         except BaseException:
-            # Only observing the worker; the original cancellation is re-raised
-            # below.
             _log.debug(
                 "attachment worker ended with an error after cancellation", exc_info=True)
         raise
+
+
+async def _persist_attachments_async(session_id: str, incoming: list,
+                                     text: str, *, named_here: bool = True) -> str:
+    """Persist one attachment batch without blocking or cancelling its IO."""
+    return await _run_shielded_attachment_io(
+        _persist_attachments, session_id, incoming, text, named_here=named_here,
+    )
+
+
+async def _persist_attachments_with_audio_async(
+    session_id: str,
+    incoming: list,
+    text: str,
+    *,
+    named_here: bool = True,
+    client_surface: str = "",
+    kept: list[dict] | None = None,
+) -> tuple[str, list[dict]]:
+    """Persist one attachment batch + initial audio metadata without blocking IO."""
+    return await _run_shielded_attachment_io(
+        persist_attachments_with_audio,
+        session_id,
+        incoming,
+        text,
+        named_here=named_here,
+        client_surface=client_surface,
+        kept=kept,
+    )
 
 
 def _attachments_for_dispatch(incoming: list, *, include_documents: bool = False) -> list | None:

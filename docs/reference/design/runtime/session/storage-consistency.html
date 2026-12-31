@@ -213,7 +213,7 @@
 <tbody>
 <tr><th scope="row">Load, run state, branch switch, rename, full tool output, Sandbox, mark read</th><td>Each waits for it while a 10 ms heartbeat on the loop never stalls past a quarter of a second; the same read made on the loop stalls it for the whole hold</td></tr>
 <tr><th scope="row">Routes a page calls on opening a conversation: context coverage, context breakdown, branch tokens, session tokens</th><td>The same</td></tr>
-<tr><th scope="row">Attach branch, the stream resubscribe, project binding and move, extra folders, flags, past requests, node deletion, channel binding, compact, the in-place fork, export, rewind points</th><td>The same; noting a queued message (<code translate="no">goal_queue</code>) never waits at all</td></tr>
+<tr><th scope="row">Attach branch, the stream resubscribe, project binding and move, extra folders, flags, past requests, node deletion, channel binding, compact, the in-place fork, export, rewind points</th><td>The same</td></tr>
 <tr><th scope="row">A Stop of a turn that never started</th><td>Writes its cancelled reply while the conversation is held, with the loop's heartbeat under a quarter of a second</td></tr>
 <tr><th scope="row">Five copies of one Stop to a running owner</th><td>One command, delivered once, in under a second, also when the owner takes 50 ms to answer</td></tr>
 <tr><th scope="row">Forty requests waiting on one held conversation</th><td>Another conversation's run state answered in under half a second; with the loop's default pool it times out</td></tr>

@@ -6,7 +6,7 @@ import {
   shouldHonorRunningTaskClear,
   type ClearedTaskIdentity,
 } from "@/lib/chat/decisions/running-task-clear";
-import { bindPendingStop, finishStopHold } from "@/lib/chat/run/pending-stop";
+import { bindPendingStop, endPendingStop } from "@/lib/chat/run/pending-stop";
 import { setRunActive, setRunning } from "@/lib/chat/run/run-slot";
 import { applyRunState, listedRunStates, unlistedRunning, type RunStateData } from "@/lib/chat/run/running-sessions";
 import { observeAdmission } from "@/lib/chat/send/chat-admission";
@@ -130,8 +130,8 @@ export function handleRunningTaskClear(
     }
     return false;
   }
-  if (!finishStopHold(sessionId, cleared?.force ? undefined : cleared) && !current) return false;
-  store.setRunningTaskFor(sessionId, null, "always");
+  endPendingStop(sessionId, cleared?.force ? undefined : cleared);
+  store.setRunningTaskFor(sessionId, null);
   // Nothing of the finished turn stays on the user's screen: the control
   // overlay over an app it operated closes with the turn.
   void import("@/lib/browser/control/native-window-store")

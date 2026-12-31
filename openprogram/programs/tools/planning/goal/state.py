@@ -256,16 +256,15 @@ def goal_usage(session_id: str, since: float, until: float | None = None) -> dic
     """Aggregate provider-recorded usage for this Goal's session window."""
     try:
         from openprogram.models.usage import default_ledger
-        rows = default_ledger.query(
+        row = default_ledger.charged(
             since=since, until=until, filters={"session_id": session_id},
         )
-        row = rows[0] if rows else None
         return {
-            "total_tokens": int(row.total_tokens if row else 0),
+            "total_tokens": row.total_tokens,
             "available": True,
-            "cost_usd": float(row.cost_total if row else 0.0),
-            "cost_known": bool(row.cost_known if row else True),
-            "unknown_cost_events": int(row.unknown_cost_events if row else 0),
+            "cost_usd": row.cost_total,
+            "cost_known": row.cost_known,
+            "unknown_cost_events": row.unknown_cost_events,
         }
     except Exception:
         return {
@@ -357,7 +356,8 @@ def budget_exhausted(goal: dict, *, now: float | None = None) -> str:
             return "elapsed_time_unknown"
         if elapsed >= float(budget["max_elapsed_s"]):
             return "elapsed_time"
-    if budget.get("max_cost_usd") is not None and usage.get("cost_known"):
+    # The known part counts; a call of unknown price adds nothing to it.
+    if budget.get("max_cost_usd") is not None:
         if float(usage.get("cost_usd") or 0.0) >= float(budget["max_cost_usd"]):
             return "cost"
     return ""

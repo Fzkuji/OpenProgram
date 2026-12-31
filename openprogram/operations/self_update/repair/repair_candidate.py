@@ -199,7 +199,7 @@ def _run_unconfined(argv, candidate, env, scratch, remaining, check, output_limi
 
 
 def _test(command, candidate, scratch, remaining, check, *, verification=False, output_limit=1_048_576):
-    from ..control.supervisor import _sandbox_profile
+    from ..trial.sandbox import _sandbox_profile
     from openprogram.host._platform.atomic_file import atomic_write_text
     if verification:
         if (not isinstance(command, list) or not command

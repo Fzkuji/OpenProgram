@@ -13,6 +13,7 @@ installLoader({
       'export const HoverTip = ({ children }) => children; export const TipBody = () => null;',
     "./attachment-preview":
       'import { createElement } from "react"; export const AttachmentPreview = ({ filename, onClose }) => createElement("div", { className: "stub-preview", "data-file": filename, onClick: onClose });',
+    "./audio-attachment-card": 'export const AudioAttachmentList = () => null;',
     "../list/transcript-view-scope": 'export const useRowSessionId = () => "S1";',
   },
 });

@@ -114,6 +114,7 @@ def _serve(said: Path, port: int) -> None:
 
     from openprogram.host.machines import here
     from openprogram.interfaces.server.device_access import DeviceRegistry
+    from openprogram.interfaces.server.remote_machines import commands
     from openprogram.interfaces.server.routes.identity import own_computers
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.state.paths import get_state_dir
@@ -151,6 +152,7 @@ def _serve(said: Path, port: int) -> None:
         except Exception:
             return JSONResponse({"error": traceback.format_exc()}, status_code=500)
 
+    app.include_router(commands.router)
     own_computers._register_own(app)
     own_computers._register_setup(app)
     own_computers._register_conversations(app)

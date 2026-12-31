@@ -333,31 +333,6 @@ def _windows_listeners() -> list[tuple[int, int]]:
     return found
 
 
-def windows_listening_programs() -> list[tuple[int, str]]:
-    """``(port, program name)`` of the TCP ports programs of the signed-in users listen on.
-
-    Windows' own services run in session 0. Their ports are left out, as
-    ``lsof`` leaves out those of other users. ``OSError`` when the processes
-    cannot be listed.
-    """
-    import ctypes
-    from ctypes import wintypes
-
-    listeners = _windows_listeners()
-    names = {pid: name for pid, _parent, name in windows_processes()} if listeners else {}
-    session_of = ctypes.WinDLL("kernel32").ProcessIdToSessionId
-    session_of.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-    session_of.restype = wintypes.BOOL
-
-    def session(pid: int) -> int:
-        number = wintypes.DWORD()
-        return number.value if session_of(pid, ctypes.byref(number)) else 0
-
-    services_too = session(_os.getpid()) == 0  # started by a service itself, such as an SSH server
-    return [(port, _os.path.splitext(names[pid])[0]) for port, pid in listeners
-            if pid in names and (services_too or session(pid) != 0)]
-
-
 def pids_on_port(port: int) -> list[int]:
     """Return PIDs listening on one TCP port, or an empty list on error."""
 

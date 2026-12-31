@@ -222,7 +222,7 @@ assert.equal(
   assert.equal(workerVersionAction(coordinator, null, "1.0.1"), null, "an unknown version proves nothing");
   assert.equal(workerVersionAction(coordinator, "unknown", "1.0.1"), null);
   assert.equal(coordinator.workerVersionChecked, false, "an unknown answer may be asked again");
-  assert.equal(workerVersionAction(coordinator, "1.0.0", null), null, "a development App keeps any worker");
+  assert.equal(workerVersionAction(coordinator, "1.0.0", null), null, "a source checkout keeps any worker");
   assert.equal(workerVersionAction(coordinator, "1.0.0", "1.0.1"), "restart");
   assert.equal(workerVersionAction(coordinator, "1.0.0", "1.0.1"), null, "one restart per launch, never a loop");
 
@@ -236,8 +236,8 @@ assert.equal(
   assert.match(source, /spawnWorker\("restart"\);\n  return true;/);
   assert.match(source, /probed\.healthy && await workerVersionSettled\(\)/,
     "the old worker's health answer does not count while it is being replaced");
-  assert.match(source, /INSTANCE\.development \|\| !app\.isPackaged \|\| process\.env\.OPENPROGRAM_DESKTOP_URL/,
-    "development instances and a pointed-at server are left alone");
+  assert.match(source, /if \(!app\.isPackaged \|\| process\.env\.OPENPROGRAM_DESKTOP_URL/,
+    "source checkouts and a pointed-at server are left alone");
 }
 
 // Production main.js cache invalidation, restart gating, recovery probe safety,
@@ -275,7 +275,7 @@ async function checkMainAuthCacheAndRecovery() {
   let ipcHandler = null;
   let spawnedActions = [];
   let loadedUrls = [];
-  let throwOnReopen = false;
+  let throwOnOpen = false;
 
   const ctx = vm.createContext({
     URL,
@@ -323,12 +323,9 @@ async function checkMainAuthCacheAndRecovery() {
     beginRecoveryProbe,
     finishRecoveryProbe,
     startRecoveryCycle,
-    applyPendingOpenSession: (_c, url) => url,
-    selfUpdateReopen: {
-      async resolveStartUrl(_c, url) {
-        if (throwOnReopen) throw new Error("reopen failed");
-        return url;
-      },
+    applyPendingOpenSession: (_c, url) => {
+      if (throwOnOpen) throw new Error("open failed");
+      return url;
     },
     authenticatedStartUrl: async () => {
       authCallCount += 1;
@@ -427,7 +424,7 @@ async function checkMainAuthCacheAndRecovery() {
   // Case C: exception inside runWindowRecoveryProbe must always reset probeInFlight=false.
   const errState = createRecoveryState();
   startRecoveryCycle(errState);
-  throwOnReopen = true;
+  throwOnOpen = true;
   await assert.rejects(() => ctx.runWindowRecoveryProbe({
     id: "main",
     recovery: errState,
@@ -436,7 +433,7 @@ async function checkMainAuthCacheAndRecovery() {
       webContents: { getURL: () => "data:text/html,waiting" },
       loadURL: () => Promise.resolve(),
     },
-  }), /reopen failed/);
+  }), /open failed/);
   assert.equal(errState.probeInFlight, false, "probeInFlight must reset even when probe throws");
 
   // 2. Verify Windows maximized reveal is deferred until ready-to-show in createWindow().
@@ -484,7 +481,6 @@ async function checkMainAuthCacheAndRecovery() {
     nativeTheme: { shouldUseDarkColors: true },
     startupTiming: { mark: () => {} },
     firstWindowLoaded: () => {},
-    selfUpdateReopen: { resolveStartUrl: async (_c, url) => url, observeNavigation: () => {} },
   });
   vm.runInContext(createWinEntry, winCtx);
   const created = await winCtx.createWindow();
@@ -495,7 +491,7 @@ async function checkMainAuthCacheAndRecovery() {
   created.win.emit("closed");
 
   // The wait page starts the shell. The first application page may still stall.
-  throwOnReopen = false;
+  throwOnOpen = false;
   const timers = new Map();
   winCtx.setTimeout = (run, ms) => { timers.set(run, ms); return run; };
   winCtx.clearTimeout = (run) => timers.delete(run);
@@ -620,7 +616,6 @@ async function checkSilentWorker() {
       WEB_PORT_FILES: {},
       HEALTH_URL: "",
       RECOVERY_INTERVAL_MS: 250,
-      INSTANCE: {},
       themeChrome,
       errorPageUrl: (phase = "waiting") => themeChrome.buildErrorPageUrl(chrome, "", phase, {}),
       isErrorPageUrl: themeChrome.isErrorPageUrl,
@@ -676,7 +671,6 @@ async function checkSilentWorker() {
       app.ctx.probeLocalHealth = async () => ({
         listening: !!app.version, healthy: !!app.version, health: { version: app.version },
       });
-      app.ctx.selfUpdateReopen = { resolveStartUrl: async (_, url) => url };
       app.ctx.applyPendingOpenSession = (_, url) => url;
       app.loads = [];
       app.win.win.loadURL = async (url) => { app.loads.push(url); };
@@ -737,10 +731,9 @@ async function checkSilentWorker() {
     assert.equal(await changing.ctx.resolveStartUrl(), changing.ctx.errorPageUrl("updating"),
       "the switch can begin while the first worker authenticates");
     assert.equal(changing.stops, 0);
-    for (const kind of ["current", "unknown", "development", "external"]) {
+    for (const kind of ["current", "unknown", "external"]) {
       const unchanged = versioned();
       unchanged.version = kind === "current" ? "1.2.1" : kind === "unknown" ? "unknown" : "1.2.0";
-      if (kind === "development") unchanged.ctx.INSTANCE.development = true;
       if (kind === "external") unchanged.ctx.process.env.OPENPROGRAM_DESKTOP_URL = unchanged.ctx.START_URL;
       await unchanged.watchUntil(1_000);
       assert.equal(unchanged.stops, 0, kind);

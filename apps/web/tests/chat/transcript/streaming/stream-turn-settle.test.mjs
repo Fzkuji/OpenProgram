@@ -68,13 +68,13 @@ test("a rejection naming another request leaves the pending send alone", () => {
   assert.equal(row(id).status, "pending");
   assert.equal(pending.getPendingUserText("st_req"), "hello");
   response("st_req", { type: "error", msg_id: "x2", client_request_id: "req-a", content: "nope" });
-  assert.equal(row(id).status, "error");
+  assert.equal(row(id), undefined);
   assert.equal(pending.getPendingUserText("st_req"), undefined);
 
   // A frame naming no request still answers the session's pending send.
   const legacy = stage("st_legacy");
   response("st_legacy", { type: "error", msg_id: "x3", content: "nope" });
-  assert.equal(row(legacy).status, "error");
+  assert.equal(row(legacy), undefined);
 });
 
 test("an error of a turn already under way is not a rejection of the pending send", () => {
@@ -104,10 +104,9 @@ test("an ack naming another request does not consume the pending send", () => {
   pending.clearPendingUserText("st_ack");
 });
 
-test("a closed socket marks sends left without an ACK as not sent", () => {
+test("a closed socket ends the wait of sends left without an ACK", () => {
   const id = stage("st_close", "req-z");
   settleSendsOnDisconnect();
-  assert.equal(row(id).status, "error");
-  assert.equal(row(id).errorReason, "disconnected");
+  assert.equal(row(id), undefined);
   assert.equal(pending.getPendingUserText("st_close"), undefined);
 });

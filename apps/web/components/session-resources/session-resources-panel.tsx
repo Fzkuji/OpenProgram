@@ -28,9 +28,6 @@ import {
   useBrowserResourceStore,
   type SessionResource,
 } from "@/lib/chat/resources/session-resources";
-import {
-  pendingCloseRequest,
-} from "@/lib/browser/control/browser-control";
 import { revealExistingWebTab } from "@/lib/browser/web-tab/web-page-management";
 import { desktopBridge, retryRestoreWebTab } from "@/lib/desktop/desktop-bridge";
 import { useSessionResources } from "@/lib/chat/resources/use-session-resources";
@@ -104,7 +101,6 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
   const backend = useSessionResources(sessionId);
   useBrowserResourceStore(s => s.ingestClock);
   const terminals = useTerminalResources(s => s.rows);
-  const pendingClose = pendingCloseRequest();
   const collapseKey = `openprogram.resource-groups:${sessionId || "no-session"}`;
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     try {
@@ -243,13 +239,6 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
   };
 
   return <section className={styles.panel} aria-label={text("Session resources", "对话资源")}>
-    {pendingClose && <p role="status" className={styles.notice}>
-      {pendingClose.error
-        ? pendingClose.error === "Stop unconfirmed"
-          ? text("Could not pause Agent. The page is still open.", "暂停 Agent 失败，页面仍保持打开。")
-          : text("Could not confirm the page status. Check the connection and try again.", "无法确认页面状态，请检查连接后重试。")
-        : text("Waiting for Agent to pause before closing the page…", "正在暂停 Agent，完成后关闭页面…")}
-    </p>}
     {sessionId && loaded && groups.length > 0 && <div className="-mb-1 flex justify-end pt-1"><AddResourceMenu sessionId={sessionId} /></div>}
     <div className={`${styles.list} flex-1 overflow-y-auto min-h-0`}>
       {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择对话以查看其资源。")}</p>}

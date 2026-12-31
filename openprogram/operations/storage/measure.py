@@ -20,6 +20,7 @@ from .categories import APP_DATA, ATTACHMENTS, CATEGORIES, CONVERSATIONS, _by_pa
 REPORT_SECONDS = 0.5
 _FOLDER = "conversations"
 _RECORDINGS = "computer-use"
+_BACKUPS = "backups"
 
 
 class _Measure:
@@ -35,6 +36,8 @@ class _Measure:
         self.unreadable = 0
         self.conversations: dict[str, list[int]] = {}
         self.recordings = 0
+        #: The folders in ``backups``: copies made before an update.
+        self.update_copies: dict[str, int] = {}
 
     def add(self, category: str, size: int) -> None:
         self.bytes[category] += size
@@ -79,12 +82,14 @@ class _Measure:
                 self.add(category, disk_bytes(info))
             elif name == _FOLDER:
                 self._conversations(entry.path)
-            elif name in self._above:
+            elif name in self._above or name == _BACKUPS:
                 self.folder(entry.path, name)
             else:
                 size = self._whole(entry.path, category)
                 if name == _RECORDINGS:
                     self.recordings = size
+                elif relative == _BACKUPS:
+                    self.update_copies[entry.name] = size
 
     def _conversations(self, path: str) -> None:
         for entry in self._entries(path):
@@ -106,7 +111,8 @@ def measure(state: str, app_data: str | None, report: Callable[[Any], object]) -
 
     ``conversations`` has, for the name of each conversation's folder, the bytes
     of its record and those of its files; ``recordings`` is the part of the
-    browser data that the agents recorded.
+    browser data that the agents recorded, and ``update_copies`` has the bytes
+    of each folder among the backups.
     """
     began = time.monotonic()
     root = os.fspath(deep_directory(Path(state)))
@@ -116,7 +122,7 @@ def measure(state: str, app_data: str | None, report: Callable[[Any], object]) -
         found._whole(os.fspath(deep_directory(Path(app_data))), APP_DATA)
     return {
         "categories": found.bytes, "conversations": found.conversations, "files": found.files,
-        "recordings": found.recordings, "unreadable": found.unreadable, "seconds": round(time.monotonic() - began, 2),
+        "recordings": found.recordings, "update_copies": found.update_copies, "unreadable": found.unreadable, "seconds": round(time.monotonic() - began, 2),
     }
 
 

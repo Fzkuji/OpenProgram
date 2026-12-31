@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { codeSpanPath, linkHrefPath, localPathHref, isAppRoute, relativeTo, fileName, locationLine, mediaKindForPath } = await import("../../../lib/files/prose-file-paths.ts");
+const { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref, isAppRoute, relativeTo, fileName, locationLine, mediaKindForPath } = await import("../../../lib/files/prose-file-paths.ts");
 
 test("a code span that names a file becomes a path to ask about", () => {
   assert.equal(codeSpanPath("exports/plan.pptx"), "exports/plan.pptx");
@@ -13,10 +13,16 @@ test("a code span that names a file becomes a path to ask about", () => {
   assert.equal(codeSpanPath("file:///tmp/out.xlsx"), "/tmp/out.xlsx");
 });
 
-test("code that only looks like a word stays code", () => {
-  for (const value of ["npm run build", "useState", "x = 1", "a|b", "$HOME/x", "src/", "..", "https://example.com/a.pdf", "foo()", "*.pptx", "line one\nline two", "a.b c"]) {
+test("code that only looks like a word stays code, while folder paths with trailing slashes are candidates", () => {
+  for (const value of ["npm run build", "useState", "x = 1", "a|b", "$HOME/x", "/", "./", "../", "..", "C:\\", "C:/", "https://example.com/a.pdf", "foo()", "*.pptx", "line one\nline two", "a.b c"]) {
     assert.equal(codeSpanPath(value), null, value);
   }
+  assert.equal(codeSpanPath("src/"), "src/");
+  assert.equal(codeSpanPath("/Users/me/2026-12-30_RAP_Appointment/"), "/Users/me/2026-12-30_RAP_Appointment/");
+  assert.equal(linkHrefPath("/Users/me/My%20Folder/"), "/Users/me/My Folder/");
+  assert.equal(localPathHref("/Users/me/My%20Folder/"), "/Users/me/My Folder/");
+  assert.equal(linkHrefPath("/settings/"), null);
+  assert.equal(imageSrcPath("/Users/me/My%20Folder/"), null);
 });
 
 test("a markdown link to a local path is a file; web addresses and app pages are not", () => {

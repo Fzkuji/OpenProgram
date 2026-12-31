@@ -2,15 +2,16 @@
 
 The worker fires a due reminder task as one ``reminder.fired`` event on the
 process bus and does nothing else. Delivery is the subscriber installed
-here: every open client gets a ``reminder`` frame (an in-app toast; the
-desktop App also shows a system notification and answers ``reminder_shown``),
-a channel conversation (WeChat, Telegram, …) gets the text through its
-outbound path, and a waking reminder starts an owner turn in the
-conversation it was set in, so the agent acts on it there. When no desktop
-App answers, the worker posts the system notification itself, so a reminder
-still pops up with every App window closed (macOS, Linux with
-``notify-send``, Windows through Windows PowerShell). Config ``hooks`` and proactive
-policies can subscribe to the same event.
+here: every open client gets a ``reminder`` frame (an in-app toast), the
+owner is told where they are (``interface_link.tell_owner``), a channel
+conversation (WeChat, Telegram, …) gets the text through its outbound path,
+and a waking reminder starts an owner turn in the conversation it was set in,
+so the agent acts on it there. Config ``hooks`` and proactive policies can
+subscribe to the same event.
+
+:func:`system_notify` is the Worker's own system notification, for whatever
+no desktop App and no phone takes (macOS, Linux with ``notify-send``, Windows
+through Windows PowerShell).
 """
 from __future__ import annotations
 
@@ -23,18 +24,15 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any
+
+from openprogram.host._platform.language import Both
 
 _log = logging.getLogger(__name__)
 
 EVENT = "reminder.fired"
 # A waking reminder waits this long for a running turn in its conversation.
 WAKE_WAIT_S = 600.0
-# How long a desktop App has to answer that it showed the reminder.
-SHOWN_WAIT_S = 6.0
-
-_shown: dict[str, threading.Event] = {}
-_shown_lock = threading.Lock()
 
 _installed = False
 _install_lock = threading.Lock()
@@ -89,14 +87,6 @@ def shown_text(payload: dict[str, Any]) -> str:
     return "\n".join([str(payload["message"]), *(f"• {title}" for title in payload.get("happened") or [])])
 
 
-def shown(notice_id: str) -> None:
-    """A desktop App showed this reminder or report; the worker need not."""
-    with _shown_lock:
-        answered = _shown.get(notice_id)
-    if answered is not None:
-        answered.set()
-
-
 def _bundle_notify(title: str, message: str) -> bool:
     """Post through the app bundle this process runs in, so the notification
     carries OpenProgram's name and icon. False outside a bundle (a pip
@@ -129,12 +119,15 @@ _WINDOWS_TOAST_SCRIPT = (
     "$text=$xml.GetElementsByTagName('text');"
     "[void]$text.Item(0).AppendChild($xml.CreateTextNode($env:OPENPROGRAM_NOTICE_TITLE));"
     "[void]$text.Item(1).AppendChild($xml.CreateTextNode($env:OPENPROGRAM_NOTICE_MESSAGE));"
+    # A click opens the conversation in the App, which owns these links.
+    "if($env:OPENPROGRAM_NOTICE_LINK){$xml.DocumentElement.SetAttribute('activationType','protocol');"
+    "$xml.DocumentElement.SetAttribute('launch',$env:OPENPROGRAM_NOTICE_LINK)};"
     "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:OPENPROGRAM_NOTICE_APP)"
     ".Show([Windows.UI.Notifications.ToastNotification]::new($xml))"
 )
 
 
-def _windows_toast(title: str, message: str) -> bool:
+def _windows_toast(title: str, message: str, link: str = "") -> bool:
     """Post a Windows toast through Windows PowerShell, which can load WinRT.
 
     The texts travel in the child's environment and enter the toast as text
@@ -145,7 +138,7 @@ def _windows_toast(title: str, message: str) -> bool:
     if executable is None:
         return False
     env = {**os.environ, "OPENPROGRAM_NOTICE_TITLE": title, "OPENPROGRAM_NOTICE_MESSAGE": message,
-           "OPENPROGRAM_NOTICE_APP": _WINDOWS_TOAST_APP}
+           "OPENPROGRAM_NOTICE_APP": _WINDOWS_TOAST_APP, "OPENPROGRAM_NOTICE_LINK": link}
     command = [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_TOAST_SCRIPT]
     return subprocess.run(command, capture_output=True, timeout=10, env=env,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
@@ -171,8 +164,11 @@ def notification_support(platform: str | None = None) -> dict:
     return {"available": False, "reason": f"Notifications from the worker are not supported on {platform}."}
 
 
-def system_notify(title: str, message: str) -> bool:
+def system_notify(title: str, message: str, session_id: str = "") -> bool:
     """Post an operating-system notification from the worker itself.
+
+    On Windows a click opens ``session_id`` in the App; the other systems
+    answer a click only to a process that shows windows.
 
     The texts can be anything an Agent wrote; ``--`` keeps one that starts
     with a dash from being read as a command option.
@@ -189,38 +185,13 @@ def system_notify(title: str, message: str) -> bool:
         elif sys.platform.startswith("linux") and shutil.which("notify-send"):
             command = ["notify-send", "--urgency=critical", "--app-name=OpenProgram", "--", title, message]
         elif sys.platform == "win32":
-            return _windows_toast(title, message)
+            return _windows_toast(title, message, f"openprogram://s/{session_id}" if session_id else "")
         else:
             return False
         return subprocess.run(command, capture_output=True, timeout=10).returncode == 0
     except Exception as exc:  # noqa: BLE001 - the in-app paths still ran
         _log.warning("system notification failed: %s: %s", type(exc).__name__, exc)
         return False
-
-
-def _wait_then_notify(notice_id: str, answered: threading.Event, title: str, message: str,
-                      unless: Callable[[], bool] | None) -> None:
-    try:
-        if not answered.wait(SHOWN_WAIT_S) and not (unless is not None and unless()):
-            system_notify(title, message)
-    finally:
-        with _shown_lock:
-            _shown.pop(notice_id, None)
-
-
-def notify_unless_shown(notice_id: str, title: str, message: str,
-                        unless: Callable[[], bool] | None = None) -> None:
-    """Post a system notification unless a desktop App answers :func:`shown`.
-
-    Call it before the frame goes out, so an answer cannot come first.
-    ``unless`` is asked when the wait ends; True means the user no longer
-    needs telling.
-    """
-    answered = threading.Event()
-    with _shown_lock:
-        _shown[notice_id] = answered
-    threading.Thread(target=_wait_then_notify, name="system-notify-fallback", daemon=True,
-                     args=(notice_id, answered, title, message, unless)).start()
 
 
 def _session(session_id: str) -> dict[str, Any] | None:
@@ -239,7 +210,7 @@ def _send_to_channel(session: dict[str, Any] | None, text: str) -> None:
         return
     from openprogram.runtime import channel_link
     try:
-        sent = channel_link.send_message(str(session["channel"]), str(session.get("account_id") or ""),
+        sent = channel_link.post_message(str(session["channel"]), str(session.get("account_id") or ""),
                                          str(session["peer_id"]), text)
         if not sent.ok:
             _log.warning("channel send failed: %s %s", sent.error_kind, sent.error_detail or "")
@@ -321,6 +292,7 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
 
 def deliver(event: Any) -> None:
     """Bus subscriber: show the reminder everywhere, then wake the agent if asked."""
+    from openprogram.runtime import interface_link
     from openprogram.runtime.events import emit_ws_frame
 
     payload = dict(event.payload)
@@ -328,7 +300,8 @@ def deliver(event: Any) -> None:
     # Nobody reads an archived conversation; the reminder itself still arrives.
     wake = bool(payload.get("wake") and session and not session.get("archived")
                 and _origin_allows_wake(payload))
-    notify_unless_shown(event.id, "OpenProgram ⏰", shown_text(payload))
+    interface_link.tell_owner("reminder", f"reminder:{event.id}", shown_text(payload), title=Both("Reminder", "提醒"),
+                              session_id=str(payload.get("session_id") or "") if session else "", urgent=True)
     emit_ws_frame({"type": "reminder", "data": {
         **{key: value for key, value in payload.items() if key not in ("origin_execution_id", "happened")},
         "message": shown_text(payload), "id": event.id, "wake": wake,
@@ -341,5 +314,4 @@ def deliver(event: Any) -> None:
     threading.Thread(target=target, name=name, daemon=True).start()
 
 
-__all__ = ["EVENT", "deliver", "fire", "install", "notification_support", "notify_unless_shown", "shown",
-           "system_notify", "wake_text"]
+__all__ = ["EVENT", "deliver", "fire", "install", "notification_support", "system_notify", "wake_text"]

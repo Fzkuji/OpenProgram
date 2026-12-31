@@ -1,4 +1,4 @@
-"""The link between the core and the chat channels (Telegram, Discord, Slack, WeChat).
+"""The link between the core and the chat channels (Telegram, Discord, Slack, WeChat, Feishu, DingTalk).
 
 Core code sends messages to a channel conversation, reads which channel
 conversations an Agent is bound to, posts into the chat of the channel
@@ -69,12 +69,13 @@ class ChannelLink(Protocol):
     """The operations the channels interface implements for the core."""
 
     def send_message(self, channel: str, account_id: str, peer_id: str, text: str) -> SendOutcome:
-        """Send ``text`` to one channel conversation through the outbound path."""
+        """Send ``text`` to one channel conversation now; a caller with a retry of
+        its own learns whether it went out."""
 
     def post_message(self, channel: str, account_id: str, peer_id: str, text: str,
                      *, thread_id: str = "") -> SendOutcome:
-        """Post ``text`` into a chat, or one thread of it, directly through the
-        platform transport."""
+        """Post ``text`` into a chat, or one thread of it. While the platform cannot
+        be reached it is kept and sent later (``ok`` and ``kept``)."""
 
     def account_ids(self, channel: str) -> list[str]:
         """The account ids configured for ``channel``."""

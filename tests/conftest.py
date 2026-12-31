@@ -130,29 +130,6 @@ def _scripts_of_ended_tests_are_used_again(request, tmp_path_factory):
     yield from _executables.of_one_test(request, tmp_path_factory)
 
 
-_other_computers_paths = None
-
-
-@pytest.fixture(autouse=True)
-def _other_computers_stay_in_their_test():
-    """The computers and conversations a test adds to the shared home are in no later test's lists.
-
-    Before every fixture that uses ``monkeypatch``, so that it ends after the
-    attributes are back: one can put a store of the ended test back."""
-    global _other_computers_paths
-    if _other_computers_paths is None:
-        from openprogram.state import paths as _other_computers_paths
-
-    database = _other_computers_paths.get_state_dir() / "agents" / "mesh_federation.db"
-    before = database.exists()
-    yield
-    mesh = sys.modules.get("openprogram.state.mesh_state")
-    if mesh is not None and not before and database.exists():
-        mesh.reset_mesh_state_store()
-        for name in ("", "-wal", "-shm"):
-            database.with_name(database.name + name).unlink(missing_ok=True)
-
-
 @pytest.fixture(autouse=True)
 def _no_language_of_an_earlier_command():
     """A command run in this process chooses the process's language; the next test begins without one."""
@@ -167,44 +144,22 @@ _notification_deps = None
 
 @pytest.fixture(autouse=True)
 def _no_system_notifications(monkeypatch):
-    """No test pops a real notification or leaves a report's waiting thread;
-    yields the real functions for the tests of them."""
+    """No test pops a real notification, and a report or a reminder tells nobody;
+    yields the real function for the tests of it."""
     global _notification_deps
     if _notification_deps is None:
         from types import SimpleNamespace
 
-        from openprogram.runtime.conversation.always_on import runtime
+        from openprogram.runtime import interface_link
         from openprogram.runtime.scheduler import reminders
 
-        _notification_deps = (runtime, reminders, SimpleNamespace)
+        _notification_deps = (interface_link, reminders, SimpleNamespace)
 
-    runtime, reminders, SimpleNamespace = _notification_deps
-    real = SimpleNamespace(system_notify=reminders.system_notify,
-                           report_fallback=runtime._system_notification_fallback)
+    interface_link, reminders, SimpleNamespace = _notification_deps
+    real = SimpleNamespace(system_notify=reminders.system_notify)
     monkeypatch.setattr(reminders, "system_notify", lambda *_args: True)
-    monkeypatch.setattr(runtime, "_system_notification_fallback", lambda *_args: None)
+    monkeypatch.setattr(interface_link, "tell_owner", lambda *_args, **_kwargs: None)
     yield real
-
-
-_self_update_backend = None
-
-
-@pytest.fixture(autouse=True)
-def _no_installed_app_of_this_machine(monkeypatch):
-    """No test sees the OpenProgram App installed on the machine running it.
-
-    A runtime outside an App bundle checks the App where it normally is
-    (``/Applications/OpenProgram.app``) before a conversational update; on a
-    machine with the published, Developer ID signed App there, every update
-    test would be refused for the machine rather than for what it tests.
-    Tests get an App path that does not exist; the tests of that check set
-    their own."""
-    global _self_update_backend
-    if _self_update_backend is None:
-        from openprogram.operations.self_update.control import backend as _self_update_backend
-
-    monkeypatch.setattr(_self_update_backend, "_installed_app", lambda: Path(_TEST_HOME) / "Applications" / "OpenProgram.app")
-    yield
 
 
 _front_module = None
@@ -1053,16 +1008,6 @@ def _drop_tmp_rooted_session_store():
         return
     if "openprogram-test-home" not in str(getattr(cached, "root_path", "")):
         session_store.shared._default_store = None
-
-
-@pytest.fixture(autouse=True)
-def _shared_conversations_end_with_their_test():
-    """Once asked for, the store of shared conversations is asked about every
-    conversation: in the tests after it too."""
-    yield
-    collab = sys.modules.get("openprogram.state.session_collab")
-    if collab is not None:
-        collab.reset_session_collab_store()
 
 
 @pytest.fixture(autouse=True)

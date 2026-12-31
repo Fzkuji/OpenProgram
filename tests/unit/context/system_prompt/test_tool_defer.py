@@ -140,22 +140,31 @@ def test_deferred_defaults_appear_in_catalog_line():
     catalog_names = {n for n, _ in catalog}
     missing = DEFERRED_DEFAULT_TOOLS - catalog_names
     assert not missing, f"deferred tools missing from catalog: {sorted(missing)}"
-    # The prompt names the deferred tools, at most DEFERRED_NAMES_SHOWN of
-    # them; schemas are returned by tool_search on demand.
-    from openprogram.programs._host.tool_search import DEFERRED_NAMES_SHOWN
+    # The prompt names every deferred tool; schemas are returned by tool_search on demand.
     text = deferred_catalog_text(catalog)
     assert text.startswith(f"{len(catalog)} deferred tools are available")
     assert "Only these tools need loading" in text
     assert "Every tool already in your tools list is callable as it is" in text
     assert "tool_search" in text
-    shown = [name for name, _ in catalog][:DEFERRED_NAMES_SHOWN]
-    assert all(name in text for name in shown)
+    assert all(name in text for name, _ in catalog) and " more." not in text
 
 
-def test_default_web_prompt_advertises_deferred_memory_tools(monkeypatch):
-    """Ordinary chats can discover memory without paying for its schemas."""
+def test_a_catalog_past_its_limit_leaves_out_the_tools_of_others(monkeypatch):
+    from types import SimpleNamespace
+
+    from openprogram.programs._host import tool_search
+
+    monkeypatch.setattr(tool_search, "get", lambda name: SimpleNamespace(
+        name=name, _mcp_server="tracker" if name.startswith("a_") else None))
+    others = [f"a_tool_of_a_server_with_a_long_name_{number}" for number in range(200)]
+    text = tool_search.deferred_catalog_text([(name, "") for name in [*others, "web_fetch", "web_search"]])
+    assert "web_fetch, web_search, and " in text and others[0] in text and others[-1] not in text
+    assert len(text) < tool_search.CATALOG_MAX_BYTES + 1000
+
+
+def test_default_web_prompt_keeps_memory_and_session_search_resident(monkeypatch):
+    """Ordinary chats expose memory tools and session search directly without tool_search."""
     from openprogram.state.user import config as user_config
-    from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
 
     monkeypatch.setattr(user_config, "read_config", lambda: {})
     apply_default_deferral()
@@ -163,15 +172,11 @@ def test_default_web_prompt_advertises_deferred_memory_tools(monkeypatch):
     provider_tools, catalog = split_tools_for_dispatch(tools)
     provider_names = {tool.name for tool in provider_tools}
     catalog_names = {name for name, _ in catalog}
-    expected = {"memory_search", "memory_update", "memory_get"}
+    expected = {"memory_search", "memory_update", "memory_get", "search_sessions", "list_sessions"}
 
     assert expected <= {tool.name for tool in tools}
-    assert not (expected & provider_names)
-    assert expected <= catalog_names
-
-    prompt = build_system_prompt(None, tools=tools)
-    for name in expected:
-        assert name in prompt
+    assert expected <= provider_names
+    assert not (expected & catalog_names)
 
 
 def test_disabled_memory_backend_removes_default_memory_tools(monkeypatch):
@@ -225,12 +230,12 @@ def test_a_loaded_tool_joins_the_array_at_its_end_in_load_order():
     apply_default_deferral()
     tools = agent_tools(toolset="full")
     before, _ = _split(tools)
-    after, _ = _split(tools, [_search("scheduler"), _search("memory_get", "call-2")])
+    after, _ = _split(tools, [_search("scheduler"), _search("remind", "call-2")])
     names = [t.name for t in after]
     assert names[:len(before)] == [t.name for t in before]
-    assert names[len(before):] == ["scheduler", "memory_get"]
-    swapped, _ = _split(tools, [_search("memory_get"), _search("scheduler", "call-2")])
-    assert [t.name for t in swapped][len(before):] == ["memory_get", "scheduler"]
+    assert names[len(before):] == ["scheduler", "remind"]
+    swapped, _ = _split(tools, [_search("remind"), _search("scheduler", "call-2")])
+    assert [t.name for t in swapped][len(before):] == ["remind", "scheduler"]
 
 
 def test_a_request_without_the_search_does_not_load_the_tool():
@@ -334,8 +339,8 @@ def test_deferred_catalog_component_reflects_deferral():
 
 def test_a_tool_name_loads_exactly_that_tool():
     """``select:scheduler`` and a query that is the name ``scheduler`` both
-    load the one tool: other tools that merely mention scheduling (``cron``,
-    ``remind``) are what a keyword query is for. The argument is itself
+    load the one tool: other tools that merely mention scheduling
+    (``remind``) are what a keyword query is for. The argument is itself
     called ``select``, so a model asking for one tool writes either form."""
     apply_default_deferral()
     from openprogram.programs._host.tool_search import _tool_search_run
@@ -346,8 +351,9 @@ def test_a_tool_name_loads_exactly_that_tool():
         assert text.startswith("Loaded 1 deferred tool."), query
         assert "matching" not in text.splitlines()[0], query
 
+    # The name it had finds the same tool, which is loaded once.
     _text, loaded = _tool_search_run("select:scheduler,cron")
-    assert [t.name for t in loaded] == ["scheduler", "cron"]
+    assert [t.name for t in loaded] == ["scheduler"]
 
 
 def test_a_keyword_query_still_matches_several_tools():

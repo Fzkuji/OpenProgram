@@ -95,16 +95,18 @@ def test_recalled_memory_stays_on_its_turns_message(bench, monkeypatch):
     assert _count(bench.history(-1), MEMORY) == 1
 
 
-def test_a_permission_mode_the_owner_set_leaves_the_turn_on_its_message(bench, monkeypatch):
-    """With a mode set from the selector, each request ends with a note of
-    the current mode. The turn's message is still the person's: recall is
-    searched with their words and the date and memory go in front of their
-    message, so the next turn re-sends everything but that last note."""
+def test_the_permission_note_keeps_its_place_and_goes_once_per_mode(bench, monkeypatch, tmp_path):
+    """The note of a mode the owner set is sent once, where it was first told,
+    in every later request and turn. At the end of each request instead, it
+    was the last message a provider stores a cached prefix to, and the next
+    request, without it there, read none of the history from the cache.
+    The turn's message is still the person's: recall is searched with their
+    words and the memory goes in front of their message."""
     import copy
 
     import openprogram.runtime.permissions as permissions
 
-    queries = []
+    queries, chosen = [], [3, "bypass"]
 
     class Memory:
         def search(self, query, **_kwargs):
@@ -116,18 +118,27 @@ def test_a_permission_mode_the_owner_set_leaves_the_turn_on_its_message(bench, m
 
     def set_by_owner(req):
         current = copy.copy(real(req))
-        current._permission_version, current.permission_mode = 3, "bypass"
+        current._permission_version, current.permission_mode = chosen
         return current
 
     monkeypatch.setattr(permissions, "current_permission_request", set_by_owner)
     bench.turn("what is my dog called", *_calls(bench, "dog"), _text(bench, "Pip"))
     bench.turn("thanks", _text(bench, "ok"))
+    chosen[:] = 4, "ask"
+    bench.turn("and now", _text(bench, "ok"))
     assert queries[:1] == ["what is my dog called"]
-    last, first_next = bench.history(1), bench.history(2)
-    note = "Runtime permission setting"
-    assert note in last[-1] and _count(last[:-1], MEMORY) == 1
-    assert_extends(last[:-1], first_next)
-    assert note in first_next[-1]
+    note, message = "Runtime permission setting", bench.history(0)[-2]
+    assert MEMORY.splitlines()[1] in message and note not in message
+    assert [_count(bench.history(n), note) for n in range(4)] == [1, 1, 1, 2]
+    assert "version 4" in bench.history(3)[-1]
+    if bench.requests[0].wire == "anthropic":
+        # The breakpoint on the turn's message stays there past the note.
+        for request in bench.requests[:2]:
+            message = next(m for m in request.body["messages"] if "called Pip" in json.dumps(m))
+            assert "cache_control" in message["content"][0]
+    for n in range(3):
+        assert_extends(bench.history(n), bench.history(n + 1))
+    assert [check.break_cause for check in _checks(bench, tmp_path)] == [None] * 4
 
 
 def test_text_before_a_call_stays_in_its_round(bench):
@@ -807,6 +818,7 @@ def test_durable_turn_record_runtime_note_replays_in_render_and_resume(bench):
             ),
         )
 
+    record.record_note("mode is bypass", turn=TURN)  # before the first response, as the permission mode is
     record.record_decision(r1.model_dump(mode="json"), action_id="a1", turn=TURN)
     _finish_call("call_1|fc_1", "a")
     record.record_note(NOTE, turn=TURN)
@@ -824,9 +836,10 @@ def test_durable_turn_record_runtime_note_replays_in_render_and_resume(bench):
     )
     prior = cont.prior_messages()
     assert [getattr(m, "role", None) for m in prior] == [
-        "assistant", "toolResult", "user", "assistant", "toolResult",
+        "user", "assistant", "toolResult", "user", "assistant", "toolResult",
     ]
-    assert prior[2].content == NOTE and prior[2].synthetic_note is True
+    assert prior[0].content == "mode is bypass" and prior[0].synthetic_note is True
+    assert prior[3].content == NOTE and prior[3].synthetic_note is True
 
     # 2. Unshown in UI / blocks_of / growth / reply_text; present in responses_of(include_notes=True).
     assert "note" in UNSHOWN
@@ -837,7 +850,7 @@ def test_durable_turn_record_runtime_note_replays_in_render_and_resume(bench):
     with_notes = responses_of(reply_node, include_notes=True)
     assert with_notes is not None
     assert [[part.type for part in response] for response in with_notes] == [
-        ["call"], ["note", "text", "call"], ["text"],
+        ["note", "call"], ["note", "text", "call"], ["text"],
     ]
 
     # 3. DAG render replays the exact synthetic UserMessage between Round 1's tool result and Round 2.
@@ -850,7 +863,8 @@ def test_durable_turn_record_runtime_note_replays_in_render_and_resume(bench):
     rendered = render_dag_messages(graph, [TURN["user_message_id"], TURN["assistant_message_id"],
                                            *[n.id for n in nodes if n.is_code()]])
     note_msgs = [m for m in rendered if getattr(m, "role", None) == "user" and getattr(m, "synthetic_note", False)]
-    assert [m.content for m in note_msgs] == [NOTE]
-    note_idx = rendered.index(note_msgs[0])
+    assert [m.content for m in note_msgs] == ["mode is bypass", NOTE]
+    assert rendered.index(note_msgs[0]) == 1
+    note_idx = rendered.index(note_msgs[1])
     assert getattr(rendered[note_idx - 1], "role", None) == "toolResult"
     assert getattr(rendered[note_idx + 1], "role", None) == "assistant"

@@ -33,12 +33,6 @@ from typing import Callable
 from openprogram.host.backend.base import Backend, RunResult, wait_idle
 from openprogram.host.backend.local import LocalBackend
 from openprogram.host.backend.docker import DockerBackend
-from openprogram.host.backend.mesh import (
-    MeshExecutionBackend,
-    MeshTarget,
-    format_mesh_uri,
-    parse_mesh_uri,
-)
 from openprogram.host.backend.ssh import SshBackend
 from openprogram.host.backend.wsl import WslBackend
 
@@ -175,7 +169,6 @@ def _docker_backend(machine, session_id: str | None) -> Backend:
         workspace_id=conn.get("workspace_id", None),
         org_id=conn.get("org_id", None),
         project_id=conn.get("project_id", None),
-        use_warm_pool=bool(conn.get("use_warm_pool", False)),
     )
     if not session_id:
         return DockerBackend(image=image, **common_kw)
@@ -185,37 +178,6 @@ def _docker_backend(machine, session_id: str | None) -> Backend:
         mounts=_session_mounts(session_id),
         labels={MACHINE_LABEL: machine.id, CONVERSATION_LABEL: session_id},
         **common_kw,
-    )
-
-
-def _remote_sandbox_backend(machine, session_id: str | None) -> Backend:
-    from openprogram.host.backend.remote_sandbox import RemoteSandboxBackend
-
-    conn = machine.connection or {}
-    return RemoteSandboxBackend(
-        str(conn.get("base_url") or ""),
-        api_key=conn.get("api_token") or conn.get("api_key"),
-        sandbox_id=conn.get("sandbox_id") or session_id,
-        machine_id=str(getattr(machine, "id", None) or "remote_sandbox"),
-        timeout_s=float(conn.get("timeout_s") or 30.0),
-        allow_private=bool(conn.get("allow_private", False)),
-        workspace_id=conn.get("workspace_id", None),
-        org_id=conn.get("org_id", None),
-        project_id=conn.get("project_id", None),
-        inject_vault_secrets=bool(conn.get("inject_vault_secrets", True)),
-    )
-
-
-def _mesh_backend(machine, session_id: str | None) -> Backend:
-    del session_id
-    conn = machine.connection or {}
-    return MeshExecutionBackend(
-        node_id=str(conn.get("node_id") or getattr(machine, "id", "") or ""),
-        project_id=str(conn.get("project_id") or "default"),
-        route=conn.get("route") or None,
-        token=conn.get("token") or None,
-        timeout_s=float(conn.get("timeout_s") or 30.0),
-        machine_id=str(getattr(machine, "id", None) or ""),
     )
 
 
@@ -229,8 +191,6 @@ SHELLS.update({
     "ssh": Shell(_ssh_backend, remote_files=True),
     "wsl": Shell(_wsl_backend, remote_files=True),
     "docker": Shell(_docker_backend, instance_scope="conversation", remove_instances=_remove_docker_instances),
-    "remote_sandbox": Shell(_remote_sandbox_backend, remote_files=True),
-    "mesh": Shell(_mesh_backend, remote_files=True),
 })
 
 
@@ -243,15 +203,11 @@ __all__ = [
     "DEFAULT_DOCKER_IMAGE",
     "LocalBackend",
     "DockerBackend",
-    "MeshExecutionBackend",
-    "MeshTarget",
     "SshBackend",
     "UnavailableBackend",
     "WslBackend",
     "backend_for",
     "container_name",
-    "format_mesh_uri",
     "keeps_own_files",
-    "parse_mesh_uri",
     "wait_idle",
 ]

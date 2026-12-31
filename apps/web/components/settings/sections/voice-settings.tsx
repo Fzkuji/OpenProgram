@@ -20,6 +20,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
@@ -34,6 +35,8 @@ import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 
 type Engine = "auto" | "openai" | "groq" | "local";
 type Language = "auto" | SpokenLanguage;
+type CloudPolicy = "local_only" | "ask_before_cloud" | "cloud_allowed";
+type AudioAttachmentMode = "auto" | "transcribe" | "native" | "path_only";
 
 interface EngineRow {
   id: Exclude<Engine, "auto">;
@@ -60,6 +63,11 @@ interface VoiceStatus {
   engine: Engine;
   language: Language;
   model: string;
+  cloud_policy?: CloudPolicy;
+  cloud_approved_providers?: string[];
+  auto_transcribe_voice_messages?: boolean;
+  max_auto_transcribe_minutes?: number;
+  audio_attachment_mode?: AudioAttachmentMode;
   resolved_engine: Exclude<Engine, "auto"> | null;
   resolved_model: string;
   engines: EngineRow[];
@@ -97,7 +105,14 @@ export function VoiceSettings() {
   const model = modelDraft ?? status?.model ?? "";
   const setModel = setModelDraft;
   const [message, setMessage] = useState("");
+  const [maxMinutesDraft, setMaxMinutesDraft] = useState<string | null>(null);
   const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
+  const cloudPolicy: CloudPolicy = status?.cloud_policy ?? "ask_before_cloud";
+  const approvedProviders = status?.cloud_approved_providers ?? [];
+  const autoTranscribeVoice = status?.auto_transcribe_voice_messages ?? true;
+  const maxAutoMinutes = status?.max_auto_transcribe_minutes ?? 30;
+  const maxMinutesValue = maxMinutesDraft ?? String(maxAutoMinutes);
+  const audioMode: AudioAttachmentMode = status?.audio_attachment_mode ?? "auto";
   const speech = status?.speech;
   const voices = useSystemVoices();
   const systemVoice = useSystemVoice((s) => s.uri);
@@ -112,7 +127,7 @@ export function VoiceSettings() {
     return () => { live = false; };
   }, [missing]);
 
-  async function save(key: string, value: string) {
+  async function save(key: string, value: unknown) {
     setMessage("");
     try {
       const result = await jsonFetch<{ error?: unknown }>("/api/settings", {
@@ -121,8 +136,15 @@ export function VoiceSettings() {
       });
       if (result.error) throw new Error(errorDetailText(result.error, key));
       await refreshSettings(VOICE_STATUS_URL);
-      if (key === "voice.model") setModelDraft(null);
-      if (key === "tts.voice") setVoiceDraft(null);
+      if (key === "voice.model") {
+        setModelDraft((cur) => (cur?.trim() === String(value) ? null : cur));
+      }
+      if (key === "voice.max_auto_transcribe_minutes") {
+        setMaxMinutesDraft((cur) => (cur?.trim() === String(value) ? null : cur));
+      }
+      if (key === "tts.voice") {
+        setVoiceDraft((cur) => (cur?.trim() === String(value) ? null : cur));
+      }
     } catch (error) {
       const reason = (error as Error).message;
       setMessage(text(`Save failed: ${reason}`, `保存失败：${reason}`));
@@ -183,6 +205,36 @@ export function VoiceSettings() {
     { value: "auto", label: text("Detect automatically", "自动识别") },
     ...SPOKEN_LANGUAGES.map(({ code, name }) => ({ value: code, label: name })),
   ];
+  const cloudPolicyOptions: DropdownOption<CloudPolicy>[] = [
+    { value: "local_only", label: text("Local only", "仅本机处理") },
+    { value: "ask_before_cloud", label: text("Ask before cloud", "云端前询问") },
+    { value: "cloud_allowed", label: text("Allow cloud", "允许云端") },
+  ];
+  const cloudPolicyHint: Record<CloudPolicy, string> = {
+    local_only: text(
+      "Audio never leaves this computer. Cloud STT/TTS engines and server dictation fallback are disabled.",
+      "音频不会离开本机。已禁用云端转写/朗读服务以及系统听写服务端回退。",
+    ),
+    ask_before_cloud: text(
+      "Uses a ready local model silently; asks for confirmation before uploading audio to an unapproved cloud provider.",
+      "本机模型就绪时静默在本地处理；首次发送音频到未授权云端服务前先询问确认。",
+    ),
+    cloud_allowed: text(
+      "Allows configured cloud speech providers automatically when selected or in Auto order.",
+      "按配置或自动选择顺序自动使用已配置的云端语音服务。",
+    ),
+  };
+  const audioModeOptions: DropdownOption<AudioAttachmentMode>[] = [
+    { value: "auto", label: text("Auto", "自动") },
+    { value: "transcribe", label: text("Transcribe to text", "转写为文字") },
+    { value: "native", label: text("Native audio when supported", "优先原生音频") },
+    { value: "path_only", label: text("Keep file path only", "仅保留文件路径") },
+  ];
+  const providerLabel = (id: string) => ({
+    openai: "OpenAI",
+    groq: "Groq",
+    elevenlabs: "ElevenLabs",
+  } as Record<string, string>)[id] ?? id;
 
   const detail = (row: EngineRow) => {
     if (row.id === "local") {
@@ -265,6 +317,112 @@ export function VoiceSettings() {
             />
           </SettingsRow>
         ) : null}
+      </SettingsSection>
+
+      <SettingsSection
+        title={text("Privacy & audio messages", "隐私与语音消息")}
+        description={text(
+          "Controls whether voice messages and uploaded audio files may be sent to cloud speech providers, and how incoming audio is prepared.",
+          "控制语音消息与上传音频文件是否允许发送给云端语音服务，以及入站音频的处理方式。",
+        )}
+      >
+        <SettingsRow
+          label={text("Cloud audio privacy policy", "云端语音隐私策略")}
+          description={cloudPolicyHint[cloudPolicy]}
+        >
+          <SettingsDropdown
+            label={text("Cloud audio privacy policy", "云端语音隐私策略")}
+            value={cloudPolicy}
+            options={cloudPolicyOptions}
+            onChange={(value) => void save("voice.cloud_policy", value)}
+          />
+        </SettingsRow>
+        {cloudPolicy === "ask_before_cloud" && approvedProviders.length > 0 ? (
+          <SettingsRow
+            label={text("Approved cloud providers", "已授权的云端语音服务商")}
+            description={text(
+              "Audio may be sent to these providers without asking again.",
+              "以下云端服务商已获得授权，再次使用时不再重复询问。",
+            )}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {approvedProviders.map((provider) => (
+                <Badge key={provider} variant="default">{providerLabel(provider)}</Badge>
+              ))}
+              <Button
+                type="button"
+                variant="elevated"
+                size="sm"
+                onClick={() => void save("voice.cloud_approved_providers", [])}
+              >
+                {text("Revoke all", "全部撤销")}
+              </Button>
+            </div>
+          </SettingsRow>
+        ) : null}
+        <SettingsRow
+          label={text("Auto-transcribe voice messages", "自动转写语音消息")}
+          description={text(
+            "Automatically transcribe voice notes sent from iOS and chat channels according to the privacy policy.",
+            "按上方隐私策略自动转写来自 iOS 与聊天渠道的语音消息。",
+          )}
+        >
+          <Switch
+            aria-label={text("Auto-transcribe voice messages", "自动转写语音消息")}
+            checked={autoTranscribeVoice}
+            onCheckedChange={(checked) => void save("voice.auto_transcribe_voice_messages", checked)}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={text("Uploaded audio files", "上传音频附件处理方式")}
+          description={text(
+            "How uploaded MP3, WAV, M4A, OGG, and FLAC files are provided to the model. Keep file path only skips automatic transcription.",
+            "控制上传的 MP3、WAV、M4A、OGG、FLAC 文件如何提供给模型。“仅保留文件路径”不会自动转写。",
+          )}
+        >
+          <SettingsDropdown
+            label={text("Uploaded audio files", "上传音频附件处理方式")}
+            value={audioMode}
+            options={audioModeOptions}
+            onChange={(value) => void save("voice.audio_attachment_mode", value)}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={text("Max automatic transcription length", "自动转写最大时长（分钟）")}
+          description={text(
+            "Recordings longer than this (1–240 minutes) stay saved as files without automatic transcription.",
+            "超过此时长（1–240 分钟）的录音仅保留原文件，不自动转写。",
+          )}
+        >
+          <Input
+            type="number"
+            min={1}
+            max={240}
+            className="w-24 font-mono"
+            aria-label={text("Max automatic transcription length", "自动转写最大时长（分钟）")}
+            value={maxMinutesValue}
+            onChange={(event) => setMaxMinutesDraft(event.target.value)}
+            onBlur={() => {
+              const trimmed = maxMinutesValue.trim();
+              if (!trimmed) {
+                setMessage("");
+                setMaxMinutesDraft(null);
+                return;
+              }
+              const parsed = Number.parseInt(trimmed, 10);
+              if (!Number.isFinite(parsed) || String(parsed) !== trimmed || parsed < 1 || parsed > 240) {
+                setMessage(text("Enter a whole number between 1 and 240.", "请输入 1 到 240 之间的整数。"));
+                return;
+              }
+              setMessage("");
+              if (parsed !== maxAutoMinutes) {
+                void save("voice.max_auto_transcribe_minutes", parsed);
+              } else {
+                setMaxMinutesDraft(null);
+              }
+            }}
+          />
+        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection title={text("Engines on this computer", "这台电脑上的识别服务")}>

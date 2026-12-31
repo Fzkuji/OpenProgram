@@ -14,57 +14,13 @@ from openprogram.interfaces.server.replay_buffer import (
 )
 from openprogram.interfaces.server.routes import openai_compatible
 from openprogram.interfaces.server.server_runtime import broadcasts
-from openprogram.runtime.events import make_event
-from openprogram.runtime.events.webhooks import (
-    WebhookDeliveryWorker,
-    WebhookDispatcher,
-    WebhookStore,
-)
 from openprogram.runtime.scheduler import worker as sched_worker
 from openprogram.state.backend_adapter import (
     DistributedQueueAdapter,
     LocalSQLiteStateAdapter,
-    RedisStateAdapter,
     distributed_coordination_enabled,
     reset_state_backend_adapter,
 )
-
-
-class _FakeRedis:
-    def __init__(self) -> None:
-        self._kv: dict[str, bytes] = {}
-        self._lists: dict[str, list[str]] = {}
-        self._ttls: dict[str, int] = {}
-
-    def ping(self) -> bool:
-        return True
-
-    def get(self, key: str):
-        val = self._kv.get(key)
-        return val
-
-    def set(self, key: str, value: bytes | str, nx: bool = False, ex: int | None = None):
-        if nx and key in self._kv:
-            return False
-        raw = value.encode("utf-8") if isinstance(value, str) else bytes(value)
-        self._kv[key] = raw
-        if ex is not None:
-            self._ttls[key] = int(ex)
-        return True
-
-    def delete(self, key: str) -> int:
-        self._ttls.pop(key, None)
-        return 1 if self._kv.pop(key, None) is not None else 0
-
-    def scan_iter(self, match: str = "*"):
-        prefix = match[:-1] if match.endswith("*") else match
-        return [k for k in list(self._kv) if k.startswith(prefix)]
-
-    def expire(self, key: str, ttl: int) -> bool:
-        if key in self._kv:
-            self._ttls[key] = int(ttl)
-            return True
-        return False
 
 
 class _FakeClock:
@@ -81,7 +37,7 @@ class _MockWS:
         *,
         workspace_id: str | None = None,
         principal_id: str | None = None,
-        speaker_kind: str = "api_key",
+        speaker_kind: str = "oauth_client",
         authority_tier: str = "paired",
     ) -> None:
         self.sent: list[str] = []
@@ -117,7 +73,6 @@ def _clean_singletons(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", raising=False)
     monkeypatch.delenv("OPENPROGRAM_SHARED_LIMITERS", raising=False)
-    monkeypatch.delenv("OPENPROGRAM_STATE_BACKEND", raising=False)
     reset_state_backend_adapter()
     reset_replay_buffer()
     broadcasts.uninstall_cross_worker_broadcast_bridge()
@@ -133,7 +88,7 @@ def _clean_singletons(tmp_path, monkeypatch):
     reset_state_backend_adapter()
 
 
-def test_distributed_queue_adapter_sqlite_and_redis(tmp_path, monkeypatch) -> None:
+def test_distributed_queue_adapter_sqlite(tmp_path, monkeypatch) -> None:
     assert distributed_coordination_enabled() is False
     monkeypatch.setenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "1")
     assert distributed_coordination_enabled() is True
@@ -194,26 +149,6 @@ def test_distributed_queue_adapter_sqlite_and_redis(tmp_path, monkeypatch) -> No
         assert adapter.queue_depth("runs") == {"ready": 0, "leased": 0, "total": 0}
     finally:
         adapter.close()
-
-    # RedisStateAdapter parity with minimal fake Redis client
-    rclock = _FakeClock(2000.0)
-    radapter = RedisStateAdapter(client=_FakeRedis(), clock=rclock)
-    assert isinstance(radapter, DistributedQueueAdapter)
-    r1 = radapter.enqueue("q", b"one", priority=2, dedupe_key="d1")
-    assert radapter.enqueue("q", b"dup", priority=2, dedupe_key="d1") == r1
-    r2 = radapter.enqueue("q", b"two", priority=9)
-    assert radapter.queue_depth("q") == {"ready": 2, "leased": 0, "total": 2}
-    got1 = radapter.lease_next("q", consumer="ra", visibility_timeout_s=5.0)
-    assert got1 is not None and got1.job_id == r2
-    assert radapter.extend_lease("q", r2, consumer="rb") is False
-    assert radapter.extend_lease("q", r2, consumer="ra", visibility_timeout_s=20.0) is True
-    rclock.now += 10.0
-    assert radapter.queue_depth("q") == {"ready": 1, "leased": 1, "total": 2}
-    assert radapter.nack("q", r2, consumer="ra") is True
-    assert radapter.ack("q", r2, consumer="ra") is False  # already nacked
-    got2 = radapter.lease_next("q", consumer="rb", visibility_timeout_s=5.0)
-    assert got2 is not None and got2.job_id == r2 and got2.attempts == 2
-    assert radapter.ack("q", r2, consumer="rb") is True
 
 
 def test_cross_worker_broadcast_bridge_fanout_and_tenant_isolation(tmp_path) -> None:
@@ -299,18 +234,18 @@ def test_cross_worker_responses_kv_continuation_and_tenant_isolation(tmp_path) -
         assert openai_compatible._conversation_allowed_for_actor(
             "api_conv_1",
             {"session_id": "api_conv_1", "agent_id": "main"},
-            {"speaker_kind": "api_key", "workspace_id": "ws_alpha", "principal_id": "user_2", "scopes": ["chat:write"]},
+            {"speaker_kind": "oauth_client", "workspace_id": "ws_alpha", "principal_id": "user_2", "scopes": ["chat:write"]},
         ) is True
         assert openai_compatible._conversation_allowed_for_actor(
             "api_conv_1",
             {"session_id": "api_conv_1", "agent_id": "main"},
-            {"speaker_kind": "api_key", "workspace_id": "ws_beta", "principal_id": "user_3", "scopes": ["chat:write"]},
+            {"speaker_kind": "oauth_client", "workspace_id": "ws_beta", "principal_id": "user_3", "scopes": ["chat:write"]},
         ) is False
     finally:
         adapter.close()
 
 
-def test_multiworker_scheduler_and_webhook_distributed_leases(tmp_path, monkeypatch) -> None:
+def test_multiworker_scheduler_distributed_lease(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "1")
     shared_adapter = LocalSQLiteStateAdapter(tmp_path / "state_adapter.db")
     try:
@@ -358,45 +293,5 @@ def test_multiworker_scheduler_and_webhook_distributed_leases(tmp_path, monkeypa
         assert fired_w1 == 1
         assert fired_w2 == 0
         assert claims["n"] == 1
-
-        # WebhookDeliveryWorker auto-binds distributed lock adapter when enabled
-        wh_store = WebhookStore(tmp_path / "wh.db", state_dir=tmp_path)
-        try:
-            wh_store.create_subscription(
-                url="https://127.0.0.1/cb",
-                event_types=("execution.completed",),
-                workspace_id="ws_1",
-                allow_private_urls=True,
-            )
-            sent_urls: list[str] = []
-            disp = WebhookDispatcher(
-                wh_store,
-                sender=lambda url, _h, _b: (sent_urls.append(url) or 200, None),
-                allow_private_urls=True,
-            )
-            queued = disp.enqueue_event(
-                make_event("execution.completed", "runtime", {"workspace_id": "ws_1"})
-            )
-            assert len(queued) == 1
-            delivery_id = queued[0].delivery_id
-
-            # Auto-bound lock adapter exists because OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE=1
-            w1 = WebhookDeliveryWorker(wh_store, disp, worker_id="wh-1")
-            w2 = WebhookDeliveryWorker(wh_store, disp, worker_id="wh-2")
-            assert w1._lock_adapter is not None
-            assert w2._lock_adapter is not None
-
-            # Simulate delivery lease currently held by another worker
-            assert shared_adapter.acquire(f"webhook_delivery:{delivery_id}", owner="wh-holder", ttl_s=60.0) is True
-            assert w2.run_once(now=9999999999.0) == []
-            assert sent_urls == []
-
-            shared_adapter.release(f"webhook_delivery:{delivery_id}", owner="wh-holder")
-            # Now w1 acquires lease and delivers once cleanly
-            res = w1.run_once(now=9999999999.0)
-            assert len(res) == 1 and res[0].status == "delivered"
-            assert sent_urls == ["https://127.0.0.1/cb"]
-        finally:
-            wh_store.close()
     finally:
         shared_adapter.close()

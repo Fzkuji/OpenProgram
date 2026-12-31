@@ -134,8 +134,6 @@ def create_task(
     prompt: str | None = None,
     command: str | None = None,
     reminder: str | None = None,
-    workflow: str | None = None,
-    input_data: dict[str, Any] | None = None,
     wake: bool = False,
     cron: str | None = None,
     run_at: str | None = None,
@@ -159,16 +157,13 @@ def create_task(
     prompt = str(prompt or "").strip() or None
     command = str(command or "").strip() or None
     reminder = str(reminder or "").strip() or None
-    workflow = str(workflow or "").strip() or None
-    if sum(bool(body) for body in (prompt, command, reminder, workflow)) != 1:
-        raise ValueError("pass exactly one of prompt, command, reminder, or workflow")
+    if sum(bool(body) for body in (prompt, command, reminder)) != 1:
+        raise ValueError("pass exactly one of prompt, command, or reminder")
     if task_type == "monitor" and not prompt:
         raise ValueError("monitor tasks require a prompt")
     _check_command(prompt, reminder, wake)
     if wake and not reminder:
         raise ValueError("wake applies only to reminders")
-    if input_data is not None and not isinstance(input_data, dict):
-        raise ValueError("input_data must be a mapping")
     if not enabled and task_type == "once" and not run_at:
         cron_value, run_at_value = None, None
     else:
@@ -192,7 +187,7 @@ def create_task(
         entry_id = store._mint_id()
         body_kind, body = next(
             (kind, value) for kind, value in
-            (("prompt", prompt), ("command", command), ("reminder", reminder), ("workflow", workflow)) if value
+            (("prompt", prompt), ("command", command), ("reminder", reminder)) if value
         )
         now = int(time.time())
         entry: dict[str, Any] = {
@@ -206,8 +201,6 @@ def create_task(
             "memory_refs": refs,
             body_kind: body,
         }
-        if body_kind == "workflow" and input_data:
-            entry["input_data"] = dict(input_data)
         if body_kind == "reminder":
             entry["wake"] = bool(wake)
         # Where the task was set, for that conversation's Activity panel. Not
@@ -237,11 +230,10 @@ def create_task(
             origin_execution_id=_wake_origin(task_type, bool(wake)),
             watch=watch,
             event=event,
-            input_data=input_data if body_kind == "workflow" else None,
         )
         entries = store._load(path)
         entries.append(entry)
-        store.upsert_task_entry(path, entries, entry)
+        store._save(path, entries)
     _tasks_changed()
     if event:
         from openprogram.runtime.scheduler import event_tasks
@@ -294,7 +286,7 @@ def update_task(
 ) -> dict[str, Any]:
     allowed = {
         "title", "enabled", "notes", "cron", "run_at", "prompt", "command",
-        "reminder", "workflow", "input_data", "wake", "memory_refs", "cwd", "watch", "event",
+        "reminder", "wake", "memory_refs", "cwd", "watch", "event",
     }
     if not isinstance(patch, dict) or not set(patch).issubset(allowed):
         raise ValueError("unsupported scheduler update field")
@@ -395,11 +387,10 @@ def update_task(
                 origin_execution_id=_wake_origin(task_type, bool(updated.get("wake")), current),
                 watch=watch,
                 event=event,
-                input_data=updated.get("input_data") if body_kind == "workflow" else None,
             )
             updated.pop("cwd", None)
             entries[index] = updated
-            store.upsert_task_entry(path, entries, updated)
+            store._save(path, entries)
             break
         else:
             raise KeyError(task_id)
@@ -429,7 +420,7 @@ def delete_task(task_id: str, *, by: str = "") -> bool:
         if len(kept) == len(entries):
             return False
         gone = next(row for row in entries if row.get("id") == task_id)
-        store.delete_task_entry(path, kept, task_id)
+        store._save(path, kept)
     if gone.get("type") == "event":
         from openprogram.runtime.scheduler import event_tasks
 

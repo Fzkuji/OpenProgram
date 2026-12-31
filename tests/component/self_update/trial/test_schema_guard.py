@@ -83,6 +83,12 @@ def test_a_new_revision_may_rewrite_bookkeeping(database):
     assert _problems(database, "INSERT INTO store_meta VALUES ('normalised', 'abc')") == []
 
 
+def test_statistics_that_every_model_request_rewrites_are_no_migration(database):
+    _execute(database, "CREATE TABLE prefix_baselines (lane TEXT PRIMARY KEY, expected TEXT); INSERT INTO prefix_baselines VALUES ('a', '')")
+    assert _problems(database, "UPDATE prefix_baselines SET expected = 'settings'") == []
+    assert _problems(database, "DROP TABLE prefix_baselines") != []
+
+
 def test_a_missing_database_fails(database, tmp_path):
     before = schema_guard.snapshot(database)
     database.unlink()

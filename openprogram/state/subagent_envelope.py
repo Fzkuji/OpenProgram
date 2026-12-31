@@ -146,8 +146,11 @@ class SubagentBudgetEnvelope:
     read_only: bool = False
 
     def restricted_fields(self) -> tuple[str, ...]:
-        """Name explicit restrictions, including an allowed list containing no tools."""
-        return tuple(field.name for field in fields(self) if getattr(self, field.name) != field.default)
+        """The explicit restrictions an outside agent could break, including an
+        allowed list containing no tools. Not the cost limit: what an outside
+        agent spends is unknown, and an unknown cost blocks nothing."""
+        return tuple(field.name for field in fields(self)
+                     if field.name != "max_cost_usd" and getattr(self, field.name) != field.default)
 
     @classmethod
     def from_dict(cls, raw: Any) -> "SubagentBudgetEnvelope":

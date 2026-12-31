@@ -5,7 +5,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Route</th><th scope="col">Shows</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">/memory</code></th><td>Standard 64px title bar with a <strong>Memory settings</strong> link. Topics, Timeline, Recent and Core above the Topic tree. No Topics yet: an empty state linking to settings.</td></tr>
+<tr><th scope="row"><code translate="no">/memory</code></th><td>Routes into <strong>History → Memory</strong> (standalone <code translate="no">MemoryPage</code> also exposes a Personal / Project / Agent space switcher via <code translate="no">GET /api/memory/spaces</code>). Five tabs: Topics, Timeline, Recent, Core (with dropped/map-truncation badges and per-block Pin/Unpin), and Recall (interactive explainable recall tester), plus a collapsible writer health &amp; Flush/Organize strip.</td></tr>
 <tr><th scope="row"><code translate="no">/settings/memory</code></th><td>Lifecycle summary, then the controls below, on the shared Settings header, gutter, section and row styles. The summary is the only Memory-specific structure.</td></tr>
 </tbody>
 </table>
@@ -18,17 +18,23 @@
 <tr><th scope="row">Enable Memory</th><td><code translate="no">memory.backend</code></td><td><strong>on</strong> (<code translate="no">local</code>), off (<code translate="no">none</code>). Needs a restart.</td></tr>
 <tr><th scope="row">Storage</th><td></td><td>Read-only: Topic Markdown, derived views, Git history</td></tr>
 <tr><th scope="row">Writer model</th><td><code translate="no">memory.writer.model</code></td><td><strong>Automatic</strong> (each conversation's own model; organizing: last used, else the default Agent's) or an enabled model</td></tr>
+<tr><th scope="row">Extraction model</th><td><code translate="no">memory.writer.extract_model</code></td><td><strong>Same as writer</strong> (empty) or an enabled lightweight model for Phase-1 extraction</td></tr>
 <tr><th scope="row">Automatic writing</th><td><code translate="no">memory.writer.enabled</code></td><td><strong>on</strong></td></tr>
+<tr><th scope="row">Write trigger</th><td><code translate="no">memory.writer.trigger</code></td><td><strong>auto</strong>, compaction, tokens</td></tr>
 <tr><th scope="row">Write frequency</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K, <strong>16K</strong>, 32K</td></tr>
+<tr><th scope="row">Idle delay</th><td><code translate="no">memory.writer.idle_minutes</code></td><td>5, 10, <strong>20</strong>, 60, 120 minutes</td></tr>
+<tr><th scope="row">Write imported conversations</th><td><code translate="no">memory.writer.imported_sessions</code></td><td><strong>off</strong></td></tr>
+<tr><th scope="row">Daily organizing cap</th><td><code translate="no">memory.organize.daily_tokens</code></td><td>100K, <strong>300K</strong>, 1M, 3M, 0 (unlimited)</td></tr>
 <tr><th scope="row">Verify after writing</th><td><code translate="no">memory.writer.verify</code></td><td><strong>off</strong></td></tr>
 <tr><th scope="row">Recall method</th><td><code translate="no">memory.retrieval.method</code></td><td><strong>Auto</strong> (hybrid when available, BM25 fallback), Agent, Keyword (BM25), Semantic, Hybrid</td></tr>
-<tr><th scope="row">Embedding model</th><td><code translate="no">memory.retrieval.embedding_model</code></td><td>Status, plus <strong>Install</strong> while missing: about 110 MB with the packages, about 90 MB without; optional multilingual preset or local ONNX path</td></tr>
+<tr><th scope="row">Embedding model</th><td><code translate="no">memory.retrieval.embedding_model</code></td><td>Status badge, English-only warning on default <code translate="no">all-minilm</code>, preset selector (<code translate="no">multilingual-e5-small</code>, <code translate="no">bge-small-zh</code>, <code translate="no">paraphrase-multilingual-minilm</code>), plus <strong>Install</strong> while missing</td></tr>
 <tr><th scope="row">Hybrid weighting</th><td><code translate="no">memory.retrieval.hybrid.weighting</code></td><td>Weights: <a href="../../../capabilities/memory-settings.html">Memory settings</a>. Default <strong>Automatic</strong>. Hybrid only.</td></tr>
 <tr><th scope="row">Favour well-matched Topics</th><td><code translate="no">memory.retrieval.hybrid.file_boost</code></td><td><strong>on</strong>. Hybrid only.</td></tr>
 <tr><th scope="row">Recall depth</th><td><code translate="no">memory.retrieval.top_k</code></td><td>3, <strong>5</strong>, 8, 10. Off in Agent mode.</td></tr>
-<tr><th scope="row">Project memory</th><td><code translate="no">memory.layers.project</code></td><td><strong>on</strong></td></tr>
+<tr><th scope="row">Project memory</th><td><code translate="no">memory.layers.project</code></td><td><strong>on</strong> (stored under <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>)</td></tr>
 <tr><th scope="row">Write to project memory</th><td><code translate="no">memory.layers.project_writes</code></td><td><strong>on</strong>. Needs Project memory.</td></tr>
 <tr><th scope="row">Core Memory in every chat</th><td><code translate="no">memory.core.inject</code></td><td><strong>on</strong>; independent of the recall method</td></tr>
+<tr><th scope="row">Core Memory token budget</th><td><code translate="no">memory.core.max_tokens</code></td><td>1,000, <strong>2,000</strong>, 3,000, 4,000, 6,000 stripped tokens</td></tr>
 <tr><th scope="row">Recent view size</th><td><code translate="no">memory.recent.limit</code></td><td>25, <strong>50</strong>, 100</td></tr>
 <tr><th scope="row">Workspace</th><td></td><td>Read-only path; Runtime-managed files stay read-only</td></tr>
 </tbody>
@@ -57,7 +63,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/settings?scope=memory</code></th><td>The <code translate="no">memory.*</code> rows. Its failure shows an error and leaves controls disabled.</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/memory/status?settings=true</code></th><td><code translate="no">workspace_path</code>, <code translate="no">embedding_available</code>, <code translate="no">embedding_packages</code>, and <code translate="no">embedding_size</code> / <code translate="no">embedding_size_zh</code>, the download the Install button states, from the Features row. Skips <code translate="no">store.ensure()</code> and the workspace inspector; checks files and package specs without importing numerical code or loading weights.</td></tr>
-<tr><th scope="row"><code translate="no">/api/models/enabled</code></th><td>Writer choices. Runs in FastAPI's worker thread, off the event loop.</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>Enabled models for Writer and Extraction model selectors (<code translate="no">api.listPickerModels</code>).</td></tr>
+<tr><th scope="row">Memory page actions</th><td><code translate="no">POST /api/memory/core/pin</code> (pin/unpin Core blocks), <code translate="no">POST /api/memory/recall</code> (explainable recall tester), <code translate="no">POST /api/memory/flush</code>, <code translate="no">POST /api/memory/organize</code>, and <code translate="no">GET /api/memory/spaces</code> (Personal, Project, and Agent spaces).</td></tr>
 </tbody>
 </table>
 <p class="note">The page appears once, whole, after all three settle. A failed status or model request does not block the settings rows. No agent runtime settings are requested.</p>

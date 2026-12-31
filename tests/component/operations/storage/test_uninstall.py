@@ -62,31 +62,6 @@ def test_the_data_is_kept_by_default(home, done, capsys):
     assert f"Your data stays in {state}." in capsys.readouterr().out
 
 
-def test_of_the_keychain_only_the_key_openprogram_saved_for_zed_is_taken_out(home, monkeypatch):
-    """agy keeps its Google sign-in there itself; whichever account it is on, it stays as it is."""
-    from openprogram.host._platform import keychain as system
-    from openprogram.models.gateway import kept_picks, stash
-    from openprogram.models.gateway.agents import agy_keyring, keychain
-
-    reached: list = []
-    monkeypatch.setattr(system, "_run", lambda args, line=None: reached.append(list(args))
-                        or subprocess.CompletedProcess(args, 0, "", ""))
-    monkeypatch.setattr(keychain, "ALLOW_IN_TESTS", True)
-    monkeypatch.setattr(agy_keyring, "keyring_here", agy_keyring.MacKeychain)
-    monkeypatch.setattr(uninstall, "_stop", lambda _problems: True)
-    monkeypatch.setattr(uninstall, "_delete_afterwards", lambda paths, empty: None)
-    monkeypatch.setattr(uninstall, "_forget_windows_path", lambda folder: None)
-    kept_picks.keep("agy", {"switch_only": "on", "account": "someone@example.com"})
-    for agent in ("zed", "agy"):
-        stash.put(agent, {"files": {}, "values": {}})
-    assert _run("--yes") == 0 and reached == [], "Zed's own key, which OpenProgram did not save"
-
-    stash.put("zed", {"files": {}, "values": {}})
-    kept_picks.keep("zed", {"keychain": "on", "saved": "http://127.0.0.1:18100/openai/v1 mark"})
-    assert _run("--yes") == 0
-    assert reached == [["delete-internet-password", "-s", "http://127.0.0.1:18100/openai/v1", "-a", "Bearer"]]
-
-
 def test_nobody_to_ask_and_no_yes_removes_nothing(home, done, capsys):
     assert _run("--remove-data") == 2 and done == []
     assert "Add --yes" in capsys.readouterr().err
@@ -150,6 +125,22 @@ def test_data_stays_while_another_app_cannot_be_put_back(home, done, monkeypatch
     assert _run("--yes", "--remove-data") == 1
     assert (home / ".openprogram" / "config.json").exists()
     assert "claude_desktop: it is gone" in capsys.readouterr().err
+
+
+def test_the_record_of_an_app_no_longer_known_does_not_keep_the_data(home, done, monkeypatch):
+    from openprogram.models.gateway import agents, stash
+    from openprogram.models.gateway.agents import engine
+
+    monkeypatch.setattr(agents, "all_agents", lambda: [])
+    monkeypatch.setattr(uninstall, "_disconnect", engine.disconnect_all)
+    settings = home / "gone.json"
+    settings.write_text('{"model": "x/y"}', encoding="utf-8")
+    stash.put("gone", {"files": {str(settings): {"format": "json", "originals": {"model": {"had": False}},
+                                                 "wrote": {"model": {"set": "x/y"}}}}, "values": {"model": "x/y"}})
+
+    assert _run("--yes", "--remove-data") == 0
+    assert json.loads(settings.read_text(encoding="utf-8")) == {}
+    assert not (home / ".openprogram" / "config.json").exists()
 
 
 def test_a_folder_somebody_chose_is_never_deleted(home, done, tmp_path, monkeypatch, capsys):

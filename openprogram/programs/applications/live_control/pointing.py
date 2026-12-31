@@ -1,13 +1,16 @@
 """Resolve a spoken pointer command on one picture and describe the evidence after dispatch."""
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass
+import math
 import shlex
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.pictures import Grid, Picture
 
-from .commands import Command, CoordinateSpace, Rejected, parse_element_ref, parse_line, to_frame_pixels
+from .commands import (Command, CoordinateSpace, Rejected, _decode_escapes, _parse_tokens, parse_element_ref, parse_line,
+                       to_frame_pixels)
 from .elements import ElementEntry, ElementTracker
 from .frames import Frame
 
@@ -26,44 +29,54 @@ def _read(frame: Frame) -> list[ocr.TextBox]:
         return []
 
 
-def parse_input(line: str) -> Command | Rejected | None:
-    # The shared pixel parser removes quotes. Keep literal names such as "#1" distinct from numbered controls.
-    words = line.split(maxsplit=1)
-    if words and words[0].lower() in ("click", "double", "drag") and ('"' in line or "'" in line):
-        return Rejected(line, "expected a quoted visible label or two drag targets in the current picture")
-    return parse_line(line)
+@dataclass(frozen=True)
+class Named:
+    """A pointer line that gives a target by its visible label or a description. ``terms`` are (ref, text)."""
+
+    line: str
+    verb: str
+    options: str
+    terms: tuple[tuple[str | None, str], ...]
 
 
-def resolve_named(bad: Rejected, frame: Frame, elements: ElementTracker | None,
-                  space: CoordinateSpace) -> Command | Rejected:
-    """Use a current element first. Read missing labels only once, including both ends of a drag."""
+def words(line: str) -> list[str]:
+    """The words and quoted texts of a line; none where its quotes do not match."""
     try:
-        verb, *args = shlex.split(bad.line, posix=False)
+        return [_decode_escapes(word) for word in _parse_tokens(line)]
+    except ValueError:
+        return []
+
+
+def parse_input(line: str) -> Command | Named | Rejected | None:
+    # The shared pixel parser removes quotes. Keep literal names such as "#1" distinct from numbered controls.
+    verb, *rest = line.split() or [""]
+    verb = verb.lower()
+    if verb not in ("click", "double", "drag") or not (
+            '"' in line or "'" in line or verb == "drag" and any(map(parse_element_ref, rest))):
+        return parse_line(line)
+    bad = Rejected(line, f"{verb} takes a quoted label or description, #ID, or X Y"
+                         + (" for each end, both of the same kind" if verb == "drag" else ""))
+    try:
+        args = shlex.split(line, posix=False)[1:]
     except ValueError:
         return bad
-    verb = verb.lower()
-    button = ""
-    if verb == "click" and len(args) == 2 and args[-1] in ("left", "right", "middle"):
-        button = args.pop()
-    if verb not in ("click", "double", "drag") or len(args) != (2 if verb == "drag" else 1):
-        return bad
+    count = 2 if verb == "drag" else 1
     terms: list[tuple[str | None, str]] = []
-    for raw in args:
+    for raw in args[:count]:
         ref = parse_element_ref(raw)
-        if not ref and not (len(raw) > 2 and raw[0] in ('"', "'") and raw[-1] == raw[0]):
+        if not ref and not (len(raw) > 2 and raw[0] in ('"', "'") and raw[-1] == raw[0] and raw[1:-1].strip()):
             return bad
         terms.append((ref, ref or raw[1:-1].strip()))
-    points = local_targets(verb, terms, bad, frame, elements)
-    if isinstance(points, Rejected):
-        return points
-    command = target_command(verb, button, points, frame, space)
-    return replace(command, raw=bad.line) if isinstance(command, Command) else bad
+    options = " ".join(args[count:])
+    if len(terms) != count or isinstance(parse_line(f"{verb} {' 0' * 2 * count} {options}"), Rejected):
+        return bad
+    return Named(line, verb, options, tuple(terms))
 
 
 Point = tuple[float, float] | str
 
 
-def target_command(verb: str, button: str, points: list[Point | None], frame: Frame,
+def target_command(verb: str, options: str, points: list[Point | None], frame: Frame,
                    space: CoordinateSpace) -> Command | Rejected:
     parts = [verb]
     for point in points:
@@ -76,18 +89,15 @@ def target_command(verb: str, button: str, points: list[Point | None], frame: Fr
         if space == "norm1000":
             x, y = 1000 * x / frame.width, 1000 * y / frame.height
         parts.extend((str(x), str(y)))
-    return parse_line(" ".join([*parts, button]).strip())
+    return parse_line(" ".join([*parts, options]).strip())
 
 
-def local_targets(verb: str, terms: list[tuple[str | None, str]], bad: Rejected, frame: Frame,
-                  elements: ElementTracker | None, *, descriptions: bool = False) -> list[Point | None] | Rejected:
-    """None marks an unresolved description. Check all other endpoints for ambiguity first."""
+def local_targets(named: Named, frame: Frame, elements: ElementTracker | None) -> list[Point | None] | Rejected:
+    """Use a current element first, and read missing labels only once. None marks a text that was not found."""
     entries = _entries(frame, elements)
     boxes = None
     points: list[Point | None] = []
-    for ref, label in terms:
-        if not label:
-            return bad
+    for ref, label in named.terms:
         name = label.casefold()
         hits = [(e.pixel_center, e.ref) for e in entries if (e.ref == ref if ref else e.label.casefold() == name)]
         if not hits and not ref:
@@ -95,25 +105,25 @@ def local_targets(verb: str, terms: list[tuple[str | None, str]], bad: Rejected,
                 boxes = _read(frame)
             hits = [(box.center, "") for box in boxes if box.text.strip().casefold() == name]
         if not hits:
-            if descriptions and not ref:
+            if not ref:
                 points.append(None)
                 continue
-            return Rejected(bad.line, f"{label!r} not found in {frame.surface}. Locate it again in the new picture.")
+            return Rejected(named.line, f"{label!r} not found in {frame.surface}. Locate it again in the new picture.")
         if len(hits) != 1:
             choices = ", ".join(f"{key} ({x},{y})".strip() for (x, y), key in hits[:8])
-            return Rejected(bad.line, f"Multiple matches for {label!r} in {frame.surface}: {choices}. Choose by ref or position.")
+            return Rejected(named.line, f"Multiple matches for {label!r} in {frame.surface}: {choices}. Choose by ref or position.")
         (x, y), key = hits[0]
-        if key and verb != "drag":
+        if key and named.verb != "drag":
             # The executor verifies the live control at dispatch, including moves and role changes.
             points.append(key)
             continue
         if key and elements:
             live = elements.resolve_ref(key, frame)
             if not live.ok or not live.screen_point or not live.entry or live.entry.pixel_center != (x, y):
-                return Rejected(bad.line, "Drag target changed. Locate both ends in the new picture.")
+                return Rejected(named.line, "Drag target changed. Locate both ends in the new picture.")
             target = frame.to_screen_point(x, y)
             if any(abs(a - b) > 1 for a, b in zip(target, live.screen_point)):
-                return Rejected(bad.line, "Drag target moved. Locate both ends in the new picture.")
+                return Rejected(named.line, "Drag target moved. Locate both ends in the new picture.")
         points.append((x, y))
     return points
 
@@ -136,14 +146,26 @@ def _patch_changed(a: Grid, b: Grid, point: tuple[float, float], radius: int = 6
     return changed > (right - left) * (end - top) / 6
 
 
-def target_changed(before: Frame, after: Frame, cmd: Command, space: CoordinateSpace) -> bool:
-    """Recheck a small patch at each contact before dispatch. Ignore changes elsewhere."""
+def _near(point: tuple[float, float], contacts: list[tuple[float, float]], reach: float) -> bool:
+    """Whether ``point`` lies where an earlier line clicked, or along the way it dragged."""
+    (ax, ay), (bx, by) = contacts[0], contacts[-1]
+    length = (bx - ax) ** 2 + (by - ay) ** 2
+    t = max(0.0, min(1.0, ((point[0] - ax) * (bx - ax) + (point[1] - ay) * (by - ay)) / length)) if length else 0.0
+    return math.dist(point, (ax + t * (bx - ax), ay + t * (by - ay))) <= reach
+
+
+def target_changed(before: Frame, after: Frame, cmd: Command, space: CoordinateSpace,
+                   touched: Sequence[list[tuple[float, float]]] = ()) -> bool:
+    """Recheck a small patch at each contact before dispatch. Ignore changes elsewhere, and what the lines before it
+    (``touched``: the contacts of each) changed themselves."""
     if before.jpeg == after.jpeg:
         return False
     a, b = Picture(before.jpeg).grid, Picture(after.jpeg).grid
     if not a or not b or a[:4] != b[:4]:
         return True
-    return any(_patch_changed(a, b, xy) for xy in input_pixels(cmd, before, space))
+    reach = 8 * a[0] / a[2]
+    return any(_patch_changed(a, b, xy) for xy in input_pixels(cmd, before, space)
+               if not any(_near(xy, contacts, reach) for contacts in touched))
 
 
 def _below_menu(a: Grid, b: Grid, top: float) -> bool:
@@ -194,8 +216,8 @@ def drag_evidence(info: dict, destination: str | None = None) -> dict:
     if info.get("effect") == "unchanged":
         observation = "Drag dispatched. Picture unchanged."
     hints = {
-        "absent": "No item at the destination yet. For a requested file transfer use window_steps read, "
-                  "then copy_into or an explicitly requested move_into with the item and folder refs.",
+        "absent": "No item at the destination yet. For a requested file transfer look with read, "
+                  "then act copy_into, or move_into if a move was requested, with the two refs.",
         "appeared": "An item with this name appeared. Check its contents before claiming success.",
         "already_present": "This name existed at the destination before this gesture. Check the item.",
     }
@@ -211,7 +233,7 @@ def outcome(before: Frame | None, after: Frame | None, cmd: Command,
     if before and after and before.geometry != after.geometry:
         return {"effect": "view_changed", "status": f"Input dispatched. Now showing {after.surface}. Locate targets anew."}
     if not before or not after:
-        return {"effect": "unknown", "status": "Input dispatched. No comparable picture. Use look before continuing."}
+        return {"effect": "unknown", "status": "Input dispatched. No comparable picture. Look before continuing."}
     points = input_pixels(cmd, before, space)
     if not points and cursor is not None:
         # Native reference actions give the screen point, not frame pixels.

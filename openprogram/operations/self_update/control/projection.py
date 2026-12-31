@@ -45,8 +45,6 @@ def _optional(path):
 
 def _runtime(store, record):
     from .recovery import SYSTEM_CHECKS
-    from ..repair.owner_repair import load_repair
-    from ..repair.owner_repair import read_result
     from .rollback_intent import load_rollback_intent
 
     request, state = record.request, record.state
@@ -62,7 +60,7 @@ def _runtime(store, record):
     }.get(state.phase)
     gate = state.detail.get(key) if key else None
     earliest, latest = request.created_at, state.updated_at
-    # A candidate rebased onto the development line lands under another SHA.
+    # A candidate that was rebased lands under another SHA.
     landed = state.detail.get("landed_sha", request.candidate_sha)
     expected = landed if state.phase in {UpdatePhase.VERIFYING, UpdatePhase.SUCCEEDED} else None
     if state.phase is UpdatePhase.ROLLED_BACK:
@@ -71,15 +69,6 @@ def _runtime(store, record):
             return None
         expected, earliest = intent["previous_revision"], intent["started_at"]
         latest = min(latest, intent["deadline"])
-    # Manual recovery can preserve the original failure phase. Its separate
-    # receipt, not an older candidate gate, proves the later observation.
-    repair = load_repair(store, record)
-    if repair is not None:
-        result = read_result(store, repair)
-        if result is None or result["status"] != "recovered":
-            return None
-        gate, key = result["system_gate"], "owner_repair"
-        expected, earliest, latest = repair["plan"]["target_revision"], repair["created_at"], result["at"]
     if not isinstance(gate, dict) or set(gate) != {
         "schema", "candidate_sha", "attempt", "worker_pid", "verified_at", "checks",
     }:
@@ -133,39 +122,20 @@ def _verifier(store, record):
                 evidence_id=f"verifier:{record.state.attempt}:{_digest(receipt)}")
 
 
-def _version_rollback_available(store) -> bool:
-    """On versions, a rollback needs a retained version to go back to."""
+def _rollback_available(store, record) -> bool:
+    """Whether a switch under way has a retained version to go back to."""
     from openprogram.host._platform import runtime_layout as paths
     from ..versions import pointer
+    from .switch import owns
 
+    if not owns(record) or record.state.phase not in {UpdatePhase.ACTIVATING, UpdatePhase.VERIFYING}:
+        return False
     layout = paths.for_state(store.root.parent)
     try:
         target = pointer.read(layout).fallback()
     except pointer.PointerError:
         return False
     return target is not None and layout.version(target[0]).is_dir()
-
-
-def _rollback_available(store, record, runtime):
-    from .commit_intent import read_journal
-    from .supervisor import _validate_transaction_path
-    from .switch import owns
-
-    if owns(record):
-        return record.state.phase in {UpdatePhase.ACTIVATING, UpdatePhase.VERIFYING} and _version_rollback_available(store)
-    if (record.state.phase is not UpdatePhase.VERIFYING or runtime is None
-            or record.state.detail.get("rollback_available") is not True):
-        return False
-    path = record.state.detail.get("transaction_dir")
-    if not isinstance(path, str):
-        return False
-    try:
-        transaction = _validate_transaction_path(Path(path))
-        journal = read_journal(transaction)
-        previous = transaction / "previous.app"
-        return journal["phase"] == "activated" and previous.is_dir() and not previous.is_symlink()
-    except (OSError, ValueError, RuntimeError):
-        return False
 
 
 def _project(store, record):
@@ -203,14 +173,10 @@ def _project(store, record):
         created_at=request.created_at, updated_at=state.updated_at,
         candidate_revision=request.candidate_sha, changed_paths=list(request.changed_paths),
         target_app=DEFAULT_APP_PATH, last_verified_runtime=runtime,
-        rollback_available=_rollback_available(store, record, runtime),
+        rollback_available=_rollback_available(store, record),
         verifier_verdict=None if verifier is None else verifier["verdict"], verifier=verifier,
         diagnosis=stage(diagnostic), source_repair_result=repair_summary, iteration=iteration,
     )
-    from .dev_deploy import result_summary
-    outcome = result_summary(record)
-    if outcome is not None:
-        result["dev_deploy"] = outcome
     from .switch import result_summary as version_summary
     versions = version_summary(record)
     if versions is not None:

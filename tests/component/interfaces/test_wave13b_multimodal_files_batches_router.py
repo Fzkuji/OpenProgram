@@ -13,8 +13,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-from openprogram.interfaces.server.rate_limit import reset_default_rate_limiter
-from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
 from openprogram.interfaces.server.routes import anthropic_compatible as _routes_anthropic
 from openprogram.interfaces.server.routes import openai_compatible as _routes_openai
 from openprogram.interfaces.server.routes import openai_files_batches as _routes_files_batches
@@ -31,6 +29,7 @@ from openprogram.operations.telemetry.metrics_export import reset_metrics_regist
 from openprogram.state.api_batches import get_batch_job_store, reset_batch_job_store
 from openprogram.state.api_files import get_api_file_store, reset_api_file_store
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
+from tests.support.limited_callers import CallerTokens
 
 _TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -77,7 +76,6 @@ def test_v1_files_crud_mime_detection_and_workspace_isolation(tmp_path: Path, mo
     _isolate_home(tmp_path, monkeypatch)
     reset_api_file_store()
     reset_batch_job_store()
-    reset_api_key_store()
     try:
         state = _auth_state()
         raw_app = FastAPI()
@@ -85,9 +83,9 @@ def test_v1_files_crud_mime_detection_and_workspace_isolation(tmp_path: Path, mo
         _routes_openai.register(raw_app)
         app = OwnerAuthMiddleware(raw_app, auth_state=state)
 
-        keys = get_api_key_store()
-        key_ws_a, _ = keys.issue_key("ws-a", scopes=("chat:read", "chat:write"), workspace_id="ws-a")
-        key_ws_b, _ = keys.issue_key("ws-b", scopes=("chat:read", "chat:write"), workspace_id="ws-b")
+        callers = CallerTokens(monkeypatch)
+        key_ws_a = callers.issue("ws-a", scopes=("chat:read", "chat:write"), workspace_id="ws-a")
+        key_ws_b = callers.issue("ws-b", scopes=("chat:read", "chat:write"), workspace_id="ws-b")
 
         with TestClient(app, base_url="http://127.0.0.1:18100") as client:
             # Multipart PNG upload in ws-a detects image/png via magic bytes
@@ -133,14 +131,12 @@ def test_v1_files_crud_mime_detection_and_workspace_isolation(tmp_path: Path, mo
     finally:
         reset_api_file_store()
         reset_batch_job_store()
-        reset_api_key_store()
 
 
 def test_v1_batches_validation_execution_cancel_and_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _isolate_home(tmp_path, monkeypatch)
     reset_api_file_store()
     reset_batch_job_store()
-    reset_api_key_store()
     try:
         state = _auth_state()
         raw_app = FastAPI()
@@ -154,9 +150,9 @@ def test_v1_batches_validation_execution_cancel_and_isolation(tmp_path: Path, mo
 
         raw_app.state.batch_item_executor = _fake_batch_executor
         app = OwnerAuthMiddleware(raw_app, auth_state=state)
-        keys = get_api_key_store()
-        key_a, _ = keys.issue_key("batch-a", scopes=("chat:read", "chat:write"), workspace_id="ws-a")
-        key_b, _ = keys.issue_key("batch-b", scopes=("chat:read", "chat:write"), workspace_id="ws-b")
+        callers = CallerTokens(monkeypatch)
+        key_a = callers.issue("batch-a", scopes=("chat:read", "chat:write"), workspace_id="ws-a")
+        key_b = callers.issue("batch-b", scopes=("chat:read", "chat:write"), workspace_id="ws-b")
 
         with TestClient(app, base_url="http://127.0.0.1:18100") as client:
             # Reject bad JSONL upfront
@@ -246,13 +242,11 @@ def test_v1_batches_validation_execution_cancel_and_isolation(tmp_path: Path, mo
     finally:
         reset_api_file_store()
         reset_batch_job_store()
-        reset_api_key_store()
 
 
 def test_multimodal_attachments_threaded_through_v1_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _isolate_home(tmp_path, monkeypatch)
     reset_api_file_store()
-    reset_api_key_store()
     try:
         from openprogram.runtime.agent_registry import manager
         import openprogram.runtime.conversation.turn_admission.owner_turn as owner_turn_mod
@@ -379,15 +373,12 @@ def test_multimodal_attachments_threaded_through_v1_endpoints(tmp_path: Path, mo
             assert [a["type"] for a in captured_calls[-1]["attachments"]] == ["image", "document"]
     finally:
         reset_api_file_store()
-        reset_api_key_store()
 
 
 def test_shared_router_sla_prompt_cache_telemetry_and_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _isolate_home(tmp_path, monkeypatch)
     reset_metrics_registry()
     shutdown_runtime_metrics()
-    reset_default_rate_limiter()
-    reset_api_key_store()
     reset_adaptive_model_router()
 
     adapter = LocalSQLiteStateAdapter(tmp_path / "shared_router.sqlite")
@@ -431,8 +422,9 @@ def test_shared_router_sla_prompt_cache_telemetry_and_routes(tmp_path: Path, mon
         _routes_routing.register(raw_app)
         _routes_system.register(raw_app)
         app = OwnerAuthMiddleware(raw_app, auth_state=state)
-        read_key, _ = get_api_key_store().issue_key("ops-read", scopes=("read:*",))
-        write_key, _ = get_api_key_store().issue_key("ops-write", scopes=("chat:write",))
+        callers = CallerTokens(monkeypatch)
+        read_key = callers.issue("ops-read", scopes=("read:*",))
+        write_key = callers.issue("ops-write", scopes=("chat:write",))
 
         with TestClient(app, base_url="http://127.0.0.1:18100") as client:
             assert client.get("/api/routing/health", headers={"Authorization": f"Bearer {write_key}"}).status_code == 403
@@ -450,8 +442,6 @@ def test_shared_router_sla_prompt_cache_telemetry_and_routes(tmp_path: Path, mon
     finally:
         adapter.close()
         shutdown_runtime_metrics()
-        reset_default_rate_limiter()
         reset_metrics_registry()
-        reset_api_key_store()
         reset_adaptive_model_router()
         assert asyncio.run(asyncio.sleep(0, result=True))

@@ -1,4 +1,4 @@
-"""Webhook, trigger, analytics, firewall and MCP routes wait for their stores in threads.
+"""Firewall and MCP routes wait for their stores in threads.
 
 Every request runs under ``tests/support/loop_guard.py`` without a baseline,
 with each store opened anew by the first request that needs it.
@@ -14,56 +14,36 @@ import httpx
 import pytest
 
 from openprogram.interfaces.server.routes.catalog import mcp
-from openprogram.interfaces.server.routes.execution import webhooks
 from openprogram.interfaces.server.routes.identity import security
-from openprogram.interfaces.server.routes.settings import analytics
-from openprogram.operations.telemetry.prompt_rollouts import reset_prompt_rollout_manager
-from openprogram.operations.telemetry.trace_store import get_trace_analytics_store, reset_trace_analytics_store
-from openprogram.runtime.events.triggers import reset_trigger_store
-from openprogram.runtime.events.webhooks import get_webhook_store, reset_webhook_store
-from openprogram.runtime.execution.workflow_engine import reset_workflow_engine
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state import paths
 from openprogram.state.audit_chain import reset_audit_chain_store
-from openprogram.state.org_hierarchy import get_org_hierarchy_store, reset_org_hierarchy_store
 from openprogram.state.safeguards.mcp_supply_chain import reset_mcp_supply_chain_store
 from openprogram.state.safeguards.taint_ledger import reset_taint_ledger
 from tests.support import loop_guard
 
 OWNER = owner_authority("owner/install/0123456789abcdef")
-_RESETS = (reset_webhook_store, reset_trigger_store, reset_trace_analytics_store, reset_prompt_rollout_manager,
-           reset_taint_ledger, reset_mcp_supply_chain_store, reset_org_hierarchy_store, reset_audit_chain_store,
-           reset_workflow_engine)
-
-
-def _key(**bound) -> dict:
-    """The authority of an API key, bound to a workspace or to an organization."""
-    return {**OWNER, "speaker_kind": "api_key", "speaker_id": "key", "authority_tier": "paired",
-            "role": "member", "scopes": ["webhooks:*", "webhooks:read", "webhooks:write",
-                                         "triggers:read", "triggers:write"], **bound}
+_RESETS = (reset_taint_ledger, reset_mcp_supply_chain_store, reset_audit_chain_store)
 
 
 @pytest.fixture
 def call(tmp_path, monkeypatch):
-    """``call(method, path, body, authority)`` answers with (status, JSON)."""
+    """``call(method, path, body)`` answers the owner with (status, JSON)."""
     monkeypatch.setattr(paths, "_root_mode_checked", set())
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     for reset in _RESETS:
         reset()
     routes = FastAPI()
-    for module in (webhooks, analytics, mcp):
-        module.register(routes)
+    mcp.register(routes)
     routes.include_router(security.router)
-    speaker = {"authority": OWNER}
 
     async def app(scope, receive, send):
         if scope["type"] == "http":
-            scope["state"] = dict(speaker)
+            scope["state"] = {"authority": OWNER}
         await routes(scope, receive, send)
 
     with TestClient(app) as client:
-        def ask(method: str, path: str, body=None, authority: dict = OWNER):
-            speaker["authority"] = authority
+        def ask(method: str, path: str, body=None):
             answer = client.request(method, path, json=body)
             return answer.status_code, answer.json()
 
@@ -75,33 +55,6 @@ def call(tmp_path, monkeypatch):
 
 def test_no_route_waits_for_a_store_on_the_loop(call):
     with loop_guard.watching() as reached:
-        status, made = call("POST", "/api/webhooks", {"url": "https://example.com/hook"})
-        assert status == 201, made
-        assert call("GET", "/api/webhooks")[1]["webhooks"]
-        assert call("GET", "/api/webhooks/dlq")[0] == 200
-        assert call("POST", "/api/webhooks/dlq/none/replay")[0] == 404
-        assert call("DELETE", f"/api/webhooks/{made['webhook']['webhook_id']}")[0] == 200
-        status, made = call("POST", "/api/triggers", {"name": "t", "workflow_name": "w"})
-        assert status == 201, made
-        trigger = made["trigger"]["trigger_id"]
-        assert call("GET", "/api/triggers")[1]["triggers"]
-        assert call("POST", f"/hooks/triggers/{trigger}", {"a": 1})[0] == 401
-        assert call("GET", "/api/triggers/dlq")[0] == 200
-        assert call("POST", "/api/triggers/dlq/none/replay")[0] == 404
-        assert call("DELETE", f"/api/triggers/{trigger}")[0] == 200
-
-        assert call("GET", "/api/analytics/traces")[0] == 200
-        assert call("GET", "/api/analytics/traces/failure-clusters")[0] == 200
-        assert call("GET", "/api/analytics/traces/none/tree")[0] == 404
-        assert call("POST", "/api/analytics/traces/none/feedback", {"rating": "up"})[0] == 404
-        assert call("POST", "/api/analytics/traces/none/replay", {})[0] == 404
-        assert call("POST", "/api/analytics/prompts", {"name": "p", "version": "1", "template": "x"})[0] == 201
-        assert call("GET", "/api/analytics/prompts")[1]["prompts"]
-        assert call("GET", "/api/analytics/models/health")[0] == 200
-        assert call("PUT", "/api/analytics/prompts/p/templates/1", {"template_body": "x"})[0] == 200
-        assert call("PUT", "/api/analytics/prompts/p/rollout", {"baseline_version": 1})[0] == 200
-        assert call("POST", "/api/analytics/prompts/p/resolve", {"sticky_key": "k"})[0] == 200
-
         assert call("GET", "/api/security/taint/sessions")[0] == 200
         assert call("GET", "/api/security/taint/sessions/none")[0] == 404
         assert call("PUT", "/api/security/taint/policy", {})[0] == 200
@@ -201,35 +154,3 @@ def test_a_server_is_added_while_another_request_changes_the_file(call, monkeypa
 
     assert asyncio.run(both()) == 201
     assert "new" in {cfg.name for cfg in load(include_disabled=True)[0]}
-
-
-def test_a_key_of_an_organization_has_only_its_own_webhooks_and_triggers(call):
-    """A key that names an organization and no workspace had those of every other one."""
-    hierarchy = get_org_hierarchy_store()
-    for name in ("ours", "theirs"):
-        hierarchy.create_org(name, name=name)
-        hierarchy.create_workspace(f"{name}-ws", org_id=name, name=name)
-    key = _key(org_id="ours", workspace_id=None)
-    ids = {}
-    for name in ("ours", "theirs"):
-        ids[name] = call("POST", "/api/webhooks", {
-            "url": "https://example.com/hook", "workspace_id": f"{name}-ws"})[1]["webhook"]["webhook_id"]
-
-    for path, body in (("/api/webhooks", {"url": "https://example.com/hook"}), ("/api/triggers", {"workflow_name": "w"})):
-        assert call("POST", path, {**body, "workspace_id": "theirs-ws"}, key)[0] == 403
-        assert call("POST", path, {**body, "workspace_id": "ours-ws"}, key)[0] == 201
-    listed = call("GET", "/api/webhooks", None, key)[1]["webhooks"]
-    assert {hook["workspace_id"] for hook in listed} == {"ours-ws"}
-    assert call("GET", "/api/webhooks?workspace_id=theirs-ws", None, key)[1]["webhooks"] == []
-    assert call("DELETE", f"/api/webhooks/{ids['theirs']}", None, key)[0] == 403
-    assert call("DELETE", f"/api/webhooks/{ids['ours']}", None, key)[0] == 200
-    assert len(get_webhook_store().list_subscriptions(workspace_id="theirs-ws")) == 1
-
-
-def test_a_replay_asks_for_the_scope_to_chat_before_it_runs(call):
-    get_trace_analytics_store().record_trace(trace_id="t", workspace_id="default", model="m",
-                                             metadata={"input_preview": "hello"}, status="completed")
-    status, planned = call("POST", "/api/analytics/traces/t/replay", {})
-    assert status == 200 and planned["dry_run"] and planned["input_preview"] == "hello"
-    reader = _key(workspace_id="default", scopes=["analytics:read", "analytics:write"])
-    assert call("POST", "/api/analytics/traces/t/replay", {"dry_run": False}, reader)[0] == 403

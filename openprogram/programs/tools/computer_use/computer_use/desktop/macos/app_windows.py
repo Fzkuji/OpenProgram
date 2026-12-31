@@ -195,8 +195,8 @@ class AppWindows:
         seen_ids: set[int] = set()
         for pid in pids:
             target_root = root if pid == root_pid else ax.AXUIElementCreateApplication(pid)
-            if pid != root_pid:
-                ax.AXUIElementSetMessagingTimeout(target_root, 0.5)
+            if pid != root_pid and not self._answers(pid):
+                continue  # a helper that is silent must not use up the time to read the app itself
             for win in self._windows(target_root):
                 wid = self._ax_window_id(win)
                 if wid and wid in seen_ids:
@@ -334,7 +334,7 @@ class AppWindows:
         if pid is not None:
             live = list(panels_by_pid.get(int(pid)) or ())
         else:
-            live = [p for panels in panels_by_pid.values() for p in panels]
+            live = [p for panels in list(panels_by_pid.values()) for p in panels]
         if not live:
             return False
         wid = self._ax_window_id(element)
@@ -518,9 +518,14 @@ class AppWindows:
 
     def list_windows(self, query: str) -> str:
         _unlocked()
-        _, ax, cg, _ = frameworks._frameworks()
+        frameworks._frameworks()
         app = self.resolve_app(query, launch=False)
         self._await_answer(app)
+        with self._reading(app):
+            return self._window_list(app)
+
+    def _window_list(self, app) -> str:
+        _, ax, cg, _ = frameworks._frameworks()
         pid = int(app.processIdentifier())
         root = ax.AXUIElementCreateApplication(pid)
         focused = self._attr(root, "AXFocusedWindow")

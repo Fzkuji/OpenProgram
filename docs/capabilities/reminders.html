@@ -24,14 +24,15 @@
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Open windows</th><td>A message in each</td></tr>
-<tr><th scope="row">System notification</th><td>Even while you use the App. The App posts it and a click opens the conversation; with no window open the worker posts it under the same name and icon. A pip-installed worker uses Script Editor on macOS and needs <code translate="no">notify-send</code> on Linux. On Windows the worker posts a toast through Windows PowerShell, under that name.</td></tr>
+<tr><th scope="row">System notification</th><td>Even while you use the App. The App posts it, also with every window closed, and a click opens the conversation. Away from the computer, a phone or browser with notifications on gets it instead. With the App not running and no such phone, the worker posts it under the same name and icon. A pip-installed worker uses Script Editor on macOS and needs <code translate="no">notify-send</code> on Linux. On Windows the worker posts a toast through Windows PowerShell, under that name.</td></tr>
 <tr><th scope="row"><a href="../integrations/channels.html">Chat channel</a> conversation</th><td>Sent as a message</td></tr>
 <tr><th scope="row">Wake: new turn</th><td>Message begins with ⏰ and the text, under that conversation's permission mode and rules. In a chat channel the answer is also sent there.</td></tr>
 <tr><th scope="row">Wake: conversation busy</th><td>Waits up to 10 minutes for the running turn. Still busy: no turn starts, and a chat channel conversation gets the reminder text.</td></tr>
 <tr><th scope="row">Wake: conversation deleted</th><td>Notification only, no turn</td></tr>
 </tbody></table>
 <h2 id="see-pause-or-cancel-reminders">Manage</h2>
-<p><strong>Tasks</strong> in the sidebar, on its <strong>Scheduled</strong> tab, lists them as <strong>Reminder</strong> or <strong>Reminder · wakes agent</strong>. Pause, resume or delete there, or ask the agent; it uses the <code translate="no">scheduler</code> tool.</p>
+<p><strong>Tasks</strong> in the sidebar, on its <strong>Scheduled</strong> tab, lists them as <strong>Reminder</strong> or <strong>Reminder · wakes agent</strong>. Run now, pause, resume or delete there, or ask the agent; it uses the <code translate="no">scheduler</code> tool.</p>
+<p><strong>Run now</strong> starts any task at once, a paused one too, and leaves its schedule as it is. A task whose last run has not finished does not start again. In the terminal it is <code translate="no">/scheduler run ID</code>, on the command line <code translate="no">openprogram scheduler run ID</code>.</p>
 <h3 id="calendar-view">Calendar</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Control</th><th scope="col">Effect</th></tr></thead>
@@ -40,7 +41,7 @@
 <tr><th scope="row">On the calendar</th><td>One-time tasks at their run time. Recurring tasks and monitors at every cron firing in the dates shown, in this computer's time zone. A task firing very often shows only its first runs, and a note says so.</td></tr>
 <tr><th scope="row">Not on it</th><td>Paused tasks until resumed; webhook tasks</td></tr>
 <tr><th scope="row">Type tabs, search</th><td><strong>All tasks</strong>, <strong>One-time</strong>, <strong>Recurring</strong>, <strong>Monitors</strong> filter the calendar too</td></tr>
-<tr><th scope="row">Click a task or row</th><td>Schedule and what it runs; pause, resume, delete, edit</td></tr>
+<tr><th scope="row">Click a task or row</th><td>Schedule and what it runs; run now, pause, resume, delete, edit</td></tr>
 <tr><th scope="row"><strong>Edit</strong></th><td>Title, time or cron schedule, prompt, memory reference, in the new-task form. Type stays.</td></tr>
 <tr><th scope="row">Click an empty day or time</th><td>New one-time task then</td></tr>
 </tbody></table>
@@ -52,7 +53,7 @@
 <tr><th scope="row">Missed repeating time</th><td>Less than 12 hours ago: runs once when the worker restarts. Older: shows as a missed run. A task turned on or edited after that time does not run for it.</td></tr>
 <tr><th scope="row">Archived or still running</th><td>A task's agent run is skipped while its conversation is archived or its previous run is unfinished, including across a worker restart. Activity shows the skip. A waking reminder in an archived conversation only notifies.</td></tr>
 <tr><th scope="row">One-time task moved after it fired</th><td>Fires again at the new time.</td></tr>
-<tr><th scope="row">Focus, Do Not Disturb</th><td>Hold system notifications in Notification Center. The App's <strong>Notifications</strong> setting turns off its own too.</td></tr>
+<tr><th scope="row">Focus, Do Not Disturb</th><td>Hold system notifications in Notification Center. The App's <strong>Notifications</strong> setting turns off the ones on this computer.</td></tr>
 <tr><th scope="row">Who can set them</th><td>Only the owner, or an agent working for the owner, in scheduled and background turns as well as chat.</td></tr>
 <tr><th scope="row">Time limit</th><td>A scheduled agent run or command stops after 2 hours, counting time before a restart, and shows as a failed run.</td></tr>
 </tbody></table>

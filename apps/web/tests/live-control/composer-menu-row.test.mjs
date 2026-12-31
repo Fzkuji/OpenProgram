@@ -24,7 +24,7 @@ installLoader({
     "@/components/ui/dropdown-menu": `
       import { createElement } from "react";
       const Pass = ({ children }) => createElement("div", null, children);
-      export const DropdownMenu = Pass, DropdownMenuContent = Pass, DropdownMenuTrigger = Pass;
+      export const DropdownMenu = Pass, DropdownMenuContent = Pass, DropdownMenuItem = Pass, DropdownMenuTrigger = Pass;
       export const DropdownMenuSeparator = () => null;`,
   },
 });

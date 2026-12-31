@@ -283,6 +283,8 @@ enum Wire {
         var mediaType: String?
         var filename: String?
         var sourcePath: String?
+        var voice: Bool?
+        var durationMs: Int?
 
         var json: [String: Any] {
             var json: [String: Any] = [:]
@@ -291,6 +293,8 @@ enum Wire {
             if let mediaType { json["media_type"] = mediaType }
             if let filename { json["filename"] = filename }
             if let sourcePath { json["source_path"] = sourcePath }
+            if let voice { json["voice"] = voice }
+            if let durationMs { json["duration_ms"] = durationMs }
             return json
         }
     }
@@ -324,6 +328,8 @@ enum Wire {
         var sessionId: String?
         var requestId: String?
         var clientRequestId: String?
+        var wait: Bool?
+        var now: Bool?
         var client: ClientIdentity?
         var agentId: String?
         var projectId: String?
@@ -352,7 +358,6 @@ enum Wire {
         var responseFormat: Any?
         var maxIterations: Int?
         var idempotencyKey: String?
-        var fencingToken: Int?
         var agentTrial: Bool?
         var agentConfig: [String: Any]?
         var agentOverrides: [String: Any]?
@@ -367,6 +372,8 @@ enum Wire {
             if let sessionId { json["session_id"] = sessionId }
             if let requestId { json["request_id"] = requestId }
             if let clientRequestId { json["client_request_id"] = clientRequestId }
+            if let wait { json["wait"] = wait }
+            if let now { json["now"] = now }
             if let client { json["client"] = client.json }
             if let agentId { json["agent_id"] = agentId }
             if let projectId { json["project_id"] = projectId }
@@ -395,13 +402,37 @@ enum Wire {
             if let responseFormat { json["response_format"] = responseFormat }
             if let maxIterations { json["max_iterations"] = maxIterations }
             if let idempotencyKey { json["idempotency_key"] = idempotencyKey }
-            if let fencingToken { json["fencing_token"] = fencingToken }
             if let agentTrial { json["agent_trial"] = agentTrial }
             if let agentConfig { json["agent_config"] = agentConfig }
             if let agentOverrides { json["agent_overrides"] = agentOverrides }
             if let channel { json["channel"] = channel }
             if let accountId { json["account_id"] = accountId }
             if let peer { json["peer"] = peer }
+            return json
+        }
+    }
+
+    struct WaitingMessageCommand {
+        var sessionId: String
+        var id: String
+        var requestId: String
+        var `do`: String
+        var text: String?
+        var files: [String]?
+        var attachments: [Attachment]?
+        var before: String?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["action"] = "waiting_message"
+            json["session_id"] = sessionId
+            json["id"] = id
+            json["request_id"] = requestId
+            json["do"] = `do`
+            if let text { json["text"] = text }
+            if let files { json["files"] = files }
+            if let attachments { json["attachments"] = attachments.map(\.json) }
+            if let before { json["before"] = before }
             return json
         }
     }
@@ -497,6 +528,7 @@ enum Wire {
         var msgId: String? { return json["msg_id"] as? String }
         var clientRequestId: String? { return json["client_request_id"] as? String }
         var text: String? { return json["text"] as? String }
+        var audioAttachments: [[String: Any]]? { return json["audioAttachments"] as? [[String: Any]] }
         var replyId: String? { return json["reply_id"] as? String }
         var executionId: String? { return json["execution_id"] as? String }
         var statusVersion: Int? { return json["status_version"] as? Int }
@@ -510,6 +542,51 @@ enum Wire {
         var retryRequestId: String? { return json["retry_request_id"] as? String }
         var jobId: String? { return json["job_id"] as? String }
         var machineId: String? { return json["machine_id"] as? String }
+    }
+
+    struct WaitingFile {
+        let json: [String: Any]
+
+        var name: String? { return json["name"] as? String }
+        var path: String? { return json["path"] as? String }
+        var mediaType: String? { return json["media_type"] as? String }
+        var size: Int? { return json["size"] as? Int }
+    }
+
+    struct WaitingMessage {
+        let json: [String: Any]
+
+        var id: String? { return json["id"] as? String }
+        var branchId: String? { return json["branch_id"] as? String }
+        var text: String? { return json["text"] as? String }
+        var files: [WaitingFile]? { return (json["files"] as? [[String: Any]]).map { $0.map(WaitingFile.init(json:)) } }
+        var compare: [String: Any]? { return json["compare"] as? [String: Any] }
+        var queuedAt: Double? { return json["queued_at"] as? Double }
+        var state: String? { return json["state"] as? String }
+        var waitsFor: String? { return json["waits_for"] as? String }
+        var until: Double? { return json["until"] as? Double }
+        var code: String? { return json["code"] as? String }
+        var note: String? { return json["note"] as? String }
+        var editing: Bool? { return json["editing"] as? Bool }
+    }
+
+    struct ChatWaiting {
+        let json: [String: Any]
+
+        var sessionId: String? { return json["session_id"] as? String }
+        var clientRequestId: String? { return json["client_request_id"] as? String }
+        var message: WaitingMessage? { return (json["message"] as? [String: Any]).map { WaitingMessage(json: $0) } }
+    }
+
+    struct WaitingMessages {
+        let json: [String: Any]
+
+        var sessionId: String? { return json["session_id"] as? String }
+        var revision: Int? { return json["revision"] as? Int }
+        var messages: [WaitingMessage]? { return (json["messages"] as? [[String: Any]]).map { $0.map(WaitingMessage.init(json:)) } }
+        var requestId: String? { return json["request_id"] as? String }
+        var code: String? { return json["code"] as? String }
+        var error: String? { return json["error"] as? String }
     }
 
     struct ChatRefusal {
@@ -572,6 +649,7 @@ enum Wire {
         var structuredOutput: Any? { return json["structured_output"] }
         var structuredOutputMode: String? { return json["structured_output_mode"] as? String }
         var usage: TurnUsage? { return (json["usage"] as? [String: Any]).map { TurnUsage(json: $0) } }
+        var turnContinues: Bool? { return json["turn_continues"] as? Bool }
         var wireFacts: [Any]? { return json["wire_facts"] as? [Any] }
         var branchId: String? { return json["branch_id"] as? String }
         var timestamp: Double? { return json["timestamp"] as? Double }
@@ -824,7 +902,6 @@ enum Wire {
         "forbidden": ("The message was not sent: your access does not allow sending in this conversation.", "消息未发送：你的访问权限不允许在这个对话中发送消息。", false),
         "invalid_request": ("The message was not sent: the Worker could not read the request.", "消息未发送：Worker 无法读取这次请求。", false),
         "machine_unreachable": ("The message was not sent: the computer that holds this conversation is not connected.", "消息未发送：保存这个对话的电脑没有连接。", true),
-        "ui_verification_active": ("The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.", "消息未发送：OpenProgram 正在检查更新，检查结束后可以重新发送。", true),
         "unknown_action": ("The message was not sent: this Worker does not take messages.", "消息未发送：这个 Worker 不接收消息。", false),
         "worker_stopping": ("The message was not sent: OpenProgram is restarting. Send it again once it is connected.", "消息未发送：OpenProgram 正在重启，重新连接后可以重新发送。", true),
     ]

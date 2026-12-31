@@ -776,6 +776,24 @@ def test_create_and_restore_round_trip(profile: Path, capsys):
     assert (profile / "commands" / "s1.json").exists()
 
 
+def test_an_archive_with_a_name_that_is_no_longer_archived_is_restored(profile: Path):
+    from openprogram.operations.backup import INCLUDED, create_backup, restore_archive
+
+    old = {
+        "webhooks/webhooks.db": b"hooks", "identity/org_hierarchy.db": b"orgs", "workflows.sqlite": b"runs",
+        "run-state/approval_escalations.db": b"waits",
+    }
+    assert not {name.split("/")[0] for name in old} & set(INCLUDED)
+    archive = _write_restorable_archive(profile / "old.tar.gz", {"memory/core.md": b"from the archive", **old})
+
+    published = restore_archive(archive, profile)
+
+    assert set(published) == {"memory/core.md", *old}
+    assert (profile / "memory" / "core.md").read_bytes() == b"from the archive"
+    assert (profile / "webhooks" / "webhooks.db").read_bytes() == b"hooks"
+    assert not {name for name in _members(create_backup()) if name in old}
+
+
 def test_restore_snapshots_current_state_first(profile: Path):
     from openprogram.interfaces.cli.commands.maintenance.backup import _cmd_backup_restore
     from openprogram.operations.backup import create_backup

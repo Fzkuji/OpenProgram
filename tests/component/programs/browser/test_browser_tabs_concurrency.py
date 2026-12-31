@@ -12,6 +12,7 @@ from openprogram.programs.applications.browser import tabs
 def test_one_agent_waiting_does_not_hold_the_browser_for_another(monkeypatch):
     driver = tabs.Driver()
     tab = tabs.Tab(id="t1", window_id="main", tab_id="a")
+    monkeypatch.setattr(driver, "_look", lambda tab, pending: tabs._Look(0, False, "", 1.0))
     monkeypatch.setattr(driver, "_shows", lambda tab, text: False)
     monkeypatch.setattr(driver, "_report", lambda tab, before_url: {"ok": True, "tab": tab.id})
     failures = []

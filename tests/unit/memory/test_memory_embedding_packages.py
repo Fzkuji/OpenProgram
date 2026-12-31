@@ -10,6 +10,7 @@ import pytest
 
 from openprogram.state import extra_packages
 from openprogram.state.memory.retrieval import embedding_model, inspect
+from openprogram.state.memory.retrieval.embedding import _DiskEmbeddingCache
 
 
 @pytest.fixture
@@ -175,3 +176,14 @@ def test_a_model_in_the_shared_blob_store_is_removed_with_only_its_own_blobs(mon
     extra_packages.remove_huggingface_model(folder)
     assert not (hub / "models--org--mine").exists()
     assert sorted(p.name for p in blobs.iterdir()) == ["elsewhere", "shared-config"]
+
+
+def test_the_cache_of_vectors_waits_for_another_writer_and_keeps_every_row(tmp_path):
+    cache = _DiskEmbeddingCache(tmp_path / "emb.db")
+    with cache._connect() as conn:
+        assert str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
+        assert int(conn.execute("PRAGMA busy_timeout").fetchone()[0]) >= 10000
+
+    for writer in range(6):
+        cache.put_many([(f"k{writer}_{i}", "m1", 2, b"\x00" * 8) for i in range(10)])
+    assert len(cache.get_many([f"k{writer}_0" for writer in range(6)])) == 6

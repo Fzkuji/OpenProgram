@@ -19,7 +19,7 @@
 <tr><th scope="row">产物</th><td><code translate="no">OpenProgram-&lt;version&gt;-mac-&lt;arch&gt;.dmg</code> 和 <code translate="no">.zip</code>，架构 <code translate="no">arm64</code> 或 <code translate="no">x64</code></td></tr>
 <tr><th scope="row">更新器</th><td>优先选带签名的文件名；旧发行版仍选 <code translate="no">-unsigned.dmg</code></td></tr>
 <tr><th scope="row">公证等待</th><td>45 分钟。超时不会取消提交：脚本读取状态，只有 <code translate="no">Accepted</code> 才继续</td></tr>
-<tr><th scope="row">本地签名</th><td><code translate="no">~/Library/Application Support/OpenProgram/developer-id</code> 里的钥匙串和已校验的 <code translate="no">notarytool</code> 配置。发布脚本用它旁边的 <code translate="no">password</code> 文件解锁，也可以用 <code translate="no">OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE</code> 指定别的文件；没有密码文件就在签名之前停止。它<a href="dev-instance.zh.html#signing-keychain">只在 <code translate="no">codesign</code> 签名期间</a>在钥匙串搜索列表上</td></tr>
+<tr><th scope="row">本地签名</th><td><code translate="no">~/Library/Application Support/OpenProgram/developer-id</code> 里的钥匙串和已校验的 <code translate="no">notarytool</code> 配置。发布脚本用它旁边的 <code translate="no">password</code> 文件解锁，也可以用 <code translate="no">OPENPROGRAM_SIGNING_KEYCHAIN_PASSWORD_FILE</code> 指定别的文件；没有密码文件就在签名之前停止。它<a href="#signing-keychain">只在 <code translate="no">codesign</code> 签名期间</a>在钥匙串搜索列表上</td></tr>
 <tr><th scope="row">CI 签名</th><td>临时钥匙串，只在 <code translate="no">codesign</code> 签名期间在搜索列表上；任务结束时删除，准备步骤失败时也删除。Secrets：<code translate="no">MAC_CSC_LINK</code>、<code translate="no">MAC_CSC_KEY_PASSWORD</code>、<code translate="no">APPLE_ID</code>、<code translate="no">APPLE_APP_SPECIFIC_PASSWORD</code>、<code translate="no">APPLE_TEAM_ID</code>；变量 <code translate="no">MAC_SIGNING_IDENTITY</code></td></tr>
 <tr><th scope="row">缺凭据</th><td>不产生正式产物</td></tr>
 <tr><th scope="row">构建输出中</th><td>只有公开的证书身份。密钥和凭据不进仓库</td></tr>
@@ -37,6 +37,34 @@
 <li>两种架构的构建都通过打包运行时冒烟。</li>
 <li>发布文件的大小和 SHA-256 与发布清单一致。</li>
 </ul>
+
+<h2 id="release-run">运行一次发布</h2>
+<p><code translate="no">Release</code> 工作流在 <code translate="no">v*</code> 标签时运行，或手动指定已有不可变标签。用 Developer ID 签名 App 和原生组件，等待公证，附加并验证票据，运行打包 runtime 检查，再发布带校验和的产物。分支推送不触发。</p>
+<ul>
+<li>仓库 Secrets：<code translate="no">MAC_CSC_LINK</code>（加密 PKCS#12 的 base64）、<code translate="no">MAC_CSC_KEY_PASSWORD</code>、<code translate="no">APPLE_ID</code>、<code translate="no">APPLE_APP_SPECIFIC_PASSWORD</code>、<code translate="no">APPLE_TEAM_ID</code>。仓库变量：<code translate="no">MAC_SIGNING_IDENTITY</code>。只保存在 GitHub 设置中，不写入源码。</li>
+<li>重建已审查的标签：<strong>Release → Run workflow</strong> 或 <code translate="no">gh workflow run release.yml -f tag=vX.Y.Z</code>。标签、包版本和发行说明必须一致。</li>
+<li>不要每次发布都重建证书或专用密码。过期或被撤销时，更新对应 Secret 后重试。</li>
+<li>申请编号在签名任务日志中。<code translate="no">In Progress</code>：Apple 未完成。<code translate="no">Accepted</code>：允许发布。其他状态停止发布。45 分钟等待超时不取消申请。</li>
+<li>用 <code translate="no">xcrun notarytool info SUBMISSION_ID --keychain-profile PROFILE</code> 和 <code translate="no">xcrun notarytool log SUBMISSION_ID --keychain-profile PROFILE</code> 查询。解决后重跑同一标签的失败工作流；新构建可能产生新的申请。</li>
+</ul>
+
+<h2 id="signing-keychain">签名钥匙串</h2>
+<p>签名证书放在单独的钥匙串里，它的密码没有人知道。程序查找密码时会查询用户搜索列表上的每个钥匙串，遇到锁定的，macOS 就弹窗要密码。所以签名钥匙串一直留在列表上，就会出现没人能回答的弹窗。</p>
+<p><code translate="no">delivery/signing_keychain.py</code> 为本机签名、Developer ID 发布、发布任务和 base 里的二进制避免这种弹窗；契约测试保证其他文件都不改动钥匙串和搜索列表。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">做法</th></tr></thead>
+<tbody>
+<tr><th scope="row">只在 <code translate="no">codesign --sign</code> 期间在列表上</th><td>调用前加入，调用后移除；出错、<code translate="no">SIGTERM</code>、<code translate="no">SIGHUP</code> 或 Ctrl-C 之后也移除。<code translate="no">man codesign</code> 要求签名身份和证书链来自列表。校验、公证和所有 <code translate="no">security</code> 命令都不需要它</td></tr>
+<tr><th scope="row">不自动锁定</th><td>创建时和每次解锁时都运行不带 <code translate="no">-l</code>、<code translate="no">-u</code>、<code translate="no">-t</code> 的 <code translate="no">set-keychain-settings</code>，所以以前创建的钥匙串也会改过来</td></tr>
+<tr><th scope="row">其他条目不变</th><td>每次写入前重新读取列表，只增删自己的条目，从不写回旧副本。列表格式无法识别时不写入</td></tr>
+<tr><th scope="row">多个签名同时进行</th><td><code translate="no">~/Library/Application Support/OpenProgram/signing-search-list</code> 里的锁文件覆盖每次读写。每个签名在那里锁住自己的一条记录；最后一个使用该钥匙串的签名移除条目</td></tr>
+<tr><th scope="row">签名进程被强制结束</th><td>系统释放它对记录的锁。它已经开始的那次列表写入会占着锁文件直到结束，所以不会覆盖之后的写入。下一次签名，或手动运行 <code translate="no">python scripts/release/local-macos-signing.py clear</code>，移除记录所指的条目</td></tr>
+<tr><th scope="row">开销</th><td>一次签名调用 <code translate="no">security</code> 六次：两次解锁，两次加入条目，两次移除</td></tr>
+<tr><th scope="row">身份</th><td>证书和密码不变，所以 macOS 保留已授予 App 的权限</td></tr>
+<tr><th scope="row">沙箱</th><td>候选版本的构建和试运行读不到 <code translate="no">local-signing</code>，也读不到 <code translate="no">developer-id</code></td></tr>
+</tbody>
+</table>
+<p>给使用者：<a href="../../../capabilities/permissions.zh.html#password-prompts">macOS 要的是哪个密码</a>。</p>
 
 <details>
 <summary>为什么用这些工具</summary>
@@ -59,7 +87,6 @@
 <tr><th scope="row">Apple 认证、证书签发、公证</th><td>外部关卡。源码测试通过不能证明它们</td></tr>
 <tr><th scope="row">公开发行版上的双架构公证</th><td>仓库无法单独证明，以发布工作流的实际运行为准</td></tr>
 <tr><th scope="row">helper 隐私授权关卡</th><td>未执行：在独立的 macOS 用户账户里做两次版本切换</td></tr>
-<tr><th scope="row">已安装的本地开发 App</th><td>保留自己的身份；本地迭代不换成正式构建</td></tr>
 </tbody>
 </table>
 

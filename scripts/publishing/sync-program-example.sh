@@ -3,10 +3,10 @@
 # ships with OpenProgram. The Program itself stays in
 # ~/.openprogram/programs/<name>, its own Git repository, where the loader reads
 # it; only the commit `openprogram programs check` recorded there is copied, never
-# uncommitted edits. A Program developed in the dev instance is copied from
-# ~/.openprogram-dev with --profile dev. Commit the result like any other change:
+# uncommitted edits. A Program of another profile is copied with
+# --profile NAME. Commit the result like any other change:
 #
-#     scripts/publishing/sync-program-example.sh --profile dev auto_research
+#     scripts/publishing/sync-program-example.sh auto_research
 #     git commit -- examples/applications/auto_research
 set -euo pipefail
 

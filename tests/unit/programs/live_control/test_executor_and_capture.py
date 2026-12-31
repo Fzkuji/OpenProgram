@@ -508,22 +508,7 @@ def test_background_lock_busy_parity_and_clipboard(monkeypatch, tmp_path):
 
     class FakeComp(comp_mod.MacComputer):
         def __init__(self):
-            self._inner = threading.RLock()
-            self.lock_order: list[str] = []
-
-            class _TrackingCompLock:
-                def __enter__(_self):
-                    self._inner.acquire()
-                    with pytest.raises(locks.Busy):
-                        with locks.held(locks.Locks(exclusive=(locks.application_key("local", "com.apple.safari"),)), seconds=0.01):
-                            pass
-                    self.lock_order.append("comp_lock_after_file_lock")
-                    return _self
-
-                def __exit__(_self, *args):
-                    self._inner.release()
-
-            self._lock = _TrackingCompLock()
+            self._lock = threading.RLock()
 
         def app_key(self, _query):
             return app_key_val[0]
@@ -544,6 +529,10 @@ def test_background_lock_busy_parity_and_clipboard(monkeypatch, tmp_path):
             return ""
 
         def _post_chord(self, pid, chord):
+            # The application's file lock is held while its keys go out.
+            with pytest.raises(locks.Busy):
+                with locks.held(locks.Locks(exclusive=(locks.application_key("local", "com.apple.safari"),)), seconds=0.01):
+                    pass
             chords.append((pid, chord))
 
         def _background_click(self, state, pid, point, button, count, flags):
@@ -589,7 +578,6 @@ def test_background_lock_busy_parity_and_clipboard(monkeypatch, tmp_path):
         res_plain = asyncio.run(ex.execute(parse_line("press a"), frame))
         assert res_plain.ok is True
         assert len(chords) == 1
-        assert "comp_lock_after_file_lock" in fake_comp.lock_order
 
     # 3. Fallback key pid:<pid> when comp.app_key returns ""
     app_key_val[0] = ""
@@ -739,7 +727,7 @@ def test_drive_mode_locks_out_app_provider_and_releases_after(monkeypatch, tmp_p
 
     assert res.ok is True
     assert provider_busy_checked[0] is True
-    assert lock_order == ["screen_lock_after_file_lock"]
+    assert set(lock_order) == {"screen_lock_after_file_lock"}
     # After drive finishes, AppProvider.lock() acquires cleanly
     with locks.held(app_locks, seconds=0.5):
         pass
@@ -1648,7 +1636,7 @@ def test_direct_background_input_never_falls_back_or_outlives_a_lock_wait(mac, m
     async def scenario():
         mac.title = "Mail"
         assert (await executor.execute(parse_line('open "textedit"'), None)).ok
-        assert (await voice._quick_step('type "intended"'))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ['type "intended"']}))["ok"]
         assert mac.posted[-1] == ("type_into", 8, "intended", 21)
         mac.posted.clear()
         if change == "quit":
@@ -1659,7 +1647,7 @@ def test_direct_background_input_never_falls_back_or_outlives_a_lock_wait(mac, m
             mac.over[:] = [_mac_window(8, 22)]
         else:
             monkeypatch.setattr(executor, "_hold", wait_for_lock)
-        task = asyncio.create_task(voice._quick_step('type "discarded"'))
+        task = asyncio.create_task(voice._handle_tool("act", {"lines": ['type "discarded"']}))
         if change == "interrupted":
             assert await asyncio.to_thread(waiting.wait, 2)
             await voice._handle_barge_in("new")

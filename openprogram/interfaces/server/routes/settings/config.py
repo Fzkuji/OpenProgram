@@ -5,8 +5,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import threading
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 from fastapi import Body, Request, Response
 from fastapi.responses import JSONResponse
@@ -209,6 +212,15 @@ def register(app):
         res = await asyncio.to_thread(
             lambda: with_port_owner_note(key, set_setting(key, value))
         )
+        if key == "voice.cloud_policy" and not res.get("error"):
+            try:
+                from openprogram.interfaces.server import server as _srv
+                _srv._broadcast(json.dumps({  # noqa: SLF001
+                    "type": "voice_policy_changed",
+                    "data": {"cloud_policy": res.get("value")},
+                }, default=str))
+            except Exception:
+                _log.debug("voice_policy_changed broadcast skipped", exc_info=True)
         return JSONResponse(content=res, status_code=400 if res.get("error") else 200)
 
     @app.post("/api/config")

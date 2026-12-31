@@ -152,6 +152,10 @@ class _Upkeep:
     @staticmethod
     def _finish(record: Record, old: dict[str, Any]) -> None:
         """What was removed goes for good."""
+        from openprogram.runtime.permissions.audit import forget_event_text
+
+        if old:
+            forget_event_text(record.folder)        # first: until the operation says purged, all of this is repeated
         try:
             for key, about in old.items():
                 purge(record, about.get("deleted") or [])

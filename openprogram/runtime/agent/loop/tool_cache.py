@@ -14,7 +14,7 @@ from typing import Any
 
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.models.providers.types import AgentToolResult
-from openprogram.runtime.tool_calls.resources import local_path, remote_path, write_epoch
+from openprogram.runtime.tool_calls.resources import local_path, write_epoch
 from openprogram.runtime.tool_calls.threads import run_in_thread
 from openprogram.state.worktree.context import current_worktree_path
 
@@ -97,14 +97,14 @@ def _path_arguments(args: Any) -> tuple[str, ...]:
     return tuple(value for value in values if isinstance(value, str) and value.strip())
 
 
-def local_files(args: Any) -> bool:
+def local_files() -> bool:
     from openprogram.host.machines.remote import remote_fs
 
-    return remote_fs() is None and not any(remote_path(value) for value in _path_arguments(args))
+    return remote_fs() is None
 
 
-def _local_input(tool_name: str, args: Any) -> bool:
-    return tool_name.strip().lower() not in {"glob", "grep", "list"} and local_files(args)
+def _local_input(tool_name: str) -> bool:
+    return tool_name.strip().lower() not in {"glob", "grep", "list"} and local_files()
 
 
 def _extract_paths(args: Any) -> tuple[Path, ...]:
@@ -317,7 +317,7 @@ class SessionToolResultCache:
             return None
         sid = str(session_id)
         tname = str(tool_name or "")
-        if not _local_input(tname, args):
+        if not _local_input(tname):
             return None
         akey = _canonical_args(args)
         paths = _extract_paths(args)
@@ -362,7 +362,7 @@ class SessionToolResultCache:
         if not session_id:
             return
         tname = str(tool_name or "")
-        if not _local_input(tname, args):
+        if not _local_input(tname):
             return
         sid = str(session_id)
         akey = _canonical_args(args)

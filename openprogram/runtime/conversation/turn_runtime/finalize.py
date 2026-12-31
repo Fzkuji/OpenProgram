@@ -38,11 +38,6 @@ _log = logging.getLogger(__name__)
 _CARD_FILES = 20
 
 
-def _turn_summary(user_text: str | None) -> str:
-    lines = (user_text or "").strip().splitlines()
-    return (lines[0][:60] if lines else "") or "turn"
-
-
 def persist_turn_file_summary(
     session_id: str, assistant_msg_id: str,
 ) -> Optional[dict]:
@@ -116,165 +111,6 @@ def record_left_running(session_id: str, *, last: bool = False) -> None:
         persist_turn_file_summary(session_id, turn_id)
 
 
-def _shadow_root_for(session_id: str, paths: list[str]) -> Optional[str]:
-    """Which directory to treat as the project root for this turn.
-
-    Order: the bound project (the old behavior), else the turn's actual
-    cwd the same way the dispatcher resolves it (active worktree, then
-    ``project_workdir_for``). Whatever we pick must actually CONTAIN the
-    changed paths — ``ShadowGitStore.commit_turn`` silently skips any
-    path outside the root — so a root that doesn't is replaced by the
-    common ancestor of the changed paths.
-    """
-    from pathlib import Path
-
-    candidates: list[str] = []
-    # Each source is optional: a session need not be bound to a project,
-    # run in a worktree, or have a resolvable workdir. An unavailable one
-    # drops out of the ordering; the common-ancestor fallback below still
-    # produces a root.
-    try:
-        from openprogram.state import project_commit as _pc
-        project = _pc._project_for(session_id)
-        if project is not None and project.path:
-            candidates.append(project.path)
-    except Exception:
-        _log.debug("no bound project for session %s", session_id, exc_info=True)
-    try:
-        from openprogram.state.worktree.context import current_worktree_path
-        wt = current_worktree_path()
-        if wt:
-            candidates.append(wt)
-    except Exception:
-        _log.debug("no active worktree for session %s", session_id, exc_info=True)
-    try:
-        from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
-        wd = project_workdir_for(session_id)
-        if wd is not None:
-            candidates.append(str(wd))
-    except Exception:
-        _log.debug("no project workdir for session %s", session_id, exc_info=True)
-
-    resolved = [Path(p).resolve() for p in paths]
-    for cand in candidates:
-        root = Path(cand).expanduser().resolve()
-        if all(p == root or root in p.parents for p in resolved):
-            return str(root)
-
-    # ponytail: no candidate contains the edits — commit under their
-    # common ancestor so the diff exists at all.
-    import os
-    common = os.path.commonpath([str(p) for p in resolved])
-    root = Path(common)
-    if root.is_file():
-        root = root.parent
-    return str(root) if root.is_dir() else None
-
-
-def commit_turn_to_shadow_git(
-    session_id: str, assistant_msg_id: str, user_text: str = "",
-) -> Optional[str]:
-    """Mirror this turn's file changes into the project's shadow repo.
-
-    The shadow repo (``~/.openprogram/shadow-git/<hash>/``) is entirely
-    separate from the user's ``.git``, so per-turn diffs work even when
-    the project is not a git repo at all. The checkpoint manifest is the
-    changed-file list — every write tool checkpoints before editing, so
-    it is exactly the set of paths this turn touched.
-
-    Stamps ``metadata['shadow_git'] = {repo, before, after}`` on the
-    assistant node: ``before`` is the shadow HEAD prior to this turn,
-    ``after`` the new commit. That pair is all ``turn_file_diff`` needs
-    to render a unified diff for the turn.
-
-    The project root is resolved by :func:`_shadow_root_for` — a bound
-    project when there is one, else the turn's actual working root. Most
-    real sessions are in no project's ``session_ids``, so requiring one
-    meant no stamp was ever written and every diff fell back to the
-    approximate difflib path.
-
-    Best-effort: returns the new sha, or None when nothing changed /
-    anything fails. Never raises — a shadow bookkeeping glitch must not
-    break the conversation.
-    """
-    try:
-        from openprogram.state.store import default_store
-        from openprogram.state.store.shadow_git import ShadowGitStore
-        from openprogram.state.store.snapshot.checkpoint import CheckpointStore
-
-        store = default_store()
-        paths = CheckpointStore(
-            store._session_dir(session_id)).list_backed_paths(assistant_msg_id, in_snapshots=False)
-        if not paths:
-            # The ordinary case — the turn edited nothing. Said out loud
-            # anyway: this and the two below all surface to the caller as
-            # a bare None, so without a line each there is no way to tell
-            # "nothing changed" from "the shadow repo is broken".
-            _log.debug("no checkpointed paths for session %s turn %s",
-                       session_id, assistant_msg_id)
-            return None
-
-        root = _shadow_root_for(session_id, list(paths))
-        if root is None:
-            _log.debug("no shadow root for session %s turn %s over %d path(s)",
-                       session_id, assistant_msg_id, len(paths))
-            return None
-
-        shadow = ShadowGitStore(root)
-        shadow.note_session(session_id)
-        # Seed pre-turn images of files the shadow has never seen (from
-        # the checkpoint's backups) so the turn diff reads as the change
-        # it was: a first-turn edit diffs as modify, a bash mv pairs
-        # into a rename, instead of bare empty-tree adds.
-        try:
-            from openprogram.state.store.snapshot.checkpoint import manifest as _mf
-            from openprogram.state.store.snapshot.checkpoint.paths import (
-                turn_backup_dir, turn_manifest_path)
-            session_dir = store._session_dir(session_id)
-            bdir = turn_backup_dir(session_dir, assistant_msg_id)
-            items = [
-                (entry["path"], str(bdir / backup_name))
-                for backup_name, entry in _mf.entries(
-                    turn_manifest_path(session_dir, assistant_msg_id))
-                if entry.get("path") and entry.get("pre_existing")
-            ]
-            shadow.seed_baseline(items)
-        except Exception:
-            # The turn still commits without a baseline; its diff just
-            # reads as an add where it should have read as a modify.
-            _log.debug("shadow baseline not seeded for session %s turn %s",
-                       session_id, assistant_msg_id, exc_info=True)
-        before = shadow.head_sha()
-        after = shadow.commit_turn(
-            assistant_msg_id, list(paths),
-            _turn_summary(user_text),
-        )
-        if not after:
-            _log.debug("shadow repo %s produced no commit for session %s "
-                       "turn %s", root, session_id, assistant_msg_id)
-            return None
-
-        # Record the stamp so it survives a worker restart.
-        store.merge_node_metadata(session_id, assistant_msg_id, {
-            "shadow_git": {
-                # The store's own resolved root, not the raw candidate:
-                # commit_turn relativized under it, so turn_file_diff
-                # must relativize under the identical path or the rel
-                # names disagree and every diff comes back empty.
-                "repo": str(shadow.project_path),
-                "before": before, "after": after,
-            },
-        })
-        return after
-    except Exception:
-        # The turn's diff falls back to the approximate difflib path. Say
-        # which turn: a bare "skipped" cannot be tied to a session, and
-        # the caller only sees the None this returns.
-        _log.debug("shadow-git turn commit skipped for session %s turn %s",
-                   session_id, assistant_msg_id, exc_info=True)
-        return None
-
-
 def _person_talked(req: Any) -> bool:
     """The conversation's own turn, and somebody typed it or said it to Live Control."""
     from openprogram.runtime.permissions.identity import LIVE_CONTROL
@@ -294,12 +130,12 @@ def model_that_answered(req: "Any") -> Optional[str]:
 
 def _tell_auto(req: "Any", status: Optional[str]) -> None:
     """A turn on Auto ended: its outcome counts in the next choice of a model."""
-    from openprogram.models.listing.auto_model import learn
+    from openprogram.models.listing.auto_model import turn_ended
     on_auto = bool(getattr(req, "auto_choice", None))
     switch = getattr(req, "model_switch", None) if on_auto else None
-    learn(req.session_id, answered=None if status == "cancelled" else status != "error",
-          model=req.model_override if on_auto else None, by=switch["answered"] if switch else None,
-          branch_id=getattr(req, "branch_id", None))
+    turn_ended(req.session_id, answered=None if status == "cancelled" else status != "error",
+               model=req.model_override if on_auto else None, by=switch["answered"] if switch else None,
+               branch_id=getattr(req, "branch_id", None))
 
 
 def finalize_turn(
@@ -484,10 +320,6 @@ def finalize_turn(
     # 6.92. Persist the exact committed mutation summary with the turn.
     persist_turn_file_summary(req.session_id, assistant_msg_id)
 
-    # 6.93. Shadow-git commit — legacy derived diff cache.
-    commit_turn_to_shadow_git(
-        req.session_id, assistant_msg_id, req.user_text or "")
-
     # 6.95. Evict old per-turn file-backup snapshots beyond the soft cap.
     # The snapshots (checkpoints/<turn>/) are full copies written before
     # each edit; without this they grow unbounded. Cap is per-session and
@@ -524,8 +356,8 @@ def finalize_error_turn(
     head. The success-path steps that
     depend on a completed assistant reply (usage feedback,
     auto-title) are meaningless here and skipped; the steps that
-    keep the record whole — project commit, shadow git, snapshot eviction —
-    all run. A retry then forks from this node's predecessor and
+    keep the record whole — project commit, file summary, snapshot
+    eviction — all run. A retry then forks from this node's predecessor and
     the failed line stays visible without entering the retry's context.
     """
     _tell_auto(req, "error")
@@ -544,8 +376,5 @@ def finalize_error_turn(
         )
 
     persist_turn_file_summary(req.session_id, assistant_msg_id)
-
-    # Shadow-git commit — self-guarded legacy cache.
-    commit_turn_to_shadow_git(req.session_id, assistant_msg_id, req.user_text or "")
 
     _evict_old_snapshots(req.session_id)

@@ -37,6 +37,8 @@ final class TelegramCatalogue {
     private var isReachable = false
     /// A chat's messages may differ from what Telegram holds.
     var touched: ((TelegramWorld.Chat) -> Void)?
+    /// The messages of a chat that wait at the computer are others.
+    var waitingChanged: ((TelegramWorld.Chat) -> Void)?
     /// A chat is not shown any more: its computer is not, or it moved.
     var removed: ((TelegramWorld.Chat) -> Void)?
     /// A chat is gone from its computer.

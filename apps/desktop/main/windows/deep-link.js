@@ -18,10 +18,6 @@ function validateSessionId(value) {
   return OPEN_SESSION_ID.test(decoded) ? decoded : null;
 }
 
-function protocolSchemeForInstance(instance) {
-  return instance && instance.development ? "openprogram-dev" : "openprogram";
-}
-
 function parseSessionFromUrl(rawUrl) {
   if (typeof rawUrl !== "string") return null;
   const trimmed = rawUrl.trim();
@@ -34,7 +30,7 @@ function parseSessionFromUrl(rawUrl) {
   }
 
   const protocol = parsed.protocol.toLowerCase();
-  if (protocol === "openprogram:" || protocol === "openprogram-dev:") {
+  if (protocol === "openprogram:") {
     const segments = [parsed.hostname, ...parsed.pathname.split("/")].filter(Boolean);
     if (segments.length === 2 && (segments[0] === "s" || segments[0] === "session")) {
       return validateSessionId(segments[1]);
@@ -82,8 +78,7 @@ function newChatLink(value) {
   if (typeof value !== "string" || value.length > MAX_LINK) return null;
   try {
     const parsed = new URL(value.trim());
-    const scheme = parsed.protocol.toLowerCase();
-    if (scheme !== "openprogram:" && scheme !== "openprogram-dev:") return null;
+    if (parsed.protocol.toLowerCase() !== "openprogram:") return null;
     const named = [parsed.hostname, ...parsed.pathname.split("/")].filter(Boolean);
     return named.length === 1 && named[0].toLowerCase() === "new" ? parsed.toString() : null;
   } catch {
@@ -121,12 +116,12 @@ function createChatLinks({ argv = [], deliver }) {
   };
 }
 
-function registerProtocolClient(app, { scheme, isPackaged } = {}) {
-  if (!isPackaged || !app || typeof app.setAsDefaultProtocolClient !== "function" || !scheme) {
+function registerProtocolClient(app, { isPackaged } = {}) {
+  if (!isPackaged || !app || typeof app.setAsDefaultProtocolClient !== "function") {
     return false;
   }
   try {
-    return Boolean(app.setAsDefaultProtocolClient(scheme));
+    return Boolean(app.setAsDefaultProtocolClient("openprogram"));
   } catch {
     return false;
   }
@@ -135,7 +130,6 @@ function registerProtocolClient(app, { scheme, isPackaged } = {}) {
 module.exports = {
   OPEN_SESSION_FLAG,
   OPEN_SESSION_ID,
-  protocolSchemeForInstance,
   parseSessionFromUrl,
   parseOpenSessionArg,
   newChatLink,

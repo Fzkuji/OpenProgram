@@ -19,9 +19,9 @@ Actions:
     create_project         → bind a folder on a machine (``machine_id``,
                              this computer by default) as a project;
                              returns the project
-    list_machine_folder    → one folder's subfolders on a machine whose
-                             shell keeps its own files, to choose a
-                             project folder there
+    list_machine_folder    → one folder's subfolders on a machine, or on
+                             this computer for a client that is away from
+                             it, to choose a project folder there
     set_session_project    → set the session's MAIN project (label +
                              reverse index). Rejected once the session
                              has turns and the bind names a different
@@ -110,6 +110,7 @@ def _project_dict(
         # this one does. ``same_as_choice`` is what the person set, if anything.
         "same_as": same_as.get(p.id, ""),
         "same_as_choice": getattr(p, "same_as_choice", "") or "",
+        "created_at": float(getattr(p, "created_at", 0) or 0),
         "updated_at": float(updated_at) if updated_at else float(getattr(p, "created_at", 0) or 0),
     }
 
@@ -158,11 +159,9 @@ async def project_row(p) -> dict:
 
 def linked_projects(local_ids: set[str]) -> list[dict]:
     """The projects of the connected computers, under ids of their own."""
-    from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+    from openprogram.interfaces.server.remote_machines import links
 
-    paired = links.remote_projects(local_ids)
-    nodes = {str(p.get("machine_id")) for p in paired if p.get("machine_id")}
-    return [*paired, *mesh_bridge.mesh_remote_projects(local_ids, exclude_node_ids=nodes)]
+    return links.remote_projects(local_ids)
 
 
 def _session_meta(session_id: str) -> dict:
@@ -216,12 +215,8 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
         if not local_only:
             projects += [{**p, "unarchived_session_count": active.get(p["id"], 0)} for p in linked_projects(here)]
             if session_id and session_id not in here:
-                from openprogram.interfaces.server.remote_machines import links, mesh_bridge
-                current_project_id = (
-                    links.remote_project_for(session_id)
-                    or mesh_bridge.mesh_project_for(session_id)
-                    or current_project_id
-                )
+                from openprogram.interfaces.server.remote_machines import links
+                current_project_id = links.remote_project_for(session_id) or current_project_id
         return {"projects": projects, "current_project_id": current_project_id,
                 "status": "ready", "error_code": None, "error": None}
     except Exception:
@@ -290,13 +285,11 @@ def _reconcile_projects() -> None:
     try:
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.location import reconcile_registered_projects
-        from openprogram.interfaces.server.remote_machines.mesh_bridge import refresh_repo_fingerprints
         before = _visible_records()
         reconcile_registered_projects()
         _projects.refresh_repositories()
         if _visible_records() != before:
             _projects_changed()
-        refresh_repo_fingerprints()
     except Exception:
         _log.warning("project reconciliation after listing failed", exc_info=True)
     finally:
@@ -392,7 +385,23 @@ async def handle_create_project(ws, cmd: dict):
         await _list_projects_again(ws, cmd.get("session_id"))
 
 
+def _list_folder_here(path: str) -> dict:
+    """What ``_list_machine_folder`` answers, for a folder on this computer's disk."""
+    from openprogram.host.machines.remote import MAX_FOLDERS
+    folder = os.path.realpath(os.path.expanduser(path or "~"))
+    try:
+        with os.scandir(folder) as entries:
+            names = sorted((entry.name for entry in entries if entry.is_dir()),
+                           key=lambda name: (name.startswith("."), name.lower()))[:MAX_FOLDERS]
+    except OSError as exc:
+        return {"ok": False, "error": tr(f"cannot read {folder}: {exc.strerror}", f"无法读取 {folder}：{exc.strerror}")}
+    parent = os.path.dirname(folder)
+    return {"ok": True, "path": folder, "parent": None if parent == folder else parent, "folders": names}
+
+
 def _list_machine_folder(machine_id: str, path: str) -> dict:
+    if _folder_on_this_disk(machine_id):
+        return _list_folder_here(path)
     from openprogram.host.machines import get_environment
     from openprogram.host.machines.remote import list_folders
     machine = get_environment(machine_id)
@@ -409,7 +418,7 @@ def _list_machine_folder(machine_id: str, path: str) -> dict:
 
 
 async def handle_list_machine_folder(ws, cmd: dict):
-    """One folder's subfolders on a machine that keeps its own files, read through its shell."""
+    """One folder's subfolders: on a machine that keeps its own files read through its shell, else from this disk."""
     machine_id = (cmd.get("machine_id") or "").strip()
     path = (cmd.get("path") or "").strip()
     data = await asyncio.to_thread(_list_machine_folder, machine_id, path)

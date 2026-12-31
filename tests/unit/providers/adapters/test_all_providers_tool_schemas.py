@@ -90,9 +90,12 @@ def test_all_91_builtin_tools_clean_across_strict_and_passthrough_providers() ->
             entry["name"], entry["input_schema"], is_strict=bool(entry.get("strict"))
         ) == []
 
-    # memory_update's nested destination & sources must widen via anyOf, never ["object"|"array", "null"].
+    # memory_update's optional memory_changes array and its nested destination & sources must widen via anyOf, never ["object"|"array", "null"].
     mu = next(e for e in ant_built if e["name"] == "memory_update")["input_schema"]
-    item_props = mu["properties"]["memory_changes"]["items"]["properties"]
+    mc = mu["properties"]["memory_changes"]
+    assert "anyOf" in mc and {"type": "null"} in mc["anyOf"]
+    mc_array = next(b for b in mc["anyOf"] if b.get("type") == "array")
+    item_props = mc_array["items"]["properties"]
     assert "anyOf" in item_props["destination"]
     assert {"type": "null"} in item_props["destination"]["anyOf"]
     assert "anyOf" in item_props["sources"]

@@ -703,3 +703,99 @@ def test_app_files_classifies_codex_project_and_title_metadata_stores(tmp_path: 
         "logs_2.sqlite",
     ):
         assert kind(ignored) is None, ignored
+
+
+def test_codex_files_preamble_titles_are_cleaned_across_threads_and_canonical_titles(env) -> None:
+    d = env.ws / "CodexPreamble"
+    d.mkdir()
+    multiline_preamble = (
+        "# Files mentioned by the user:\n"
+        "- [main.py](/Users/me/proj/main.py)\n\n"
+        "## My request:\n"
+        "Fix the websocket reconnect loop"
+    )
+    flattened_preamble = "# Files pasted by the user: - a.py ## My request: Refactor SQLite indexing"
+    truncated_preamble = "# Files mentioned by the user:\n- [notes.md](/Users/me/notes.md)"
+
+    # 1. Multiline preamble in state_5.title.
+    env.codex.add_thread(
+        "t-multi", [_turn("u1", "Fix the websocket reconnect loop", "Done.")],
+        cwd=str(d), title=multiline_preamble, name=None,
+    )
+    # 2. Flattened single-line preamble in codex.db display_title.
+    env.codex.add_thread(
+        "t-flat", [_turn("u1", "Refactor SQLite indexing", "Done.")],
+        cwd=str(d), title=truncated_preamble, name=None,
+    )
+    env.codex.add_catalog_row("t-flat", flattened_preamble)
+    # 3. Truncated preamble in state_5.name falls through to clean session_index.jsonl title.
+    env.codex.add_thread(
+        "t-trunc-idx", [_turn("u1", "Explain caching", "Done.")],
+        cwd=str(d), title=truncated_preamble, name=truncated_preamble,
+    )
+    env.codex.append_index_title("t-trunc-idx", "Explain caching cleanly")
+    # 4. All metadata titles are truncated preambles -> canonical_titles omits raw scaffolding,
+    #    and codex_sync falls back to the rollout's first user message.
+    env.codex.add_thread(
+        "t-all-trunc", [_turn("u1", "Real rollout question", "Answer.")],
+        cwd=str(d), title=truncated_preamble, name=truncated_preamble,
+    )
+    env.codex.add_catalog_row("t-all-trunc", truncated_preamble)
+
+    listed = {t.id: t.title for t in codex_threads.threads(env.codex.home)}
+    assert listed == {
+        "t-multi": "Fix the websocket reconnect loop",
+        "t-flat": "Refactor SQLite indexing",
+        "t-trunc-idx": "Explain caching cleanly",
+        "t-all-trunc": "",
+    }
+    canon = codex_threads.canonical_titles(env.codex.home)
+    assert canon == {
+        "t-multi": "Fix the websocket reconnect loop",
+        "t-flat": "Refactor SQLite indexing",
+        "t-trunc-idx": "Explain caching cleanly",
+    }
+
+    synced = {
+        r["source_id"]: env.store.get_session(r["session_id"])["title"]
+        for r in codex_sync.sync(home=env.codex.home, store=env.store, agent_id="main")
+    }
+    assert synced == {
+        "t-multi": "Fix the websocket reconnect loop",
+        "t-flat": "Refactor SQLite indexing",
+        "t-trunc-idx": "Explain caching cleanly",
+        "t-all-trunc": "Real rollout question",
+    }
+
+    # Already-imported Codex session at rest with truncated `# Files mentioned by the user:` metadata
+    # (item.title == "") and an attachment-only first user message repairs from the next user message!
+    env.codex.add_thread(
+        "t-attach-skip",
+        [
+            _turn("u1", '[attachment: paper.pdf (pdf, 42 KB) @json "/tmp/paper.pdf"]', "Got the PDF.", minute=1),
+            _turn("u2", "Summarize section 3 findings", "Here is the summary.", minute=2),
+        ],
+        cwd=str(d), title=truncated_preamble, name=truncated_preamble,
+    )
+    [created] = codex_sync.sync(home=env.codex.home, store=env.store, agent_id="main")
+    attach_sid = created["session_id"]
+    # Simulate an older pre-fix imported session stuck on the raw preamble title.
+    env.store.update_session(
+        attach_sid,
+        title=truncated_preamble,
+        imported_from={**env.store.get_session(attach_sid)["imported_from"], "title": truncated_preamble},
+    )
+
+    repaired = codex_sync.sync(home=env.codex.home, store=env.store, agent_id="main")
+    assert len(repaired) == 1
+    assert repaired[0]["session_id"] == attach_sid
+    assert repaired[0].get("refreshed") is True
+    assert repaired[0].get("title") == "Summarize section 3 findings"
+    assert env.store.get_session(attach_sid)["title"] == "Summarize section 3 findings"
+
+    # Subsequent at-rest sync is a no-op with zero writes.
+    conv_rec = env.store._open(attach_sid)[0]
+    stamp_before = conv_rec.ask(lambda db: db.execute("SELECT max(changed) FROM item").fetchone()[0])
+    assert codex_sync.sync(home=env.codex.home, store=env.store, agent_id="main") == []
+    stamp_after = conv_rec.ask(lambda db: db.execute("SELECT max(changed) FROM item").fetchone()[0])
+    assert stamp_after == stamp_before

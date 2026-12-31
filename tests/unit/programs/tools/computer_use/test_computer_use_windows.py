@@ -633,7 +633,7 @@ def test_a_window_of_a_program_run_as_administrator_is_refused_before_anything_i
                         raising=False)
     monkeypatch.setattr(computer, "_do_press_key", lambda app, state, args: done.append(app.pid) or "pressed",
                         raising=False)
-    monkeypatch.setattr(computer, "_do_wait", lambda app, state, args: "waited", raising=False)
+    monkeypatch.setattr(actions, "waited", lambda args: "waited")
     for pid in (41, 43):
         with pytest.raises(ComputerUseError, match="regedit runs with higher privileges"):
             computer.act("s", "press_key", {"app": str(pid), "key": "a"})

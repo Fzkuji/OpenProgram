@@ -164,7 +164,7 @@ test("parseSessionLink extracts sessionId and optional messageId from links and 
     sessionId: "sess_1",
     explicitLink: true,
   });
-  assert.deepEqual(parseSessionLink("openprogram-dev://s/sess_1#msg_9"), {
+  assert.deepEqual(parseSessionLink("openprogram://s/sess_1#msg_9"), {
     sessionId: "sess_1",
     messageId: "msg_9",
     explicitLink: true,

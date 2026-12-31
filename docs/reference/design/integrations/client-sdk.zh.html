@@ -56,8 +56,6 @@
 <tr><th scope="row">停止</th><td>确认到达前，支持按请求停止的 Worker 可为指定请求记录取消标记。确认后按执行标识停止。命令回执只确认停止请求的处理情况，回合结果由匹配的终帧或已保存的执行终态确定。</td></tr>
 <tr><th scope="row">结果缺失</th><td>执行已完成，短暂等待后仍无结果时，抛出错误码为 <code translate="no">result_unavailable</code> 的 <code translate="no">RequestError</code>。连接断开时，受影响的回合以 <code translate="no">ConnectionLost</code> 结束。重连后可以发送新请求。用 <code translate="no">messages()</code> 查阅历史或用 <code translate="no">attach_turn()</code> 跟踪已知执行。客户端不会在新连接重发写操作。</td></tr>
 </tbody></table>
-<p>已弃用的 <code translate="no">RunClient</code> 封装通过 HTTP 调用执行与工作流资源。它的事件流按游标恢复，与聊天请求的接收流程独立。</p>
-
 <p>确认到达前，每个回合最多暂存 16 个终帧或状态帧，确认后逐个核对归属。Program 运行只有收到自身代码节点的最终状态才能返回成功结果。执行已完成但缺少代码节点结果时，返回 <code translate="no">result_unavailable</code>。</p>
 
 <h2 id="protocol">协议新增</h2>

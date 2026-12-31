@@ -20,7 +20,6 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   compact.py            /responses/compact, on the provider's own route
   chat_completions.py   OpenAI Chat Completions in and out
   gemini.py             Google's Gemini API in and out (Gemini CLI)
-  ollama.py             the Ollama API (VS Code's Copilot and others)
   media.py              images (generations, edits), embeddings, rerank
   image_models.py       the models it draws with, the default one first
   systemone.py          System One (/v1/systemone) on the providers' decision models
@@ -49,7 +48,6 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   agents/               the agent registry: one module per agent, the engine
                         that writes and restores their configs, lifecycle,
                         their desktop apps found and restarted
-  artifacts/            hosted artifact storage, pages, live rooms, comments, shares
   claude_plan/          Claude Code subscription plan bridge, TUI driver, MCP helper
   codex/                Codex accounts, app-server bridge, policies, bindings, store
   edit/                 surgical TOML, JSON(C), YAML and dotenv edits
@@ -74,7 +72,6 @@ See docs/reference/design/integrations/model-gateway.html.
 - **`advisor.py`** — Claude Code's advisor on ``/v1/messages``, run by the gateway
 - **`agent_accounts.py`** — Which credential of a provider an outside agent is set to use
 - **`agent_effort.py`** — The reasoning effort picked in OpenProgram for an agent whose own config can't carry one
-- **`agy_subagent.py`** — Antigravity CLI's subagents and swarm workers moved onto the model set for its subagents
 - **`attribution.py`** — Which agent a gateway request came from, for the usage ledger
 - **`audio.py`** — Speech and transcription: ``/v1/audio/speech``, ``/transcriptions``, ``/translations``
 - **`chat_completions.py`** — OpenAI Chat Completions (``POST /v1/chat/completions``) in and out
@@ -98,7 +95,6 @@ See docs/reference/design/integrations/model-gateway.html.
 - **`messages.py`** — Anthropic Messages (``POST /v1/messages``) in and out, for Claude Code
 - **`model_information.py`** — The gateway's model list, with what clients read about each model
 - **`native.py`** — A provider's own API through the gateway: ``/v1/openprogram/native/{provider}/{path}``
-- **`ollama.py`** — The Ollama API, for clients that take a custom endpoint only as an Ollama server
 - **`openrouter_upstream.py`** — A model's upstream at OpenRouter: the one provider OpenRouter serves it from
 - **`own_mcp_port.py`** — What OpenProgram's own MCP servers need of the layers above the models
 - **`own_servers.py`** — The MCP servers the gateway serves itself, as an app that gives a model MCP servers asks for them
@@ -108,11 +104,9 @@ See docs/reference/design/integrations/model-gateway.html.
 - **`remote_share.py`** — What this OpenProgram tells another that uses it as a provider
 - **`responses.py`** — OpenAI Responses (``POST /v1/responses``) in and out, for Codex
 - **`responses_ws.py`** — OpenAI Responses over a WebSocket (``GET /v1/responses`` upgraded)
-- **`science.py`** — Claude Science at the gateway: how it is known, listed models and served
 - **`search_native.py`** — The web searches a provider's model ran with its own provider's tool, one usage row each
 - **`search_quota.py`** — What the web search's key has left of its limit: Tavily's, by its ``/usage``
 - **`self_proof.py`** — Is the gateway at an address this OpenProgram's, or another one's?
-- **`speech_port.py`** — What an artifact page's speech needs of OpenProgram's voice settings
 - **`stash.py`** — What an agent's config said before OpenProgram pointed it at the gateway
 - **`status.py`** — What an agent may ask the gateway about OpenProgram itself: quotas, accounts, usage, its status line
 - **`stream.py`** — One upstream call for a gateway request
@@ -125,7 +119,6 @@ See docs/reference/design/integrations/model-gateway.html.
 ## Sub-packages
 
 - **`agents/`** — The outside agents OpenProgram's gateway can be written into: one registry
-- **`artifacts/`** — Gateway hosted artifact storage, page rendering, live rooms, comments, and shares
 - **`claude_plan/`** — Claude Code subscription plan bridge, interactive TUI driver, MCP helper, and warm-up
 - **`codex/`** — Codex account management, app-server bridge, policies, bindings, and local store
 - **`edit/`** — Surgical edits of an outside agent's own config files, after magpie's ``internal/edit``

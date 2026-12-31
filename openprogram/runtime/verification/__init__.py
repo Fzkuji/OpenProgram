@@ -25,7 +25,6 @@ from openprogram.runtime.verification.gates import (
     selective_go_test_verifier,
     selective_js_test_verifier,
     tsc_check_verifier,
-    verify_mesh_paths,
 )
 
 __all__ = [
@@ -54,5 +53,4 @@ __all__ = [
     "selective_go_test_verifier",
     "selective_js_test_verifier",
     "tsc_check_verifier",
-    "verify_mesh_paths",
 ]

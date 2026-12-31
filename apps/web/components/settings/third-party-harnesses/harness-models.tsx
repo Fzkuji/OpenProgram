@@ -4,20 +4,14 @@
 // (GET/PUT /api/harnesses/models, backed by the agent registry in
 // openprogram/models/gateway/agents). "Through OpenProgram" sends the
 // agent's model calls to the Worker's gateway. Each client's model choice
-// applies to that client's configuration, apart from OpenProgram conversations. An agent with only its own models (Cursor CLI, Devin) picks
-// among those, its model field's choices; one that reaches models of its own
-// beside OpenProgram's (DeepSeek Harness) offers them above OpenProgram's. A
-// multi field (Kimi Code's subagent pool) is a menu of checks, its value one
-// choice per line. Going back to the agent's own
-// setup restores what was there. An agent with no model to pick (it lists
-// the gateway's models itself) is a switch; an app that takes the gateway
-// only through its own import link is handed that link
-// (POST /api/harnesses/import) to confirm in the app. What the agent says
-// after a change (how to start agy on the gateway, a restart to pick it up)
-// sits under its rows until the next change, as magpie shows an agent's
-// notice after a pick; a start notice stays for as long as it is true.
+// applies to that client's configuration, apart from OpenProgram conversations. An agent that reaches
+// models of its own beside OpenProgram's (DeepSeek Harness) offers them above OpenProgram's. A
+// multi field (Codex's accounts in turn) is a menu of checks, its value one
+// choice per line. Going back to the agent's own setup restores what was there. What the agent says
+// after a change (a restart to pick it up) sits under its row until the next change, as magpie shows an
+// agent's notice after a pick; a start notice stays for as long as it is true.
 
-import { Fragment, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { SettingsRow } from "../settings-ui";
@@ -32,17 +26,16 @@ import { FieldDescription } from "@/components/ui/field";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { GROUP_LABEL, MENU_ITEM_STATES, MENU_PANEL, itemCls } from "@/components/ui/menu/menu-styles";
 import { SELECT_TRIGGER, SimpleSelect, type SimpleSelectGroup, type SimpleSelectOption } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { HoverTip } from "@/components/ui/tooltip";
 import { api } from "@/lib/net/api";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon, ChevronRight, MoreHorizontalIcon } from "lucide-react";
+import { ChevronDownIcon, MoreHorizontalIcon } from "lucide-react";
 
-/** A field with `options` is a choice (Codex's "applies to", Kiro Crew's harness), not a model. */
-/** `kept`: the user's own setting (agy's fast tools), shown and set while disconnected too. */
+/** A field with `options` is a choice (Codex's "applies to"), not a model. */
+/** `kept`: the user's own setting (Claude Code's effort), shown and set while disconnected too. */
 /** `multi`: several of its options at once, one per line. `withCatalog`: the model field's options are
  *  the agent's own models offered beside OpenProgram's. */
 type AgentField = {
@@ -53,8 +46,6 @@ type AgentField = {
   kept?: boolean;
   multi?: boolean;
   withCatalog?: boolean;
-  /** The user's permission to use macOS' keychain for this agent: its row says what for before it is given. */
-  keychain?: boolean;
   /** `note`: what picking it does, shown before it is picked (magpie Option.Note). */
   options?: (SimpleSelectOption & { note?: string })[];
 };
@@ -69,25 +60,16 @@ type HarnessRow = {
   installed?: boolean;
   /** Its app is running on the config from before the change. */
   restart: boolean;
-  /** No model to pick: it lists the gateway's models itself, and is only turned on or off. */
-  switch?: boolean;
-  /** It takes the gateway only through an import link of its own, confirmed in the app. */
-  link?: boolean;
-  /** On OpenProgram through another app while not connected on its own row, in words (agy through the
-   *  Antigravity app; the Code tab folder of Claude Desktop's isolated copy); "" when it isn't. */
+  /** On OpenProgram through another app while not connected on its own row, in words (the Code tab
+   *  folder of Claude Desktop's isolated copy); "" when it isn't. */
   through?: string;
-  /** Whether the app has the gateway already; null when that can't be read. */
-  added?: boolean | null;
   model: string;
-  terminal: boolean;
   /** Present only for desktop clients that can follow their CLI. */
   follow_cli_enabled?: boolean;
   follow_cli_source?: string;
   follow_cli_error?: string;
   follow_cli_error_zh?: string;
   tiers?: Record<string, string>;
-  /** False for an agent with only its own models: `model` is one of its model field's options. */
-  gateway?: boolean;
   /** What to know after a change: how to start it, a restart it needs. */
   notice?: string;
   /** How to start it on its settings where typing its command doesn't: true now, not only after a change. */
@@ -108,7 +90,6 @@ export function HarnessModels() {
   });
   const { data: picker } = useQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels });
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [notices, setNotices] = useState<Record<string, string>>({});
 
@@ -125,7 +106,7 @@ export function HarnessModels() {
     return [...byProvider.values()];
   }, [picker, text]);
 
-  async function save(row: HarnessRow, patch: Partial<Pick<HarnessRow, "model" | "terminal" | "tiers" | "follow_cli_enabled">> & { restore_sign_in?: true }) {
+  async function save(row: HarnessRow, patch: Partial<Pick<HarnessRow, "model" | "tiers" | "follow_cli_enabled">> & { restore_sign_in?: true }) {
     try {
       const next = await jsonFetch<HarnessRow>("/api/harnesses/models", {
         method: "PUT",
@@ -142,19 +123,6 @@ export function HarnessModels() {
     }
   }
 
-  async function importLink(row: HarnessRow) {
-    try {
-      const next = await jsonFetch<HarnessRow>("/api/harnesses/import", {
-        method: "POST",
-        body: JSON.stringify({ harness: row.id }),
-      });
-      client.setQueryData<HarnessRow[]>(QUERY_KEY, (rows) => rows?.map((r) => (r.id === row.id ? next : r)));
-      setFailed(({ [row.id]: _gone, ...rest }) => rest);
-    } catch (e) {
-      setFailed((f) => ({ ...f, [row.id]: e instanceof Error ? e.message : String(e) }));
-    }
-  }
-
   async function restart(row: HarnessRow) {
     try {
       await jsonFetch("/api/harnesses/restart", { method: "POST", body: JSON.stringify({ harness: row.id }) });
@@ -164,41 +132,29 @@ export function HarnessModels() {
   }
 
   if (!data) return <DelayedLoading delayMs={180} rows={5} />;
-  const agy = data.find((row) => row.id === "agy");
-  const hasAntigravity = data.some((row) => row.id === "antigravity");
-  const installedApp = data.some((row) => row.id === "antigravity" && row.installed === true);
-  const missingAgy = !agy || (installedApp && agy.cliGone && !agy.config.applied && !agy.config.error);
-  const visible = data.filter((row) => (row.id !== "gemini") && !(hasAntigravity && row.id === "agy"))
-    .flatMap((row) => row.id === "antigravity" && agy && !missingAgy ? [row, agy] : [row]);
   return (
     <>
       <div className={local.modelList}>
-        {visible.map((row) => {
-          // An agent with only its own models (Cursor CLI, Devin) picks among them, not OpenProgram's.
-          const ownModels = row.gateway === false;
-          const sourceAvailable = visible.some((source) => source.id === row.follow_cli_source && source.installed !== false && !source.cliGone);
-          const followSource = ({ codex_cli: "Codex CLI", claude_code: "Claude Code", agy: "Antigravity CLI" } as Record<string, string>)[row.follow_cli_source ?? ""] ?? "CLI";
+        {data.map((row) => {
+          const sourceAvailable = data.some((source) => source.id === row.follow_cli_source && source.installed !== false && !source.cliGone);
+          const followSource = ({ codex_cli: "Codex CLI", claude_code: "Claude Code" } as Record<string, string>)[row.follow_cli_source ?? ""] ?? "CLI";
           const own: SimpleSelectOption = {
             value: "",
-            label: row.id === "agy" && row.through
-              ? text("Use Antigravity App gateway", "使用 Antigravity 桌面网关")
-              : text("Client Default", "客户端默认"),
+            label: text("Client Default", "客户端默认"),
           };
           const modelField = row.fields.find((f) => f.key === "model");
           const beside = modelField?.withCatalog && modelField.options?.length
             ? [{ label: row.label, options: modelField.options }]
             : [];
-          // A model the field already offers as its own (Grok's rows for the account it is signed in
-          // to) is listed there alone, not again under its provider (magpie's picker folds them).
+          // A model the field already offers as its own is listed there alone, not again under its
+          // provider (magpie's picker folds them).
           const offered = new Set(beside.flatMap((g) => g.options.map((o) => o.value)));
           const through = offered.size
             ? groups
               .map((g) => ({ ...g, options: g.options.filter((o) => !offered.has(o.value)) }))
               .filter((g) => g.options.length > 0)
             : groups;
-          const choices: SimpleSelectGroup[] = ownModels
-            ? [{ label: row.label, options: modelField?.options ?? [] }]
-            : [...beside, ...through];
+          const choices: SimpleSelectGroup[] = [...beside, ...through];
           const known = choices.some((g) => g.options.some((o) => o.value === row.model));
           const options: (SimpleSelectOption | SimpleSelectGroup)[] = [own, ...choices];
           if (row.model && !known) options.push({ value: row.model, label: row.model });
@@ -206,11 +162,6 @@ export function HarnessModels() {
           const drift = row.config.applied && (row.config.drift.length > 0 || !!row.config.error);
           // off the gateway only the agent's own settings (kept fields) are left to pick
           const tiers = row.fields.filter((f) => f.quiet && (row.model || row.follow_cli_enabled || f.kept));
-          const keychainUse = row.id === "zed"
-            ? text("Zed reads its API key from the macOS keychain only. On, OpenProgram saves its own gateway key there as you connect Zed, and macOS may ask you to allow it. Off or disconnected, the key is taken out.",
-              "Zed 只从 macOS 钥匙串读取 API 密钥。开启后，OpenProgram 会在你接入 Zed 时把自己的网关密钥存进去，macOS 可能会请你允许。关闭或断开 Zed 时，会把这个密钥取出。")
-            : text("agy keeps its Google sign-in in the macOS keychain only. On, OpenProgram reads it as you turn this on and as you pick an account, and writes the account you pick; macOS may ask you to allow it. Off, the keychain isn't used.",
-              "agy 的 Google 登录只保存在 macOS 钥匙串里。开启后，OpenProgram 只在你打开此项或选择账号时读取它，并写入你选的账号，macOS 可能会请你允许。关闭后不再使用钥匙串。");
           const tierRows = tiers.map((tier) => tier.multi ? (
             <SettingsRow key={tier.key} label={tier.label}>
               <MultiPick
@@ -226,7 +177,7 @@ export function HarnessModels() {
               />
             </SettingsRow>
           ) : (
-            <SettingsRow key={tier.key} label={tier.label} description={tier.keychain ? keychainUse : undefined}>
+            <SettingsRow key={tier.key} label={tier.label}>
               {tier.options ? (
                 <OptionPick field={tier} value={row.tiers?.[tier.key] ?? ""} empty={text("Default", "默认")}
                   onChange={(value) => void save(row, { tiers: { ...(row.tiers ?? {}), [tier.key]: value } })} />
@@ -244,8 +195,6 @@ export function HarnessModels() {
               )}
             </SettingsRow>
           ));
-          const providerNotes = row.fields.filter((field) => field.key === "provider" && !field.quiet)
-            .flatMap((field) => (field.options ?? []).map((option) => option.note).filter((note): note is string => Boolean(note)));
           const hasDetails = tierRows.length > 0 || row.id === "claude_code";
           const isExpanded = expanded === row.id;
           const missingSourceError = row.follow_cli_enabled && !sourceAvailable
@@ -259,12 +208,8 @@ export function HarnessModels() {
           const unrecorded = restoreSignIn && !row.model;
           // One quiet line under the name says where its model calls go, so the picker needs no prefix.
           const status = row.follow_cli_enabled ? (sourceAvailable ? text(`Following ${followSource}`, `跟随 ${followSource}`) : followLabel)
-            : row.link ? (row.added ? text("Added", "已添加") : text("Not added yet", "尚未添加"))
-            : row.switch ? (row.terminal ? text("Through OpenProgram", "通过 OpenProgram") : text("Uses its own account", "使用它自己的账号"))
-            : unrecorded ? text("Through OpenProgram", "通过 OpenProgram")
-            : row.model ? (ownModels ? text("Uses its own models", "使用它自己的模型") : text("Through OpenProgram", "通过 OpenProgram"))
+            : unrecorded || row.model ? text("Through OpenProgram", "通过 OpenProgram")
             : row.through ? row.through
-            : ownModels ? text("Uses its own models", "使用它自己的模型")
             : text("Uses its own account", "使用它自己的账号");
           const statusLine = row.restart ? `${status} · ${text("restart it to apply", "重启后生效")}` : status;
           const restoreLabel = text(`Restore ${row.signIn} Sign-In`, `恢复 ${row.signIn} 登录`);
@@ -276,8 +221,7 @@ export function HarnessModels() {
               `接入后，${row.label} 通过 OpenProgram 运行，不再使用你的 ${row.signIn} 登录；在这里选“客户端默认”即可恢复登录。`);
           const hasMenu = canFollow || hasDetails || row.restart || restoreSignIn;
           return (
-            <Fragment key={row.id}>
-            <div className={local.modelAgent}>
+            <div key={row.id} className={local.modelAgent}>
               <div className="grid grid-cols-[minmax(0,1fr)_240px_var(--ui-button-h-sm)] @max-[520px]:grid-cols-[minmax(0,1fr)_var(--ui-button-h-sm)] items-center gap-x-3 gap-y-2 py-2.5 pr-2.5 pl-[14px]">
                 <div className={`${local.modelIdentity} flex items-center gap-2.5 min-w-0`}>
                   <ProviderIcon id={row.icon || row.id} size={20} />
@@ -300,48 +244,16 @@ export function HarnessModels() {
                   </div>
                 </div>
                 <div className={local.modelPrimary}>
-                  {row.link ? (
-                    <Button variant="elevated" size="sm" onClick={() => void importLink(row)}>
-                      {text(`Add in ${row.label}`, `在 ${row.label} 中添加`)}
-                    </Button>
-                  ) : row.switch ? (
-                    <div className={local.modelSwitch}>
-                      {text("Through OpenProgram", "通过 OpenProgram")}
-                      <Switch checked={row.terminal} aria-label={text(`${row.label} through OpenProgram`, `${row.label} 通过 OpenProgram`)} onCheckedChange={(terminal) => void save(row, { terminal })} />
-                    </div>
-                  ) : (
-                    <div className={`${local.modelPicker} flex flex-col gap-1`}>
-                      <SimpleSelect
-                        contentClassName={cn(local.modelMenu, "max-w-[min(480px,calc(100vw-24px))]")}
-                        aria-label={text(`${row.label} models`, `${row.label} 模型`)}
-                        value={row.model}
-                        disabled={row.follow_cli_enabled === true}
-                        onValueChange={(model) => void save(row, { model })}
-                        options={options}
-                      />
-                    </div>
-                  )}
-                  {!row.config.applied && providerNotes.length > 0 && (() => {
-                    const noteOpen = Boolean(openNotes[row.id]);
-                    return (
-                      <div className={local.providerNote}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          aria-expanded={noteOpen}
-                          className="px-0 has-data-[icon=inline-start]:pl-0 text-text-secondary hover:bg-transparent hover:text-text-primary aria-expanded:bg-transparent aria-expanded:text-text-primary dark:hover:bg-transparent"
-                          onClick={() => setOpenNotes((n) => ({ ...n, [row.id]: !noteOpen }))}
-                        >
-                          <ChevronRight data-icon="inline-start" className={cn("op-disclosure-chev", noteOpen && "rotate-90")} aria-hidden="true" />
-                          {text("Connection details", "接入说明")}
-                        </Button>
-                        <MotionDrawer open={noteOpen} slidePx={4} scaleFrom={0.99} innerClassName="pt-1 flex flex-col gap-1">
-                          {providerNotes.map((note) => <FieldDescription key={note}>{note}</FieldDescription>)}
-                        </MotionDrawer>
-                      </div>
-                    );
-                  })()}
+                  <div className={`${local.modelPicker} flex flex-col gap-1`}>
+                    <SimpleSelect
+                      contentClassName={cn(local.modelMenu, "max-w-[min(480px,calc(100vw-24px))]")}
+                      aria-label={text(`${row.label} models`, `${row.label} 模型`)}
+                      value={row.model}
+                      disabled={row.follow_cli_enabled === true}
+                      onValueChange={(model) => void save(row, { model })}
+                      options={options}
+                    />
+                  </div>
                 </div>
                 <div className={`${local.modelMore} flex justify-end`}>
                   {hasMenu && (
@@ -399,27 +311,12 @@ export function HarnessModels() {
                   <div className={`${local.modelDetails} pt-0 pr-[14px] pb-[14px] pl-[44px] @max-[520px]:pl-[14px]`}>
                     <div className={`${local.modelRows} mt-1 flex flex-col`}>
                       {row.id === "claude_code" && <ClaudePlanSignIn />}
-                      {(!row.switch || row.terminal) && tierRows}
+                      {tierRows}
                     </div>
                   </div>
                 </MotionDrawer>
               )}
             </div>
-            {row.id === "antigravity" && row.installed === true && missingAgy && (
-              <div className={local.modelAgent}>
-                <div className="grid grid-cols-[minmax(0,1fr)_240px_var(--ui-button-h-sm)] @max-[520px]:grid-cols-[minmax(0,1fr)_var(--ui-button-h-sm)] items-center gap-x-3 gap-y-2 py-2.5 pr-2.5 pl-[14px]">
-                  <div className={`${local.modelIdentity} flex items-center gap-2.5 min-w-0`}>
-                    <ProviderIcon id="antigravity-color" size={20} />
-                    <div className="flex min-w-0 flex-col gap-[2px]">
-                      {/* one language: a product's name */}
-                      <span className={local.agentName}>Antigravity CLI (agy)</span>
-                      <div className={local.modelStatus}>{text("Not installed", "未安装")}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-            </Fragment>
           );
         })}
       </div>
@@ -490,7 +387,7 @@ function OptionPick({ field, value, empty, onChange }: {
   );
 }
 
-/** A field picked several at once (Kimi Code's subagent pool): a menu of
+/** A field picked several at once (Codex's accounts in turn): a menu of
  *  checks that stays open, its value the picks one per line. */
 function MultiPick({ field, value, empty, label, onChange }: {
   field: AgentField;

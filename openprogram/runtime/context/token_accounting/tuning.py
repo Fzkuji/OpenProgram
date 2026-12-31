@@ -676,6 +676,7 @@ def observe_clm_compactions(rows: Iterable[dict[str, Any]]) -> CLMCompactionStat
     from openprogram.models.usage.prefix_fingerprint import (
         EXPECTED_CLM_EPOCH_COMMIT,
         EXPECTED_COMPACTION,
+        HISTORY_NOT_CACHED,
     )
 
     prev_by_lane: dict[tuple[str, str, str, str], int] = {}
@@ -713,7 +714,7 @@ def observe_clm_compactions(rows: Iterable[dict[str, Any]]) -> CLMCompactionStat
         elif EXPECTED_COMPACTION in expected_set:
             harness_compactions += 1
             tokens_saved_harness += saved
-        elif not expected_set and cause not in {"ttl", "server"}:
+        elif not expected_set and cause not in {"ttl", "server", HISTORY_NOT_CACHED}:
             unexpected_breaks += 1
 
     total = clm_commits + harness_compactions

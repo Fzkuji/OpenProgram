@@ -447,6 +447,8 @@ def _in_scope(name: str) -> Optional[AgentTool]:
     Resolve only inside this turn's allowed set; never broaden scope."""
     allowed = _allowed_tool_names.get()
     dispatch = tool_profiles.dispatch_tools()
+    if get(name) is None and not any(t.name == name for t in dispatch or ()):
+        name = tool_profiles.FORMER_NAMES.get(name, name)
     if dispatch is not None:
         by_name = {t.name: t for t in dispatch}
         matched = by_name.get(name)
@@ -941,11 +943,9 @@ tool_profiles.register("tool_search", tool_profiles.ToolProfile(
 ))
 
 
-#: Deferred tool names listed in a prompt's catalog; the rest are counted.
-DEFERRED_NAMES_SHOWN = 80
-
-#: How long a catalog line's description may be, and the whole catalog note
-#: (Codex ``world_state/tools.rs``: 250 characters, 4 KiB).
+#: How long a catalog line's description may be, and the names of a prompt's
+#: catalog or a whole catalog note (Codex ``world_state/tools.rs``: 250
+#: characters, 4 KiB).
 CATALOG_DESCRIPTION_CHARS = 250
 CATALOG_MAX_BYTES = 4 * 1024
 _CATALOG_OMISSION_RESERVE = 64
@@ -966,13 +966,21 @@ def deferred_catalog_text(catalog: list[tuple[str, str]]) -> str:
     """Deferred-discovery guidance for a prompt of its own (a ``runtime.exec``
     call, an Agent method): the tools' names, never their descriptions or
     schemas. A conversation's turns get the catalog beside their message
-    instead (``deferred_catalog`` / ``catalog_note``)."""
+    instead (``deferred_catalog`` / ``catalog_note``). Names past
+    ``CATALOG_MAX_BYTES`` are counted: those of applications and MCP servers
+    first, so that the built-in tools stay named."""
     if not catalog:
         return ""
     names = [name for name, _ in catalog]
-    shown = ", ".join(names[:DEFERRED_NAMES_SHOWN])
-    more = len(names) - DEFERRED_NAMES_SHOWN
-    if more > 0:
+    kept: set[str] = set()
+    left = CATALOG_MAX_BYTES
+    for name in sorted(names, key=lambda name: bool(_namespace_of(get(name)))):
+        left -= len(f"{name}, ".encode())
+        if left < 0:
+            break
+        kept.add(name)
+    shown = ", ".join(name for name in names if name in kept)
+    if more := len(names) - len(kept):
         shown += f", and {more} more"
     return f"{len(catalog)} deferred tools are available via tool_search: {shown}. {_LOAD_PROMISE}"
 

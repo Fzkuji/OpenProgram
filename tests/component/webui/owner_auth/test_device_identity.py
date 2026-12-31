@@ -10,7 +10,6 @@ import pytest
 from websockets.sync.client import connect
 
 from openprogram.host.my_devices.key import b64
-from openprogram.interfaces.server import rbac
 from openprogram.interfaces.server.device_access import (
     IDLE_LIMIT_SECONDS,
     PAIRING_TTL_SECONDS,
@@ -18,7 +17,7 @@ from openprogram.interfaces.server.device_access import (
     rights_of,
 )
 from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
-from openprogram.operations.mesh.relay_rpc import allowed_permission_for_ws_action
+from tests.support.limited_callers import CallerTokens
 from tests.support.live_worker import live_worker
 
 STUDIO, OMEN, PHONE = "a" * 32, "b" * 32, "c" * 32
@@ -180,7 +179,7 @@ def test_what_a_code_did_is_undone_by_its_hash_for_ten_minutes(path):
     assert registry.undo_code(hashes[1]) is False and registry.row(late.id)
 
 
-def test_a_paired_device_says_who_it_is_to_a_worker(tmp_path):
+def test_a_paired_device_says_who_it_is_to_a_worker(tmp_path, monkeypatch):
     with live_worker(tmp_path) as worker:
         registry = DeviceRegistry(worker.state_dir / "web" / "devices.json")
 
@@ -222,13 +221,8 @@ def test_a_paired_device_says_who_it_is_to_a_worker(tmp_path):
         assert say(worker.token, STUDIO, "computer")[1] is None
         assert registry.rows_of(STUDIO) == []
 
-        key, _ = rbac.get_api_key_store().issue_key("ci", role="owner", scopes=("*",))
+        key = CallerTokens(monkeypatch).issue("ci", role="owner", scopes=("*",))
         assert say(key, STUDIO, "computer")[1]["data"]["code"] == "unauthorized"
-
-
-def test_a_mesh_peer_has_no_part_in_the_list_of_my_devices():
-    for action in ("my_devices", "my_devices_edit", "my_devices_view"):
-        assert allowed_permission_for_ws_action(action) is None
 
 
 def test_a_worker_says_its_profile(monkeypatch):

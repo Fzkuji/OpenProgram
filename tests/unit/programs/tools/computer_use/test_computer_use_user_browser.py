@@ -23,6 +23,22 @@ def _reply(text, error=False, image=None):
     return SimpleNamespace(content=content, isError=error)
 
 
+# What a step's payload always carries for its page code, left out where a test names what a step sends.
+_ALWAYS = ("action", "at_point", "center", "kind", "limit", "script")
+
+
+def _said(name, arguments):
+    """A call as the action it is: a page step by its name and what it carries, the call that lists tabs as
+    ``list``, any other by its tool."""
+    code = arguments.get("code", "")
+    if name != "browser_run_code_unsafe":
+        return name, arguments
+    if ")(page, " not in code:
+        return "list", {}
+    payload = json.loads(code.rpartition(")(page, ")[2][:-1])
+    return payload["action"], {key: value for key, value in payload.items() if key not in _ALWAYS and value not in (None, "", [], {})}
+
+
 class FakeExtension:
     """Playwright MCP in extension mode: the attached tabs, the selected one, and every call it got."""
 
@@ -52,44 +68,41 @@ class FakeExtension:
         return "\n".join(f"- {index}:{' (current)' if index == self.selected else ''} [{page['title']}]({page['url']})"
                          for index, page in enumerate(self.pages))
 
-    def call(self, name, arguments):
-        self.calls.append((name, arguments))
-        if name in self.failing:
-            failure = self.failing[name]
+    def _told(self, answer, **extra):
+        answer.meta = {"openprogram": {**extra, "tabs": [{**page, "current": index == self.selected}
+                                                         for index, page in enumerate(self.pages)]}}
+        return answer
+
+    def call(self, name, arguments, step=None):
+        said, arguments = _said(name, arguments)
+        self.calls.append((said, arguments))
+        if said in self.failing:
+            failure = self.failing[said]
             if isinstance(failure, Exception):
                 raise failure
-            return _reply(failure, error=True)
-        if name == "browser_run_code_unsafe":
-            rows = [{**page, "current": index == self.selected} for index, page in enumerate(self.pages)]
-            return _reply("### Result\n" + json.dumps(rows))
+            return self._told(_reply(failure, error=True))
+        if (step or {}).get("tab"):
+            index = next((index for index, page in enumerate(self.pages) if page["key"] == step["tab"]), None)
+            if index is None or step.get("url") not in (None, self.pages[index]["url"]):
+                self.calls.pop()
+                return self._told(_reply("gone", error=True), refused=True)
+            self.selected = index
         if name == "browser_tabs":
             if arguments["action"] == "new":
                 self.pages.append(self._page(arguments["url"]))
                 self.selected = len(self.pages) - 1
-            elif arguments["action"] == "select":
-                self.selected = arguments["index"]
             elif arguments["action"] == "close":
-                self.pages.pop(arguments["index"])
+                self.pages.pop(self.selected)
                 self.selected = min(self.selected, len(self.pages) - 1)
-            return _reply("### Open tabs\n" + self._tabs())
-        if name == "browser_evaluate":
-            function = arguments.get("function", "")
-            if function.endswith("visibilityState"):
-                return _reply('### Result\n"visible"')
-            if function.endswith("innerWidth"):
-                return _reply(f"### Result\n{self.inner_width}")
-            if "HTMLSelectElement" in function:
-                return _reply('### Result\n"select"')
-            return _reply("### Result\ntrue")
+            return self._told(_reply("### Open tabs\n" + self._tabs()))
         if name == "browser_take_screenshot":
-            return _reply("### Result\nscreenshot", image=self.screenshot)
+            return self._told(_reply("### Result\nscreenshot", image=self.screenshot), width=self.inner_width)
         page = self.pages[self.selected]
-        return _reply(f"### Page\n- Page URL: {page['url']}\n- Page Title: {page['title']}\nran {name}")
+        return self._told(_reply(f"### Page\n- Page URL: {page['url']}\n- Page Title: {page['title']}\nran {said}"))
 
     def acts(self):
-        """The calls that act on a page: without listing tabs and the check whether a tab is in front."""
-        return [(name, arguments) for name, arguments in self.calls
-                if name != "browser_run_code_unsafe" and not arguments.get("function", "").endswith("visibilityState")]
+        """The calls that act on a page: without listing tabs."""
+        return [(name, arguments) for name, arguments in self.calls if name != "list"]
 
 
 @pytest.fixture
@@ -148,8 +161,8 @@ def test_the_extension_counts_as_installed_where_a_profile_holds_it(tmp_path, mo
     # Opera keeps its one profile in the user-data folder itself.
     (tmp_path / "opera" / "Extensions" / extension_browser.EXTENSION_ID).mkdir(parents=True)
     assert extension_browser.installed_browsers() == ("chrome", "brave")
-    assert extension_browser._command("edge")[-6:-4] == ["--browser", "msedge"]
-    assert extension_browser._command("chrome-canary")[-6:-4] == ["--browser", "chrome-canary"]
+    assert extension_browser._command("edge")[-8:-6] == ["--browser", "msedge"]
+    assert extension_browser._command("chrome-canary")[-8:-6] == ["--browser", "chrome-canary"]
     # Settings lists every browser whose program is here: Edge lacks the extension, so it is shown with where
     # to get it; Opera has no program here and is left out.
     programs = {"chrome": "/opt/chrome", "edge": "/opt/edge", "brave": "/opt/brave/brave"}
@@ -196,17 +209,43 @@ def test_the_family_actions_reach_the_users_chrome_and_typing_inserts(connect):
                            ("type_text", {"element": "e7", "text": "hi"}), ("press_key", {"key": "ctrl+Return"})])
     assert not result.is_error, result.text
     names = [name for name, _ in fake.acts()]
-    assert names == ["browser_tabs", "browser_click", "browser_evaluate", "browser_press_key"]
-    assert fake.acts()[1] == ("browser_click", {"target": "e5"})
-    assert fake.acts()[2][1]["target"] == "e7" and '"hi"' in fake.acts()[2][1]["function"]
-    assert fake.acts()[3] == ("browser_press_key", {"key": "Control+Enter"})
+    assert names == ["browser_tabs", "click", "type_text", "press_key"]
+    assert fake.acts()[1][1]["on"] == {"target": "e5"}
+    assert fake.acts()[2] == ("type_text", {"on": {"target": "e7"}, "text": "hi", "clear": False, "submit": False})
+    assert fake.acts()[3] == ("press_key", {"key": "Control+Enter"})
     assert "4 of 4 steps done." in result.text
+
+
+def test_a_step_is_one_call_and_lists_the_tabs_only_when_the_last_answer_lacks_its_tab(connect):
+    chrome, fake = connect("chrome", "https://a.test/", "https://b.test/")
+    second = _run(chrome, [("list_tabs", {})]).json_data["tabs"][1]["tab"]
+    fake.calls.clear()
+    _run(chrome, [("click", {"element": "e1"}), ("type_text", {"element": "e2", "text": "x"})], {"tab": second})
+    _run(chrome, [("get_state", {"include": "tree"})])
+    assert [name for name, _ in fake.calls] == ["click", "type_text", "browser_snapshot"]
+    # The user opened a tab since: its id is unknown, so the tabs are listed.
+    fake.pages.append(fake._page("https://new.test/"))
+    fake.calls.clear()
+    assert not _run(chrome, [("click", {"element": "e1"})], {"tab": "new.test"}).is_error
+    assert [name for name, _ in fake.calls] == ["list", "click"]
+
+
+def test_a_tab_the_user_closed_since_the_last_answer_gets_nothing(connect):
+    chrome, fake = connect("chrome", "https://a.test/", "https://b.test/")
+    second = _run(chrome, [("list_tabs", {})]).json_data["tabs"][1]["tab"]
+    _run(chrome, [("click", {"element": "e1"})], {"tab": second})
+    fake.pages.pop(1)
+    fake.selected = 0
+    fake.calls.clear()
+    result = _run(chrome, [("click", {"element": "e1"})])
+    assert result.text.startswith(f"BAD_ARGUMENT: tab {second}, the one you used last here, is no longer open")
+    assert fake.acts() == []
 
 
 def test_clear_replaces_a_fields_text(connect):
     chrome, fake = connect()
     assert not _run(chrome, [("type_text", {"element": "e7", "text": "hi", "clear": True, "submit": True})]).is_error
-    assert fake.acts() == [("browser_type", {"target": "e7", "text": "hi"}), ("browser_press_key", {"key": "Enter"})]
+    assert fake.acts() == [("type_text", {"on": {"target": "e7"}, "text": "hi", "clear": True, "submit": True})]
 
 
 def test_tab_ids_stay_the_same_when_another_tab_closes_and_when_the_extension_reconnects(connect):
@@ -215,12 +254,12 @@ def test_tab_ids_stay_the_same_when_another_tab_closes_and_when_the_extension_re
     first, second, third = (row["tab"] for row in listed)
     assert len({first, second, third}) == 3 and all(tab.startswith("t") for tab in (first, second, third))
     assert not _run(chrome, [("close_tab", {})], {"tab": first}).is_error
-    assert fake.calls[-1] == ("browser_tabs", {"action": "close", "index": 0})
+    assert fake.calls[-1] == ("browser_tabs", {"action": "close"}) and fake.pages[0]["url"] == "https://b.test/"
     assert [row["tab"] for row in _run(chrome, [("list_tabs", {})]).json_data["tabs"]] == [second, third]
     fake.reconnect()
     result = _run(chrome, [("get_state", {})], {"tab": third})
     assert result.text.startswith(f"tab {third} · c.test · https://c.test/")
-    assert ("browser_tabs", {"action": "select", "index": 1}) in fake.calls
+    assert fake.selected == 1
 
 
 def test_each_agent_keeps_its_own_current_tab(connect):
@@ -288,17 +327,16 @@ def test_a_connection_left_with_no_attached_tab_sends_nothing(connect, monkeypat
     monkeypatch.setattr(extension_browser.time, "sleep", lambda _: None)
     original = fake.call
 
-    def call(name, arguments):
-        if name == "browser_run_code_unsafe":
-            fake.calls.append((name, arguments))
+    def call(name, arguments, step=None):
+        if _said(name, arguments)[0] == "list":
             return _reply("### Result\nNo open tabs. Navigate to a URL to create one.")
-        return original(name, arguments)
+        return original(name, arguments, step)
     fake.call = call
     for steps in ([("click", {"element": "e1"})], [("list_tabs", {})]):
         result = _run(chrome, steps)
         assert result.text.startswith("MACHINE_UNREACHABLE: ") and "lost its attached tab" in result.text
         assert result.json_data == {"action_dispatched": False}
-    assert "browser_click" not in [name for name, _ in fake.acts()]
+    assert "click" not in [name for name, _ in fake.acts()]
 
 
 def test_a_point_of_a_screenshot_playwright_mcp_made_smaller_is_that_point_of_the_page(connect):
@@ -316,33 +354,16 @@ def test_a_point_of_a_screenshot_playwright_mcp_made_smaller_is_that_point_of_th
     _run(chrome, [("click", {"x": 500, "y": 300})], {"tab": first})
     # The scale is that of the tab the screenshot is of.
     _run(chrome, [("click", {"x": 500, "y": 300})], {"tab": second})
-    clicks = [arguments for name, arguments in fake.calls if name == "browser_mouse_click_xy"]
+    clicks = [arguments for name, arguments in fake.calls if name == "click"]
     assert [(click["x"], click["y"]) for click in clicks] == [(1000, 600), (500, 300)]
 
 
-def test_a_tab_lost_while_selecting_or_after_create_tab_is_coded(connect, monkeypatch):
-    chrome, fake = connect("chrome", "https://a.test/", "https://b.test/")
+def test_a_tab_lost_after_create_tab_is_coded(connect, monkeypatch):
+    chrome, fake = connect("chrome", "https://a.test/")
     monkeypatch.setattr(extension_browser.time, "sleep", lambda _: None)
-    second = _run(chrome, [("list_tabs", {})]).json_data["tabs"][1]["tab"]
-    original = fake.call
-    lost = {"browser_tabs"}
-
-    def call(name, arguments):
-        if name in lost:
-            fake.calls.append((name, arguments))
-            return _reply("### Result\nNo open tabs. Navigate to a URL to create one.")
-        if name == "browser_run_code_unsafe" and "after" in lost:
-            fake.calls.append((name, arguments))
-            return _reply("### Result\nNo open tabs. Navigate to a URL to create one.")
-        return original(name, arguments)
-    fake.call = call
-    result = _run(chrome, [("click", {"element": "e1"})], {"tab": second})
-    assert result.text.startswith("MACHINE_UNREACHABLE: ") and "while selecting tab 1" in result.text
-    assert "browser_click" not in [name for name, _ in fake.acts()]
-    lost.clear()
-    lost.add("after")
+    fake.call = lambda name, arguments, step=None: _reply("### Result\nNo open tabs. Navigate to a URL to create one.")
     result = _run(chrome, [("create_tab", {"url": "https://c.test/"})])
-    assert result.text.startswith("OUTCOME_UNKNOWN: ") and "lost its attached tab while listing tabs" in result.text
+    assert result.text.startswith("OUTCOME_UNKNOWN: ") and "no longer attached" in result.text
 
 
 def test_a_call_waiting_for_another_agents_turn_answers_screen_busy(connect, monkeypatch):
@@ -421,10 +442,10 @@ def test_the_connection_runs_outside_the_sandbox_and_a_silent_one_says_how_long_
 
 def test_a_connection_lost_during_a_step_says_its_outcome_is_unknown(connect):
     chrome, fake = connect()
-    fake.failing["browser_click"] = RuntimeError("socket closed")
+    fake.failing["click"] = RuntimeError("socket closed")
     result = _run(chrome, [("click", {"element": "e1"})])
     assert result.text.startswith("OUTCOME_UNKNOWN: ") and "do not repeat it" in result.text
-    fake.failing = {"browser_run_code_unsafe": RuntimeError("socket closed")}
+    fake.failing, fake.known_tabs = {"list": RuntimeError("socket closed")}, None
     result = _run(chrome, [("click", {"element": "e1"})])
     assert result.text.startswith("MACHINE_UNREACHABLE: ") and result.json_data == {"action_dispatched": False}
 
@@ -433,18 +454,18 @@ def test_a_stale_ref_stops_the_list_with_the_page_as_it_is(connect):
     chrome, fake = connect("chrome", "https://a.test/form")
     original = fake.call
 
-    def call(name, arguments):
-        if name == "browser_type" and arguments.get("target") == "second":
-            fake.calls.append((name, arguments))
-            return _reply("Error: Ref second not found in the current page snapshot.", error=True)
-        return original(name, arguments)
+    def call(name, arguments, step=None):
+        answer = original(name, arguments, step)
+        if fake.calls[-1][1].get("on") == {"target": "second"}:
+            return fake._told(_reply("Error: Ref second not found in the current page snapshot.", error=True))
+        return answer
     fake.call = call
     result = _run(chrome, [("type_text", {"element": "first", "text": "name", "clear": True}),
                            ("type_text", {"element": "second", "text": "key", "clear": True}),
                            ("click", {"element": "submit"})])
     assert result.text.startswith("ELEMENT_GONE: step 2 (type_text): The element is no longer on the page")
     assert "Steps done: 1. type_text." in result.text
-    assert [name for name, _ in fake.acts()] == ["browser_type", "browser_type", "browser_snapshot"]
+    assert [name for name, _ in fake.acts()] == ["type_text", "type_text", "browser_snapshot"]
 
 
 def test_the_users_browser_is_one_grant_under_its_own_rule(connect):
@@ -571,11 +592,10 @@ def test_find_lists_the_matching_lines_of_the_page(connect):
     chrome, fake = connect()
     original = fake.call
 
-    def call(name, arguments):
+    def call(name, arguments, step=None):
         if name == "browser_snapshot":
-            fake.calls.append((name, arguments))
             return _reply('- Page URL: https://a.test/\n- button "Save" [ref=e3]\n- link "Help" [ref=e4]')
-        return original(name, arguments)
+        return original(name, arguments, step)
     fake.call = call
     result = _run(chrome, [("find", {"role": "button"})])
     assert result.text.endswith('found:\n- button "Save" [ref=e3]')
@@ -583,57 +603,44 @@ def test_find_lists_the_matching_lines_of_the_page(connect):
 
 # -- the extension adapter -------------------------------------------------------------
 
-class _HiddenTabClient:
-    def __init__(self, visibility):
-        self.visibility = visibility
-        self.calls = []
+class _Sent:
+    """A connection that answers ``text`` to every call and keeps what each was."""
 
-    def call(self, name, arguments):
-        self.calls.append((name, arguments))
-        text = f'### Result\n"{self.visibility}"' if arguments.get("function", "").endswith("visibilityState") else "done"
-        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=False)
+    def __init__(self, text="done", error=False):
+        self.text, self.error, self.calls = text, error, []
+
+    def call(self, name, arguments, step=None):
+        self.calls.append(_said(name, arguments))
+        return _reply(self.text, self.error)
 
 
 def _extension_browser(client):
     page = extension_browser.ExtensionBrowser.__new__(extension_browser.ExtensionBrowser)
-    page.browser, page.client = "chrome", client
+    page.browser, page.client, page.key, page.url = "chrome", client, "", ""
     return page
 
 
-def test_click_in_a_tab_behind_others_is_sent_in_the_page():
-    client = _HiddenTabClient("hidden")
-    assert _extension_browser(client).run("click", {"element": "e5"})["ok"]
-    assert [name for name, _ in client.calls] == ["browser_evaluate", "browser_evaluate"]
-    assert client.calls[1][1]["target"] == "e5"
-
-
-def test_click_in_the_front_tab_stays_a_real_click():
-    client = _HiddenTabClient("visible")
-    assert _extension_browser(client).run("click", {"element": "e5"})["ok"]
-    assert client.calls[-1][0] == "browser_click"
-
-
 def test_a_new_tab_is_opened_beside_the_connection_page():
-    client = _HiddenTabClient("visible")
+    client = _Sent()
     _extension_browser(client).run("create_tab", {"url": "https://example.com"})
     assert client.calls == [("browser_tabs", {"action": "new", "url": "https://example.com"})]
 
 
 def test_an_element_named_by_role_and_name_reaches_the_users_chrome():
-    client = _HiddenTabClient("visible")
+    client = _Sent()
     page = _extension_browser(client)
     page.run("type_text", {"role": "textbox", "name": "Secret", "text": "s3", "clear": True})
     page.run("click", {"role": "button", "name": 'Add "one"'})
     page.run("hover", {"role": "main", "seconds": 0})
-    assert [call for call in client.calls if not call[1].get("function", "").endswith("visibilityState")] == [
-        ("browser_type", {"target": 'getByRole("textbox", { name: "Secret", exact: true })', "text": "s3"}),
-        ("browser_click", {"target": 'getByRole("button", { name: "Add \\"one\\"", exact: true })'}),
-        ("browser_hover", {"target": 'getByRole("main")'}),
+    assert [(name, step["on"]) for name, step in client.calls] == [
+        ("type_text", {"target": 'getByRole("textbox", { name: "Secret", exact: true })', "role": "textbox", "name": "Secret"}),
+        ("click", {"target": 'getByRole("button", { name: "Add \\"one\\"", exact: true })', "role": "button", "name": 'Add "one"'}),
+        ("hover", {"target": 'getByRole("main")', "role": "main", "name": ""}),
     ]
 
 
 def test_an_action_on_no_element_is_turned_back_before_the_browser():
-    client = _HiddenTabClient("visible")
+    client = _Sent()
     page = _extension_browser(client)
     for action, step in (("hover", {}), ("set_value", {"value": "a"}), ("click", {}), ("click", {"role": "a b"})):
         result = page.run(action, step)
@@ -641,102 +648,42 @@ def test_an_action_on_no_element_is_turned_back_before_the_browser():
     assert client.calls == []
 
 
-def test_pointing_by_x_y_moves_the_mouse_there():
-    client = _HiddenTabClient("visible")
+def test_set_value_sends_what_each_kind_of_field_would_take():
+    client = _Sent()
     page = _extension_browser(client)
-    page.run("hover", {"x": 10, "y": 20, "seconds": 0})
-    page.run("scroll", {"x": 10, "y": 20, "direction": "down", "pixels": 300})
-    assert _without_visibility(client.calls) == [("browser_mouse_move_xy", {"x": 10, "y": 20}), ("browser_mouse_move_xy", {"x": 10, "y": 20}),
-                            ("browser_mouse_wheel", {"deltaX": 0, "deltaY": 300})]
-
-
-def _without_visibility(calls):
-    return [call for call in calls if not call[1].get("function", "").endswith("visibilityState")]
-
-
-def test_pointer_steps_in_a_tab_behind_others_are_sent_in_the_page():
-    """Chrome draws a tab behind others no frames; a real pointer move, wheel or Playwright drag waits for them."""
-    class Client(_HiddenTabClient):
-        def call(self, name, arguments):
-            self.calls.append((name, arguments))
-            function = arguments.get("function", "")
-            text = ('### Result\n"hidden"' if function.endswith("visibilityState") else
-                    '### Result\n"check"' if "HTMLSelectElement" in function else
-                    "### Result\n[230, 330]" if "getBoundingClientRect(); return [" in function else "done")
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=False)
-    client = Client("hidden")
-    page = _extension_browser(client)
-    steps = (("hover", {"x": 10, "y": 20, "seconds": 0}), ("scroll", {"x": 10, "y": 20, "direction": "down", "pixels": 300}),
-             ("scroll", {"direction": "down", "pixels": 300}), ("click", {"x": 10, "y": 20, "seconds": 0.01}),
-             ("set_value", {"element": "e3", "value": True}), ("drag", {"element": "e1", "to_element": "e2"}),
-             ("drag", {"x": 1, "y": 2, "to_x": 30, "to_y": 40}))
-    for action, step in steps:
-        assert page.run(action, step)["ok"], (action, step)
-    names = {name for name, _ in client.calls}
-    assert names == {"browser_evaluate"}, names
-    drags = [args for _, args in client.calls if "dragstart" in args.get("function", "")]
-    assert drags[0]["target"] == "e1" and '"to": {"x": 230.0, "y": 330.0}' in drags[0]["function"]
-    assert '"from": {"x": 1.0, "y": 2.0}' in drags[1]["function"] and "target" not in drags[1]
-
-
-def test_set_value_chooses_options_of_a_select_box():
-    class Client(_HiddenTabClient):
-        def call(self, name, arguments):
-            self.calls.append((name, arguments))
-            text = '### Result\n"select"' if "HTMLSelectElement" in arguments.get("function", "") else "done"
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=False)
-    client = Client("visible")
-    _extension_browser(client).run("set_value", {"element": "e3", "value": ["a", "b"]})
-    assert client.calls[-1] == ("browser_select_option", {"target": "e3", "values": ["a", "b"]})
+    page.run("set_value", {"element": "e3", "value": ["a", "b"]})
+    page.run("set_value", {"element": "e4", "value": "true"})
+    assert client.calls[0][1]["select"] == ["a", "b"] and "check" not in client.calls[0][1]
+    assert client.calls[1][1]["check"] is True and client.calls[1][1]["text"] == "true"
+    refused = _extension_browser(_Sent("### Error\nError: no value for check", error=True))
+    assert refused.run("set_value", {"element": "e4", "value": "maybe"})["reason_code"] == "invalid_value"
 
 
 def test_a_role_and_name_that_match_several_or_none_say_so():
-    class Client:
-        def __init__(self, text):
-            self.text = text
-
-        def call(self, name, arguments):
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text=self.text)], isError=True)
-
     step = {"role": "button", "name": "Dup", "x": 1}
-    several = _extension_browser(Client(
-        "### Error\nError: strict mode violation: getByRole('button', { name: 'Dup', exact: true }) resolved to 2 elements:"))
+    several = _extension_browser(_Sent(
+        "### Error\nError: strict mode violation: getByRole('button', { name: 'Dup', exact: true }) resolved to 2 elements:", True))
     assert several.run("click", step)["result"] == '2 elements are button "Dup"; use a ref'
-    none = _extension_browser(Client(
-        '### Error\nError: "getByRole("button", { name: "Dup", exact: true })" does not match any elements.'))
+    none = _extension_browser(_Sent(
+        '### Error\nError: "getByRole("button", { name: "Dup", exact: true })" does not match any elements.', True))
     result = none.run("click", step)
     assert result["reason_code"] == "element_gone" and result["result"].startswith('button "Dup" is not on the page')
 
 
 def test_wait_takes_seconds_and_a_text_as_the_built_in_browser_does():
-    class Client(_HiddenTabClient):
-        def call(self, name, arguments):
-            self.calls.append((name, arguments))
-            shown = "true" if "Saved" in arguments.get("function", "") else "false"
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text=f"### Result\n{shown}")], isError=False)
-
-    client = Client("visible")
+    client = _Sent('### Result\n"found"')
     page = _extension_browser(client)
     assert page.run("wait", {"seconds": 2})["ok"]
-    assert client.calls == [("browser_wait_for", {"time": 2.0})]
     assert page.run("wait", {"text": "Saved"})["ok"]
+    assert client.calls == [("browser_wait_for", {"time": 2.0}), ("wait", {"travel": True, "text": "Saved", "seconds": 10.0})]
+    client.text = '### Result\n"missing"'
     missing = page.run("wait", {"text": "Gone", "seconds": 0.1})
     assert not missing["ok"] and missing["reason_code"] == "text_not_found"
     assert page.run("wait", {"seconds": "soon"})["reason_code"] == "invalid_seconds"
 
 
-def test_a_triple_click_is_sent_in_the_page():
-    client = _HiddenTabClient("visible")
-    page = _extension_browser(client)
-    page.run("click", {"element": "e4", "click_count": 3})
-    page.run("click", {"element": "e4", "click_count": 2, "mouse_button": "right"})
-    triple, double = [call for call in client.calls if not call[1].get("function", "").endswith("visibilityState")]
-    assert triple[0] == "browser_evaluate" and triple[1]["target"] == "e4" and '"count": 3' in triple[1]["function"]
-    assert double == ("browser_click", {"target": "e4", "doubleClick": True, "button": "right"})
-
-
 def test_holding_a_key_is_not_supported_here():
-    result = _extension_browser(_HiddenTabClient("visible")).run("press_key", {"key": "shift", "seconds": 2})
+    result = _extension_browser(_Sent()).run("press_key", {"key": "shift", "seconds": 2})
     assert result["reason_code"] == "unsupported_option"
 
 
@@ -746,8 +693,8 @@ def _empty_tab_client(monkeypatch, texts):
     class Client:
         last_page_url = "https://example.com/"
 
-        def call(self, name, arguments):
-            calls.append(name)
+        def call(self, name, arguments, step=None):
+            calls.append(_said(name, arguments)[0])
             return SimpleNamespace(content=[SimpleNamespace(type="text", text=texts(len(calls)))], isError=False)
     monkeypatch.setattr(extension_browser.time, "sleep", lambda _: None)
     return _extension_browser(Client()), calls
@@ -774,7 +721,7 @@ def test_empty_type_response_does_not_submit(monkeypatch):
                                     if n == 1 else "- Page URL: https://example.com/")
     result = page.run("type_text", {"element": "e1", "text": "hello", "clear": True, "submit": True})
     assert result["status"] == "observation_required"
-    assert calls == ["browser_type", "browser_snapshot"]
+    assert calls == ["type_text", "browser_snapshot"]
 
 
 _CLOSED = "Error: Target page, context or browser has been closed"
@@ -786,8 +733,8 @@ def _recovering(error, snapshot_url="https://a.test/form", snapshot_failed=False
     class Client:
         last_page_url = "https://a.test/form"
 
-        def call(self, name, arguments):
-            calls.append(name)
+        def call(self, name, arguments, step=None):
+            calls.append(_said(name, arguments)[0])
             if name == "browser_snapshot":
                 return _reply("- Page URL: " + snapshot_url, error=snapshot_failed)
             return _reply(error, error=True)
@@ -797,13 +744,13 @@ def _recovering(error, snapshot_url="https://a.test/form", snapshot_failed=False
 def test_a_closed_connection_observes_and_says_the_outcome_is_unknown():
     result, calls = _recovering(_CLOSED)
     assert result["status"] == "observation_required" and result["action_outcome"] == "unknown"
-    assert calls == ["browser_type", "browser_snapshot"]
+    assert calls == ["type_text", "browser_snapshot"]
 
 
 def test_recovery_does_not_accept_a_different_page():
     result, calls = _recovering(_CLOSED, snapshot_url="https://other.invalid/")
     assert result["ok"] is False and "status" not in result and result["result"] == _CLOSED
-    assert calls == ["browser_type", "browser_snapshot"]
+    assert calls == ["type_text", "browser_snapshot"]
 
 
 def test_a_failed_recovery_snapshot_leaves_the_error():
@@ -816,18 +763,16 @@ def test_a_closed_connection_during_a_list_is_outcome_unknown_and_stops_it(conne
     fake.last_page_url = "https://a.test/form"
     original = fake.call
 
-    def call(name, arguments):
-        if name == "browser_type":
-            fake.calls.append((name, arguments))
+    def call(name, arguments, step=None):
+        if _said(name, arguments)[0] == "type_text":
             return _reply(_CLOSED, error=True)
         if name == "browser_snapshot":
-            fake.calls.append((name, arguments))
             return _reply("- Page URL: https://a.test/form")
-        return original(name, arguments)
+        return original(name, arguments, step)
     fake.call = call
     result = _run(chrome, [("type_text", {"element": "e1", "text": "x", "clear": True}), ("click", {"element": "e2"})])
     assert result.text.startswith("OUTCOME_UNKNOWN: step 1 (type_text)")
-    assert "browser_click" not in [name for name, _ in fake.acts()]
+    assert "click" not in [name for name, _ in fake.acts()]
 
 
 class _ChooserClient:
@@ -836,7 +781,7 @@ class _ChooserClient:
     def __init__(self):
         self.calls, self.chooser = [], False
 
-    def call(self, name, arguments):
+    def call(self, name, arguments, step=None):
         self.calls.append((name, arguments))
         failed = False
         if name == "browser_click":
@@ -858,7 +803,7 @@ class _FileFieldClient:
     def __init__(self, answer):
         self.calls, self.answer = [], answer
 
-    def call(self, name, arguments):
+    def call(self, name, arguments, step=None):
         self.calls.append((name, arguments))
         text = f"### Result\n{json.dumps(self.answer)}\n### Page\n- Page URL: https://a.test/apply"
         return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], isError=False)
@@ -1072,10 +1017,10 @@ def test_mutating_and_evaluate_steps_never_replay_on_lost_connection(connect, mo
     monkeypatch.setattr(user_browser, "_trace", trace_obj)
 
     # click fails mid-flight -> OUTCOME_UNKNOWN, no reconnect, server saw exactly 1 click.
-    fake.failing["browser_click"] = RuntimeError("socket closed")
+    fake.failing["click"] = RuntimeError("socket closed")
     result = _run(chrome, [("click", {"element": "e1"})])
     assert result.text.startswith("OUTCOME_UNKNOWN: ") and "do not repeat it" in result.text
-    assert [name for name, _ in fake.acts()].count("browser_click") == 1
+    assert [name for name, _ in fake.acts()].count("click") == 1
     assert reconnected == []
     assert events["recovered"] == []
     assert events["fail"] == [{"cause": "lost", "code": "OUTCOME_UNKNOWN", "sent": True, "stage": ""}]
@@ -1098,8 +1043,9 @@ def test_unsent_tab_selection_drop_reconnects_and_refuses_missing_tab(connect, m
     _run(chrome, [("get_state", {"include": "tree"})], {"tab": tab_b})
     first.calls.clear()
 
-    # Drop during tabs listing before click is sent -> reconnect restores tab_b by URL (fresh page keys) and clicks once.
-    first.failing["browser_run_code_unsafe"] = RuntimeError("socket closed")
+    # The connection lost its pages before click is sent -> reconnect restores tab_b by URL (fresh page keys) and clicks once.
+    first.pages.clear()
+    first.failing["list"] = RuntimeError("socket closed")
     second = FakeExtension("https://a.test/", "https://b.test/")
     for idx, page in enumerate(second.pages, 1):
         page["key"] = f"reconn2-{idx}"
@@ -1118,12 +1064,13 @@ def test_unsent_tab_selection_drop_reconnects_and_refuses_missing_tab(connect, m
     assert not result.is_error, result.text
     assert result.text.startswith(f"tab {tab_b} · b.test")
     assert [name for name, _ in first.acts()] == []
-    assert [name for name, _ in second.acts()].count("browser_click") == 1
+    assert [name for name, _ in second.acts()].count("click") == 1
     assert len(created) == 1
     assert events["recovered"] == ["reconnect"]
 
     # Drop again, but after reconnect tab_b is gone -> BAD_ARGUMENT with open tabs, never clicks another tab.
-    second.failing["browser_run_code_unsafe"] = RuntimeError("socket closed")
+    second.pages.clear()
+    second.failing["list"] = RuntimeError("socket closed")
     third = FakeExtension("https://a.test/", "https://c.test/")
     for idx, page in enumerate(third.pages, 1):
         page["key"] = f"reconn3-{idx}"
@@ -1162,7 +1109,7 @@ def test_batch_read_drop_on_step_3_reconnects_without_replaying_earlier_steps(co
     ])
     assert not result.is_error, result.text
     assert "3 of 3 steps done." in result.text
-    assert [name for name, _ in first.acts()] == ["browser_click", "browser_type", "browser_snapshot"]
+    assert [name for name, _ in first.acts()] == ["click", "type_text", "browser_snapshot"]
     assert [name for name, _ in second.acts()] == ["browser_snapshot"]
     assert len(created) == 1
     assert events["recovered"] == ["reconnect"]
@@ -1194,7 +1141,7 @@ def test_batch_reconnect_failure_reports_completed_steps_and_sent_true(connect, 
 
 def test_list_tabs_auto_reconnects_and_batch_limits_to_one_reconnect(connect, monkeypatch):
     chrome, first = connect("chrome", "https://a.test/")
-    first.failing["browser_run_code_unsafe"] = RuntimeError("broken pipe")
+    first.failing["list"] = RuntimeError("broken pipe")
     second = FakeExtension("https://a.test/")
     created = []
 
@@ -1220,13 +1167,13 @@ def test_list_tabs_auto_reconnects_and_batch_limits_to_one_reconnect(connect, mo
     snapshots = 0
     original = third.call
 
-    def call_third(name, arguments):
+    def call_third(name, arguments, step=None):
         nonlocal snapshots
         if name == "browser_snapshot":
             snapshots += 1
             if snapshots == 2:
                 raise RuntimeError("drop 2")
-        return original(name, arguments)
+        return original(name, arguments, step)
 
     third.call = call_third
 
@@ -1251,7 +1198,18 @@ def test_lost_error_scrubs_configured_token(connect, monkeypatch):
     secret = "tok-lost-secret-42"
     monkeypatch.setattr(extension_browser, "token", lambda: secret)
     chrome, fake = connect("chrome", "https://a.test/")
-    fake.failing["browser_click"] = RuntimeError(f"closed PLAYWRIGHT_MCP_EXTENSION_TOKEN={secret} ({secret})")
+    fake.failing["click"] = RuntimeError(f"closed PLAYWRIGHT_MCP_EXTENSION_TOKEN={secret} ({secret})")
     result = _run(chrome, [("click", {"element": "e1"})])
     assert result.text.startswith("OUTCOME_UNKNOWN: ")
     assert secret not in result.text
+
+
+def test_a_step_in_chrome_answers_with_what_changed_on_the_page(connect):
+    chrome, fake = connect()
+    outline = '- list [ref=e1]:\n' + "\n".join(f'  - listitem [ref=e{n}]: item {n} of a long enough list' for n in range(2, 12))
+    page = "### Page\n- Page URL: https://a.test/\n### Snapshot\n```yaml\n{}\n```"
+    fake.call = lambda name, arguments, step=None: fake._told(_reply(page.format(outline)))
+    _run(chrome, [("get_state", {"include": "tree"})])
+    fake.call = lambda name, arguments, step=None: fake._told(_reply(page.format(outline.replace("item 5", "item five"))))
+    text = _run(chrome, [("click", {"element": "e5"})]).text
+    assert "- <changed> listitem [ref=e5]: item five" in text and "- ref=e6 [unchanged]" in text

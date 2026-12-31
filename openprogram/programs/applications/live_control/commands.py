@@ -21,6 +21,8 @@ MUTATING = frozenset({
     "open",
     "page",
 })
+# What ``mac_apps`` does to a whole application.
+APP_ACTIONS = ("restart", "force_restart", "dock_menu", "dock_select", "quit", "force_quit")
 _PAGE_REF = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,40}$")
 
 _BUTTONS = frozenset({"left", "right", "middle"})
@@ -138,12 +140,16 @@ def _overlay_color(token: str) -> str:
     return raw
 
 
+_QUOTED = "\x01"  # stands before a word that began with a quote
+
+
 def _parse_overlay_kv(tokens: list[str]) -> tuple[dict[str, Any], list[str]]:
-    """Split trailing ``key=value`` options from positional quoted text tokens."""
+    """Split trailing ``key=value`` options from positional text. A text in quotes is no option: "x=3"."""
     opts: dict[str, Any] = {}
     positional: list[str] = []
     for tok in tokens:
-        if "=" in tok:
+        quoted, tok = tok.startswith(_QUOTED), tok.replace(_QUOTED, "")
+        if "=" in tok and not quoted:
             key, val = tok.split("=", 1)
             k = key.strip().lower()
             v = val.strip()
@@ -477,15 +483,6 @@ def parse_line(line: str) -> Command | Rejected | None:
             ms = max(0, min(10_000, int(_num(rest[0], integer=True))))
             return Command("wait", {"ms": ms}, stripped)
 
-        if verb == "inspect":
-            if len(rest) != 4:
-                return Rejected(stripped, "inspect requires X Y W H")
-            return Command(
-                "inspect",
-                {"x": _num(rest[0]), "y": _num(rest[1]), "w": _num(rest[2]), "h": _num(rest[3])},
-                stripped,
-            )
-
         if verb == "annotate":
             if len(rest) == 2 and (ref := parse_element_ref(rest[0])):
                 return Command(
@@ -514,17 +511,22 @@ def parse_line(line: str) -> Command | Rejected | None:
             return Rejected(stripped, 'annotate requires X Y [W H] "label" or #ID "label"')
 
         if verb == "overlay":
-            return _parse_overlay(rest, stripped)
+            words = _parse_tokens(re.sub(r"""(?<!\S)(["'])""", rf"\1{_QUOTED}", stripped))[1:]
+            return _parse_overlay([word.replace(_QUOTED, "") for word in words[:2]] + words[2:], stripped)
 
-        if verb in ("say", "done", "note"):
-            if len(rest) != 1:
-                return Rejected(stripped, f'{verb} requires one quoted "text" argument')
-            return Command(verb, {"text": rest[0]}, stripped)
+        if verb in ("open", "show"):
+            if len(rest) != 1 or not (app := rest[0].strip()):
+                return Rejected(stripped, f'{verb} requires one quoted "App name" argument')
+            if verb == "open":
+                return Command("open", {"app": app}, stripped)
+            if not app.isprintable() or "/" in app or app.casefold().startswith("pid:"):
+                return Rejected(stripped, "expected one application name or bundle identifier")
+            return Command("open", {"app": app, "foreground": True}, stripped)
 
-        if verb == "open":
-            if len(rest) != 1 or not rest[0].strip():
-                return Rejected(stripped, 'open requires one quoted "App name" argument')
-            return Command("open", {"app": rest[0].strip()}, stripped)
+        if verb in APP_ACTIONS:
+            if len(rest) != (2 if verb == "dock_select" else 1):
+                return Rejected(stripped, f'{verb} requires one quoted "App name" argument')
+            return Command(verb, dict(zip(("app", "item"), rest)), stripped)
 
         if verb == "page":
             return _parse_page(rest, stripped)

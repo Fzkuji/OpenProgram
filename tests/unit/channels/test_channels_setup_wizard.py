@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.host._platform.language import speaking
+from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands.background_processes import channels_setup as ch_setup
 
 
@@ -70,7 +71,6 @@ def _stub_prompts(monkeypatch: pytest.MonkeyPatch, *,
 
     monkeypatch.setattr(ch_setup, "_choose_one", _choose_stub)
     monkeypatch.setattr(ch_setup, "_text", _text_stub)
-    monkeypatch.setattr(ch_setup, "_password", lambda prompt: "")
     monkeypatch.setattr(ch_setup, "_confirm", _confirm_stub)
 
 
@@ -150,11 +150,10 @@ def test_setup_telegram_token_path(state_dir, stub_agents,
                                      monkeypatch: pytest.MonkeyPatch) -> None:
     """Telegram setup: paste a BotFather token instead of QR.
     No existing telegram account → wizard asks for an account name
-    (_text, we accept the default), then for the bot token (_password)."""
+    (_text, we accept the default), then for the bot token (read_secret)."""
     _stub_prompts(monkeypatch, channel="telegram", account="default",
                    agent="main", start_worker=False)
-    monkeypatch.setattr(ch_setup, "_password",
-                        lambda prompt: "1234:abcde-token")
+    monkeypatch.setattr(terminal, "read_secret", lambda prompt: "1234:abcde-token")
 
     rc = ch_setup.run()
     assert rc == 0
@@ -173,7 +172,7 @@ def test_setup_slack_stores_both_tokens(state_dir, stub_agents,
     _stub_prompts(monkeypatch, channel="slack", account="default",
                    agent="main", start_worker=False)
     answers = iter(["xoxb-bot-token", "xapp-app-token"])
-    monkeypatch.setattr(ch_setup, "_password", lambda prompt: next(answers))
+    monkeypatch.setattr(terminal, "read_secret", lambda prompt: next(answers))
 
     rc = ch_setup.run()
     assert rc == 0
@@ -193,7 +192,7 @@ def test_setup_slack_aborts_without_app_token(
     _stub_prompts(monkeypatch, channel="slack", account="default",
                    agent="main", start_worker=False)
     answers = iter(["xoxb-bot-token", ""])
-    monkeypatch.setattr(ch_setup, "_password", lambda prompt: next(answers))
+    monkeypatch.setattr(terminal, "read_secret", lambda prompt: next(answers))
 
     rc = ch_setup.run()
     assert rc == 1

@@ -14,6 +14,7 @@
 <tr><th scope="row">网页搜索</th><td>开关，在分隔线后</td><td>保持打开</td></tr>
 <tr><th scope="row">沙箱</th><td>开关。不可用时禁用，原生 <code translate="no">title</code> 说明原因</td><td>保持打开</td></tr>
 <tr><th scope="row">无人值守</th><td>开关，在分隔线后</td><td>保持打开</td></tr>
+<tr><th scope="row">私密对话</th><td>首条消息前为开关；已写入的私密对话中为结束并删除动作；已写入的非私密对话中隐藏。原生 <code translate="no">title</code> 显示私密对话说明</td><td>保持打开（草稿）/ 关闭（结束已写入对话）</td></tr>
 </tbody>
 </table>
 <p class="note">每行都是 <code translate="no">PlusMenuRow</code>（<code translate="no">controls/menu-pieces.tsx</code>）：<code translate="no">itemCls(false)</code> 加 <code translate="no">MENU_ITEM_STATES</code>。16px Solar 图标列、标签、可选元数据、勾选列。选中行显示 14px <code translate="no">check-circle</code>，只弹入一次；其他行用 <code translate="no">CHECK_SLOT_PAD</code> 占位。</p>

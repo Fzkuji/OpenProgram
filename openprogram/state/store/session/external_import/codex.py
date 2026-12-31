@@ -667,7 +667,9 @@ class Fold:
         if not session.first:
             first = next((turn for turn in session.turns if not is_control(turn)), None)
             self._opening = first.user_text if first is not None else ""
-        session.title = (titles or {}).get(session.source_id) or fallback_title(self._opening)
+        explicit = (titles or {}).get(session.source_id) or ""
+        session.title = explicit or fallback_title(self._opening)
+        session.title_is_fallback = not explicit
         if session.turns and is_control(session.turns[-1]):
             return replace(session, turns=session.turns[:-1])
         return session

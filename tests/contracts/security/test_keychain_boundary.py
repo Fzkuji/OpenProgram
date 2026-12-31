@@ -1,9 +1,7 @@
-"""macOS' keychain is the person's: one module reaches it, for declared callers.
+"""macOS' keychain is the person's: nothing here reads or writes an item of it
+(docs/reference/design/providers/auth/credential-file-hardening.html).
 
-``openprogram/host/_platform/keychain.py`` runs macOS' ``security`` for the
-features in its ``FEATURES``, with their permission and inside an act of the
-person (docs/reference/design/providers/auth/credential-file-hardening.html).
-These tests keep every other way closed: the program itself, the Security
+These tests keep every way closed: the program ``security``, the Security
 framework, libraries that wrap them, Electron's ``safeStorage`` and a Chromium
 that looks for its own key there.
 """
@@ -16,14 +14,11 @@ import subprocess
 
 import pytest
 
-from openprogram.host._platform import keychain
 from scripts.testing.file_facts import scan_files
 
 ROOT = Path(__file__).resolve().parents[3]
-MODULE = "openprogram.host._platform.keychain"
-MODULE_FILE = "openprogram/host/_platform/keychain.py"
 
-#: The only other files that name macOS' ``security``, and which of its
+#: The only files that name macOS' ``security``, and which of its
 #: commands each may run. None reads or writes an item of the person's.
 OTHER_PROGRAMS = {
     # Sign the App and its releases, with a keychain of their own.
@@ -33,18 +28,9 @@ OTHER_PROGRAMS = {
     # The authorization database, which is not the keychain.
     "openprogram/programs/tools/computer_use/computer_use/desktop/macos/locked_use/plugin.py": {"authorizationdb"},
 }
-#: Where an act of the person arrives that may use the keychain.
-ACTS = {
-    "openprogram/interfaces/server/routes/settings/harness_models.py",  # a pick or a switch on an agent's card
-    "openprogram/interfaces/cli/commands/providers/gateway.py",  # `openprogram gateway connect|disconnect`
-    "openprogram/interfaces/cli/commands/maintenance/uninstall.py",  # `openprogram uninstall`, once it is confirmed
-}
 #: Electron's ``safeStorage`` on Windows only, where its key is protected by the
 #: sign-in to Windows (DPAPI) and nothing is asked: the text the App's terminals keep.
 WINDOWS_ONLY = {"apps/desktop/main.js": ['storage: process.platform === "win32" ? require("electron").safeStorage : null,']}
-#: What of the module takes or gives an item; the rest only says who is asking.
-REACHES = {"read_password", "write_password", "write_url_password", "remove_url_password", "_run", "_take"}
-ASKS = {"in_act", "KeychainError", "NotAllowed", "NoItem"}
 
 COMMANDS = (r"(?:find|add|delete|set)-(?:generic|internet)-password(?:-partition-list)?|find-(?:key|certificate|identity)|"
             r"(?:create|unlock|lock|delete|default|login|list|dump)-keychains?|set-keychain-\w+|set-key-partition-list|"
@@ -135,13 +121,12 @@ def _uses() -> dict[str, list[tuple[int, str]]]:
             for name, uses in scan_files(sources, _file_uses, checker=__file__) if uses}
 
 
-def test_one_module_reaches_the_keychain() -> None:
+def test_nothing_reaches_the_keychain() -> None:
     found = _uses()
-    assert MODULE_FILE in found, "the search no longer finds what it is for"
     windows_only = {name: [line for _number, line in found.pop(name, [])] for name in WINDOWS_ONLY}
     assert windows_only == WINDOWS_ONLY
-    others = {name: uses for name, uses in found.items() if name != MODULE_FILE and name not in OTHER_PROGRAMS}
-    assert not others, f"reach macOS' keychain through {MODULE_FILE} only: {others}"
+    others = {name: uses for name, uses in found.items() if name not in OTHER_PROGRAMS}
+    assert not others, f"nothing reaches macOS' keychain: {others}"
     assert set(OTHER_PROGRAMS) <= set(found), "take a file that no longer runs security off the list"
 
 
@@ -150,43 +135,6 @@ def test_signing_and_the_unlock_plug_in_name_no_item_of_the_person() -> None:
         source = (ROOT / name).read_text(encoding="utf-8")
         named = set(re.findall(rf"(?<![\w-])(?:{COMMANDS})(?![\w-])", source)) - {"login-keychain"}
         assert named <= allowed, (name, named - allowed)
-
-
-def _names_used(source: str) -> set[str]:
-    """What a source takes of the module, however it imports it."""
-    tree = ast.parse(source)
-    package, _, leaf = MODULE.rpartition(".")
-    names, used = set(), set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == MODULE:
-            used |= {alias.name for alias in node.names}
-        elif isinstance(node, ast.ImportFrom) and (node.module == package or (node.level and node.module == "_platform")):
-            names |= {alias.asname or alias.name for alias in node.names if alias.name == leaf}
-        elif isinstance(node, ast.Import):
-            names |= {alias.asname for alias in node.names if alias.name == MODULE and alias.asname}
-            used |= {"*" for alias in node.names if alias.name == MODULE and not alias.asname}
-    return used | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
-                   and isinstance(node.value, ast.Name) and node.value.id in names}
-
-
-def test_only_declared_features_and_acts_use_the_module() -> None:
-    callers, acts, unknown = {}, set(), {}
-    for path in _files(".py"):
-        source, name = path.read_text(encoding="utf-8"), path.relative_to(ROOT).as_posix()
-        if name == MODULE_FILE or "keychain" not in source:
-            continue
-        used = _names_used(source)
-        if used & REACHES:
-            callers[name] = {node.args[0].value for node in ast.walk(ast.parse(source))
-                             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in REACHES
-                             and getattr(getattr(node.func, "value", None), "id", "") == "keychain"}
-        if "explicit_act" in used:
-            acts.add(name)
-        if rest := used - REACHES - ASKS - {"explicit_act"}:
-            unknown[name] = rest
-    assert callers == {name: {feature} for feature, name in keychain.FEATURES.items()}
-    assert acts == ACTS, "an act of the person arrives at a settings route or a command, nowhere else"
-    assert not unknown
 
 
 def test_no_browser_looks_for_its_own_key() -> None:
@@ -245,12 +193,3 @@ def test_the_search_finds_a_use_in_python(source: str) -> None:
 def test_the_search_finds_a_use_in_a_script(source: str) -> None:
     assert _script_uses(source)
     assert not _script_uses(f"// {source}\nconst kinds = ['security', 'rules'];")
-
-
-@pytest.mark.parametrize("source, name", [
-    (f"from {MODULE} import read_password\nread_password('agy', 's', 'a', permitted=True)", "read_password"),
-    ("from openprogram.host._platform import keychain as k\nk.explicit_act()", "explicit_act"),
-    (f"import {MODULE}", "*"),
-])
-def test_the_search_finds_a_caller_however_it_imports(source: str, name: str) -> None:
-    assert name in _names_used(source)

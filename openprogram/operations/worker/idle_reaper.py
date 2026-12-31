@@ -23,11 +23,11 @@ LOOK_SECONDS = 300.0
 SHORT_OF_MEMORY_SECONDS = 60.0
 
 #: The helpers, the module of their owner, and whether ``end_idle`` takes ``at_most``. An MCP
-#: server may hold a page or a login that a new start does not bring back, so it keeps its time.
+#: server may hold a page or a login, and a container files, that a new start does not bring back: they keep their time.
 HELPERS = (
     ("language servers", "openprogram.host.lsp.client", True),
     ("MCP servers", "openprogram.extensions.mcp.registry", False),
-    ("containers", "openprogram.host.backend.docker", True),
+    ("containers", "openprogram.host.backend.docker", False),
     ("Claude plan runs", "openprogram.models.gateway.claude_plan.plan", True),
 )
 
@@ -46,17 +46,6 @@ def _worktrees() -> int:
     return len(get_manager().gc_abandoned_worktrees())
 
 
-def _approvals() -> int:
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.permissions.approvals import escalation
-    from openprogram.state.paths import get_state_dir
-
-    if (escalation._DEFAULT_ROUTER is None
-            and not (get_state_dir() / "run-state" / "approval_escalations.db").exists()):
-        return 0
-    return len(escalation.get_approval_escalation_router().evaluate_due_escalations(store=default_store()))
-
-
 def _mcp_sign_ins() -> int:
     from openprogram.extensions.mcp.config import get_tokens_dir
 
@@ -67,42 +56,17 @@ def _mcp_sign_ins() -> int:
     return int(refresh_all_expiring_mcp_tokens()["refreshed"])
 
 
-def _sandboxes() -> int:
-    from openprogram.operations import sandbox_manager
-    from openprogram.state.paths import get_state_dir
-    from openprogram.state.relational import configured_relational_dialect
-
-    if (sandbox_manager._DEFAULT_MANAGER is None
-            and not (get_state_dir() / "sandboxes" / "sandboxes.sqlite").exists()
-            and configured_relational_dialect() != "postgres"):
-        return 0
-    return len(sandbox_manager.get_sandbox_manager().reap_expired())
-
-
 def _compaction_requests() -> int:
     from openprogram.runtime.context.compaction.fork import drop_expired
 
     return drop_expired()
 
 
-def _skill_curator() -> int:
-    from openprogram.state.settings import setting_value
-
-    if not setting_value("skills.curator_enabled"):
-        return 0
-    from openprogram.extensions.skills.curator import run_idle_curation_if_due
-
-    return run_idle_curation_if_due()
-
-
 #: What is looked after at the same times; each owner knows what is due.
 PASSES = {
     "abandoned worktrees": _worktrees,
-    "due approvals": _approvals,
     "MCP sign-ins": _mcp_sign_ins,
-    "expired sandboxes": _sandboxes,
     "compaction requests": _compaction_requests,
-    "skill curator": _skill_curator,
 }
 
 

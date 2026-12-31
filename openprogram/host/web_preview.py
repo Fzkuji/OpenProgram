@@ -727,8 +727,8 @@ def _stop_where(wanted) -> None:
 
 def _recorded() -> bool:
     """Whether there are process records at all; looking at them would create the file."""
-    from openprogram.host.processes import ProcessStore, uses_postgres
-    return uses_postgres() or Path(str(ProcessStore().path)).exists()
+    from openprogram.host.processes import ProcessStore
+    return Path(str(ProcessStore().path)).exists()
 
 
 def _computer() -> str:

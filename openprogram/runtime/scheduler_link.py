@@ -7,17 +7,16 @@ them and imports no part. What it still needs from it
 arrives here: a resumed or ownerless turn that ended is offered to the
 scheduler, which finishes it when it is a task's run; an ended run's pages
 close; the always-on inbox names the scheduled tasks its reports came from;
-a report pops up as a system notification when no desktop App shows it; and
-the always-on ticker stops unattended runs past their time limit and keeps
-looking while one is open. The
+and the always-on ticker stops unattended runs past their time limit and
+keeps looking while one is open. The
 runtime's assembly (``openprogram.runtime.lower_layers``) registers one
 provider for each when the runtime loads; each imports its scheduler module
 when it is called, so a test that replaces a scheduler function is what the
 conversation reaches.
 
 Without a registered provider each is what it is in a process with no
-scheduler: no run is a task's, no page closes, there are no tasks, nobody
-is notified and no run is under a limit.
+scheduler: no run is a task's, no page closes, there are no tasks and no run
+is under a limit.
 """
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ LINKS = frozenset({
     "run_ended",
     "close_run_pages",
     "scheduled_tasks",
-    "notify_unless_shown",
     "stop_overdue",
     "limited_runs_open",
 })
@@ -65,15 +63,6 @@ def scheduled_tasks() -> list[dict[str, Any]]:
     return list(provider()) if provider is not None else []
 
 
-def notify_unless_shown(notice_id: str, title: str, message: str,
-                        unless: Callable[[], bool] | None = None) -> None:
-    """Post a system notification unless a desktop App says it showed it;
-    ``unless`` is asked when the wait ends."""
-    provider = _providers.get("notify_unless_shown")
-    if provider is not None:
-        provider(notice_id, title, message, unless=unless)
-
-
 def stop_overdue(now: float) -> list[str]:
     """Stop the unattended runs past their time limit; their execution ids."""
     provider = _providers.get("stop_overdue")
@@ -88,6 +77,6 @@ def limited_runs_open() -> bool:
 
 
 __all__ = [
-    "LINKS", "close_run_pages", "limited_runs_open", "notify_unless_shown", "register",
+    "LINKS", "close_run_pages", "limited_runs_open", "register",
     "run_ended", "scheduled_tasks", "stop_overdue",
 ]

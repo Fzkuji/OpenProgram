@@ -4,7 +4,7 @@ macOS, Windows and Linux.
 After yetone/magpie ``internal/agent/desktopapp.go``,
 ``desktopapp_windows.go`` and ``desktopapp_xdg.go`` (MIT License, Copyright
 (c) yetone). An agent that is a desktop app as well as a CLI (DeepSeek
-Harness Desktop, the Codex app, PenguinHarness) reads the same folder as the
+Harness Desktop, the Codex app) reads the same folder as the
 CLI, so with the app installed and no CLI its folder is no leftover, and its
 row shows the app's version. :data:`DESKTOP` names each such agent's builds
 (the :class:`App` its module declares, with where it installs on each
@@ -42,11 +42,7 @@ from .base import App
 
 #: The desktop apps of each agent, the first build first, as ``(module,
 #: attribute)`` of the :class:`App` (or tuple of them) its module declares,
-#: or the apps themselves (magpie ``desktopApps``). DS Bot, Craft Agents,
-#: Kun, PenguinHarness, Vibe Desktop and mu need no CLI; the CodeBuddy IDE,
-#: Antigravity, MiniMax Code Desktop and Nowledge Mem read what the CLI
-#: does; Cindy, AionUi and Cherry Studio are found by a data folder an
-#: uninstall leaves behind (``base.mac_app_removed``).
+#: or the apps themselves (magpie ``desktopApps``).
 DESKTOP: dict[str, tuple[Any, ...]] = {
     "codex": (("codex", "CODEX_APP"),),
     # the community's DSH NEXT and DSH Desktop (anywhere-labs/dsh-desktop)
@@ -59,25 +55,7 @@ DESKTOP: dict[str, tuple[Any, ...]] = {
             App("ai.deepseek.dsh.desktop", ("DSH Desktop.app",), win="DSH Desktop/DSH Desktop.exe",
                 guid="85820364-4c28-594e-b046-8896b3669248", linux_dirs=("/opt/DSH Desktop",),
                 linux_exe="dsh-desktop", linux_name="DSH Desktop")),
-    "ds_bot": (("ds_bot", "APP"),),
-    "mu": (("mu", "APP"),),
-    "craft-agents": (("craft_agents", "APP"),),
-    "tuanjie-cowork": (("tuanjie_cowork", "APP"),),
-    "kun": (("kun", "APP"),),
-    "penguin": (("penguin", "APP"),),
     "antigravity": (("antigravity", "APP"),),
-    "minimax_code": (("minimax", "DESKTOP"),),
-    "vibe": (("vibe", "DESKTOP"),),
-    "nowledge_mem": (("nowledge_mem", "APP"),),
-    "codebuddy": (("codebuddy", "IDE_APPS"),),
-    "cindy": (("cindy", "APPS"),),
-    "aionui": (("aionui", "APP"),),
-    "cherry_studio": (("cherry_studio", "APP"),),
-    "orca": (("orca", "APP"),),
-    "hanako": (("hanako", "APP"),),
-    "liveagent": (("liveagent", "APP"),),
-    "pi_desktop": (("pi_desktop", "APP"),),
-    "kiro_crew": (("kiro_crew", "APP"),),
 }
 
 _resolved: dict[str, tuple[App, ...]] = {}
@@ -564,9 +542,71 @@ def program_there(program: str) -> bool:
     return not stat_module.S_ISDIR(stat.st_mode) and bool(stat.st_mode & 0o111)
 
 
+def xdg_data_dirs() -> list[str]:
+    """The folders whose applications/ hold desktop entries, the user's first."""
+    data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    dirs = [data]
+    for folder in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(os.pathsep):
+        if os.path.isabs(folder):
+            dirs.append(folder)
+    return dirs
+
+
+def desktop_args(entry: str, link: str) -> Optional[list[str]]:
+    """The command line a desktop entry's Exec gives for ``link``, as the
+    Desktop Entry Specification reads it: double-quoted arguments with
+    backslash escapes, %u and %U the link, %% a %, other field codes dropped,
+    the link put last when Exec takes none. ``None`` with no Exec."""
+    line = ""
+    inside = False
+    for raw in entry.split("\n"):
+        text = raw.strip()
+        if text.startswith("["):
+            inside = text == "[Desktop Entry]"
+            continue
+        key, sep, value = text.partition("=")
+        if inside and sep and key.strip() == "Exec":
+            line = value.strip()
+            break
+    argv: list[str] = []
+    arg: list[str] = []
+    has = quoted = gave = False
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quoted and char == "\\" and i + 1 < len(line):
+            i += 1
+            arg.append(line[i])
+        elif char == '"':
+            quoted, has = not quoted, True
+        elif not quoted and char in " \t":
+            if has:
+                argv.append("".join(arg))
+            arg, has = [], False
+        elif char == "%" and i + 1 < len(line):
+            i += 1
+            code = line[i]
+            if code == "%":
+                arg.append("%")
+                has = True
+            elif code in "uU":
+                arg.append(link)
+                has = gave = True
+        else:
+            arg.append(char)
+            has = True
+        i += 1
+    if has:
+        argv.append("".join(arg))
+    if not argv:
+        return None
+    if not gave:
+        argv.append(link)
+    return argv
+
+
 def app_entry_dirs() -> list[Path]:
     """The folders desktop entries are read from, the user's first."""
-    from .applink import xdg_data_dirs
     data = xdg_data_dirs()
     if not data:
         return []
@@ -634,7 +674,6 @@ def app_entry_program(entry: str, name: str, scheme: str) -> str:
     """The program a desktop entry runs when it is the app's: its Name is
     ``name``, it handles ``scheme``'s links and isn't Hidden; ``""`` else. A
     program run through env (``Exec=env VAR=x prog``) is ``prog``."""
-    from .applink import desktop_args
     keys: dict[str, str] = {}
     inside = False
     for raw in entry.split("\n"):

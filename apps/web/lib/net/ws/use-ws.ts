@@ -11,7 +11,6 @@ import { clearAdmissionObservations } from "@/lib/chat/send/chat-admission";
 import { showToast } from "@/lib/format-utils/toast";
 import { interfaceWindowId } from "@/lib/framework/connection";
 import { onLocaleChange, pageLocale, translateText } from "@/lib/i18n";
-import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { cachedSessionList, restoreCachedSessionList } from "@/lib/mobile/session-list-cache";
 import { ownerAuthJustBootstrapped, waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
@@ -24,7 +23,7 @@ import { socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
 import { requestFirstPage } from "@/lib/net/ws/session-list-requests";
 import { showing } from "@/lib/net/ws/shown-conversations";
 import { flushTextFrames } from "@/lib/net/ws/text-frames";
-import { returnSendsOnPageHide, settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
+import { settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
 import { forgetWorkerCapabilities } from "@/lib/net/ws/worker-capabilities";
 import { disposeWsRequests } from "@/lib/net/ws/ws-request";
 import { drainAllChannelRollbacks } from "@/lib/runtime-bridge/actions/draft-channel-choice";
@@ -123,12 +122,6 @@ export function useWS(): void {
               authNoticeShown = false;
             } else {
               showConnection();
-              if (mobileBridge()) {
-                // Reachable, and the credential refused: the device was
-                // revoked. The app takes the user back to pairing.
-                callMobile("signedOut");
-                return;
-              }
               if (!authNoticeShown) {
                 authNoticeShown = true;
                 // The worker mints a new owner token each time it starts. The
@@ -140,8 +133,8 @@ export function useWS(): void {
                     "所有者认证已过期。请重新打开 OpenProgram 后再继续。",
                   )
                   : translateText(
-                    "This page isn't signed in, so it can't load providers, models or agents. Run `openprogram web` in a terminal to open it signed in (`openprogram dev open` for the development instance).",
-                    "这个页面没有登录，读不到 Provider、模型和 Agent。在终端运行 `openprogram web`，会打开已登录的页面（开发版用 `openprogram dev open`）。",
+                    "This page isn't signed in, so it can't load providers, models or agents. Run `openprogram web` in a terminal to open it signed in.",
+                    "这个页面没有登录，读不到 Provider、模型和 Agent。在终端运行 `openprogram web`，会打开已登录的页面。",
                   ), { tone: "error", duration: 20000 });
               }
               if (!stopped) reconnectTimer = setTimeout(connect, 5000);
@@ -237,12 +230,7 @@ export function useWS(): void {
           }
         }
       };
-      // In the phone app the page is not on the computer's origin: the app
-      // names the socket's address and its credential subprotocol.
-      const mobile = mobileBridge();
-      socket = mobile
-        ? new WebSocket(mobile.socket.url, mobile.socket.protocols)
-        : new WebSocket(proto + "//" + location.host + "/ws");
+      socket = new WebSocket(proto + "//" + location.host + "/ws");
       const connection = socket;
       const nowFn = typeof performance !== "undefined" ? () => performance.now() : Date.now;
       // Parsing the frame counts toward the slice's budget.
@@ -352,7 +340,7 @@ export function useWS(): void {
           for (const [sid, task] of Object.entries(store.runningTasks)) {
             if (!task?.phase || task.op_kind === "compact") continue;
             const { phase: _phase, ...rest } = task;
-            store.setRunningTaskFor(sid, rest, "never");
+            store.setRunningTaskFor(sid, rest);
           }
         }
         // Turns already going announced themselves before this socket
@@ -384,17 +372,6 @@ export function useWS(): void {
         // The first transcript unblocks recovery. An empty/new chat has no
         // transcript request to wait for.
         if (!shown) connectionRecovery.start();
-        // A queue item whose socket write failed is retained in renderer
-        // memory. Query background sessions without load_session: loading a
-        // transcript also changes this socket's focused-session marker.
-        void import("@/lib/chat/send/send-queue").then((m) => {
-          if (!owns(connection)) return;
-          const queued = Object.keys(m.useSendQueue.getState().queues);
-          const focused = useSessionStore.getState().currentSessionId;
-          for (const sid of new Set(queued.filter((id) => id !== focused))) {
-            socket?.send(JSON.stringify({ action: "get_run_state", session_id: sid }));
-          }
-        });
       };
 
       socket.onmessage = (e) => {
@@ -455,7 +432,7 @@ export function useWS(): void {
       }
       if (stopped) return;
       if (!window.location.pathname.startsWith("/s/")) setWelcomeVisible(true);
-      // Desktop, Web, and Mobile show the cached active list until the server responds.
+      // Desktop and Web show the cached active list until the server responds.
       const kept = cachedSessionList<never>();
       if (kept && Object.keys(useSessionStore.getState().conversations).length === 0) {
         handleSessionsList(kept, { from_cache: true });
@@ -481,7 +458,7 @@ export function useWS(): void {
 
     // A phone suspends the page in the background and the socket dies
     // without a close, so coming back would wait for the next keepalive.
-    // On return (and when the app finds another address) a socket that is
+    // On return a socket that is
     // not open reconnects at once, and an open one must answer a ping
     // within `probeWait` or is closed and replaced.
     // A dead connection's close can take a minute to report: its close
@@ -498,12 +475,10 @@ export function useWS(): void {
     };
     // The operating system reports a dead peer on this computer as a close,
     // so silence there means a busy worker, not a dead link.
-    const probeWait = () => !mobileBridge() && isLoopbackHost(location.hostname) ? 25_000 : 2000;
+    const probeWait = () => isLoopbackHost(location.hostname) ? 25_000 : 2000;
     let probe: { socket: WebSocket; sent: number } | undefined;
     const wake = () => {
       if (stopped || document.visibilityState === "hidden") return;
-      const mobile = mobileBridge();
-      const moved = !!(mobile && socket && socket.url !== mobile.socket.url);
       if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
         if (socket && !releaseConnection?.()) return;
         if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -511,12 +486,8 @@ export function useWS(): void {
         connect();
         return;
       }
-      if (socket.readyState !== WebSocket.OPEN && !moved) return;
+      if (socket.readyState !== WebSocket.OPEN) return;
       const probed = socket;
-      if (moved) {
-        drop(probed);
-        return;
-      }
       const sent = Date.now();
       try { probed.send("ping"); } catch { /* closing already */ }
       const wait = probeWait();
@@ -531,9 +502,7 @@ export function useWS(): void {
     };
     document.addEventListener?.("visibilitychange", wake);
     window.addEventListener?.("online", wake);
-    window.addEventListener?.("openprogram-mobile-address", wake);
     window.addEventListener?.("op:ws-reconnect-now", wake);
-    window.addEventListener?.("pagehide", returnSendsOnPageHide);
 
     return dispose;
 
@@ -547,9 +516,7 @@ export function useWS(): void {
       clearInterval(keepalive);
       document.removeEventListener?.("visibilitychange", wake);
       window.removeEventListener?.("online", wake);
-      window.removeEventListener?.("openprogram-mobile-address", wake);
       window.removeEventListener?.("op:ws-reconnect-now", wake);
-      window.removeEventListener?.("pagehide", returnSendsOnPageHide);
       const connection = socket;
       releaseConnection?.();
       connection?.close();

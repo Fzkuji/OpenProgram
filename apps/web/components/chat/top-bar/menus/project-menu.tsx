@@ -6,12 +6,12 @@
  * Claude-Code-style project picker whose contents depend on whether the
  * conversation's main directory is still open to choice:
  *
- *   * **Draft session** (no session_id yet) — the full picker: choose
- *     among registered projects, listed under the machine each is on
- *     (this computer first; a project on a machine that is not connected
- *     is greyed), or open a new folder: "Open folder on…" picks the
- *     machine first, then the folder on it. The choice rides on the first
- *     chat frame; the project's machine is where the conversation runs.
+ *   * **Draft session** (no session_id yet) — the folder/project picker
+ *     for the currently selected device (chosen first in EnvironmentChip):
+ *     lists registered projects on that device, plus a direct "Open folder…"
+ *     action that immediately opens the folder picker on that device with no
+ *     secondary device submenu. The choice rides on the first chat frame;
+ *     the project's machine is where the conversation runs.
  *   * **Active session** (has turns) — the main directory is frozen, so
  *     the picker is gone. The menu shows the bound project read-only.
  *     The one action left is the repair below.
@@ -24,12 +24,11 @@
  * choice is stored in the session store until chat_ack creates the session.
  * Positioning / click-outside come from the shadcn <Popover> in index.tsx.
  */
-import { useEffect, useRef, useState, useCallback } from "react";
-import { ChevronRight } from "lucide-react";
+import { useEffect, useState, useCallback } from "react";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
 import { MachineGroupLabel, useMachineOffline } from "@/components/machines/machine-group-label";
-import { MachineChoiceRows, useOpenFolderOn, type FolderOnMachine } from "@/components/machines/open-folder-on";
+import { useOpenFolderOn, type FolderOnMachine } from "@/components/machines/open-folder-on";
 
 import {
   Popover,
@@ -41,9 +40,8 @@ import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import { listSessionProjects } from "@/lib/projects/list-projects";
+import { forgetProjectLists, listSessionProjects } from "@/lib/projects/list-projects";
 import { machineNamePrefixes } from "@/lib/projects/duplicate-names";
-import { machineSections } from "@/lib/projects/machine-sections";
 import { canConfirmInPlace, confirmProjectFolder, locationMessage, locationProblem, relocateProject, type RelocateReply } from "@/lib/projects/project-location";
 import { useBoundChat } from "../bound-chat";
 import { CHECK_SLOT, CHECK_SLOT_PAD, GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
@@ -56,8 +54,9 @@ import {
   LOCAL_ID,
   ensureMachines,
   findMachine,
-  machineOnline,
+  isRemoteOpenProgram,
   projectMachineId,
+  usableAsEnvironment,
   useMachines,
   type MachineInfo,
 } from "@/lib/machines/store";
@@ -90,20 +89,21 @@ export interface Project {
 }
 
 export function ProjectMenu({
+  machineId,
   onClose,
   pickFolder,
   openOn,
 }: {
+  /** Currently selected device when known before list_projects resolves. */
+  machineId?: string;
   onClose: () => void;
   pickFolder(start?: string): Promise<string | null>;
-  /** The folder for a new project, chosen on the machine picked first. */
+  /** Opens the folder picker directly on the currently selected device. */
   openOn(machine: MachineInfo): Promise<FolderOnMachine | null>;
 }) {
   const { text } = useTranslation();
   const machines = useMachines((s) => s.items);
   const machineOffline = useMachineOffline();
-  const [machineMenuOpen, setMachineMenuOpen] = useState(false);
-  const machineMenuTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The main shell's chat, or the bound one (split view, an application's
   // conversation). A bound draft has no session yet: it shows its own pending
   // project, never the main shell's chat.
@@ -142,8 +142,6 @@ export function ProjectMenu({
   useEffect(() => {
     void ensureMachines();
   }, []);
-
-  useEffect(() => () => clearTimeout(machineMenuTimer.current), []);
 
   useEffect(() => {
     void refresh();
@@ -229,12 +227,11 @@ export function ProjectMenu({
     onClose();
   }
 
-  // "Open folder on…": the machine first, then the folder on it. This
-  // computer uses the worker's native chooser when available and a
-  // validated server-path dialog on headless hosts; a machine that keeps
-  // its own files is browsed through its shell.
+  // "Open folder…": opens the folder picker directly on the currently selected
+  // device (chosen in EnvironmentChip). This computer and Docker use the local
+  // native chooser (or server-path dialog on headless hosts); a machine that
+  // keeps its own files (SSH, WSL) is browsed through its shell.
   async function openFolder(machine: MachineInfo) {
-    setMachineMenuOpen(false);
     setBusy(true);
     setErr(null);
     try {
@@ -253,12 +250,13 @@ export function ProjectMenu({
           30_000,
         );
         if (created?.ok && created.project?.id) {
+          forgetProjectLists();
           if (activeChatKey) {
             setPendingProject(activeChatKey, created.project.id);
           }
           setCurrentId(created.project.id);
-          await refresh();
           notifyProjectChanged();
+          await refresh();
           onClose();
         } else {
           setErr(
@@ -280,13 +278,18 @@ export function ProjectMenu({
     (!sessionId ? pendingProjectId : currentId) ??
     list.find((p) => p.is_default)?.id ??
     null;
-  // Same-named projects of one computer lead with the parent folder that tells them apart.
-  const parents = machineNamePrefixes(list.filter((p) => !p.hidden || p.id === activeId));
   // The main directory freezes when the draft becomes a real session,
   // i.e. exactly when a session_id exists. Past that the picker is gone;
   // the backend rejects a rebind anyway (FROZEN_ERROR).
   const frozen = sessionId !== null;
   const activeProject = list.find((p) => p.id === activeId) ?? null;
+  const activeMachineId = activeProject ? projectMachineId(activeProject) : (machineId ?? LOCAL_ID);
+  const activeMachine = findMachine(machines, activeMachineId);
+  const visible = list.filter(
+    (p) => (!p.hidden || p.id === activeId) && projectMachineId(p) === activeMachineId,
+  );
+  // Same-named projects of this device lead with the parent folder that tells them apart.
+  const parents = machineNamePrefixes(visible);
   const problem = locationProblem(activeProject);
   const missing = problem !== null;
 
@@ -346,66 +349,51 @@ export function ProjectMenu({
     );
   }
 
-  // Projects under the machine each is on: this computer first, then the
-  // machines in their configured order, then any machine no longer there.
-  const visible = list.filter((p) => !p.hidden || p.id === activeId);
-  const groups = machineSections(visible, machines.map((machine) => machine.id))
-    ?? (visible.length ? [{ machine: LOCAL_ID, members: visible }] : []);
-
-  function scheduleMachineMenu(next: boolean) {
-    clearTimeout(machineMenuTimer.current);
-    machineMenuTimer.current = setTimeout(() => setMachineMenuOpen(next), next ? 80 : 200);
-  }
+  const activeOffline = machineOffline(activeMachineId, activeProject?.machine_name);
+  const canOpenOnActive = usableAsEnvironment(activeMachine);
 
   return (
-    // Only the project list scrolls; the machine headers scroll with their
-    // projects and "Open folder on…" stays in place however many there are.
+    // Only the project list scrolls; "Open folder…" stays pinned under it.
     <div className={cn(MENU_PANEL, "overflow-hidden")}>
       <div className="project-menu-list -mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
-      {groups.map(({ machine, name, members }) => {
-        const offline = machineOffline(machine, name);
-        return (
-          <div key={machine} className="flex flex-col" data-project-machine={machine}>
-            <MachineGroupLabel id={machine} name={name} />
-            {/* 目录已不存在的项目仍然列出（静默消失会让用户以为项目丢了），
-                点击它走定位修复而不是选中——选一个死路径当主目录没有意义。 */}
-            {members.map((p) => projectRow(p, offline))}
-          </div>
-        );
-      })}
+        <div className="flex flex-col" data-project-machine={activeMachineId}>
+          <MachineGroupLabel id={activeMachineId} name={activeProject?.machine_name} />
+          {/* 目录已不存在的项目仍然列出（静默消失会让用户以为项目丢了），
+              点击它走定位修复而不是选中——选一个死路径当主目录没有意义。 */}
+          {visible.map((p) => projectRow(p, activeOffline))}
+        </div>
       </div>
 
-      <div className={MENU_SEPARATOR} />
-
-      <Popover open={machineMenuOpen} onOpenChange={setMachineMenuOpen}>
-        <PopoverTrigger asChild>
-          <div
-            className={cn(itemCls(false), "shrink-0")}
-            data-open-folder-on=""
-            onMouseEnter={() => scheduleMachineMenu(true)}
-            onMouseLeave={() => scheduleMachineMenu(false)}
+      {canOpenOnActive && activeMachine ? (
+        <>
+          <div className={MENU_SEPARATOR} />
+          <button
+            type="button"
+            disabled={busy || activeOffline}
+            aria-disabled={busy || activeOffline || undefined}
+            className={cn(
+              itemCls(false),
+              "w-full shrink-0 border-0 bg-transparent text-left",
+              activeOffline && "pointer-events-none opacity-50",
+            )}
+            data-open-folder=""
+            onClick={() => { if (!busy && !activeOffline) void openFolder(activeMachine); }}
           >
             <SolarIcon name="folder-with-files" size={16} fit="fill" className="opacity-70" />
-            <span className="flex-1">{text("Open folder on…", "在…上打开文件夹")}</span>
-            <ChevronRight className="menu-row-chevron size-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <span className="flex-1">{text("Open folder…", "打开文件夹…")}</span>
+          </button>
+        </>
+      ) : isRemoteOpenProgram(activeMachine) ? (
+        <>
+          <div className={MENU_SEPARATOR} />
+          <div className={MENU_NOTE}>
+            {text(
+              `Open new folders on ${activeMachine?.name ?? activeMachineId} directly.`,
+              `请在 ${activeMachine?.name ?? activeMachineId} 上直接打开新文件夹。`,
+            )}
           </div>
-        </PopoverTrigger>
-        <PopoverContent
-          side="right"
-          align="end"
-          sideOffset={8}
-          className="w-auto border-0 bg-transparent p-0 shadow-none"
-          onMouseEnter={() => scheduleMachineMenu(true)}
-          onMouseLeave={() => scheduleMachineMenu(false)}
-        >
-          <div className={MENU_PANEL}>
-            <MachineChoiceRows
-              onPick={(machine) => { if (!busy) void openFolder(machine); }}
-              onAddMachine={onClose}
-            />
-          </div>
-        </PopoverContent>
-      </Popover>
+        </>
+      ) : null}
 
       {errorLine}
     </div>
@@ -589,6 +577,7 @@ export function ProjectBadge({
       >
         <ProjectMenu
           key={sessionId ?? activeChatKey}
+          machineId={project ? projectMachineId(project) : undefined}
           onClose={() => setOpen(false)}
           pickFolder={pickFolder}
           openOn={openOn}
@@ -626,6 +615,7 @@ export function ProjectBadge({
     if (!created?.ok || !created.project?.id) {
       throw new Error(created?.error ?? text("Couldn't open this worktree as a project.", "无法把该 worktree 作为项目打开。"));
     }
+    forgetProjectLists();
     if (activeChatKey) setPendingProject(activeChatKey, created.project.id);
     notifyProjectChanged();
   }

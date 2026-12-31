@@ -9,7 +9,7 @@
   <li class="via">the Worker warmed SDKs and turn modules after start</li>
   <li class="flow-end"><strong>First turn</strong><small>reaches the model as fast as later turns</small></li>
 </ol>
-<p class="note">Code: <code translate="no">interfaces/server/prewarm.py</code>; <code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>; <code translate="no">operations/worker/handover.py</code>; <code translate="no">interfaces/cli/commands/providers/parser.py</code>; <code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>; <code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>; <code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>. Tests: <code translate="no">tests/component/core/test_startup_latency.py</code>, <code translate="no">tests/component/worker/test_worker_handover.py</code>.</p>
+<p class="note">Code: <code translate="no">interfaces/server/prewarm.py</code>; <code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>; <code translate="no">operations/worker/handover.py</code>; <code translate="no">interfaces/cli/commands/providers/parser.py</code>; <code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>; <code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>. Tests: <code translate="no">tests/component/core/test_startup_latency.py</code>, <code translate="no">tests/component/worker/test_worker_handover.py</code>.</p>
 
 <p>The desktop launcher starts the Worker directly with <code translate="no">python -m openprogram worker run</code>, preserving runtime selection, environment and UTF-8 initialization. Commands with options still use the CLI parser.</p>
 
@@ -22,13 +22,13 @@
 <tr><th scope="row">First-run check</th><td>Read the catalogue for every known provider</td><td>Checks the profile’s credential pools</td><td><code translate="no">store.list_pools()</code> includes imported and shared company keys when deciding whether to show setup. Initial credential capture uses the <a href="../../providers/auth/api-key-resolution-unification.html">local catalogue</a>.</td></tr>
 <tr><th scope="row">TUI: CLI to Node spawn, Worker running</th><td>2.2 s</td><td>1.2 s</td><td>The two items above</td></tr>
 <tr><th scope="row">TUI first frame, Worker running</th><td>3.2 s</td><td>2.0 s</td><td>Node and Ink rendering after the spawn is unchanged</td></tr>
-<tr><th scope="row">First turn after Worker start, to the model request</th><td>3.9 s; 1.14 s in a quieter run</td><td>0.84 s; 0.76 s</td><td>One-time imports on the turn: the OpenAI SDK 0.44 s and its resources 0.19 s, AppKit, ApplicationServices and ScreenCaptureKit 0.12 s for the computer-use check, pypdf 0.07 s for the PDF tool's availability check. Sampling the turn: 0.95 s busy before, 0.24 s after</td></tr>
+<tr><th scope="row">First turn after Worker start, to the model request</th><td>3.9 s; 1.14 s in a quieter run</td><td>0.84 s; 0.76 s</td><td>One-time imports on the turn: the OpenAI SDK 0.44 s and its resources 0.19 s, AppKit, ApplicationServices and ScreenCaptureKit 0.12 s for the computer-use check. Sampling the turn: 0.95 s busy before, 0.24 s after</td></tr>
 <tr><th scope="row">Later turns</th><td>0.14–0.4 s</td><td>unchanged</td><td>The bound for the first turn</td></tr>
 </tbody>
 </table>
 
 <h2 id="handover">Replacing a running Worker</h2>
-<p>Most of a start is importing. When a running Worker is replaced (an update, <code translate="no">openprogram restart</code>, a <a href="../../distribution/dev-instance.html#what-a-deploy-restarts">development deploy</a>), the next one does that while the running one still serves (<code translate="no">operations/worker/handover.py</code>).</p>
+<p>Most of a start is importing. When a running Worker is replaced (an update, <code translate="no">openprogram restart</code>), the next one does that while the running one still serves (<code translate="no">operations/worker/handover.py</code>).</p>
 <ol class="flow fig-narrow">
   <li><strong>Request</strong><small><code translate="no">worker.handover</code> names the running Worker</small></li>
   <li class="via">it goes on serving</li>
@@ -44,7 +44,7 @@
 <tr><th scope="row">Interrupted runs</th><td>Closed after the lock is taken, for everything that began before that moment (<code translate="no">lock.claimed_at</code>), not before the process started: the old Worker ran turns while its successor was already up</td></tr>
 <tr><th scope="row">A request</th><td>Names one Worker and lasts ten minutes. A process that finds the lock held by another Worker, or no request, exits as any second Worker does</td></tr>
 <tr><th scope="row">Stopping</th><td><code translate="no">worker stop</code> withdraws the request first, so no successor follows a stopped Worker</td></tr>
-<tr><th scope="row">A successor that fails</th><td>Nothing was stopped yet. The caller stops the Worker and starts the next one after it. A development deploy waits up to 480 s for the successor instead, and leaves the running Worker when it fails</td></tr>
+<tr><th scope="row">A successor that fails</th><td>Nothing was stopped yet. The caller stops the Worker and starts the next one after it.</td></tr>
 <tr><th scope="row">Service managers</th><td>launchd runs the successor as a <a href="../self-update.html#launcher">second job</a>. A systemd unit and a Windows task run one process, so there the manager restarts it</td></tr>
 </tbody>
 </table>
@@ -73,18 +73,17 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Choice</th></tr></thead>
 <tbody>
 <tr><th scope="row">With the first answer</th><td>What an open page or another device needs: closing interrupted runs</td></tr>
-<tr><th scope="row">Once the first page has its list or a conversation</th><td>A computer that <a href="idle-work.html#mesh">uses the mesh</a> loads about 130 modules in background threads. The Job runner starts half a second later. LAN and WSL listeners and connections to other machines start after two seconds. Without a page the Job runner starts after 1.5 seconds and the network services after three. Initial page requests, including Git status, work independently (<code translate="no">first_page.BEFORE_SERVICES</code>).</td></tr>
+<tr><th scope="row">Once the first page has its list or a conversation</th><td>The Job runner starts after half a second. LAN and WSL listeners and connections to other machines start after two seconds. Without a page the Job runner starts after 1.5 seconds and the network services after three. Initial page requests, including Git status, work independently (<code translate="no">first_page.BEFORE_SERVICES</code>).</td></tr>
 <tr><th scope="row">Application service</th><td>The Worker sends the function list when the first page receives its conversations. The application service loads Programs on a background thread as soon as that happens or an application is requested, whichever comes first. With neither event, it starts after twenty seconds.</td></tr>
 <tr><th scope="row">Two seconds after the first page</th><td>The Worker's own loops, one after another: notices, project discovery, following other Agents' conversations, the search index, built-in Agent updates. After three seconds when nobody opens it. All at once with the first answer, they delayed it by 0.2 to 0.7 s</td></tr>
 <tr><th scope="row">Four seconds after the first page</th><td>The warm-up above, the update checks, the harness scan and, in a source checkout with changed pages, the documentation build. The last two run in the Utility host. After twenty seconds when nobody opens it. The times are in <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
 <tr><th scope="row">Thread switch interval</th><td>0.5 ms in the Worker. Its one event-loop thread waited about an interval behind each busy thread on every wake-up: 68 ms at the median with eight busy threads at Python's 5 ms, 8 ms at 0.5 ms</td></tr>
 <tr><th scope="row">A new base's libraries: compiling</th><td>A product runtime ships Python source only and runs with <code translate="no">-B</code>, so each start would compile the standard library and every SDK again. They are compiled once per base. Downloads carry no bytecode; the sealed <code translate="no">openprogram</code> package is left as built</td></tr>
 <tr><th scope="row">A new base's libraries: first load</th><td>The operating system checks a native library the first time any process loads it: over ten seconds on macOS for the frameworks and SDKs of a new base, spent holding the interpreter. Another process loads them all once</td></tr>
-<tr><th scope="row">Who does both</th><td><code translate="no">operations/worker/library_readiness.py</code>, in separate low-priority processes, recorded in the base: while a version is <a href="../self-update.html#build">built</a> on this computer, or by the Worker after the first page when no build prepared the base, as on a first installation. The record names the installed distributions other than <code translate="no">openprogram</code>, so a deployment that changes no library repeats neither. A development deploy prepares them when the dependencies changed</td></tr>
+<tr><th scope="row">Who does both</th><td><code translate="no">operations/worker/library_readiness.py</code>, in separate low-priority processes, recorded in the base: while a version is <a href="../self-update.html#build">built</a> on this computer, or by the Worker after the first page when no build prepared the base, as on a first installation. The record names the installed distributions other than <code translate="no">openprogram</code>, so a version that changes no library repeats neither</td></tr>
 <tr><th scope="row">Harness scan</th><td>Other agents' session files are read in the <a href="worker-processes.html#utility-host">Utility host</a>, a low-priority process: once after the first page, in steps of about 2 s, then what changed whenever the usage page asks</td></tr>
 </tbody>
 </table>
-<p>The PDF tool's availability check uses <code translate="no">importlib.util.find_spec</code> instead of importing pypdf, so tool listing no longer loads it at all.</p>
 
 <h2 id="first-seconds">The first seconds after the port answers</h2>
 <p>One event loop answers every request, and all threads share one interpreter. Work a start does at that moment is either not on the loop, or not done again, or after the page.</p>

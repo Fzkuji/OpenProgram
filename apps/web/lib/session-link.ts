@@ -53,7 +53,7 @@ function parseUrlCandidate(candidate: string): ParsedSessionLink | null {
     return sessionId ? { sessionId, explicitLink: true } : null;
   }
 
-  if (protocol === "openprogram:" || protocol === "openprogram-dev:") {
+  if (protocol === "openprogram:") {
     const segments = [url.hostname, ...url.pathname.split("/")].filter(Boolean);
     if (segments.length === 2 && (segments[0] === "s" || segments[0] === "session")) {
       const sessionId = validateId(segments[1]);

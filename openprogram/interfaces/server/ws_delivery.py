@@ -78,6 +78,8 @@ _REPLACEABLE_TYPES = {
     "progress",
     "research_update",
     "tree_update",
+    "voice_policy_changed",
+    "waiting_messages",
 }
 
 

@@ -139,7 +139,8 @@ def test_the_facts_are_what_the_messages_say(root):
     assert [turn.message_id for turn in writing._records(SID, store.get_branch(SID, "later"))] == [
         "u0", "a0", "u1", "other",
     ]
-    assert answer["memory"] == [[None, False, {"agent_id": None}, 5]]
+    # Active-branch-only ingestion counts turns on head ("later"), excluding sibling fork "a1".
+    assert answer["memory"] == [[None, False, {"agent_id": None}, 4]]
 
 
 def test_what_is_said_to_live_control_is_a_persons_word():
@@ -621,7 +622,8 @@ TABLES = {"capabilities": {tier: sorted(names) for tier, names in authority.TIER
 
 #: ``FACTS_VERSION`` → the digest of what it was made by.
 RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6", 4: "869fa2dc64d1af5b",
-            5: "b82db85d6ab2c387", 6: "27d7d619426e0313", 7: "7ed7564ef0c5f4d8", 8: "998ef2f56a28b0f1"}
+            5: "b82db85d6ab2c387", 6: "27d7d619426e0313", 7: "7ed7564ef0c5f4d8", 8: "998ef2f56a28b0f1",
+            9: "a37f972590d05ab5"}
 
 
 def _code(function) -> str:

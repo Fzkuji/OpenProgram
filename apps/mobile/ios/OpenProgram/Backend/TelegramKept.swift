@@ -38,7 +38,7 @@ final class TelegramKept {
     /// What the person changed of a chat and the computer has not confirmed.
     struct Change: Codable, Equatable {
         enum Kind: String, Codable, CaseIterable {
-            case title, pinned, deleted
+            case title, pinned, deleted, archived
         }
 
         /// The `request_id` it is sent under, however often: the computer
@@ -56,6 +56,11 @@ final class TelegramKept {
         let branch: String?
         let request: String?  // Nil until it goes out.
         var opening: Opening?
+        /// The computer has it on its list of waiting messages: how long it was
+        /// away since does not matter to the message.
+        var isKept: Bool?
+        /// The command an earlier version of the app sent it with, into the turn that ran.
+        var steer: String?
 
         /// The first frame of a new chat precedes its listing by the Worker.
         struct Opening: Codable, Equatable {

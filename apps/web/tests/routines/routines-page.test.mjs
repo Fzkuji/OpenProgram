@@ -16,8 +16,7 @@ installLoader({
       export const openNewChat = (options) => { globalThis.__routines.drafts.push(options); return "draft-1"; };`,
     "@/lib/chat/composer-inbox": "export const queueComposerPrompt = (key, prompt) => globalThis.__routines.queued.push([key, prompt]);",
     "@/lib/chat/send/send-queue": `
-      export const enqueueMessage = (id, message) => globalThis.__routines.queued.push([id, message.text, "after the run"]);
-      export const useSendQueue = { getState: () => ({ drain: (id) => globalThis.__routines.queued.push([id, "drain"]) }) };`,
+      export const enqueueMessage = (id, message) => globalThis.__routines.queued.push([id, message.text, "after the run"]);`,
     "@/lib/nav/navigate": "export const navigate = (path) => globalThis.__routines.paths.push(path);",
     "@/lib/session-store": "export const useSessionStore = { getState: () => ({ runningTasks: { busy: {} } }) };",
     "@/lib/abilities/skills-store": `
@@ -176,7 +175,7 @@ test("a chat is asked to save itself, at once or after its run", () => {
   saveAsRoutine("idle");
   saveAsRoutine("busy");
   assert.deepEqual(seen.queued, [
-    ["idle", { text: "/routine save", autoSend: true }], ["busy", "/routine save", "after the run"], ["busy", "drain"],
+    ["idle", { text: "/routine save", autoSend: true }], ["busy", "/routine save", "after the run"],
   ]);
   assert.deepEqual(seen.opened, ["idle", "busy"]);
   openRoutines("backup");

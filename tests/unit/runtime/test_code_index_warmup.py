@@ -139,3 +139,18 @@ def test_warmup_module_has_zero_non_stdlib_top_level_imports() -> None:
         if name.split(".", 1)[0] not in sys.stdlib_module_names and name != "__future__"
     ]
     assert non_stdlib == [], f"unexpected top-level imports in code_index_warmup: {non_stdlib}"
+
+
+def test_the_journal_does_not_stay_as_large_as_the_index(tmp_path, monkeypatch):
+    from openprogram.state import code_index
+
+    monkeypatch.setattr(code_index, "_JOURNAL_BYTES", 4096)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("\n".join(f"def function_{n}():\n    return {n}\n" for n in range(50)))
+    index = code_index.RepoCodeIndex(repo, db_path=tmp_path / "index.sqlite")
+    try:
+        assert index.refresh()["reindexed"] == 1
+        assert (tmp_path / "index.sqlite-wal").stat().st_size <= 4096
+    finally:
+        index.close()

@@ -189,25 +189,6 @@ export async function postExecutionCommand(
   } as CommandResult;
 }
 
-/** Check the original command without sending its message or files again. */
-export async function getExecutionCommandReceipt(
-  identity: Omit<ExecutionCommand, "payload">,
-  signal: AbortSignal,
-  conversationSessionId: string,
-): Promise<CommandResult> {
-  const query = new URLSearchParams({ conversation_session_id: conversationSessionId, receipt_only: "1" });
-  const { command } = await request<{
-    command?: CommandResult & { execution_id: string; kind: string; expected_version: number };
-  }>(`/api/execution/command/${encodeURIComponent(identity.command_id)}?${query}`, { signal, cache: "no-store" });
-  if (!command || command.command_id !== identity.command_id
-      || command.execution_id !== identity.execution_id || command.kind !== identity.action
-      || command.expected_version !== identity.expected_version
-      || !["accepted", "applying", "applied", "rejected"].includes(command.status)) {
-    throw new ExecutionApiError(200, "invalid_command", "The command receipt does not match the request.");
-  }
-  return command;
-}
-
 /** Take back a steer that still waits for its safe point. `withdrawn` is
  *  false when the turn already has the message. */
 export async function withdrawExecutionCommand(

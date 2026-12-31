@@ -134,6 +134,9 @@ def test_a_turn_writes_one_line_with_everything_added_up_however_many_steps_it_h
     times = ("ack_ms", "request_ms", "frame_ms", "tool_ms", "compaction_ms", "cpu_ms", "process_cpu_ms", "queue_ms", "finish_ms")
     assert all(line[name] >= 0 for name in times) and line["status"] == "completed"
     assert 0 < line["ack_ms"] and 0 < line["tool_ms"] < line["ms"] and 0 < line["cpu_ms"] <= line["process_cpu_ms"]
+    # The parts of the preparation follow one another without a gap.
+    parts = [line[name] for name in ("start_ms", "message_ms", "bind_ms", "resolve_ms", "context_ms", "send_ms")]
+    assert min(parts) >= 0 and sum(parts) == pytest.approx(line["request_ms"], abs=0.01)
     assert line["load"] >= 0 if hasattr(os, "getloadavg") else "load" not in line  # Windows has no load average.
     assert line["execution"] and "private" not in json.dumps(rows)
 

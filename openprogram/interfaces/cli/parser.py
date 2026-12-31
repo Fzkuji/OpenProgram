@@ -233,7 +233,6 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    channels        chat-channel bots (Telegram, Discord, Slack, WeChat, Feishu, DingTalk)\n"
             "    machines        computers OpenProgram reaches; where conversations run\n"
             "    computers       same setup on your paired computers; move conversations between them\n"
-            "    mesh            serverless P2P multi-computer mesh network & sync\n"
             "    memory          inspect / manage persistent memory\n"
             "    knowledge       collections of documents that conversations search\n"
             "    gitlab          GitLab servers and sign-in for merge requests\n"
@@ -249,8 +248,6 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    features        list / install / update / uninstall optional downloads\n"
             "    rescue          diagnose problems, print fix commands\n"
             "    versions        list kept versions or roll back\n"
-            "    self-update     inspect or explicitly recover an in-chat App update\n"
-            "    dev             development instance: status, deploy, sign-in\n"
             "    logs            view log files\n"
             "    acp             serve Agent Client Protocol on stdio\n"
             "    worker install  run as a login service (auto-start, crash-restart)\n"
@@ -315,55 +312,13 @@ def _create_root_parser() -> argparse.ArgumentParser:
 
 
 def _add_maintenance_commands(sub):
-    """Add rescue, dev, self-update, logs and completion."""
+    """Add rescue, versions, logs and completion."""
     # ---- rescue (crestodian-style first-aid diagnostic) -------------------
     sub.add_parser(
         "rescue",
         help="Diagnose common openprogram problems and print fix commands "
              "(deterministic — works when LLM/agent path is broken)",
     )
-    p_dev = sub.add_parser("dev",
-        help="The development instance (port 18200) beside the official App")
-    dev_sub = p_dev.add_subparsers(dest="dev_verb", metavar="verb")
-    p_dev_status = dev_sub.add_parser("status",
-        help="Show both instances and the dev commits not deployed yet")
-    p_dev_status.add_argument("--json", action="store_true", help="Emit JSON")
-    p_dev_deploy = dev_sub.add_parser("deploy",
-        help="Build a commit into the development instance and restart only what it changed")
-    p_dev_deploy.add_argument("ref", nargs="?", default="dev",
-        help="Commit or branch to deploy (default: dev)")
-    p_dev_deploy.add_argument("--json", action="store_true",
-        help="Emit what was restarted, why, and how long each phase took as JSON")
-    p_dev_checks = dev_sub.add_parser("checks",
-        help="Show which checks a deploy makes, or switch one on or off for this machine")
-    p_dev_checks.add_argument("check", nargs="?", choices=("harness", "performance", "docs", "gate", "uncommitted", "all"),
-        help="Check to switch; without it, list them all")
-    p_dev_checks.add_argument("state", nargs="?", choices=("on", "off"),
-        help="Whether later deploys make this check")
-    p_dev_checks.add_argument("--json", action="store_true", help="Emit JSON")
-    p_dev_open = dev_sub.add_parser("open",
-        help="Open the development instance in the default browser or desktop App, signed in")
-    p_dev_open.add_argument("--app", action="store_true",
-        help="Open /Applications/OpenProgram Dev.app instead of the browser (macOS)")
-    p_dev_open.add_argument("-s", "--session", default=None,
-        help="Jump directly to this session id once opened")
-    dev_sub.add_parser("copy-models",
-        help="Copy the stable instance's provider settings, API keys and "
-             "CLI-delegated logins to the development instance (OAuth logins "
-             "are not shared)")
-    p_dev_auth_url = dev_sub.add_parser("auth-url",
-        help="Print a sign-in link for the development instance; a deploy "
-             "that restarts its worker makes earlier links and browser "
-             "sign-ins expire")
-    p_dev_auth_url.add_argument("-s", "--session", default=None,
-        help="Include ?open_session=<id> so opening the link jumps straight to the session")
-    p_dev_live = dev_sub.add_parser("live",
-        help="Hot-reload Web UI edits on the development instance without restarting or rebuilding")
-    p_dev_live.add_argument("live_action", nargs="?", choices=("start", "stop", "status"), default="start",
-        help="Start, stop, or inspect the live HMR frontend proxy (default: start)")
-    p_dev_live.add_argument("--port", type=int, default=18201,
-        help="Local port for the managed Next.js dev server (default: 18201)")
-    p_dev_live.add_argument("--json", action="store_true", help="Emit JSON")
     p_versions = sub.add_parser("versions",
         help="List the versions this install keeps, or go back to one; runs outside every version")
     versions_sub = p_versions.add_subparsers(dest="versions_verb", metavar="verb", required=True)
@@ -374,16 +329,9 @@ def _add_maintenance_commands(sub):
     p_versions_use.add_argument("version", help="Version id from `openprogram versions list`")
     p_versions_restore = versions_sub.add_parser("restore-data",
         help="Restore a data snapshot taken before a destructive migration, with the worker stopped")
-    p_versions_restore.add_argument("backup", help="Backup name, starting with pre-switch-")
+    p_versions_restore.add_argument("backup", help="Backup name, starting with pre-switch- or before-restore-")
     versions_sub.add_parser("rebuild-pointer",
         help="Rebuild a lost version pointer from the newest version on the local line")
-    p_self_update = sub.add_parser("self-update", help="Inspect or explicitly recover a conversational App update")
-    self_update_sub = p_self_update.add_subparsers(dest="self_update_verb", required=True)
-    p_self_status = self_update_sub.add_parser("status", help="Read update maintenance and owner recovery status")
-    p_self_status.add_argument("update_id", nargs="?")
-    p_self_status.add_argument("--json", action="store_true", help="Emit JSON")
-    p_self_repair = self_update_sub.add_parser("repair", help="Confirm a bounded recovery using the original trusted controller")
-    p_self_repair.add_argument("update_id", help="Exact update id to inspect and confirm interactively")
 
     # ---- logs (structured log viewer) -------------------------------------
     p_logs = sub.add_parser(
@@ -626,7 +574,7 @@ def _add_skills_and_plugins_commands(sub):
     p_sk_remove.add_argument("name", help="Skill name")
 
     p_sk_trust = skills_sub.add_parser("trust",
-        help="Show a skill of this folder's project and trust it, so its conversations can use it")
+        help="Show a skill that waits for your trust and trust it, so conversations can use it")
     p_sk_trust.add_argument("name", help="Skill name")
 
     # ---- routines ---------------------------------------------------------
@@ -847,18 +795,14 @@ def _add_diagnostic_commands(sub):
     performance_sub = p_performance.add_subparsers(dest="performance_verb", metavar="verb")
     p_performance_report = performance_sub.add_parser(
         "report",
-        help="Print the worst long frames, event-loop lags and slow replies of the last days, "
-             "and how the running deploy compares with the days before it",
+        help="Print the worst long frames, event-loop lags and slow replies of the last days",
     )
     p_performance_report.add_argument("--days", type=float, default=7.0,
         help="How many days back to read (default: 7)")
     p_performance_report.add_argument("--top", type=int, default=10,
         help="Groups listed per table (default: 10)")
-    shown = p_performance_report.add_mutually_exclusive_group()
-    shown.add_argument("--execution", metavar="ID",
+    p_performance_report.add_argument("--execution", metavar="ID",
         help="Show only conversation timings for this execution ID or its local digest")
-    shown.add_argument("--since-deploy", action="store_true",
-        help="Only the comparison of the running deploy with the days before it")
 
     # ---- profiles ---------------------------------------------------------
     p_profiles = sub.add_parser(
@@ -1431,39 +1375,9 @@ def _add_execution_and_jobs_commands(sub):
     p_exec_traj.add_argument("--format", default="json", choices=("json", "jsonl", "openai_eval"), help="Output format")
     p_exec_traj.add_argument("--include-audit", action="store_true", help="Include execution audit events")
 
-    p_exec_cf = execution_sub.add_parser("counterfactual", help="Run counterfactual replay from a trajectory fork point")
-    p_exec_cf.add_argument("execution_id", help="Execution id")
-    p_exec_cf.add_argument("--fork-at-step", type=int, default=0, help="Step index to fork from")
-    p_exec_cf.add_argument("--override-model", default=None, help="Replacement model id")
-    p_exec_cf.add_argument("--override-prompt", default=None, help="Replacement prompt text")
-    p_exec_cf.add_argument("--override-tool-results", default="{}", help="JSON map of step index or tool name -> output")
-
-    p_exec_sig = execution_sub.add_parser("signal", help="Deliver a durable workflow signal to an execution")
-    p_exec_sig.add_argument("execution_id", help="Execution id")
-    p_exec_sig.add_argument("--signal-key", required=True, help="Signal identifier")
-    p_exec_sig.add_argument("--payload", default="null", help="Optional JSON signal payload")
-
-    p_exec_fork = execution_sub.add_parser("fork-live", help="Create a live counterfactual branch execution")
-    p_exec_fork.add_argument("execution_id", help="Execution id")
-    p_exec_fork.add_argument("--fork-at-step", type=int, default=0, help="Step index to fork from")
-    p_exec_fork.add_argument("--override-model", default=None, help="Replacement model id")
-    p_exec_fork.add_argument("--override-prompt", default=None, help="Replacement prompt text")
-    p_exec_fork.add_argument("--override-tool-results", default="{}", help="JSON map of overrides")
-
     p_exec_ch = execution_sub.add_parser("cache-health", help="Show prompt prefix-cache efficiency")
     p_exec_ch.add_argument("--workspace-id", default=None, help="Optional workspace id filter")
     p_exec_ch.add_argument("--since", type=float, default=None, help="Filter metrics since epoch timestamp")
-
-    p_exec_inv = execution_sub.add_parser("invoices", help="Show workspace usage invoice reconciliation")
-    p_exec_inv.add_argument("--workspace-id", default=None, help="Optional workspace id filter")
-    p_exec_inv.add_argument("--period-start", type=float, default=None, help="Invoice period start epoch seconds")
-    p_exec_inv.add_argument("--period-end", type=float, default=None, help="Invoice period end epoch seconds")
-
-    p_exec_purge = execution_sub.add_parser("workspace-purge", help="Purge all data stored for a workspace")
-    p_exec_purge.add_argument("workspace_id", help="Workspace id")
-    p_exec_purge.add_argument("--no-delete-sessions", action="store_true", help="Keep session directories")
-    p_exec_purge.add_argument("--no-anonymize-audit", action="store_true", help="Keep literal workspace id in purge audit")
-    p_exec_purge.add_argument("--dry-run", action="store_true", help="Count affected records without deleting")
 
     # ---- jobs -------------------------------------------------------------
     p_jobs = sub.add_parser(
@@ -1653,37 +1567,92 @@ def _add_memory_command(sub):
     """Add the ``memory`` group."""
     # ---- memory (persistent, machine-wide knowledge) ----------------------
     p_memory = sub.add_parser("memory",
-        help="Inspect / manage persistent memory (topics + sources + core).")
+        help="Inspect / manage persistent memory (topics + core + diagnostics).")
     memory_sub = p_memory.add_subparsers(dest="memory_verb", metavar="verb")
-    memory_sub.add_parser("status",
+
+    def _add_scope(parser, *, allow_all: bool = True):
+        parser.add_argument("--project", default=None,
+            help="Target a project's memory by project id or name (or 'agent:<id>' for an Agent space)")
+        if allow_all:
+            parser.add_argument("--all", action="store_true",
+                help="Run across personal memory, all project memories, and Agent spaces")
+
+    p_mst = memory_sub.add_parser("status",
         help="Show workspace contents, revision, writer health, and pending turns.")
+    _add_scope(p_mst, allow_all=True)
+    p_mst.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
+    p_mcore = memory_sub.add_parser("core",
+        help="Inspect Core memory token budget, kept vs dropped blocks, pins, and map budget.")
+    _add_scope(p_mcore, allow_all=True)
+    p_mcore.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
+    p_mdoc = memory_sub.add_parser("doctor",
+        help="Diagnose workspace health (parse errors, leaked locks, stale facts.db, embedding/CJK match, core drops).")
+    _add_scope(p_mdoc, allow_all=True)
+    p_mdoc.add_argument("--fix", action="store_true",
+        help="Clean inactive leaked writer-*.lock files and leftover legacy facts.db")
+    p_mdoc.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
     p_mr = memory_sub.add_parser("recall",
         help="Search memory and print the matching paragraphs.")
     p_mr.add_argument("query", nargs="+", help="Words to recall memories for")
+    p_mr.add_argument("--explain", action="store_true",
+        help="Show ranking method, encoder info, per-hit scores, and filtered-out reasons")
+    p_mr.add_argument("--method", choices=["auto", "bm25", "embedding", "hybrid"], default=None,
+        help="Override retrieval method for this query")
+    p_mr.add_argument("--top-k", dest="top_k", type=int, default=8,
+        help="Maximum hits to return (1-10, default 8)")
+    _add_scope(p_mr, allow_all=True)
+    p_mr.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
+    p_mflush = memory_sub.add_parser("flush",
+        help="Write pending conversations into memory now instead of waiting for idle delay.")
+    _add_scope(p_mflush, allow_all=True)
+    p_mflush.add_argument("--session", default=None,
+        help="Flush one specific session ID immediately")
+    p_mflush.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
+    p_mreidx = memory_sub.add_parser("reindex",
+        help="Rebuild local BM25 (and optional embedding) search indexes from Topic files.")
+    _add_scope(p_mreidx, allow_all=True)
+    p_mreidx.add_argument("--embeddings", action="store_true",
+        help="Also rebuild embeddings.sqlite when local embeddings are installed")
+    p_mreidx.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
     p_ms = memory_sub.add_parser("show",
         help="Print one memory file, e.g. topics/people/dave.md.")
     p_ms.add_argument("path", help="Path of the memory file to print")
+    _add_scope(p_ms, allow_all=False)
+
     p_med = memory_sub.add_parser("edit",
         help="Open a memory file in $EDITOR; the edit lands only if it validates.")
     p_med.add_argument("path", help="Path of the memory file to open")
+    _add_scope(p_med, allow_all=False)
+
     p_msleep = memory_sub.add_parser("sleep",
         help="Reorganise topic files now, project memory included, instead of waiting for tonight.")
     p_msleep.add_argument("--model", default=None,
         help="Model to reorganise with (default: whatever your own CLI uses)")
+    _add_scope(p_msleep, allow_all=False)
+
     p_mregroup = memory_sub.add_parser("regroup",
         help="File memory notes into folders that follow meaning: one folder per company, person, paper or project.")
     p_mregroup.add_argument("--root", default=None,
         help="One memory workspace to regroup (default: personal memory and every project's)")
+    _add_scope(p_mregroup, allow_all=False)
     p_mregroup.add_argument("--plan", default=None,
         help="JSON file of moves ({\"topics/a.md\": \"topics/kind/a/overview.md\"}) to apply to --root, without a model")
     p_mregroup.add_argument("--dry-run", action="store_true",
         help="Report what would move and what breaks the filing rule; change nothing")
     p_mregroup.add_argument("--model", default=None,
         help="Model that decides the grouping (default: whatever your own CLI uses)")
+
     p_mexp = memory_sub.add_parser("export",
-        help="Tar+gzip the entire memory dir to a path.")
+        help="Tar+gzip memory dir(s) to a path.")
     p_mexp.add_argument("--out", default=None,
         help="Output path (default: ./openprogram-memory-<date>.tar.gz)")
+    _add_scope(p_mexp, allow_all=True)
     return p_memory
 
 
@@ -2252,25 +2221,6 @@ def _add_trace_command(sub):
     return p_trace
 
 
-def _add_evals_command(sub):
-    """Add the ``evals`` group."""
-    p_evals = sub.add_parser("evals", help="Manage and run trajectory/counterfactual eval suites")
-    evals_sub = p_evals.add_subparsers(dest="evals_verb", metavar="verb")
-    p_evals_list = evals_sub.add_parser("list", help="List registered eval suites")
-    p_evals_list.add_argument("--limit", type=int, default=100, help="Max suites to list")
-    p_evals_run = evals_sub.add_parser("run", help="Run an eval suite")
-    p_evals_run.add_argument("suite_id", help="Eval suite id")
-    p_evals_run.add_argument("--version", type=int, default=None, help="Eval suite version")
-    p_evals_diff = evals_sub.add_parser("diff", help="Diff two eval runs for regressions and improvements")
-    p_evals_diff.add_argument("baseline_id", help="Baseline eval run id")
-    p_evals_diff.add_argument("candidate_id", help="Candidate eval run id")
-    p_evals_matrix = evals_sub.add_parser("matrix", help="Run an A/B counterfactual variant matrix")
-    p_evals_matrix.add_argument("suite_id", help="Eval suite id")
-    p_evals_matrix.add_argument("--variants", required=True, help="JSON list of variant configs")
-    p_evals_matrix.add_argument("--version", type=int, default=None, help="Eval suite version")
-    return p_evals
-
-
 def _add_core_domain_commands(sub):
     from openprogram.interfaces.cli.parser_domains import add_core_domain_commands
 
@@ -2288,7 +2238,7 @@ def _add_observability_domain_commands(sub):
 # shell completions, reference docs, and tests while letting argv-aware builds
 # instantiate only the single group needed for the invoked command.
 _SUBCOMMAND_GROUPS: tuple[tuple[frozenset[str], object], ...] = (
-    (frozenset({"completion", "dev", "logs", "rescue", "self-update", "versions"}), _add_maintenance_commands),
+    (frozenset({"completion", "logs", "rescue", "versions"}), _add_maintenance_commands),
     (frozenset({"chat", "tui"}), _add_chat_command),
     (frozenset({"programs"}), _add_programs_command),
     (frozenset({"chat-link", "knowledge", "plugins", "references", "routines", "skills"}), _add_skills_and_plugins_commands),
@@ -2301,7 +2251,6 @@ _SUBCOMMAND_GROUPS: tuple[tuple[frozenset[str], object], ...] = (
     (frozenset({"features"}), _add_features_command),
     (frozenset({"sessions"}), _add_sessions_command),
     (frozenset({"execution", "jobs"}), _add_execution_and_jobs_commands),
-    (frozenset({"evals"}), _add_evals_command),
     (frozenset({"subagent"}), _add_subagent_command),
     (frozenset({"config", "ports", "recordings", "web"}), _add_web_and_settings_commands),
     (frozenset({"memory"}), _add_memory_command),
@@ -2315,11 +2264,10 @@ _SUBCOMMAND_GROUPS: tuple[tuple[frozenset[str], object], ...] = (
     (frozenset({"setup"}), _add_setup_command),
     (frozenset({"transcript"}), _add_transcript_command),
     (frozenset({"trace"}), _add_trace_command),
-    (frozenset({"conversations", "harnesses", "mesh", "models", "projects", "scheduler"}), _add_core_domain_commands),
+    (frozenset({"conversations", "harnesses", "models", "projects", "scheduler"}), _add_core_domain_commands),
     (frozenset({
-        "analytics", "approvals", "board", "compare", "compliance", "gateway",
-        "goals", "live-control", "policies", "quotas", "remote-access",
-        "research", "routing", "share", "translate", "usage", "voice", "worktrees",
+        "approvals", "board", "compare", "gateway", "goals", "live-control",
+        "remote-access", "research", "share", "translate", "usage", "voice", "worktrees",
     }), _add_observability_domain_commands),
 )
 

@@ -23,7 +23,7 @@
 <tr><th scope="row">动作结果</th><td>每个执行动作的调用返回 <code translate="no">Done: &lt;摘要&gt;</code>，后面跟 Accessibility 树相对模型上次所见状态的 <strong>diff</strong>：<code translate="no">- 行</code> 是消失的元素，<code translate="no">+ 序号 行</code> 是新增或变化的。</td></tr>
 <tr><th scope="row">整棵树</th><td>变化行数超过一半（且至少十二行）时改为返回整棵树，因为重建后视图的 diff 比视图本身还长。</td></tr>
 <tr><th scope="row">完整树</th><td><code translate="no">get_state(full=true)</code> 按需返回全树。</td></tr>
-<tr><th scope="row">渲染</th><td>树上限 1500 个节点，每元素一行：序号、角色（<code translate="no">AXTextField</code> → <code translate="no">text field</code>，子角色放括号里）、标签、值、占位符、标记（<code translate="no">focused</code>、<code translate="no">selected</code>、<code translate="no">checked</code>、<code translate="no">disabled</code>、<code translate="no">secure</code>、<code translate="no">settable</code>……）以及除主按压之外的次级动作。</td></tr>
+<tr><th scope="row">渲染</th><td>树最多列出 1500 个节点，macOS 上还最多访问 6000 个（没有名字的容器会访问但不列出），一次读取最多 5 秒；每元素一行：序号、角色（<code translate="no">AXTextField</code> → <code translate="no">text field</code>，子角色放括号里）、标签、值、占位符、标记（<code translate="no">focused</code>、<code translate="no">selected</code>、<code translate="no">checked</code>、<code translate="no">disabled</code>、<code translate="no">secure</code>、<code translate="no">settable</code>……）以及除主按压之外的次级动作。</td></tr>
 <tr><th scope="row">被认领的内容</th><td>由另一个目标自己操作的内容（用户 Chrome 里、这个对话的连接已附加其标签页的网页；不报告地址的窗口，如在 Linux 和 Windows 上，保持完整）不进树，换成一行写明那个目标；窗口自己的控件保留（<code translate="no">registry.claim</code>，即<a href="machines-and-targets.zh.html">机器与目标</a>里的单一路径规则）。</td></tr>
 <tr><th scope="row">双向标记</th><td>有些应用给数字包上的双向文字标记会从渲染和 <code translate="no">find</code> 中去掉。</td></tr>
 </tbody>
@@ -72,7 +72,7 @@
 </table>
 
 <h2 id="等待稳定">等待稳定</h2>
-<p>动作之后，工具从 0.3 秒起每 0.2 秒对前 400 个元素取一次轻量指纹，两次指纹一致即停止；最多 1.5 秒，存在忙碌指示器或未完成的进度指示器时最多 5 秒——对应 Codex 的"约一秒，加载时最多五秒"。</p>
+<p>动作之后，工具从 0.3 秒起每 0.2 秒对前 400 个元素取一次轻量指纹，两次指纹一致即停止；最多 1.5 秒，存在忙碌指示器或未完成的进度指示器时最多 5 秒，读取时间计入——对应 Codex 的"约一秒，加载时最多五秒"。</p>
 
 <h2 id="菜单栏">菜单栏</h2>
 <table class="stack fixed">
@@ -89,7 +89,8 @@
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row">无需先读状态</th><td>不带 <code translate="no">element</code> 的 <code translate="no">copy</code>、<code translate="no">press_key</code>、<code translate="no">type_text</code> 和 <code translate="no">paste</code> 作用于应用当前的焦点，不需要先 <code translate="no">get_state</code>；<code translate="no">menu</code>、<code translate="no">show_window</code> 和 <code translate="no">wait</code> 从不需要。</td></tr>
-<tr><th scope="row">hover 和 wait</th><td>来自 Claude computer-use 工具的有 <code translate="no">hover</code>（向进程投递三个逐步接近目标点的 <code translate="no">mouseMoved</code> 事件，再停留 0.8 秒；真实光标不动）和 <code translate="no">wait</code>（最多 10 秒，可取消，之后照常等待稳定并返回树 diff；带 <code translate="no">text</code> 时每半秒读一次树，窗口的树稀疏且树里没有时，再加上截图里的文字，直到文字出现，最多 <code translate="no">seconds</code> 或 10 秒，文字始终没出现不算错误）。</td></tr>
+<tr><th scope="row">hover</th><td>来自 Claude 的 computer-use 工具：向进程投递三个逐步接近目标点的 <code translate="no">mouseMoved</code> 事件，再停留 0.8 秒；真实光标不动。</td></tr>
+<tr><th scope="row">wait</th><td>最多 10 秒，可取消，之后不再等待稳定，直接返回树 diff；带 <code translate="no">text</code> 时每半秒读一次树，树稀疏或因时限被截断、且树里没有时，再加上截图里的文字，直到文字出现，连同读取在内最多 <code translate="no">seconds</code> 或 10 秒；最后一次读到的树就是返回的状态，只补一张截图，文字始终没出现不算错误。</td></tr>
 <tr><th scope="row">focus</th><td><code translate="no">focus</code> 设置 <code translate="no">AXFocused</code> 并最多等半秒让应用报告它，因为应用会在之后的 run loop 轮次才应用焦点。</td></tr>
 </tbody>
 </table>
@@ -105,7 +106,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">稀疏窗口</th><td>窗口自身遍历出的元素少于 12 个（窗框、标题栏按钮之外几乎没有）时，说明它绕开了辅助功能自行绘制。</td></tr>
+<tr><th scope="row">稀疏窗口</th><td>窗口自身遍历出的元素少于 12 个（窗框、标题栏按钮之外几乎没有）时，说明它绕开了辅助功能自行绘制。macOS 上因时限被截断的树也按此处理。</td></tr>
 <tr><th scope="row">识别</th><td>对这样的窗口，每次完整读取或仅截图读取都会对刚拍下的截图运行 Vision 的精确文字识别，把每行列成 <code translate="no">"text" at (cx, cy), WxH</code>，单位是截图像素，按从上到下、从左到右排列，最多 150 行。</td></tr>
 <tr><th scope="row">语言</th><td>识别语言列表的第一项决定 Vision 用哪个模型，所以语言只作提示（用户首选语言，然后是中文、日文、韩文和英文），由语言检测按每张图选择。</td></tr>
 <tr><th scope="row">find 回退</th><td><code translate="no">find</code> 带 <code translate="no">text</code> 时，若没有元素匹配就退回到这些文字行；对不稀疏的窗口，它会以相同比例重新抓取并识别一次，因此位置对动作仍然有效。</td></tr>

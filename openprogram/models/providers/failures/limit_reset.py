@@ -150,6 +150,12 @@ def reset_time(row: dict, now: float) -> tuple[float, dict] | None:
     cause = row.get("error_cause") if isinstance(row.get("error_cause"), dict) else {}
     if cause.get("cause") == "quota_exhausted":
         reset = cause.get("resets_at")
+    elif cause.get("cause") == "credentials_unavailable":
+        # Every key had met its limit before this call: the first one back answers again.
+        pinned = cause.get("pinned")
+        reset = min((float(key["back_at"]) for key in cause.get("credentials") or ()
+                     if key.get("back_at") and key.get("state") in ("cooling", "quota") and pinned in (None, key.get("id"))),
+                    default=None)
     elif not cause and row.get("error_reason") == "rate_limit":
         after = row.get("error_retry_after_s")
         reset = now + after if isinstance(after, (int, float)) and not isinstance(after, bool) else None
@@ -160,4 +166,12 @@ def reset_time(row: dict, now: float) -> tuple[float, dict] | None:
     return float(reset), cause
 
 
-__all__ = ["SHORT_WAIT_S", "is_plan_limit", "limit_name", "reset_from_text", "reset_time"]
+def is_for_the_person(row: dict) -> bool:
+    """Whether the next message would fail as this reply did until the person signs in, tops up or picks another model."""
+    cause = row.get("error_cause") if isinstance(row.get("error_cause"), dict) else {}
+    return (row.get("status") in ("error", "failed")
+            and cause.get("cause") in ("quota_exhausted", "invalid_key", "credentials_unavailable")
+            and reset_time(row, 0.0) is None)
+
+
+__all__ = ["SHORT_WAIT_S", "is_for_the_person", "is_plan_limit", "limit_name", "reset_from_text", "reset_time"]

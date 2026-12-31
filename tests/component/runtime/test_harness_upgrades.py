@@ -26,7 +26,7 @@ def test_docs_researcher_specialist_is_readonly_and_installs(tmp_path, monkeypat
     assert "docs-researcher" in builtin_agents.UTILITY_TIER
     allowed = set(spec["tools"]["allowed"])
     assert not (allowed & delegation.WRITE_TOOLS)
-    assert {"read", "glob", "grep", "list", "web_search", "web_fetch", "pdf"} <= allowed
+    assert {"read", "glob", "grep", "list", "web_search", "web_fetch"} <= allowed
 
     for lang, expected_name in (("en", "Docs Researcher"), ("zh", "文档与依赖研究")):
         root = tmp_path / lang
@@ -161,7 +161,7 @@ def test_bounded_summary_retries_truncation_then_succeeds(monkeypatch):
     ))
     assert out == "final concise summary"
     assert len(prompts_seen) == 3
-    assert prompts_seen[0] == "base"
+    assert prompts_seen[0].startswith("base")
     assert "concise" in prompts_seen[1].lower()
     assert "concise" in prompts_seen[2].lower()
 

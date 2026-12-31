@@ -16,7 +16,8 @@ feature decides that from the method: commands and files
 (``openprogram.host.backend``) run through ``local``, ``ssh``, ``wsl`` and
 ``docker``; ``computer_use`` operates this computer's windows, screen and
 browsers through ``local``, a virtual machine's screen through ``osworld``
-and another computer through ``openprogram``; another computer's
+and another computer through ``openprogram``; ``bash`` and ``agent`` with
+``device`` work there too (``programs/tools/paired_computer.py``), and its
 conversations are listed here and forwarded there through ``openprogram``
 (``peer``).
 

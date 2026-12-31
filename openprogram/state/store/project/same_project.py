@@ -30,7 +30,7 @@ from urllib.parse import quote, unquote, urlsplit
 #: The choice "Show separately": the project has no value.
 SEPARATE = "separate"
 HOME = "home"
-#: The longest value. The mesh compares fingerprints of at most this length.
+#: The longest value.
 MAX_LENGTH = 128
 
 _GIT, _FOLDER = "git:", "folder:"

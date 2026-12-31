@@ -44,6 +44,18 @@ def test_summary_splits_billed_included_and_unpriced(client):
     assert included == {"deepseek": False, "openai-codex": True, "zai-coding-plan": True}
 
 
+def test_calls_of_a_plan_without_a_list_price_are_counted(client):
+    import openprogram.models.usage.ledger as ledger_module
+
+    for model, source in (("fast", "unknown"), ("free", "model_catalog")):
+        ledger_module.default_ledger.append(UsageEvent(
+            ts=time.time(), session_id="s", call_kind="chat", provider="xai-subscription", model_id=model,
+            input_tokens=10, output_tokens=5, total_tokens=15, cost_total=0.0, cost_source=source))
+    totals = client.get("/api/usage/summary").json()["totals"]
+    assert (totals["included_unpriced"], totals["unpriced_events"]) == (2, 1)
+    assert totals["included_cost"] == pytest.approx(4.0)
+
+
 def test_trend_carries_the_billed_cost(client):
     trend = client.get("/api/usage/trend?days=2").json()["trend"]
     assert trend[-1]["billed_cost"] == pytest.approx(0.5) and trend[-1]["cost"] == pytest.approx(4.5)

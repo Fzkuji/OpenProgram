@@ -1,9 +1,7 @@
-"""Junctions of Windows in the folders that a snapshot, an archive and a conversion copy."""
+"""Junctions of Windows in the folders that a conversion and an update copy."""
 from __future__ import annotations
 
-import io
 import os
-import tarfile
 
 import pytest
 
@@ -13,7 +11,6 @@ if os.name != "nt":
 import _winapi
 
 from openprogram.host._platform import filesystem
-from openprogram.host.backend.sandbox_snapshots import LocalCowSandboxDriver, SandboxSnapshotRegistry
 
 
 @pytest.fixture
@@ -40,29 +37,6 @@ def _write_through_every_link(folder):
 
 def _originals(folder):
     return {(folder / name).read_text(encoding="utf-8") for name in ("a/index.js", "b/index.js", "shared/data.txt")}
-
-
-def test_a_write_in_a_sandbox_reaches_neither_the_snapshot_nor_the_workspace(workspace, tmp_path):
-    driver, registry = LocalCowSandboxDriver(), SandboxSnapshotRegistry(tmp_path / "snapshots.sqlite")
-    snapshot, fork, restored = tmp_path / "snapshot", tmp_path / "fork", tmp_path / "restored"
-    try:
-        driver.snapshot(workspace, snapshot, registry=registry)
-        driver.fork(snapshot, fork, registry=registry)
-        driver.restore(snapshot, restored)
-        for folder in (fork, restored):
-            _write_through_every_link(folder)
-            assert _originals(folder) == {"changed"}
-            assert _originals(snapshot) == _originals(workspace) == {"original"}
-    finally:
-        registry.close()
-
-
-def test_an_archive_of_a_folder_holds_each_file_once(workspace):
-    from openprogram.state.object_store import pack_directory_tar_gz
-
-    raw, _digest = pack_directory_tar_gz(workspace)
-    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-        assert archive.getnames() == ["a", "a/index.js", "a/node_modules", "b", "b/index.js", "b/node_modules"]
 
 
 def test_a_converted_conversation_keeps_its_working_folder_whole_and_its_junctions_lead_into_it(workspace, tmp_path):

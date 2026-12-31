@@ -378,3 +378,83 @@ def test_external_open_fd_write_after_guard_validation_is_preserved(
     artifacts = list(target.parent.glob(f".{target.name}.*.applied"))
     assert len(artifacts) == 1
     assert artifacts[0].read_text(encoding="utf-8") == "before\n"
+
+
+def test_one_file_of_a_turn_is_undone_and_brought_back_by_itself(store_with_session, tmp_path):
+    session_id, turn_id = "s_one_file", "u1_reply"
+    store = store_with_session
+    _seed_session(store, session_id, turn_id)
+    edited, created, busy = (tmp_path / "work" / name for name in ("edited.py", "created.py", "busy.py"))
+    edited.parent.mkdir()
+    edited.write_text("before", encoding="utf-8")
+    busy.write_text("before", encoding="utf-8")
+    journal = _record_mutation(store, session_id, turn_id, edited, "first")
+    _record_mutation(store, session_id, turn_id, edited, "second")
+    journal.backup_before_edit(turn_id, str(created))
+    created.write_text("new", encoding="utf-8")
+    journal.commit_after_edit(turn_id, str(created), operation="write", after=b"new")
+    _record_mutation(store, session_id, turn_id, busy, "after")
+    store.merge_node_metadata(session_id, turn_id, {"turn_files": {
+        "version": 1, "files": [{"path": str(path), "op": "edit"} for path in (edited, created, busy)]}})
+
+    def marked() -> list[str]:
+        metadata = store.get_node(session_id, turn_id).metadata
+        assert not metadata.get("reverted")
+        return [Path(row["path"]).name for row in metadata["turn_files"]["files"] if row.get("reverted")]
+
+    # A file somebody changed since is no obstacle to undoing another one.
+    busy.write_text("mine", encoding="utf-8")
+    assert revert_turn(session_id, turn_id, path="work/created.py")["restored_paths"] == [str(created)]
+    assert not created.exists() and edited.read_text(encoding="utf-8") == "second"
+    assert revert_turn(session_id, turn_id, path=str(edited))["status"] == "committed"
+    assert edited.read_text(encoding="utf-8") == "before", "all the turn did to it, not its last edit"
+    assert marked() == ["edited.py", "created.py"]
+    assert revert_turn(session_id, turn_id, path=str(busy))["conflicts"] == [str(busy)]
+    assert "not recorded" in revert_turn(session_id, turn_id, path="other.py")["error"]
+
+    assert reapply_turn(session_id, turn_id, path=str(created))["status"] == "committed"
+    assert created.read_text(encoding="utf-8") == "new" and marked() == ["edited.py"]
+    assert {Path(path).name for _turn, path in journal.restored_writes()} == {"edited.py"}
+
+    # The whole turn can still be undone: a file undone before is as it should be.
+    busy.write_text("after", encoding="utf-8")
+    assert revert_turn(session_id, turn_id)["status"] == "committed"
+    assert not created.exists() and busy.read_text(encoding="utf-8") == "before"
+    assert reapply_turn(session_id, turn_id)["status"] == "committed"
+    assert edited.read_text(encoding="utf-8") == "second" and created.exists()
+    assert marked() == []
+
+
+def test_a_name_that_ends_two_paths_means_the_file_in_the_folder_itself(store_with_session, tmp_path):
+    session_id, turn_id = "s_two_readmes", "u1_reply"
+    _seed_session(store_with_session, session_id, turn_id)
+    root, nested, *same_depth = (tmp_path / name for name in ("README.md", "docs/README.md", "a/x.md", "b/x.md"))
+    for path in (nested, root, *same_depth):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("before", encoding="utf-8")
+        _record_mutation(store_with_session, session_id, turn_id, path, "after")
+
+    assert revert_turn(session_id, turn_id, path="README.md")["restored_paths"] == [str(root)]
+    assert nested.read_text(encoding="utf-8") == "after"
+    assert "not recorded" in revert_turn(session_id, turn_id, path="x.md")["error"], "neither is guessed"
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_undoing_a_moved_file_never_loses_its_content(store_with_session, tmp_path, edited):
+    session_id, turn_id = "s_moved", "u1_reply"
+    _seed_session(store_with_session, session_id, turn_id)
+    old, new = tmp_path / "old.py", tmp_path / "new.py"
+    old.write_text("content", encoding="utf-8")
+    after = "content, edited" if edited else "content"
+    journal = _record_mutation(store_with_session, session_id, turn_id, new, after)
+    journal.backup_before_edit(turn_id, str(old))
+    old.unlink()
+    journal.commit_after_edit(turn_id, str(old), operation="delete", after=None)
+
+    result = revert_turn(session_id, turn_id, path=str(new))
+
+    if edited:
+        assert result["error"] == "made_beside_removed_files"
+        assert new.read_text(encoding="utf-8") == after
+        assert revert_turn(session_id, turn_id)["status"] == "committed"
+    assert old.read_text(encoding="utf-8") == "content" and not new.exists()

@@ -1,29 +1,32 @@
 import type { QueuedMessage } from "./send-queue";
 import { withoutPrivateChats } from "../private-chats.ts";
 import { readPastedElements } from "./paste-elements.ts";
-import { readSendRequest } from "./returned-sends.ts";
+import { newSendRequest, readSendRequest } from "./send-request.ts";
 import { queuedAttachmentIds, queuedHasAttachments } from "./queued-attachments.ts";
 
 /**
- * Persistence for the send queue, so a message typed during a run survives a
- * reload, a closed window and an App restart until it is sent.
+ * Persistence for the send queue, so a message the Worker has not taken yet
+ * survives a reload, a closed window and an App restart.
  *
  * Each window writes its own entry in localStorage and holds a Web Lock named
  * after it for as long as it lives. A window that starts adopts the entries
  * whose lock nobody holds (its own earlier incarnation after a reload, every
  * window after a restart) under one exclusive lock, so two windows never take
- * the same row and a row is never sent twice. A drain removes its row before
- * the socket write, so a crash can lose that one send but never repeat it.
- * A row keeps its request id, so one whose send got no answer is recognised
- * when it is sent again after a reload.
+ * the same row. A row is stored with its request id before its first write to
+ * the socket and leaves the store with the Worker's answer, so a crash in
+ * between sends it again under the same id, which the Worker recognises.
  *
  * Attachment bytes never enter localStorage: a row with files is saved with
  * `attachmentsStored` and its bytes go to IndexedDB (queued-attachment-store).
  */
 
 const KEY = "openprogram.send-queue.v2";
-/** Steering receipts were kept per tab before ordinary rows were saved. */
+/** Where earlier versions kept messages on their way into a running turn. */
 const LEGACY_KEY = "openprogram.pending-steers.v1";
+/** `deliveryReason` of a row no answer came for. The Worker may have it. */
+export const UNCONFIRMED = "unconfirmed";
+/** `deliveryReason` of a row a Stop named before it was sent. */
+export const STOPPED = "stopped";
 const WINDOW_LOCK = "openprogram.send-queue.window:";
 const ADOPT_LOCK = "openprogram.send-queue.adopt";
 
@@ -67,12 +70,9 @@ function writeSaved(saved: Saved): void {
   else localStorage.removeItem(KEY);
 }
 
-/** Preserve only the identity that can be used to read a receipt.
- *  Never serialize a second copy of a command's attachment payload. */
-function receiptIdentity(command: QueuedMessage["steerCommand"]): QueuedMessage["steerCommand"] {
-  if (!command) return undefined;
-  const { type, action, command_id, execution_id, expected_version } = command;
-  return { type, action, command_id, execution_id, expected_version };
+/** What a steer command of an earlier version is asked about by. */
+function steerIdentity(command: QueuedMessage["steerCommand"]): QueuedMessage["steerCommand"] {
+  return command && { command_id: command.command_id, execution_id: command.execution_id };
 }
 
 /** The fields a row needs to be sent later, for the rows that can be stored. */
@@ -80,6 +80,7 @@ export function storableQueues(queues: Queues): Queues {
   return Object.fromEntries(Object.entries(queues).map(([sid, rows]) => [sid,
     rows.map(row => ({id:row.id,text:row.text,queuedAt:row.queuedAt,
         ...(row.branchId !== undefined ? { branchId: row.branchId } : {}),
+        ...(row.command ? { command: true } : {}),
         ...(row.recording ? { recording: { id: row.recording.id, placeholder: row.recording.placeholder } } : {}),
         ...(row.textElements?.length ? {textElements:row.textElements} : {}),
         ...(queuedHasAttachments(row) || row.attachmentsPending || row.storedAttachmentIds ? {
@@ -88,10 +89,10 @@ export function storableQueues(queues: Queues): Queues {
         thinking:row.thinking,
         webSearchEnabled:row.webSearchEnabled,serviceTier:row.serviceTier,background:row.background,
         ...(row.compare ? { compare: row.compare } : {}),
-        ...(row.request ? {request:row.request} : {}),
-        ...(row.steerCommand && row.steerReplaced ? { steerReplaced: true } : {}),
-        deliveryError:row.deliveryError,deliveryReason:row.deliveryReason,steerCommand:receiptIdentity(row.steerCommand),steerError:row.steerError})),
-
+        request:row.request,
+        ...(row.request?.outcome === "unanswered" && row.sentWith ? { sentWith: row.sentWith } : {}),
+        deliveryError:row.deliveryError,deliveryReason:row.deliveryReason,note:row.note,
+        steerCommand:steerIdentity(row.steerCommand)})),
   ]).filter(([, rows]) => (rows as QueuedMessage[]).length));
 }
 
@@ -104,12 +105,15 @@ export function saveQueues(queues: Queues): void {
     else delete saved[windowId];
     writeSaved(saved);
   } catch {
-    // Storage can be disabled or full. Keep the live queue and immutable receipt.
+    // Storage can be disabled or full: the rows of this window stay in memory.
   }
 }
 
-/** Validate stored rows. A steering command comes back unconfirmed: only the
- *  server's receipt says whether it was delivered. */
+const STEER_STOPPED = "cancelled";
+const STEER_FAILED = ["ended", "withdrawn"];
+
+/** Validate stored rows. A row without a request id gets one here, so that it
+ *  is stored with it before its first write to the socket. */
 export function parseQueues(saved: unknown): Queues {
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
   const queues: Queues = {};
@@ -122,35 +126,36 @@ export function parseQueues(saved: unknown): Queues {
         || typeof row.webSearchEnabled !== "boolean"
         || typeof row.background !== "boolean" || row.images?.length || row.docs?.length) continue;
       // Losing the recording reference must never turn its caption into a
-      // plain chat. Only explicit retries can send a refused demonstration.
+      // plain chat.
       if (row.recording !== undefined && (!row.recording || typeof row.recording.id !== "string"
         || !row.recording.id.trim() || typeof row.recording.placeholder !== "string"
         || !row.recording.placeholder.trim())) continue;
       const command = row.steerCommand;
-      if (command && (command.type !== "execution.command" || command.action !== "execution.steer"
-        || typeof command.command_id !== "string" || typeof command.execution_id !== "string"
-        || !command.command_id.trim() || !command.execution_id.trim()
-        || !Number.isSafeInteger(command.expected_version) || command.expected_version < 0)) continue;
-      const held = ["cancelled", "ended", "withdrawn"].includes(row.steerError) ? row.steerError : undefined;
+      if (command && (typeof command.command_id !== "string" || !command.command_id.trim())) continue;
       const textElements = readPastedElements(row.textElements);
-      const { attachmentsStored, storedAttachmentIds, request: storedRequest, ...stored } = row;
+      const { attachmentsStored, storedAttachmentIds, request: storedRequest, steerError, ...stored } = row;
+      delete stored.steerReplaced;
+      if (!stored.sentWith || typeof stored.sentWith !== "object" || Array.isArray(stored.sentWith)) delete stored.sentWith;
       const request = readSendRequest(storedRequest);
       const validBranch = row.branchId === null || (typeof row.branchId === "string" && row.branchId.trim());
       const owned = validBranch && (storedRequest === undefined || (request
         && (request.outcome === "unsent" || request.branchId === row.branchId)));
-      valid.push({...stored, ...(request ? { request } : {}),
+      const unanswered = request?.outcome === "unanswered" && row.deliveryReason !== "request_conflict";
+      const reason = unanswered ? UNCONFIRMED
+        : steerError === STEER_STOPPED ? STOPPED
+        : typeof row.deliveryReason === "string" ? row.deliveryReason : undefined;
+      valid.push({...stored, request: request ?? newSendRequest(),
         branchId: owned ? row.branchId : undefined,
         textElements: textElements.length ? textElements : undefined,
-        injecting:false, editing:false, deliveryError:row.deliveryError === true || !!row.recording || (storedRequest !== undefined && !request),
-        deliveryReason: row.deliveryReason === "request_conflict" || row.deliveryReason === "unconfirmed"
-          ? row.deliveryReason : undefined,
-        steerCommand: receiptIdentity(command),
-        steerReplaced: Boolean(command && row.steerReplaced === true),
+        deliveryError: !command && (row.deliveryError === true || unanswered || (storedRequest !== undefined && !request)
+          || steerError === STEER_STOPPED || STEER_FAILED.includes(steerError)),
+        deliveryReason: reason,
+        note: typeof row.note === "string" ? row.note : undefined,
+        steerCommand: steerIdentity(command),
         ...(attachmentsStored === true || Array.isArray(storedAttachmentIds) ? {
           attachmentsPending: true,
           storedAttachmentIds: Array.isArray(storedAttachmentIds) ? storedAttachmentIds : [],
-        } : {}),
-        steerError: held ?? (command ? "unconfirmed" : undefined)});
+        } : {})});
     }
     if (valid.length) Object.defineProperty(queues, sid, {value:valid,enumerable:true,writable:true,configurable:true});
   }
@@ -180,11 +185,8 @@ export async function adoptOrphanedQueues(): Promise<Queues> {
       const adopted: Queues = {};
       try {
         const legacy = sessionStorage.getItem(LEGACY_KEY);
-        if (legacy) {
-          mergeInto(adopted, parseQueues(JSON.parse(legacy)));
-          sessionStorage.removeItem(LEGACY_KEY);
-        }
-      } catch { /* unreadable legacy receipts stay where they are */ }
+        if (legacy) mergeInto(adopted, parseQueues(JSON.parse(legacy)));
+      } catch { /* unreadable: nothing to take over */ }
       try {
         const saved = readSaved();
         const orphans = Object.keys(saved)
@@ -195,12 +197,13 @@ export async function adoptOrphanedQueues(): Promise<Queues> {
           mergeInto(adopted, orphan.queues);
           delete saved[orphan.id];
         }
-        if (orphans.length) {
+        if (orphans.length || Object.keys(adopted).length) {
           // Adopted rows become this window's before the lock is released.
           const own = parseQueues(saved[windowId]);
           mergeInto(own, adopted);
           if (Object.keys(own).length) saved[windowId] = storableQueues(own);
           writeSaved(saved);
+          sessionStorage.removeItem(LEGACY_KEY);
         }
       } catch { /* disabled storage: nothing to adopt */ }
       return adopted;

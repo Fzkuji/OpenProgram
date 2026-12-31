@@ -12,204 +12,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from openprogram.state.memory.knowledge_graph import BiTemporalKnowledgeGraph
-
-
-# ---------------------------------------------------------------------------
-# 1. Knowledge Graph correctness & performance
-# ---------------------------------------------------------------------------
-
-
-def _make_kg(tmp_path) -> BiTemporalKnowledgeGraph:
-    return BiTemporalKnowledgeGraph(db_path=tmp_path / "kg.sqlite")
-
-
-def test_kg_add_memory_upsert_replaces_old_edges(tmp_path):
-    kg = _make_kg(tmp_path)
-    try:
-        kg.add_memory(
-            "Alice works_at OldCorp.",
-            memory_id="mem_upsert",
-            workspace_id="ws1",
-            triples=[("Alice", "works_at", "OldCorp", "Alice works_at OldCorp")],
-        )
-        before = kg.query_graph(workspace_id="ws1", entity="Alice")
-        assert any(e["target_name"] == "OldCorp" for e in before["edges"])
-
-        kg.add_memory(
-            "Alice works_at NewCorp.",
-            memory_id="mem_upsert",
-            workspace_id="ws1",
-            triples=[("Alice", "works_at", "NewCorp", "Alice works_at NewCorp")],
-        )
-        after = kg.query_graph(workspace_id="ws1", entity="Alice", include_invalid=True)
-        targets = [e["target_name"] for e in after["edges"]]
-        assert targets == ["NewCorp"]
-    finally:
-        kg.close()
-
-
-def test_kg_supersedes_memory_invalidates_edges(tmp_path):
-    kg = _make_kg(tmp_path)
-    try:
-        m1 = kg.add_memory(
-            "Bob lives in Paris.",
-            memory_id="mem_1",
-            workspace_id="ws1",
-            triples=[("Bob", "lives_in", "Paris", "Bob lives in Paris")],
-            valid_at=100.0,
-        )
-        m2 = kg.add_memory(
-            "Bob moved to Berlin.",
-            memory_id="mem_2",
-            workspace_id="ws1",
-            supersedes_memory_id=m1.memory_id,
-            triples=[("Bob", "lives_in", "Berlin", "Bob lives in Berlin")],
-            valid_at=200.0,
-        )
-        active = kg.query_graph(workspace_id="ws1", entity="Bob")
-        assert [e["target_name"] for e in active["edges"]] == ["Berlin"]
-
-        all_edges = kg.query_graph(workspace_id="ws1", entity="Bob", include_invalid=True)
-        old_edges = [e for e in all_edges["edges"] if e["memory_id"] == m1.memory_id]
-        assert old_edges and old_edges[0]["invalid_at"] == 200.0
-        assert old_edges[0]["expired_at"] is not None
-        assert old_edges[0]["superseded_by"] == m2.memory_id
-    finally:
-        kg.close()
-
-
-def test_kg_update_memory_invalidates_and_reextracts_edges(tmp_path):
-    kg = _make_kg(tmp_path)
-    try:
-        mem = kg.add_memory(
-            "ServiceA uses Redis.",
-            memory_id="mem_upd",
-            workspace_id="ws1",
-            triples=[("ServiceA", "uses", "Redis", "ServiceA uses Redis")],
-        )
-        kg.update_memory(mem.memory_id, workspace_id="ws1", content="ServiceA uses Postgres.")
-        active = kg.query_graph(workspace_id="ws1", entity="ServiceA")
-        assert active["edges"]
-        assert all(e["target_name"] != "Redis" for e in active["edges"])
-        assert any(e["target_name"] == "Postgres" for e in active["edges"])
-
-        all_edges = kg.query_graph(workspace_id="ws1", entity="ServiceA", include_invalid=True)
-        redis_edges = [e for e in all_edges["edges"] if e["target_name"] == "Redis"]
-        assert redis_edges and redis_edges[0]["invalid_at"] is not None
-    finally:
-        kg.close()
-
-
-def test_kg_functional_relations_isolated_by_project_agent_session(tmp_path):
-    kg = _make_kg(tmp_path)
-    try:
-        kg.add_memory(
-            "Alice lives in Tokyo.",
-            memory_id="m_proj_a",
-            workspace_id="ws1",
-            user_id=None,
-            project_id="proj_a",
-            agent_id="agent_1",
-            session_id="sess_1",
-            triples=[("Alice", "lives_in", "Tokyo", "Alice lives in Tokyo")],
-        )
-        kg.add_memory(
-            "Alice lives in London.",
-            memory_id="m_proj_b",
-            workspace_id="ws1",
-            user_id=None,
-            project_id="proj_b",
-            agent_id="agent_1",
-            session_id="sess_1",
-            triples=[("Alice", "lives_in", "London", "Alice lives in London")],
-        )
-        kg.add_memory(
-            "Alice lives in Madrid.",
-            memory_id="m_agent_2",
-            workspace_id="ws1",
-            user_id=None,
-            project_id="proj_a",
-            agent_id="agent_2",
-            session_id="sess_1",
-            triples=[("Alice", "lives_in", "Madrid", "Alice lives in Madrid")],
-        )
-        kg.add_memory(
-            "Alice lives in Rome.",
-            memory_id="m_sess_2",
-            workspace_id="ws1",
-            user_id=None,
-            project_id="proj_a",
-            agent_id="agent_1",
-            session_id="sess_2",
-            triples=[("Alice", "lives_in", "Rome", "Alice lives in Rome")],
-        )
-        # All four distinct scopes coexist as active facts.
-        active = kg.query_graph(workspace_id="ws1", entity="Alice")
-        assert {e["target_name"] for e in active["edges"]} == {"Tokyo", "London", "Madrid", "Rome"}
-
-        # Same scope supersedes only its matching scope.
-        kg.add_memory(
-            "Alice lives in Seoul.",
-            memory_id="m_proj_a_v2",
-            workspace_id="ws1",
-            user_id=None,
-            project_id="proj_a",
-            agent_id="agent_1",
-            session_id="sess_1",
-            triples=[("Alice", "lives_in", "Seoul", "Alice lives in Seoul")],
-        )
-        active2 = kg.query_graph(workspace_id="ws1", entity="Alice")
-        assert {e["target_name"] for e in active2["edges"]} == {"Seoul", "London", "Madrid", "Rome"}
-    finally:
-        kg.close()
-
-
-def test_kg_hybrid_search_batches_access_count_and_caches_embeddings(tmp_path):
-    kg = _make_kg(tmp_path)
-    try:
-        for i in range(5):
-            kg.add_memory(
-                f"Alpha deployment note {i} uses Kubernetes.",
-                memory_id=f"m_batch_{i}",
-                workspace_id="ws1",
-                triples=[(f"Alpha{i}", "uses", "Kubernetes", f"Alpha{i} uses Kubernetes")],
-            )
-        hits = kg.hybrid_search("Alpha Kubernetes", workspace_id="ws1", top_k=5)
-        assert len(hits) == 5
-        assert len(kg._emb_cache) == 5
-        for i in range(5):
-            mem = kg.get_memory(f"m_batch_{i}", workspace_id="ws1")
-            assert mem is not None and mem["memory"]["access_count"] == 1
-        # Second search reuses cached vectors and increments access_count again.
-        hits2 = kg.hybrid_search("Alpha Kubernetes", workspace_id="ws1", top_k=5)
-        assert len(hits2) == 5
-        for i in range(5):
-            mem = kg.get_memory(f"m_batch_{i}", workspace_id="ws1")
-            assert mem is not None and mem["memory"]["access_count"] == 2
-    finally:
-        kg.close()
-
-
-def test_kg_query_graph_scoped_bfs(tmp_path):
-    kg = _make_kg(tmp_path)
-    try:
-        kg.add_memory("NodeA connects NodeB.", memory_id="g1", workspace_id="ws1", triples=[("NodeA", "links", "NodeB", "a-b")])
-        kg.add_memory("NodeB connects NodeC.", memory_id="g2", workspace_id="ws1", triples=[("NodeB", "links", "NodeC", "b-c")])
-        kg.add_memory("UnrelatedX links UnrelatedY.", memory_id="g3", workspace_id="ws1", triples=[("UnrelatedX", "links", "UnrelatedY", "x-y")])
-
-        res = kg.query_graph(workspace_id="ws1", entity="NodeA", hops=1)
-        names = {e["display_name"] for e in res["entities"]}
-        assert "NodeA" in names and "NodeB" in names
-        assert "UnrelatedX" not in names and "NodeC" not in names
-
-        res2 = kg.query_graph(workspace_id="ws1", entity="NodeA", hops=2)
-        names2 = {e["display_name"] for e in res2["entities"]}
-        assert {"NodeA", "NodeB", "NodeC"}.issubset(names2)
-        assert "UnrelatedX" not in names2
-    finally:
-        kg.close()
-
 
 # ---------------------------------------------------------------------------
 # 2. Memory scheduler, writing, and TopicIndex
@@ -493,7 +295,7 @@ def test_wechat_caches_evict_by_ttl_and_max_size():
     tr._WECHAT_CONTEXT.clear()
 
 
-def test_scheduler_tick_releases_lock_when_lease_or_claim_fails(monkeypatch):
+def test_scheduler_tick_releases_lock_when_claim_fails(monkeypatch):
     from openprogram.runtime.scheduler import worker
 
     released: list[tuple[str, str]] = []
@@ -512,7 +314,7 @@ def test_scheduler_tick_releases_lock_when_lease_or_claim_fails(monkeypatch):
     monkeypatch.setattr(worker, "_load", lambda _p: [entry])
     monkeypatch.setattr(worker, "_record_missed", lambda *_a: False)
     monkeypatch.setattr(worker, "_entry_due", lambda *_a, **_k: True)
-    monkeypatch.setattr(worker, "claim_scheduler_lease", lambda *_a, **_k: False)
+    monkeypatch.setattr(worker, "_claim_entry", lambda *_a, **_k: None)
 
     now = dt.datetime(2026, 1, 1, 12, 0)
     worker._tick({}, now=now, lock_adapter=FakeLock(), worker_id="w1")
@@ -655,17 +457,7 @@ def test_compaction_request_summarized_excludes_synthetic_and_media_from_budget(
         ],
         timestamp=1,
     )
-    synth_user = UserMessage(
-        role="user",
-        content=[TextContent(text="synthetic note")],
-        timestamp=2,
-    )
-    synth_user = synth_user.model_copy(update={"synthetic_note": True}) if hasattr(synth_user, "synthetic_note") else synth_user
-    # Ensure _is_synthetic_user recognises it via RuntimeNote class or synthetic_note flag.
-    class RuntimeNote(UserMessage):
-        pass
-
-    synth_note = RuntimeNote(role="user", content=[TextContent(text="runtime note")], timestamp=2)
+    synth_note = UserMessage(content="runtime note", synthetic_note=True, timestamp=2)
 
     model = SimpleNamespace(provider="openai", max_tokens=4096)
     compactor = RequestCompactor(session_id="s-comp")
@@ -675,7 +467,7 @@ def test_compaction_request_summarized_excludes_synthetic_and_media_from_budget(
     assert rest == []
     # real_user is kept despite huge image payload; synth_note is excluded.
     assert any(getattr(m, "timestamp", None) == 1 for m in retained)
-    assert not any(type(m).__name__ == "RuntimeNote" for m in retained)
+    assert synth_note not in retained
 
 
 def test_recover_reports_uses_lightweight_catalog_query(monkeypatch):

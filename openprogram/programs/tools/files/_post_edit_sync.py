@@ -104,12 +104,6 @@ def sync_after_file_mutation(
         notify_repo_file_changed(file_path)
     except Exception:
         _log.debug("post-edit repo index refresh skipped for %s", file_path, exc_info=True)
-    try:
-        from openprogram.host.backend.mesh import notify_local_workspace_mutated
-
-        notify_local_workspace_mutated(file_path)
-    except Exception:
-        _log.debug("post-edit mesh workspace sync notify skipped for %s", file_path, exc_info=True)
     if inline_post_edit_diagnostics_deferred():
         return ""
     return collect_post_edit_diagnostics(

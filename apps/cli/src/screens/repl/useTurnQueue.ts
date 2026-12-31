@@ -1,13 +1,18 @@
-/** Queues are scoped to the conversation and selected branch. Taking a
- * parked draft back for editing is the only way to submit it again. */
+/** The messages the Worker has not taken yet, and the draft in the editor,
+ * each scoped to the conversation and selected branch. What the Worker keeps
+ * is in `useWaitingMessages`. */
 import { useEffect, useRef, useState } from 'react';
 import { EditorDrafts } from '../../utils/draftStore.js';
 import type { ChatCommand } from '../../ws/wire.generated.js';
 import { enqueue, type QueuedMessage } from '../../utils/messageQueue.js';
 import type { PendingAttachment } from '../../utils/attachments.js';
 import type { DeliveryIssue } from './turnLifecycle.js';
+import { UNANSWERED_LIMIT_MS } from './sentMessage.js';
+import type { PendingSend } from './cancelExecution.js';
 
 type Queue = QueuedMessage[];
+/** A message written while something runs on its branch, until the Worker answers it. */
+interface Flight { row: QueuedMessage; owner: string; send: PendingSend; transmission: string; isRepeat: boolean; since: number }
 // An unread view (undefined) and a branchless destination (null) must
 // never share an editor after an interrupted switch.
 const key = (sid?: string, branch?: string | null) =>
@@ -82,11 +87,12 @@ export function useTurnQueue(sid?: string) {
     const owner = ownerFor();
     setQueues(all => ({ ...all, [owner]: typeof update === 'function' ? update(all[owner] ?? []) : update }));
   };
-  const park = (text: string, files: PendingAttachment[], previous?: QueuedMessage, compare = previous?.compare) => {
+  const park = (text: string, files: PendingAttachment[], previous?: QueuedMessage, compare = previous?.compare, now = previous?.now) => {
     const retry = previous ? previous.retry : takeEdit(text, files);
     const row = enqueue([], text, files)[0]!;
     if (retry) row.retry = retry;
     if (compare) row.compare = compare;
+    if (now) row.now = now;
     if (unresolved.current.has(original())) row.delivery = 'unassigned';
     setQueued(q => [...q, row]);
   };
@@ -171,7 +177,46 @@ export function useTurnQueue(sid?: string) {
       setQueues(all => ({ ...all, [owner]: [row, ...(all[owner] ?? [])] }));
     };
   };
+  // The turn that runs keeps its own send (`TurnLifecycle`), so these wait for their answers here.
+  const flights = useRef(new Map<string, Flight>());
+  const settle = (requestId: string, change: (row: QueuedMessage) => QueuedMessage | undefined) => {
+    const flight = flights.current.get(requestId);
+    if (!flight) return;
+    flights.current.delete(requestId);
+    setQueues(all => ({ ...all, [flight.owner]: (all[flight.owner] ?? []).flatMap(row => (row.id === flight.row.id ? change(row) ?? [] : [row])) }));
+  };
+  const inFlight = {
+    has: (row: QueuedMessage) => flights.current.has(row.retry?.client_request_id ?? ''),
+    /** The one an answer names by its send or by its transmission. */
+    find: (id: unknown) => [...flights.current.values()].find(({ send, transmission }) => id === send.requestId || id === transmission),
+    /** Write `frame`, which goes out unchanged when it is repeated. The row stays until the answer. */
+    write: (row: QueuedMessage, frame: ChatCommand, transmission: string, transmit: () => void) => {
+      const owner = ownerFor();
+      const written = { ...row, retry: frame, isLost: undefined };
+      const send = { sessionId: frame.session_id!, requestId: frame.client_request_id! };
+      flights.current.set(send.requestId, { row: written, owner, send, transmission, isRepeat: !!row.retry, since: Date.now() });
+      setQueues(all => ({ ...all, [owner]: [written, ...(all[owner] ?? [])] }));
+      // What cannot be written any more is given back by `lost`, when the connection has closed.
+      transmit();
+    },
+    /** The Worker has it, or it is to be dropped. */
+    done: (requestId: string) => settle(requestId, () => undefined),
+    /** It goes again under the same id, unless it now has a `delivery` issue. */
+    again: (requestId: string, change: Partial<QueuedMessage> = {}) => settle(requestId, row => ({ ...row, ...change })),
+    /** Nothing ran: the text goes back into its editor. */
+    refused: (requestId: string) => {
+      const { row, owner } = flights.current.get(requestId)!;
+      inFlight.done(requestId);
+      const { id, attachments, compare } = row;
+      setReturned(all => ({ ...all, [owner]: [...(all[owner] ?? []), { id, attachments, compare, text: row.command ?? row.text }] }));
+    },
+    /** Answers come on the connection that carried the message. */
+    lost: () => { for (const id of [...flights.current.keys()]) inFlight.again(id, { isLost: true }); },
+    /** Written so long ago that no answer is to be expected. */
+    overdue: () => [...flights.current.values()].filter(({ since }) => Date.now() - since >= UNANSWERED_LIMIT_MS),
+    get size() { return flights.current.size; },
+  };
   const expectedBranch = (session = sid) => session ? branches.current.get(session) : null;
   return { selected, newDraft: key(), returned, giveBack, clearReturned, stillSelected, expectedBranch, queued, setQueued, recover, checkoutStarted, selectBranch, assignSession,
-    edit, editedRetry, takeEdit, park, renderCommand, drafts };
+    edit, editedRetry, takeEdit, park, renderCommand, drafts, inFlight };
 }

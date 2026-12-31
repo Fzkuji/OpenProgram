@@ -6,7 +6,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
 import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import {
-  ArchiveRestore,
   Bug,
   Blocks,
   BookText,
@@ -21,26 +20,20 @@ import {
   CircleDot,
   GitPullRequest,
   Repeat2,
-  HardDrive,
   History,
-  Import,
   LayoutList,
   ListChecks,
   MessageSquare,
   MessageSquarePlus,
-  Mic,
   Pin,
   Plug,
   PictureInPicture2,
   Puzzle,
   Server,
-  Settings,
   Share2,
-  ShieldCheck,
   Square,
   SquareTerminal,
   Workflow,
-  type LucideProps,
 } from "lucide-react";
 import {
   Command,
@@ -108,6 +101,8 @@ import {
 } from "@/lib/command-palette";
 import { registerShortcut } from "@/lib/keybindings/registry";
 import { useKeybindings, useShortcutCaps } from "@/lib/keybindings/use-keybindings";
+import { SETTINGS_TAB_KEYWORDS } from "./settings/settings-nav-search";
+import { SETTINGS_TABS } from "./settings/settings-tabs";
 import { categoryShortcutKeys } from "./command-palette/shortcut-hints";
 
 interface ServerSearchHit {
@@ -133,7 +128,7 @@ interface PaletteProject {
   logo_url?: string | null;
 }
 
-type Icon = ComponentType<LucideProps>;
+type Icon = ComponentType<{ "aria-hidden"?: "true" }>;
 
 const IDLE_ALL_SESSIONS = 7;
 
@@ -369,7 +364,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const canShowOnce = useShowOnceAvailable();
   const recording = useRecordingStore((s) => Boolean(s.active));
   const smallWindow = useSmallWindowAction();
-  const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[]; open?: () => void }> = useMemo(
+  const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: readonly string[]; open?: () => void }> = useMemo(
     () => [
       { id: "agents", label: t("nav.agents"), path: "/agents", icon: Bot },
       { id: "programs", label: text("Programs", "程序"), path: "/programs", icon: Code2, keywords: ["programs", "程序"] },
@@ -383,18 +378,10 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       { id: "history", label: t("nav.history"), path: "/history", icon: History },
       { id: "memory", label: t("nav.memory"), path: "/memory", icon: Brain },
       { id: "tasks", label: t("nav.tasks"), path: "/tasks", icon: CalendarDays },
-      { id: "permissions", label: `${t("settings.title")} · ${t("settings.tab.permissions")}`, path: "/settings/permissions", icon: ShieldCheck, keywords: ["permissions", "access", "accessibility", "screen recording", "权限", "屏幕录制", "辅助功能"] },
-      { id: "voice", label: `${t("settings.title")} · ${t("settings.tab.voice")}`, path: "/settings/voice", icon: Mic, keywords: ["voice", "microphone", "dictation", "read aloud", "speech", "语音", "麦克风", "听写", "朗读"] },
-      { id: "backup", label: `${t("settings.title")} · ${t("settings.tab.backup")}`, path: "/settings/backup", icon: ArchiveRestore, keywords: ["backup", "restore", "备份", "恢复"] },
-      { id: "storage", label: `${t("settings.title")} · ${t("settings.tab.storage")}`, path: "/settings/storage", icon: HardDrive, keywords: ["storage", "disk", "space", "cache", "clear", "存储", "磁盘", "空间", "缓存", "清除"] },
-      { id: "shares", label: `${t("settings.title")} · ${t("settings.tab.shares")}`, path: "/settings/shares", icon: Share2, keywords: ["share", "link", "shared links", "views", "分享", "链接"] },
       ...(savedChat ? [{ id: "open-run-graph", label: text("Open run graph", "打开运行图"), path: "", icon: Workflow, keywords: ["run", "dag", "graph", "workflow", "execution", "运行", "图", "执行", "流程"], open: () => useCenterTabs.getState().openRunTab(savedChat) }] : []),
       ...(savedChat ? [{ id: "share-chat", label: text("Share this chat by a link", "用链接分享此对话"), path: "", icon: Share2, keywords: ["share", "link", "publish", "分享", "链接"], open: () => openShareDialog({ kind: "conversation", sessionId: savedChat }) }] : []),
-      { id: "devices", label: `${t("settings.title")} · ${t("settings.tab.machines")}`, path: "/settings/machines", icon: Server, keywords: ["devices", "computers", "pair", "phone", "same setup", "sync", "设备", "电脑", "配对", "手机", "相同配置", "同步"] },
       ...(savedChat ? [{ id: "continue-elsewhere", label: text("Continue this chat on another computer", "在另一台电脑上继续此对话"), path: "", icon: Server, keywords: ["continue", "move", "computer", "handoff", "继续", "移动", "电脑"], open: () => askToContinue(savedChat) }] : []),
-      { id: "import", label: `${t("settings.title")} · ${t("settings.tab.import")}`, path: "/settings/import", icon: Import, keywords: ["import", "claude code", "codex", "cursor", "导入"] },
-      { id: "hooks", label: `${t("settings.title")} · ${t("settings.tab.hooks")}`, path: "/settings/hooks", icon: Workflow, keywords: ["hooks", "events", "automation", "事件", "自动运行"] },
-      { id: "settings", label: t("settings.title"), path: "/settings/general", icon: Settings },
+      ...SETTINGS_TABS.map(({ id, Icon }) => ({ id: `settings-${id}`, label: `${t("settings.title")} · ${t(`settings.tab.${id}`)}`, path: `/settings/${id}`, icon: Icon, keywords: SETTINGS_TAB_KEYWORDS[id] })),
       { id: "simple-view", label: simpleView ? text("Switch to the full view", "切换到完整视图") : text("Switch to the simple view", "切换到简洁视图"), path: "", icon: LayoutList, keywords: ["simple view", "full view", "beginner", "interface", "简洁视图", "完整视图", "界面"], open: () => { void toggleSimpleView(); } },
       { id: "hide-personal", label: hidePersonal ? text("Show personal information", "显示个人信息") : text("Hide personal information", "隐藏个人信息"), path: "", icon: EyeOff, keywords: ["privacy", "screen sharing", "name", "email", "account", "隐私", "共享屏幕", "姓名", "邮箱", "账号"], open: () => { void toggleHidePersonal(); } },
       { id: "project-commands", label: text("Commands of this project", "此项目的命令"), path: "", icon: SquareTerminal, keywords: ["run", "start", "test", "build", "install", "prepare", "worktree", "运行", "启动", "测试", "构建", "安装", "准备"], open: () => { if (!openProjectCommands()) showToast(text("Open a chat first", "请先打开一个对话"), { tone: "warn" }); } },

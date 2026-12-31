@@ -32,7 +32,7 @@ from .accessibility import Accessibility
 from .apps import Apps
 from .app_windows import AppWindows
 from .state import WindowReading, _report_control
-from .pointer import DragMotion, Pointer
+from .pointer import Pointer
 from .keyboard import Keyboard
 from .clipboard import Clipboard
 from .menus import Menus
@@ -194,18 +194,17 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         from . import frameworks
 
         _, ax, _, _ = frameworks._frameworks()
-        with self._lock:
-            if ax is not None or type(self)._has_file_panel is not MacComputer._has_file_panel:
-                if self._has_file_panel(pid):
-                    return "system_file_dialog"
-            if needs_keyboard and (ax is not None or type(self)._keys_reach is not MacComputer._keys_reach):
-                state = (
-                    WindowState(pid=int(pid), window_title="", window_id=int(window_id))
-                    if window_id > 0
-                    else None
-                )
-                if not self._keys_reach(pid, state):
-                    return "background_keys_unreachable"
+        if ax is not None or type(self)._has_file_panel is not MacComputer._has_file_panel:
+            if self._has_file_panel(pid):
+                return "system_file_dialog"
+        if needs_keyboard and (ax is not None or type(self)._keys_reach is not MacComputer._keys_reach):
+            state = (
+                WindowState(pid=int(pid), window_title="", window_id=int(window_id))
+                if window_id > 0
+                else None
+            )
+            if not self._keys_reach(pid, state):
+                return "background_keys_unreachable"
         return None
 
     def move_point(self, pid: int, window_id: int, point: tuple[float, float]) -> None:
@@ -242,16 +241,10 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         end: tuple[float, float],
         *,
         check: Callable[[], None] | None = None,
-        motion: DragMotion | None = None,
     ) -> None:
         """Use a private snapshot. Holding the backend lock across a gesture would block unrelated apps."""
         state = self._window_state_for_id(pid, window_id)
-        options = {}
-        if check is not None:
-            options["check"] = check
-        if motion is not None:
-            options["motion"] = motion
-        self._background_drag(state, pid, start, end, **options)
+        self._background_drag(state, pid, start, end, **({"check": check} if check else {}))
 
     def scroll_point(
         self,

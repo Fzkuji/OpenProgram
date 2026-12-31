@@ -274,9 +274,6 @@ extension TelegramServer {
                 }
             }
         }
-        self.on("messages.getScheduledHistory") { _ in
-            value(Api.messages.Messages.messages(.init(messages: [], topics: [], chats: [], users: [])))
-        }
         self.on("messages.getHistory") { request, reply in
             catalogue.whenReady {
                 guard let named = catalogue.named(request["peer"]) else {

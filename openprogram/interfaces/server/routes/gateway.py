@@ -8,8 +8,7 @@
   POST /gateway/openai/v1/responses/compact         the provider's own compaction
   POST /gateway/openai/v1/chat/completions          OpenAI Chat Completions
   GET  /gateway/openai/v1/models[/{id}]             the enabled models, with metadata
-                                                    (?format=opencode/opencode2: OpenCode's plugin;
-                                                    ?kind=image,video,embedding,rerank,all: those too)
+                                                    (?kind=image,video,embedding,rerank,all: those too)
   POST /gateway/openai/v1/images/generations|edits  images, on the provider's images API or its chat
   POST /gateway/openai/v1/embeddings|rerank         the provider's own, passed through
   POST /gateway/openai/v1/systemone                 System One, on the providers' decision models (systemone.py)
@@ -23,18 +22,10 @@
   POST /gateway/openai/v1/audio/speech              speech, the provider's own
   POST /gateway/openai/v1/audio/transcriptions|translations
   GET  /gateway/openai/v1                           what the gateway serves (?self=: proof it is this one)
-  GET  /gateway/muse-code/models                    Muse Code's model list (asked at /muse-code/models)
   GET  /gateway/gemini/v1beta/models                Google's Gemini API (Gemini CLI)
   POST /gateway/gemini/v1beta/models/{model}:{method}
-  GET  /gateway/ollama/api/version|tags             the Ollama API (VS Code's Copilot)
-  POST /gateway/ollama/api/show|chat|generate
-  POST /gateway/ollama/v1/chat/completions
   POST /gateway/mcp/openprogram/{server}            OpenProgram's own MCP servers (mcp_serve.py)
   GET  /gateway/openai/v1/openprogram/mcp           those servers, and the signed-in ones lent (own_servers.py)
-  GET|POST /gateway/artifacts/{id}[@{n}]/…          an artifact's page in its viewer's shell, its files, assets and
-                                                    runtime calls (artifact_page.py; a browser on this computer, no
-                                                    key; a paired device with its key reads the page alone)
-  WS   /gateway/artifacts/{id}[@{n}]/_api/live      the page's room (artifact_room.py)
   GET|POST|DELETE /gateway/mcp/{name}               an MCP server OpenProgram signed in to, with its token
   POST /gateway/claude-plan/mcp/{token}             a Claude plan run's call of the caller's tool (claude_plan.py)
   GET|POST /gateway/backend-api/codex/…             Codex beside its ChatGPT sign-in, its own path key alone:
@@ -43,15 +34,13 @@
 
 ``/gateway/agent/<id>/…`` serves the same routes for an agent named by its
 address, and ``/gateway/agent/<id>.<mac>/…`` for one whose own key is in its
-address (``attribution.py``). Claude Science is listed and served models as
-``science.py`` says, Claude Desktop as ``desktop.py`` does, Claude Code's
+address (``attribution.py``). Claude Desktop is listed and served models as
+``desktop.py`` says, Claude Code's
 Gateway Model Discovery by its aliases (``model_information.py``). Image,
 embedding and rerank models are served as ``media.py`` says, videos as
 ``videos.py``, speech and transcription as ``audio.py``; a Responses request
 naming a ``previous_response_id`` is given its conversation
-(``prev_response.py``); a Claude Code clone is named by its prompt
-(``attribution.with_clone``); each list an agent reads is its Models picks
-(``model_information.shown_rows``). A path
+(``prev_response.py``). A path
 none of these is is answered 404 in the protocol's shape, naming what the
 gateway serves (magpie ``gateway.go``). The owner-auth middleware lets ``/gateway/``
 requests in with the gateway key, an agent's own key or the owner token
@@ -81,7 +70,6 @@ from openprogram.host._platform.lean_imports import on_use
 audio = on_use("openprogram.models.gateway.audio")
 media = on_use("openprogram.models.gateway.media")
 videos = on_use("openprogram.models.gateway.videos")
-openmausbot = on_use("openprogram.models.gateway.agents.openmausbot")
 
 _log = logging.getLogger(__name__)
 
@@ -140,8 +128,6 @@ def _error(protocol: str, error) -> JSONResponse:
         from openprogram.models.gateway.messages import error_body
     elif protocol == "gemini":
         from openprogram.models.gateway.gemini import error_body
-    elif protocol == "ollama":
-        from openprogram.models.gateway.ollama import error_body
     else:
         from openprogram.models.gateway.responses import error_body
     status = error.status if 400 <= error.status < 600 else 500
@@ -163,7 +149,6 @@ def _anthropic_model(entry: dict[str, Any]) -> dict[str, Any]:
 
 def register(app) -> None:
     from openprogram.models.gateway import (
-        agy_subagent,
         chat_completions,
         claude_subagent,
         compact,
@@ -171,17 +156,14 @@ def register(app) -> None:
         gemini,
         messages,
         model_information,
-        ollama,
         prev_response,
         responses,
         responses_ws,
-        science,
         self_proof,
         web_search,
     )
     from openprogram.models.gateway.claude_plan import plan as claude_plan, warm as claude_plan_warm
     from openprogram.models.gateway.codex import app as codex_app, beside as codex_beside
-    from openprogram.models.gateway.attribution import with_clone
     from openprogram.models.gateway.conversion import GatewayError, level_in
     from openprogram.models.gateway.masking import decoded, masked
     from openprogram.models.gateway.stream import UpstreamCall
@@ -247,15 +229,11 @@ def register(app) -> None:
         provider = ""
         try:
             body = await _body(request)
-            # a Claude Code clone (omp) is named by its own prompt
-            with_clone(request, body)
             agent = _agent(request, "anthropic")
-            if agent == science.SCIENCE_ID:
-                body = science.request_body(body)
-            elif agent == desktop.AGENT:
+            if agent == desktop.AGENT:
                 body = desktop.shape(body, request.headers)
-            elif agent == "claude_code" or openmausbot.claude_code_inside(request.headers, agent):
-                # Claude Code, or Claude Code an app runs as its engine under its own key
+            elif agent == "claude_code" or claude_subagent.claude_code_inside(request.headers, agent):
+                # Claude Code, or one of its other config folders under its own key
                 body = claude_subagent.move(body, request.headers)
             # one of Anthropic's own models: answered by the user's own
             # claude, on the sign-in it keeps itself
@@ -300,8 +278,6 @@ def register(app) -> None:
     @app.get("/gateway/anthropic/v1/models")
     def gateway_anthropic_models(request: Request):
         agent = _agent(request, "anthropic")
-        if agent == science.SCIENCE_ID:
-            return JSONResponse(science.models_list())
         if agent == desktop.AGENT:
             data = desktop.listing(request.headers.get("user-agent") or "")
             return JSONResponse({"data": [_anthropic_model(m) for m in data], "has_more": False,
@@ -315,9 +291,7 @@ def register(app) -> None:
     @app.get("/gateway/anthropic/v1/models/{model_id:path}")
     def gateway_anthropic_model(model_id: str, request: Request):
         agent = _agent(request, "anthropic")
-        if agent == science.SCIENCE_ID:
-            found = science.find_model(model_id)
-        elif agent == desktop.AGENT:
+        if agent == desktop.AGENT:
             found = model_information.find_model(desktop.catalog_id(model_id).removesuffix("[1m]"))
         else:
             found = model_information.find_model(model_id)
@@ -467,7 +441,7 @@ def register(app) -> None:
         if own is None:
             own = list(codex_app.cache_entries(home).values())
         version = request.query_params.get("client_version", "")
-        rows = model_information.shown_rows("codex", enabled_model_refs())
+        rows = enabled_model_refs()
         extra = await asyncio.to_thread(codex_beside.ours_entries, rows, [version] if version else [], home)
         headers = {"ETag": etag} if etag else {}
         return JSONResponse({"models": codex_beside.merged(own, extra)}, headers=headers)
@@ -497,29 +471,13 @@ def register(app) -> None:
     @app.get("/gateway/openai/v1/models")
     def gateway_openai_models(request: Request, format: str = ""):
         agent = _agent(request, "openai-chat")
-        if format in ("opencode", "opencode2"):
-            # the model list OpenCode's plugin fetches as OpenCode starts
-            # (magpie gateway/opencode_models.go): {"models": [{"id", "entry"}]},
-            # each model's variants on the protocol ?api= names
-            from openprogram.models.gateway.agents.opencode_format import served_models
-            from openprogram.models.gateway.conversion import enabled_model_refs
-            rows = model_information.shown_rows(agent, enabled_model_refs())
-            return JSONResponse({"models": served_models(rows, format == "opencode2",
-                                                         request.query_params.get("api", ""))},
-                                headers={"Cache-Control": "no-store"})
         if format == model_information.ANTIGRAVITY_FORMAT:
-            return JSONResponse(model_information.antigravity_list(agent=agent))
+            return JSONResponse(model_information.antigravity_list())
         try:
-            kinds = _kinds(request, agent, format)
+            kinds = media.list_kinds(request.query_params.getlist("kind") if "kind" in request.query_params else None)
         except GatewayError as error:
             return _error("openai", error)
         return JSONResponse(model_information.models_list(agent, kinds=kinds))
-
-    def _kinds(request: Request, agent: str, format: str) -> set[str]:
-        asked = request.query_params.getlist("kind")
-        return media.list_kinds(asked if "kind" in request.query_params else None,
-                                cherry=media.cherry_studio(agent, request.headers.get("user-agent") or ""),
-                                text_format=format == "text")
 
     async def _form(request: Request) -> tuple[dict[str, Any], list[tuple[str, tuple[str, bytes, str]]], bool]:
         """A body's fields and a form's uploads, and whether it was a form."""
@@ -711,17 +669,11 @@ def register(app) -> None:
             return _error("openai", GatewayError(404, "not_found", f"model {model_id!r} is not set up in OpenProgram"))
         return JSONResponse(found)
 
-    @app.get("/gateway/muse-code/models")
-    def gateway_muse_models(request: Request):
-        # Muse Code asks for it at its endpoint host's root, /muse-code/models,
-        # served here as its own path (owner_auth, attribution.root_path)
-        return JSONResponse(model_information.muse_models(_agent(request, "openai-responses")))
-
     # Gemini
 
     @app.get("/gateway/gemini/v1beta/models")
     def gateway_gemini_models(request: Request):
-        return JSONResponse(gemini.models_body(_agent(request, "gemini")))
+        return JSONResponse(gemini.models_body())
 
     @app.post("/gateway/gemini/v1beta/models/{call:path}")
     async def gateway_gemini(call: str, request: Request):
@@ -734,76 +686,15 @@ def register(app) -> None:
             if method == "countTokens":
                 return JSONResponse(gemini.count_tokens(body))
             stream = method == "streamGenerateContent"
-            agent = _agent(request, "gemini")
-            if agent == "agy":
-                # agy's subagents name only its own Gemini models: on the model
-                # set for them, when the request's key may use it
-                name = agy_subagent.move(name, request.headers)
             model, context, options, _ = gemini.parse_request(body, name, stream)
             upstream = await _open(request, "gemini", model, context, options,
-                                   level_asked=(agent == "agy" and gemini.level_asked(body))
-                                   or level_in(name))
+                                   level_asked=level_in(name))
             if stream:
                 return StreamingResponse(gemini.stream_events(upstream), media_type="text/event-stream",
                                          headers=_SSE_HEADERS)
             return JSONResponse(gemini.response_body(model, await upstream.final()))
         except GatewayError as error:
             return _error("gemini", error)
-
-    # Ollama
-
-    @app.get("/gateway/ollama/api/version")
-    def gateway_ollama_version():
-        return JSONResponse(ollama.version())
-
-    @app.get("/gateway/ollama/api/tags")
-    def gateway_ollama_tags(request: Request):
-        return JSONResponse(ollama.tags(_agent(request, "ollama")))
-
-    @app.post("/gateway/ollama/api/show")
-    async def gateway_ollama_show(request: Request):
-        try:
-            return JSONResponse(ollama.show(await _body(request)))
-        except GatewayError as error:
-            return _error("ollama", error)
-
-    async def ollama_chat(request: Request, generate: bool):
-        try:
-            name, parsed, stream, loaded = ollama.parse_request(await _body(request), generate=generate)
-            if loaded is not None:
-                if stream:
-                    return JSONResponse(loaded, media_type="application/x-ndjson")
-                return JSONResponse(loaded)
-            model, context, options = parsed
-            agent = _agent(request, "ollama")
-            context, vault = await masked(context, agent)
-            call = await gateway_trace.open_traced(request.headers, agent, model, options, lambda: UpstreamCall.open(
-                model, context, options, harness=agent, vault=vault))
-            if stream:
-                return StreamingResponse(ollama.stream_lines(call, name, generate),
-                                         media_type="application/x-ndjson")
-            return JSONResponse(ollama.reply_body(name, generate, await call.final()))
-        except GatewayError as error:
-            return _error("ollama", error)
-
-    @app.post("/gateway/ollama/api/chat")
-    async def gateway_ollama_chat(request: Request):
-        return await ollama_chat(request, False)
-
-    @app.post("/gateway/ollama/api/generate")
-    async def gateway_ollama_generate(request: Request):
-        return await ollama_chat(request, True)
-
-    @app.post("/gateway/ollama/v1/chat/completions")
-    async def gateway_ollama_chat_completions(request: Request):
-        try:
-            return await chat(request, "ollama")
-        except GatewayError as error:
-            return _error("openai", error)
-
-    @app.get("/gateway/ollama/v1/models")
-    def gateway_ollama_openai_models(request: Request):
-        return JSONResponse(model_information.models_list(_agent(request, "ollama")))
 
     # OpenProgram's own MCP servers (mcp_serve.py, gateway_mcp.py): before
     # the signed-in servers', whose names are one path segment
@@ -818,18 +709,6 @@ def register(app) -> None:
         from openprogram.models.gateway import own_servers
         return JSONResponse(own_servers.listing(mcp_serve.local(request)))
 
-    # An artifact's page, its files and its runtime's calls (artifact_page.py)
-
-    @app.websocket("/gateway/artifacts/{ref}/_api/live")
-    async def gateway_artifact_room(websocket: WebSocket, ref: str):
-        from openprogram.models.gateway.artifacts import page as artifact_page
-        await artifact_page.live(websocket, ref)
-
-    @app.api_route("/gateway/artifacts/{rest:path}", methods=["GET", "HEAD", "POST"])
-    async def gateway_artifact(request: Request, rest: str):
-        from openprogram.models.gateway.artifacts import page as artifact_page
-        return await artifact_page.serve(request, rest)
-
     # An MCP server OpenProgram is signed in to, with its token (mcp_forward.py)
 
     @app.api_route("/gateway/mcp/{name:path}", methods=["GET", "POST", "DELETE"])
@@ -843,6 +722,6 @@ def register(app) -> None:
     @app.api_route("/gateway/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def gateway_unknown(rest: str):
         protocol = ("anthropic" if rest.startswith("anthropic/") else "gemini" if rest.startswith("gemini/")
-                    else "ollama" if rest.startswith("ollama/api/") else "openai")
+                    else "openai")
         return _error(protocol, GatewayError(404, "not_found", "OpenProgram's gateway serves "
                                              + ", ".join(model_information.SERVED_APIS) + f", not /{rest}"))

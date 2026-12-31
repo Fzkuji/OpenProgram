@@ -417,12 +417,14 @@
 </table>
 <p class="note">The App adds the Explorer entries for your Windows user only, in its own language, also after an update that runs no installer. Uninstalling removes them together with the start at sign-in. The tray menu uses the language chosen under <strong>Settings → General → Language</strong>, on every system.</p>
 <p>On a Mac, drop a folder or file on the App's Dock icon, or choose OpenProgram under <strong>Open With</strong> in Finder. It opens as from the Explorer menu.</p>
-<h2>Notifications and keep-awake</h2>
-<p>Set in <strong>Settings → General → Notifications</strong>, per computer. The browser interface does neither.</p>
+<h2 id="notifications">Notifications and keep-awake</h2>
+<p>Set in <strong>Settings → General → Notifications</strong>, per computer.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Behavior</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">System notification</th><td>In the background, when a turn finishes, errors, asks a question or approval, or waits for system access. Once per event, none while a window is in front or when you stop a turn. Click opens that session.</td></tr>
+<tr><th scope="row">System notification</th><td>When a turn finishes, errors, asks a question or approval, or waits for system access, also with every window closed. Once per event; none while a window is in front, while the conversation is on screen anywhere, or when you stop a turn. Click opens that session.</td></tr>
+<tr><th scope="row">Away from the computer</th><td>With the screen locked or no input for 2 minutes, a phone or browser with notifications on gets it instead</td></tr>
+<tr><th scope="row">App not running</th><td>A phone or browser with notifications on gets it, else the worker posts a system notification. Notifications turned off in the App stay off</td></tr>
 <tr><th scope="row">Keep awake</th><td>Prevents idle sleep while any session runs; the display can still turn off</td></tr>
 <tr><th scope="row"><strong>Notification sound</strong></th><td>System default, none, or a macOS system sound</td></tr>
 </tbody>
@@ -446,4 +448,3 @@
 <li>The DAG loads when opened. Markdown uses a bounded cache. Stored history and model context are unchanged.</li>
 </ul>
 </details>
-<p class="note">An incremental App package preserves permissions of unpacked native dependencies and restores the node-pty helper's execute permission.</p>

@@ -50,7 +50,7 @@
 <li><code translate="no">timeout_s</code> 是软总预算；超过后其余 gate 被跳过并警告。</li>
 <li><code translate="no">tool.before</code> 在 <code translate="no">permission_mode</code> 审批包装之外，<code translate="no">bypass</code> 和子 Agent 都逃不开。</li>
 <li>notify 处理函数也在发送方线程运行；异步函数在有运行中事件循环时被调度到其上。</li>
-<li id="passive">是否必须先听到事件，由订阅者自己声明。<code translate="no">passive=True</code> 表示它只做记录，事件所说的事可以已经开始：<code translate="no">tool.before</code> 的追踪、指标和 webhook 都是这样。<code translate="no">must_tell_first(type)</code> 回答有没有 gate 或其他订阅者。</li>
+<li id="passive">是否必须先听到事件，由订阅者自己声明。<code translate="no">passive=True</code> 表示它只做记录，事件所说的事可以已经开始：<code translate="no">tool.before</code> 的追踪和指标都是这样。<code translate="no">must_tell_first(type)</code> 回答有没有 gate 或其他订阅者。</li>
 </ul>
 
 <h2>事件</h2>
@@ -95,6 +95,9 @@ class Event:
 <ul>
 <li>每个完成的顶层对话轮次后，<code translate="no">continue_stop_hook_turns</code> 询问 gate。失败或取消的轮次不询问。</li>
 <li>被拒绝时再启动一轮普通轮次（<code translate="no">dataclasses.replace</code>、<code translate="no">source="hook_continue"</code>、<code translate="no">INHERIT_PARENT</code>），然后再问 gate。</li>
+<li>这一轮的提示以 <code translate="no">display="runtime"</code> 保存：模型收到它，对话里不把它画成一条消息。被拒绝的轮次的 <code translate="no">result</code> 帧带有 <code translate="no">turn_continues</code>，页面据此保持对话处于运行状态。</li>
+<li>一个内置 gate 用至多 12 秒检查本轮编辑过的文件（Ruff、TypeScript、<code translate="no">go vet</code>、<code translate="no">cargo check</code>、语言服务器）。只有问题位于本轮或该 gate 要求的续跑所改动的行上时才拒绝，且至多两次。</li>
+<li>超时、无法启动或未安装的检查不给该 gate 结论，只写入日志。<code translate="no">OPENPROGRAM_PRE_FINISH_VERIFY=0</code> 关闭该 gate。</li>
 <li>没有次数上限：第一次之后的询问里 <code translate="no">stop_hook_active</code> 都为真，钩子据此放行结束，与 Claude Code、Codex 相同。</li>
 <li>Goal 轮次不走这条路径：<code translate="no">goal()</code> 自带完成判定，<code translate="no">/goal clear</code> 可以停止。</li>
 <li>Head 移动仍由正常的 <code translate="no">TurnWriter</code> 路径负责。</li>
@@ -108,6 +111,7 @@ class Event:
 <tr><th scope="row">会话目录存在</th><td><code translate="no">~/.openprogram/conversations/&lt;sid&gt;/events.jsonl</code></td></tr>
 <tr><th scope="row">否则</th><td><code translate="no">~/.openprogram/logs/events.jsonl</code></td></tr>
 <tr><th scope="row">轮转</th><td>超过 5 MB 改名为 <code translate="no">.1</code>，覆盖旧的</td></tr>
+<tr><th scope="row">已删除的消息彻底清除后</th><td>该对话的事件只保留不含参数的安全事件（<code translate="no">runtime/permissions/audit.py</code> 的 <code translate="no">forget_event_text</code>）</td></tr>
 <tr><th scope="row">发给窗口的帧</th><td>只按类型计数，不写进去：别的事件或对话的 store 里有同样的内容。有帧发出的每 5 分钟写一行 <code translate="no">ws.frame.counts</code></td></tr>
 <tr><th scope="row">gate 裁决</th><td>写在事件同一行：<code translate="no">gate: {allowed, reasons, duration_ms, subscribers}</code></td></tr>
 <tr><th scope="row">写入者</th><td>只有单例；<code translate="no">create_event_bus()</code> 创建的总线不写</td></tr>

@@ -412,6 +412,8 @@ def _spellings(text: str, shells: tuple[str, ...]) -> tuple[str, ...]:
         lowered = command_acts.posix_words(command)
         found += [command.source, shlex.join([first, *rest]), *(
             " ".join([name, *rest]) for name in (first, os.path.basename(first), command_text.program(first), _program_path(first)))]
+        if (short := command_acts.from_subcommand(command.name, rest)) != rest:
+            found.append(" ".join([command.name, *short]))  # ``git -C a push`` is a ``git push``.
         if lowered and (command.shell != "posix" or command.name == lowered[0]):
             found.append(" ".join(lowered))
     return tuple(dict.fromkeys(spelled.casefold() for spelled in found if spelled))
@@ -425,8 +427,13 @@ def holds_for(pattern: str, args: dict, shell: str | None = None) -> bool | None
     """Whether a deny or ask rule holds for a command call: for its text, or for a command it may run.
 
     ``None`` when the text hides what runs and the rule names a delete, a move or a copy, which it may be.
+    ``risk:medium`` names every command that does more than read, ``risk:high``, ``risk:critical`` and
+    ``risk:<reason>`` what the danger rating finds (``command_acts.is_rated``).
     """
     text = str(args.get("command") or "").strip()
+    if pattern[:5].casefold() == "risk:":
+        risk = pattern[5:].strip().casefold()
+        return not command_only_reads(args, shell) if risk == "medium" else command_acts.is_rated(text, risk)
     shells = _shells(shell)
     spelled = _spellings(text, shells)
     named = _RULE_PROGRAM.match(pattern)
@@ -476,10 +483,16 @@ def _reads(args: dict, commands: list[command_text.Command]):
     """The test whether one of the ``commands`` of a call only reads. None does when the call
     enters a folder outside the working directory or one with a repository of its own."""
     start = str(args.get("workdir") or "")
-    inside = all(command_acts.stays_inside([start, *(
-        command.argv[-1] for command in commands if command.shell == shell and command.name == "cd" and len(command.argv) > 1
-    )]) for shell in {command.shell for command in commands})
-    return lambda command: inside and command_acts.only_reads(command)
+    entered = {shell: [command.argv[-1] for command in commands if command.shell == shell and command.name == "cd" and len(command.argv) > 1]
+               for shell in {command.shell for command in commands}}
+    inside = all(command_acts.stays_inside([start, *folders]) for folders in entered.values())
+
+    def reads(command: command_text.Command) -> bool:
+        folder = command_acts.git_folder(command)
+        return inside and command_acts.only_reads(command) and (folder is None or (
+            _is_absolute(folder) or not entered[command.shell]) and command_acts.stays_inside([start, folder]))
+
+    return reads
 
 
 def command_only_reads(args: dict, shell: str | None = None) -> bool:
@@ -506,6 +519,12 @@ def files_named(args: dict, shell: str | None = None) -> Iterator[tuple[str, str
     """The files a call's command text may touch, each after ``"read"`` or ``"write"``."""
     found = command_text.every_command(str(args.get("command") or "").strip(), _shells(shell))
     return command_acts.files_named(found, str(args.get("workdir") or ""))
+
+
+def files_written(args: dict, shell: str | None = None) -> Iterator[str]:
+    """The files a call's command text writes, moves or deletes by what it says; not what a script does inside."""
+    found = command_text.every_command(str(args.get("command") or "").strip(), _shells(shell))
+    return command_acts.files_written(found, str(args.get("workdir") or ""))
 
 
 def allowed_by(allow: Iterable[str], args: dict, shell: str | None = None) -> list[str]:

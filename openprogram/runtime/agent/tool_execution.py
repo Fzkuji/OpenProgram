@@ -68,7 +68,7 @@ CAP_DETAIL = "cap"
 
 # Surface-path names the undeclared-tool fallback will inspect.
 _FALLBACK_PATH_KEYS = frozenset({"path", "file_path"})
-_READ_NAME_HINTS = ("read", "list", "glob", "grep", "pdf")
+_READ_NAME_HINTS = ("read", "list", "glob", "grep")
 _WRITE_NAME_HINTS = ("write", "edit")
 
 

@@ -387,9 +387,7 @@ def test_openprogram_model_is_served_here(beside_client, backend, provider) -> N
     assert not backend.seen
 
 
-def test_models_are_chatgpts_then_openprograms(beside_client, backend, monkeypatch) -> None:
-    from openprogram.models.gateway import model_information
-    monkeypatch.setattr(model_information, "shown_rows", lambda agent, rows: rows)
+def test_models_are_chatgpts_then_openprograms(beside_client, backend) -> None:
     reply = beside_client.get(_base() + "/models?client_version=0.170.0")
     assert reply.status_code == 200 and reply.headers["etag"] == '"up-1"'
     slugs = [m["slug"] for m in reply.json()["models"]]
@@ -402,9 +400,6 @@ def test_models_are_chatgpts_then_openprograms(beside_client, backend, monkeypat
 
 
 def test_backend_unreached_falls_back_to_codexs_last_list(beside_client, homes, monkeypatch) -> None:
-    from openprogram.models.gateway import model_information
-    monkeypatch.setattr(model_information, "shown_rows", lambda agent, rows: rows)
-
     def down(request):
         raise httpx.ConnectError("offline")
     monkeypatch.setattr(codex_beside, "_async_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(down)))

@@ -341,7 +341,7 @@ def test_a_verification_that_cannot_run_again_keeps_its_own_pause(runtime, monke
 
     def blocked(_store, _previous, goal):
         goal.update(status="paused_recoverable", phase="paused", pause_reason="verification_blocked",
-                    last_reason="Completion cannot be verified: managed_work_unfinished")
+                    last_reason="Completion cannot be verified: unknown_external_effects")
 
     monkeypatch.setattr(verification, "prepare", blocked)
     monkeypatch.setattr(chat, "start_next", lambda *a, **kw: pytest.fail("nothing continues"))

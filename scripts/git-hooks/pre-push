@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installed into .git/hooks by scripts/git-hooks/install.sh, on every deploy and publish.
+# Installed into .git/hooks by scripts/git-hooks/install.sh, on every stable update and publish.
 # GitHub carries one branch, main, and it only receives local main, the line
 # that script squashes from dev once per sync. Pushing dev, or any other
 # branch, would upload the working history, so it is refused.

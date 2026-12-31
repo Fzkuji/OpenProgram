@@ -1,19 +1,22 @@
 """A window's state: its screenshot, its tree, OCR text for sparse windows, and when it has settled."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import time
 from typing import Any
 
 from openprogram.models.providers.shared.image_scaling import screenshot_scale
 
+from ... import trace
 from ..cross_platform import audio
 from ..cross_platform import ocr
-from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, ComputerUseError, NotDispatched,
-    Observation, Report, claim_line, claimed, check_cancelled as _check_cancelled, save_recording as _save_recording,
+from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, ComputerUseError, NotAnswering,
+    NotDispatched, Observation, ReadOutOfTime, Report, TREE_NOT_READ, claim_line, claimed,
+    check_cancelled as _check_cancelled, read_limit, save_recording as _save_recording,
     window_node_count as _window_node_count)
 from ..cross_platform.tree import _BIDI_MARKS, diff, leave_out, number, role_name, snapshot
 from .frameworks import (BUSY_MAX, FILE_PANEL_NOTE, FILE_PANEL_OPEN_NOTE, MAX_NODES, QUICK_NODES,
-    SETTLE_MAX, SETTLE_MIN, WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _log, _unlocked)
+    READ_MAX, SETTLE_MAX, SETTLE_MIN, WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _log, _unlocked)
 from .geometry import live_frame
 from .accessibility import _await
 from . import blank_capture
@@ -28,6 +31,19 @@ def _report_control(info: dict[str, Any], payload: dict[str, Any]) -> None:
 
 class WindowReading:
     """Reading a window: capture, tree, text off the screenshot, zoom, find, settle and sound."""
+
+    @contextmanager
+    def _reading(self, app):
+        """One read of ``app``, READ_MAX seconds in all; NotAnswering when it ends with nothing to show."""
+        started = time.monotonic()
+        try:
+            with read_limit(READ_MAX):
+                yield
+        except ReadOutOfTime:
+            raise NotAnswering(str(app.localizedName() or f"pid {int(app.processIdentifier())}"),
+                               time.monotonic() - started) from None
+        finally:
+            trace.add_read_ms((time.monotonic() - started) * 1000.0)
 
     def _backing_scale(self, frame: tuple[float, float, float, float] | None = None) -> float:
         appkit, _, _, _ = frameworks._frameworks()
@@ -127,17 +143,19 @@ class WindowReading:
             return image, scale, ""
         cooldowns[int(window_id)] = now
         try:
-            recovered, new_scale, _activated = blank_capture.unocclude_blank_window(
-                capture=lambda: self._capture(pid, frame, window_id),
-                window_id=window_id,
-                pid=pid,
-                bounds=frame,
-                win=target,
-                comp=self,
-                launcher_pids=launcher_pids,
-                check=_check_cancelled,
-                restore_front=True,
-            )
+            # It changes the front window for a moment, so no other agent's input goes out meanwhile.
+            with self._lock:
+                recovered, new_scale, _activated = blank_capture.unocclude_blank_window(
+                    capture=lambda: self._capture(pid, frame, window_id),
+                    window_id=window_id,
+                    pid=pid,
+                    bounds=frame,
+                    win=target,
+                    comp=self,
+                    launcher_pids=launcher_pids,
+                    check=_check_cancelled,
+                    restore_front=True,
+                )
             return recovered, new_scale, "Screenshot note: window was un-occluded briefly so it could repaint."
         except blank_capture.BlankCaptureError as exc:
             return image, scale, f"Screenshot note: {exc}"
@@ -230,6 +248,10 @@ class WindowReading:
         frame and leaves the tree and its indices as they were. ``claim``
         (see :func:`base.claimed`) names a target that operates the window's
         content itself; that content is then left out of the tree.
+
+        A read takes READ_MAX seconds at most and leaves the backend lock to
+        the input of other agents and Live Control. The application's own lock
+        (``AppProvider.lock``) keeps two reads of one application apart.
         """
         include = str(include or "all").lower()
         if include not in INCLUDE:
@@ -238,10 +260,9 @@ class WindowReading:
         _, ax, _, _ = frameworks._frameworks()
         app = self.resolve_app(query, launch=launch)
         self._await_answer(app)
-        with self._lock:
+        with self._reading(app):
             app_pid = int(app.processIdentifier())
             root = ax.AXUIElementCreateApplication(app_pid)
-            ax.AXUIElementSetMessagingTimeout(root, 3.0)
             key = (session, app_pid)
             previous = self._states.get(key)
             if "_pick_window" in self.__dict__:
@@ -255,8 +276,6 @@ class WindowReading:
                                                            prefer_id=previous.window_id if previous else 0,
                                                            candidates=candidates)
             target_root = root if pid == app_pid else ax.AXUIElementCreateApplication(pid)
-            if pid != app_pid:
-                ax.AXUIElementSetMessagingTimeout(target_root, 3.0)
             followed = ""
             if previous is not None and window in (None, "") and window_id in (None, "", 0) and include != "screenshot":
                 fresh = self._new_front_window(target_root, previous)
@@ -345,34 +364,43 @@ class WindowReading:
                 previous.text_boxes = self._read_text(image, frame, scale) if previous.sparse else []
                 previous.shapes = self._read_shapes(image, frame, scale, previous.text_boxes) if previous.sparse else []
                 lines.append("")
-                lines.append("Tree not read (include=screenshot); element indices are those of the last tree.")
+                lines.append(TREE_NOT_READ)
                 lines.extend(self._text_section(previous.text_boxes, previous.shapes))
                 return Observation(text="\n".join(lines), image=image, app=name, sparse=previous.sparse,
                                    window_id=wid, pid=pid, window_title=title)
+            window_keys = frozenset(self._window_key(w) for w in windows)
+            # Last, with the time that is left: nothing is asked of the app after it.
             nodes, elements, complete = self._read_tree(target_root, target)
+            if not nodes and not complete:
+                raise ReadOutOfTime
+            # Cut before the element limit, the tree lacks parts the window shows: the text of the screenshot
+            # stands in for them, and no change is reported, as what was not read would count as gone.
+            short = not complete and len(nodes) < MAX_NODES
             left_out = _CLAIMED_ROLES if owner is not None else frozenset()
             if left_out:
                 nodes, elements, _ = leave_out(nodes, elements, left_out)
             prior = previous.snapshot if same_window else None
             fresh = number(nodes, prior)
-            body, is_diff = diff(prior if (as_diff and not full) else None, nodes)
+            body, is_diff = diff(prior if (as_diff and not full and not short) else None, nodes)
             state = WindowState(
                 pid=pid, window_title=title, window_id=wid,
                 elements={node.index: element for node, element in zip(nodes, elements)},
                 nodes=nodes, by_index={node.index: node for node in nodes}, snapshot=snapshot(nodes, fresh),
                 origin=(frame[0], frame[1]) if frame else (0.0, 0.0),
                 size=(frame[2], frame[3]) if frame else (0.0, 0.0), scale=scale, has_screenshot=image is not None,
-                window_keys=frozenset(self._window_key(w) for w in windows), left_out=left_out)
+                window_keys=window_keys, left_out=left_out)
             if include == "tree" and same_window and previous.has_screenshot:
                 state.scale, state.has_screenshot = previous.scale, True
             # A file dialog's file list is not in the tree, so its names come from the screenshot.
-            state.sparse = target is not None and (file_panel or _window_node_count(nodes) < OCR_SPARSE_NODES)
+            state.sparse = target is not None and (
+                file_panel or short or _window_node_count(nodes) < OCR_SPARSE_NODES)
             if state.sparse:
                 state.text_boxes = self._read_text(image, frame, scale)
                 state.shapes = self._read_shapes(image, frame, scale, state.text_boxes)
             self._states[key] = state
             if not complete:
-                lines.append(f"The tree was cut at {MAX_NODES} elements.")
+                lines.append(f"The tree was cut after {len(nodes)} elements: a read lists at most {MAX_NODES} and "
+                             f"takes at most {READ_MAX:g} s. A screenshot shows the rest of the window.")
             if promoted_tree:
                 lines.append("Read the element tree as well (include=all): this window had no previous state.")
             lines.append("")
@@ -402,7 +430,7 @@ class WindowReading:
     def _text_section(boxes: list[ocr.TextBox], shapes: list[ocr.Shape] = ()) -> list[str]:
         out = []
         if boxes:
-            out += ["", "Text on the screenshot (OCR; this app exposes little to Accessibility, so act on it "
+            out += ["", "Text on the screenshot (OCR; the tree lists little of this window, so act on it "
                         "with x,y at a line's centre):", ocr.render(boxes)]
         if shapes:
             out += ["", "Icons and controls without text on the screenshot (outlines; check the screenshot "
@@ -451,27 +479,26 @@ class WindowReading:
     def zoom(self, session: str, query: str, x, y, width, height) -> Observation:
         """A region of the last screenshot at the display's full pixel density."""
         _unlocked()
-        with self._lock:
-            app, state = self._state_for(session, query)
-            if not state.has_screenshot:
-                raise ComputerUseError("This window has no screenshot to zoom into; call get_state first.")
-            try:
-                px, py, pw, ph = (float(v) for v in (x, y, width, height))
-            except (TypeError, ValueError) as exc:
-                raise BadArgument("zoom needs x, y, width and height in screenshot pixels") from exc
-            full_w, full_h = state.size[0] * state.scale, state.size[1] * state.scale
-            px, py = max(0.0, px), max(0.0, py)
-            pw, ph = min(pw, full_w - px), min(ph, full_h - py)
-            if pw < 4 or ph < 4:
-                raise BadArgument(f"the region must lie inside the {int(full_w)}x{int(full_h)} screenshot")
-            region = (px / state.scale, py / state.scale, pw / state.scale, ph / state.scale)
-            image, scale = self._capture(state.pid, (*state.origin, *state.size), state.window_id, region=region)
-            if image is None:
-                raise ComputerUseError("The window could not be captured; call get_state again.")
-            text = (f"Zoomed region ({int(px)}, {int(py)}) {int(pw)}x{int(ph)} of the last screenshot, at "
-                    f"{scale:g}x pixels per point. Coordinates for actions still refer to the last screenshot, "
-                    "not to this image.")
-            return Observation.from_window(text, image, str(app.localizedName() or query), state)
+        app, state = self._state_for(session, query)
+        if not state.has_screenshot:
+            raise ComputerUseError("This window has no screenshot to zoom into; call get_state first.")
+        try:
+            px, py, pw, ph = (float(v) for v in (x, y, width, height))
+        except (TypeError, ValueError) as exc:
+            raise BadArgument("zoom needs x, y, width and height in screenshot pixels") from exc
+        full_w, full_h = state.size[0] * state.scale, state.size[1] * state.scale
+        px, py = max(0.0, px), max(0.0, py)
+        pw, ph = min(pw, full_w - px), min(ph, full_h - py)
+        if pw < 4 or ph < 4:
+            raise BadArgument(f"the region must lie inside the {int(full_w)}x{int(full_h)} screenshot")
+        region = (px / state.scale, py / state.scale, pw / state.scale, ph / state.scale)
+        image, scale = self._capture(state.pid, (*state.origin, *state.size), state.window_id, region=region)
+        if image is None:
+            raise ComputerUseError("The window could not be captured; call get_state again.")
+        text = (f"Zoomed region ({int(px)}, {int(py)}) {int(pw)}x{int(ph)} of the last screenshot, at "
+                f"{scale:g}x pixels per point. Coordinates for actions still refer to the last screenshot, "
+                "not to this image.")
+        return Observation.from_window(text, image, str(app.localizedName() or query), state)
 
     def find(self, session: str, query: str, text: str = "", role: str = "") -> str:
         """Elements of the last full tree whose label, value or placeholder contains ``text``."""
@@ -479,33 +506,32 @@ class WindowReading:
         wanted_role = str(role or "").strip().lower()
         if not needle and not wanted_role:
             raise BadArgument("find needs text, role, or both")
-        with self._lock:
-            app, state = self._state_for(session, query)
-            name = str(app.localizedName() or query) if app is not None else ""
-            hits = []
-            for node in state.nodes:
-                if wanted_role and wanted_role not in (node.role.lower(), role_name(node.role).lower(),
-                                                       role_name(node.role, node.subrole).lower()):
-                    continue
-                haystack = " ".join(_BIDI_MARKS.sub("", f"{node.label} {node.value} {node.placeholder}").split()).lower()
-                if needle and needle not in haystack:
-                    continue
-                hits.append(f"{node.index} {node.body()}")
-            if not hits and needle and not wanted_role and state.has_screenshot:
-                if not state.text_boxes:
-                    image, scale = self._capture(state.pid, (*state.origin, *state.size), state.window_id)
-                    if image is not None and abs(scale - state.scale) < 1e-3:
-                        state.text_boxes = self._read_text(image, (*state.origin, *state.size), scale)
-                seen = ocr.matching(state.text_boxes, needle)
-                if seen:
-                    found = (f"no element matches, but the screenshot shows {len(seen)} line(s) with that text "
-                             "(OCR; act with x,y at the centre):\n" + ocr.render(seen[:60]))
-                    return Report.for_window(found, name, state)
-            if not hits:
-                return Report.for_window("no element of the last tree matches; call get_state for a fresh tree, or scroll",
-                                         name, state)
-            more = f"\n…and {len(hits) - 60} more; narrow the search." if len(hits) > 60 else ""
-            return Report.for_window(f"{len(hits)} match(es):\n" + "\n".join(hits[:60]) + more, name, state)
+        app, state = self._state_for(session, query)
+        name = str(app.localizedName() or query) if app is not None else ""
+        hits = []
+        for node in state.nodes:
+            if wanted_role and wanted_role not in (node.role.lower(), role_name(node.role).lower(),
+                                                   role_name(node.role, node.subrole).lower()):
+                continue
+            haystack = " ".join(_BIDI_MARKS.sub("", f"{node.label} {node.value} {node.placeholder}").split()).lower()
+            if needle and needle not in haystack:
+                continue
+            hits.append(f"{node.index} {node.body()}")
+        if not hits and needle and not wanted_role and state.has_screenshot:
+            if not state.text_boxes:
+                image, scale = self._capture(state.pid, (*state.origin, *state.size), state.window_id)
+                if image is not None and abs(scale - state.scale) < 1e-3:
+                    state.text_boxes = self._read_text(image, (*state.origin, *state.size), scale)
+            seen = ocr.matching(state.text_boxes, needle)
+            if seen:
+                found = (f"no element matches, but the screenshot shows {len(seen)} line(s) with that text "
+                         "(OCR; act with x,y at the centre):\n" + ocr.render(seen[:60]))
+                return Report.for_window(found, name, state)
+        if not hits:
+            return Report.for_window("no element of the last tree matches; call get_state for a fresh tree, or scroll",
+                                     name, state)
+        more = f"\n…and {len(hits) - 60} more; narrow the search." if len(hits) > 60 else ""
+        return Report.for_window(f"{len(hits)} match(es):\n" + "\n".join(hits[:60]) + more, name, state)
 
     def start_audio(self, session: str, query: str, max_duration=None) -> Report:
         """Record what ``query`` plays until stop_audio or the limit."""
@@ -553,22 +579,24 @@ class WindowReading:
         pid = int(app.processIdentifier())
         previous = self._states.get((session, pid))
         root = ax.AXUIElementCreateApplication(pid)
-        window, target_pid = self._pick_window_with_owner(
-            root, None, app=app, prefer_id=previous.window_id if previous else 0)
+        with self._reading(app):
+            window, target_pid = self._pick_window_with_owner(
+                root, None, app=app, prefer_id=previous.window_id if previous else 0)
         target_root = root if target_pid == pid else ax.AXUIElementCreateApplication(target_pid)
         start = time.monotonic()
         time.sleep(SETTLE_MIN)
-        last, busy = self._quick_signature(target_root, window)
+        last, busy = None, False
         while True:
-            elapsed = time.monotonic() - start
-            if elapsed >= (BUSY_MAX if busy else SETTLE_MAX):
+            try:
+                with read_limit(start + (BUSY_MAX if busy else SETTLE_MAX) - time.monotonic()):
+                    current, busy = self._quick_signature(target_root, window)
+            except ReadOutOfTime:
                 break
-            _check_cancelled()
-            time.sleep(0.2)
-            current, busy = self._quick_signature(target_root, window)
-            if current == last and not busy:
+            if (current == last and not busy) or time.monotonic() - start >= (BUSY_MAX if busy else SETTLE_MAX):
                 break
             last = current
+            _check_cancelled()
+            time.sleep(0.2)
         return time.monotonic() - began
 
     def _quick_signature(self, root, window) -> tuple[tuple, bool]:

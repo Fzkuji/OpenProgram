@@ -53,11 +53,6 @@ SEND_REFUSALS: dict[str, SendRefusal] = {
         "message_zh": "消息未发送：保存这个对话的电脑没有连接。",
         "retryable": True,
     },
-    "ui_verification_active": {
-        "message": "The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.",
-        "message_zh": "消息未发送：OpenProgram 正在检查更新，检查结束后可以重新发送。",
-        "retryable": True,
-    },
     "unknown_action": {
         "message": "The message was not sent: this Worker does not take messages.",
         "message_zh": "消息未发送：这个 Worker 不接收消息。",

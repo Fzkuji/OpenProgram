@@ -35,7 +35,7 @@ def test_only_what_can_be_made_again_ends_sooner_while_memory_is_short(monkeypat
     assert idle_reaper.look() == {
         "language servers": 2, "MCP servers": 1, "containers": 2, "Claude plan runs": 2, "after it": 3}
     sooner = 60.0 if short else None
-    assert asked == {"language servers": sooner, "MCP servers": None, "containers": sooner,
+    assert asked == {"language servers": sooner, "MCP servers": None, "containers": None,
                      "Claude plan runs": sooner}
 
 

@@ -99,8 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--profile",
-        default=os.environ.get("OPENPROGRAM_LIVE_PROFILE", "dev"),
-        help="Local profile to stage read-only credentials from (default: dev).",
+        default=os.environ.get("OPENPROGRAM_LIVE_PROFILE", "default"),
+        help="Local profile to stage read-only credentials from (default: the usual one).",
     )
     parser.add_argument(
         "--list-providers",

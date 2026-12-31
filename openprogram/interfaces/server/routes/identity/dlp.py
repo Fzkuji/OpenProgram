@@ -10,7 +10,6 @@ from fastapi.responses import JSONResponse
 from openprogram.interfaces.server.rbac import authorize_route_actor
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.safeguards.dlp import DLPPolicy, get_anomaly_detector, get_dlp_engine
-from openprogram.state.org_hierarchy import workspace_belongs_to_org
 
 router = APIRouter()
 
@@ -35,17 +34,8 @@ def _resolve_scope(
         return None, None, None, False
     if st == "workspace":
         eff_sid = sid or (str((actor or {}).get("workspace_id") or "") or "default")
-        if _is_scoped(actor):
-            actor_ws = (actor or {}).get("workspace_id")
-            actor_org = (actor or {}).get("org_id")
-            if isinstance(actor_ws, str) and actor_ws:
-                if actor_ws != eff_sid:
-                    return None, None, eff_sid, False
-            elif isinstance(actor_org, str) and actor_org:
-                if not workspace_belongs_to_org(eff_sid, actor_org):
-                    return None, None, eff_sid, False
-            else:
-                return None, None, eff_sid, False
+        if _is_scoped(actor) and (actor or {}).get("workspace_id") != eff_sid:
+            return None, None, eff_sid, False
         return None, eff_sid, eff_sid, True
     if st == "org":
         if not sid:
@@ -163,17 +153,8 @@ async def inspect_dlp_text(request: Request):
     if err_code:
         return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
 
-    if _is_scoped(actor) and ws is not None:
-        actor_ws = (actor or {}).get("workspace_id")
-        actor_org = (actor or {}).get("org_id")
-        if isinstance(actor_ws, str) and actor_ws:
-            if actor_ws != ws:
-                return JSONResponse({"error": "forbidden"}, status_code=403)
-        elif isinstance(actor_org, str) and actor_org:
-            if not workspace_belongs_to_org(ws, actor_org):
-                return JSONResponse({"error": "forbidden"}, status_code=403)
-        else:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+    if _is_scoped(actor) and ws is not None and (actor or {}).get("workspace_id") != ws:
+        return JSONResponse({"error": "forbidden"}, status_code=403)
 
     eff_ws = (
         str((actor or {}).get("workspace_id") or ws or "default")
@@ -215,18 +196,10 @@ async def list_dlp_anomalies(
     target_key = actor_key
     if _is_scoped(actor) and actor is not None:
         ws = actor.get("workspace_id")
-        org = actor.get("org_id")
         principal = str(actor.get("principal_id") or "")
         if isinstance(ws, str) and ws:
             allowed_keys = {k for k in (principal, f"workspace:{ws}") if k}
             target_key = actor_key if (actor_key and actor_key in allowed_keys) else (principal or f"workspace:{ws}")
-        elif isinstance(org, str) and org:
-            if actor_key and actor_key.startswith("workspace:") and workspace_belongs_to_org(actor_key.split(":", 1)[1], org):
-                target_key = actor_key
-            elif principal:
-                target_key = principal
-            else:
-                return JSONResponse({"error": "forbidden"}, status_code=403)
         else:
             if not principal:
                 return JSONResponse({"error": "forbidden"}, status_code=403)

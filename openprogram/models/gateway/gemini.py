@@ -119,23 +119,6 @@ def _effort(config: dict[str, Any]) -> str | None:
     return None
 
 
-def level_asked(body: Any) -> bool:
-    """The request names a thinking level of its own (magpie ``agyLevelAsked``):
-    Antigravity CLI's ``/effort`` on a Google model it knows, or ``--effort``
-    at launch, the user's pick of the moment, which beats the agent's pick
-    (``agent_effort``) that stands for sessions sending only a budget of -1."""
-    if not isinstance(body, dict):
-        return False
-    for config_key, thinking_key, level_key in (("generationConfig", "thinkingConfig", "thinkingLevel"),
-                                                 ("generation_config", "thinking_config", "thinking_level")):
-        config = body.get(config_key)
-        thinking = config.get(thinking_key) if isinstance(config, dict) else None
-        level = thinking.get(level_key) if isinstance(thinking, dict) else None
-        if isinstance(level, str) and level.strip():
-            return True
-    return False
-
-
 def _result_text(response: Any) -> tuple[str, bool]:
     """What a tool said: Gemini CLI wraps it in ``{output}`` or ``{error}``."""
     if isinstance(response, dict) and len(response) == 1:
@@ -436,11 +419,10 @@ def count_tokens(body: Any) -> dict[str, int]:
     return {"totalTokens": cv.estimate_tokens(texts, images)}
 
 
-def models_body(agent: str = "") -> dict[str, Any]:
+def models_body() -> dict[str, Any]:
     from .conversion import enabled_model_refs
-    from .model_information import shown_rows
     out = []
-    for row in shown_rows(agent, enabled_model_refs()):
+    for row in enabled_model_refs():
         entry: dict[str, Any] = {"name": f"models/{row['id']}", "displayName": row.get("name") or row["id"],
                                  "description": f"{row.get('name') or row['id']} via OpenProgram",
                                  "supportedGenerationMethods": list(_GENERATE)}

@@ -218,7 +218,8 @@ async def _client(httpx: Any, route: str) -> AsyncIterator[Any]:
         verify = tls or ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         kept = _clients[key] = _Kept(httpx.AsyncClient(
             verify=verify, trust_env=False, follow_redirects=False,
-            proxy=httpx.Proxy(proxy, ssl_context=tls) if proxy else None,
+            # A context is only for the connection to a proxy that is itself reached over TLS.
+            proxy=httpx.Proxy(proxy, ssl_context=tls if proxy.startswith("https://") else None) if proxy else None,
             limits=httpx.Limits(max_connections=None, max_keepalive_connections=8, keepalive_expiry=IDLE_SECONDS),
             # An answer may take as long as one asked there: the client decides how long it waits.
             timeout=httpx.Timeout(None, connect=4.0 if links._is_local_route(route) else 12.0)))
@@ -387,7 +388,7 @@ async def _carry_socket(scope: dict, receive, send, ended: asyncio.Event) -> Non
     routes, token = await asyncio.to_thread(_paired, machine_id)
     closed = (await asyncio.to_thread(importlib.import_module, "websockets.exceptions")).ConnectionClosed
     try:
-        _route, there = await links.open_best_socket(routes, token, preferred=links.route_of(machine_id))
+        _route, there = await links.open_best_socket(routes, token, preferred=links.route_of(machine_id), known=True)
     except Exception as exc:
         if getattr(getattr(exc, "response", None), "status_code", None) in (401, 403):
             raise _Refused(424, "machine_revoked") from None

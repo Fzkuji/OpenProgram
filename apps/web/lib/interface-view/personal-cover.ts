@@ -60,19 +60,6 @@ function wantedNames(): string[] {
   return own && own !== DEFAULT_USER_PROFILE.name ? [own, ...storedNames()] : storedNames();
 }
 
-/** A text that leaves the page, such as a notification: what the page would
- *  cover is replaced while personal information is hidden. */
-export function withoutPersonal(text: string): string {
-  if (!interfaceView().hidePersonal) return text;
-  let shown = "";
-  let from = 0;
-  for (const [start, end] of personalMatcher(wantedNames())(text)) {
-    shown += `${text.slice(from, start)}•••`;
-    from = end;
-  }
-  return shown + text.slice(from);
-}
-
 class Cover {
   private readonly highlight = new Highlight();
   private readonly covered = new Map<Text, StaticRange[]>();

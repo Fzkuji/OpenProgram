@@ -19,12 +19,12 @@ def _waiting_skills(project: Any) -> list[dict[str, str]]:
     from openprogram.extensions.skills.loader import all_skills
     from openprogram.state.store.project.current import folder_of
 
-    folder = folder_of(project)
-    if folder is None:
-        return []
+    skills = all_skills(folder_of(project))
+    usable = {s.name for s in skills if s.trusted}
     return [
-        {"name": s.name, "description": s.description, "source": s.source, "project_id": project.id}
-        for s in all_skills(folder) if s.source == "project" and not s.trusted
+        {"name": s.name, "description": s.description, "source": s.source,
+         **({"project_id": project.id} if s.source == "project" else {})}
+        for s in skills if not s.trusted and (s.source == "project" or s.name not in usable)
     ]
 
 

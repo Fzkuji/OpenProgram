@@ -19,9 +19,3 @@ def test_only_the_signing_module_changes_a_keychain_or_the_search_list() -> None
                for path in tracked_source_files("openprogram", "apps", "scripts", "examples", "website", ".github")
                if _COMMANDS.search(path.read_text(encoding="utf-8", errors="replace"))}
     assert callers <= {OWNER}, "use signing_keychain.on_search_list, unlock and create"
-
-
-def test_what_is_signed_again_follows_the_module() -> None:
-    """A deploy signs the App and the helper again when what signs them changed."""
-    for script in ("install-dev-app.sh", "refresh-dev-instance.sh"):
-        assert OWNER in (ROOT / "scripts/local-instances" / script).read_text(encoding="utf-8"), script

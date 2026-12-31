@@ -108,10 +108,10 @@ def test_ws_channel_account_idempotent_and_binding_normalizes_peer(tmp_path, mon
 
     ws = _FakeWS()
     asyncio.run(handle_add_channel_account(
-        ws, {"channel": "telegram", "account_id": "bot1", "token": "t1"},
+        ws, {"channel": "telegram", "account_id": "bot1", "credentials": {"bot_token": "t1"}},
     ))
     asyncio.run(handle_add_channel_account(
-        ws, {"channel": "telegram", "account_id": "bot1", "token": "t2"},
+        ws, {"channel": "telegram", "account_id": "bot1", "credentials": {"bot_token": "t2"}},
     ))
     assert ws.sent[-1]["data"]["ok"] is True
     assert _acc.load_credentials("telegram", "bot1")["bot_token"] == "t2"
@@ -165,7 +165,6 @@ def test_shared_rest_ws_validation_helpers():
     from openprogram.interfaces.server.request_validation import (
         validate_agent_create_payload,
         validate_agent_delete,
-        validate_channel_account_payload,
         validate_channel_binding_payload,
         validate_set_setting_payload,
     )
@@ -200,16 +199,6 @@ def test_shared_rest_ws_validation_helpers():
         validate_agent_delete(None)
     with pytest.raises(PermissionError, match="default agent"):
         validate_agent_delete(SimpleNamespace(default=True))
-
-    assert validate_channel_account_payload(" Telegram ", " bot1 ", " tok-1 ") == (
-        "telegram",
-        "bot1",
-        "tok-1",
-    )
-    with pytest.raises(ValueError, match="channel, account_id, and token"):
-        validate_channel_account_payload("telegram", "bot1", "   ")
-    with pytest.raises(ValueError, match="telegram/discord/slack"):
-        validate_channel_account_payload("wechat", "default", "tok")
 
     assert validate_channel_binding_payload(
         " main ",
@@ -332,18 +321,18 @@ def test_channel_traversal_loopback_slack_wechat_and_gateway_local(tmp_path, mon
     remote_ws.client = SimpleNamespace(host="198.51.100.2")
     remote_ws.headers = {}
     asyncio.run(handle_add_channel_account(
-        remote_ws, {"channel": "telegram", "account_id": "bot1", "token": "t1"},
+        remote_ws, {"channel": "telegram", "account_id": "bot1", "credentials": {"bot_token": "t1"}},
     ))
     assert remote_ws.sent[-1]["data"]["ok"] is False
 
     # Slack requires both bot_token and app_token.
     ws = _FakeWS()
     asyncio.run(handle_add_channel_account(
-        ws, {"channel": "slack", "account_id": "work", "token": "xoxb-1"},
+        ws, {"channel": "slack", "account_id": "work", "credentials": {"bot_token": "xoxb-1"}},
     ))
     assert ws.sent[-1]["data"]["ok"] is False
     asyncio.run(handle_add_channel_account(
-        ws, {"channel": "slack", "account_id": "work", "token": "xoxb-1", "app_token": "xapp-1"},
+        ws, {"channel": "slack", "account_id": "work", "credentials": {"bot_token": "xoxb-1", "app_token": "xapp-1"}},
     ))
     assert ws.sent[-1]["data"]["ok"] is True
     assert _acc.is_configured("slack", "work") is True

@@ -36,7 +36,6 @@ from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
-from openprogram.host._platform.dev_releases import own_interpreter
 from openprogram.host._platform.process_ownership import (
     ProcessTreeOwner, low_priority_creation_flags, lower_priority,
 )
@@ -167,10 +166,10 @@ class _Child:
 
 
 def child_command(process: str) -> list[str]:
-    """The child runs the code of the Worker, also after a deploy; ``-B`` because installed files are sealed,
+    """The child runs the code of the Worker, also after an update; ``-B`` because installed files are sealed,
     ``-X utf8`` as the Worker runs on Windows, which ``-I`` keeps the environment from saying."""
     isolated = ["-I"] if sys.flags.isolated else []
-    return [own_interpreter(), *isolated, "-B", "-X", "utf8", "-m", "openprogram.operations.utility_host", process]
+    return [sys.executable, *isolated, "-B", "-X", "utf8", "-m", "openprogram.operations.utility_host", process]
 
 
 class UtilityHost:

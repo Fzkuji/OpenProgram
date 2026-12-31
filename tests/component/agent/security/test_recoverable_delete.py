@@ -714,15 +714,29 @@ def test_a_python_child_loads_its_own_packages_before_those_beside_openprogram(t
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_agent_node_sync_callback_and_promises_deletions_are_recoverable(agent_run):
     from openprogram.host.backend.local import LocalBackend
+    from openprogram.host.sandbox.recoverable_delete import restore_deleted
 
     work = agent_run / "node-work"
     work.mkdir()
-    for name in ("sync.txt", "callback.txt", "promise.txt"):
+    names = ("sync.txt", "callback.txt", "promise.txt", "buffer.txt", "url \u6587\u4ef6\u2028.txt")
+    for name in names:
         (work / name).write_text(name)
+    (work / "tree" / "inner").mkdir(parents=True)
+    (work / "empty").mkdir()
     script = work / "delete.cjs"
+    # A process is started only for what a rename cannot do.
     script.write_text(
-        "const fs=require('fs');\n"
+        "const fs=require('fs'), assert=require('assert');\n"
+        "require('child_process').spawnSync=() => { throw new Error('started a process'); };\n"
+        "assert.throws(() => fs.rmdirSync('tree'), {code: 'ENOTEMPTY'});\n"
+        "assert.throws(() => fs.unlinkSync('tree'), {code: 'EISDIR'});\n"
+        "assert.throws(() => fs.unlinkSync('missing'), {code: 'ENOENT'});\n"
+        "fs.rmSync('missing', {force: true});\n"
+        "fs.rmSync('tree', {recursive: true});\n"
+        "fs.rmdirSync('empty');\n"
         "fs.unlinkSync('sync.txt');\n"
+        "fs.unlinkSync(Buffer.from('buffer.txt'));\n"
+        "fs.unlinkSync(require('url').pathToFileURL('url \\u6587\\u4ef6\\u2028.txt'));\n"
         "fs.unlink('callback.txt', async (error) => {\n"
         "  if (error) throw error;\n"
         "  await fs.promises.rm('promise.txt');\n"
@@ -732,37 +746,34 @@ def test_agent_node_sync_callback_and_promises_deletions_are_recoverable(agent_r
     result = LocalBackend().run(f"node {shlex.quote(str(script))}", 10, str(work))
 
     assert result.exit_code == 0, result.stderr
-    assert not any((work / name).exists() for name in ("sync.txt", "callback.txt", "promise.txt"))
+    assert [path.name for path in work.iterdir()] == ["delete.cjs"]
     trash = agent_run / "home" / ".openprogram" / "trash" / "session_one" / "turn_two"
-    assert len(_manifest(trash)) == 3
+    entries = {Path(item["original_path"]).name: item for item in _manifest(trash)}
+    assert set(entries) == {*names, "tree", "empty"}
+    assert entries["tree"]["kind"] == "directory" and entries["sync.txt"]["kind"] == "file"
+    restored = restore_deleted(entries["url \u6587\u4ef6\u2028.txt"]["id"], trash_root=trash)
+    assert restored == work / "url \u6587\u4ef6\u2028.txt" and restored.is_file()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_agent_node_rejects_buffer_and_file_url_paths_without_deleting(agent_run):
+def test_a_node_child_cannot_delete_the_trash_or_the_current_folder(agent_run):
     from openprogram.host.backend.local import LocalBackend
 
-    work = agent_run / "node-unsupported"
+    work = agent_run / "node-refused"
     work.mkdir()
-    buffer_target = work / "buffer.txt"
-    url_target = work / "url.txt"
-    buffer_target.write_text("buffer")
-    url_target.write_text("url")
-    script = work / "unsupported.cjs"
+    (work / "keep.txt").write_text("keep")
+    script = work / "refused.cjs"
     script.write_text(
-        "const fs=require('node:fs');\n"
-        "const {pathToFileURL}=require('node:url');\n"
-        "let rejected=0;\n"
-        "try { fs.unlinkSync(Buffer.from('buffer.txt')); } catch { rejected++; }\n"
-        "try { fs.unlinkSync(pathToFileURL('url.txt')); } catch { rejected++; }\n"
-        "if (rejected !== 2) process.exit(3);\n"
-        "if (!fs.existsSync('buffer.txt') || !fs.existsSync('url.txt')) process.exit(4);\n"
+        "const fs=require('fs'), path=require('path'), assert=require('assert');\n"
+        "const trash=process.env.OPENPROGRAM_RECOVERABLE_TRASH;\n"
+        "for (const target of ['.', '..', path.dirname(trash)])\n"
+        "  assert.throws(() => fs.rmSync(target, {recursive: true}), {code: /EIO|EINVAL/});\n"
     )
 
-    result = LocalBackend().run(f"node {shlex.quote(str(script))}", 10, str(work))
+    result = LocalBackend().run(f"node {shlex.quote(str(script))}", 30, str(work))
 
     assert result.exit_code == 0, result.stderr
-    assert buffer_target.read_text() == "buffer"
-    assert url_target.read_text() == "url"
+    assert (work / "keep.txt").is_file()
 
 
 @pytest.mark.slow

@@ -56,7 +56,7 @@ test("a frame without session_id goes to the run that owns its msg_id", () => {
     { id: "m1_reply", role: "assistant", rowKind: "assistant", content: "", status: "running", blocks: [] },
   ]);
   rows.putRow("s_open", { id: "o1", role: "user", rowKind: "user", content: "hello", status: "done" });
-  store.setRunningTaskFor("s_run", { session_id: "s_run", msg_id: "m1" }, "never");
+  store.setRunningTaskFor("s_run", { session_id: "s_run", msg_id: "m1" });
   store.setCurrentConv("s_open");
 
   frame({ type: "stream_event", msg_id: "m1", row_id: "m1_reply", item_id: "b0", item_index: 0, offset: 0, event: { type: "text", text: "Applying" } });

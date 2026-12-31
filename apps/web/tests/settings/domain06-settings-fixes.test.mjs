@@ -16,6 +16,7 @@ const { computeYAxisTicks } = await import("../../components/settings/token-usag
 const { fmtCost } = await import("../../components/settings/token-usage/index.tsx");
 const { matchesShortcutQuery } = await import("../../components/settings/sections/keyboard-search.ts");
 const { filterSettingsGroups, SETTINGS_TAB_KEYWORDS } = await import("../../components/settings/settings-nav-search.ts");
+const { SETTINGS_TABS, settingsTabOf } = await import("../../components/settings/settings-tabs.ts");
 const { summary } = await import("../../components/settings/machines-settings.tsx");
 
 const enText = (en) => en;
@@ -121,10 +122,16 @@ describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
   const ids = (q) => filterSettingsGroups(GROUPS, q).flatMap((g) => g.tabs.map((t) => t.id));
 
   test("the page's tabs, this list and the keywords name the same subpages", () => {
-    const layout = readFileSync(new URL("../../components/settings/settings-tabs-layout.tsx", import.meta.url), "utf8");
-    const tabs = [...layout.matchAll(/id: "(\w+)" as const, href: "([^"]+)"/g)].map(([, id, href]) => [id, href]);
-    assert.deepEqual(tabs, GROUPS.flatMap((g) => g.tabs.map((t) => [t.id, t.href])));
+    assert.deepEqual(SETTINGS_TABS.map((tab) => tab.id), ids(""));
+    assert.equal(settingsTabOf("/settings/storage"), "storage");
+    assert.equal(settingsTabOf("/settings"), "general");
     assert.deepEqual(Object.keys(SETTINGS_TAB_KEYWORDS).sort(), ids("").sort());
+  });
+
+  test("the command palette takes its Settings pages and their words from this list", () => {
+    const palette = readFileSync(new URL("../../components/command-palette.tsx", import.meta.url), "utf8");
+    assert.match(palette, /\.\.\.SETTINGS_TABS\.map\(.*keywords: SETTINGS_TAB_KEYWORDS\[id\]/);
+    assert.doesNotMatch(palette, /"\/settings\//);
   });
 
   test("returns all 20 subpages when query is blank and narrows by EN & ZH keywords", () => {

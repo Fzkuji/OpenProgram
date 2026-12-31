@@ -12,8 +12,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const FIRST_WEB_PORT = 18100;
-// The ports a profile chooses from (ports.py WEB_PORT_SPAN); the development
-// instance's 18200 is outside them.
+// The ports a profile chooses from (ports.py WEB_PORT_SPAN).
 const WEB_PORT_SPAN = 100;
 const RECORD_FILE = "web-port";
 
@@ -59,15 +58,13 @@ function recordedPort(stateDir) {
 }
 
 /**
- * The port and where it comes from: "env" (OPENPROGRAM_WEB_PORT), "instance"
- * (the development App's instance.json), "settings" (ui.web_port), "record"
- * (chosen at the profile's first start) or "default" (no worker has started
- * yet; it will record 18100 unless something else holds it).
+ * The port and where it comes from: "env" (OPENPROGRAM_WEB_PORT), "settings"
+ * (ui.web_port), "record" (chosen at the profile's first start) or "default"
+ * (no worker has started yet; it will record 18100 unless something else holds it).
  */
-function resolveWebPort({ env = process.env, instance, stateDir }) {
+function resolveWebPort({ env = process.env, stateDir }) {
   const fromEnv = validPort(env.OPENPROGRAM_WEB_PORT);
   if (fromEnv) return { port: fromEnv, source: "env" };
-  if (instance?.development) return { port: instance.port, source: "instance" };
   const fromSettings = settingsPort(stateDir);
   if (fromSettings) return { port: fromSettings, source: "settings" };
   const fromRecord = recordedPort(stateDir);
@@ -81,9 +78,9 @@ function isChosenWebPort(value) {
   return port !== null && port >= FIRST_WEB_PORT && port < FIRST_WEB_PORT + WEB_PORT_SPAN;
 }
 
-/** Whether the worker never moves this port: the user or the instance set it. */
+/** Whether the worker never moves this port: the user set it. */
 function portIsFixed(choice) {
-  return choice.source === "env" || choice.source === "instance" || choice.source === "settings";
+  return choice.source === "env" || choice.source === "settings";
 }
 
 /**
@@ -92,15 +89,13 @@ function portIsFixed(choice) {
  * left to the worker so it can move it.
  */
 function workerPortEnv(choice) {
-  return choice.source === "env" || choice.source === "instance"
-    ? { OPENPROGRAM_WEB_PORT: String(choice.port) }
-    : {};
+  return choice.source === "env" ? { OPENPROGRAM_WEB_PORT: String(choice.port) } : {};
 }
 
 /** The port the files name now, when the worker moved it after this App started. */
-function movedWebPort(choice, { env = process.env, instance, stateDir }) {
+function movedWebPort(choice, { env = process.env, stateDir }) {
   if (portIsFixed(choice)) return null;
-  const now = resolveWebPort({ env, instance, stateDir });
+  const now = resolveWebPort({ env, stateDir });
   return now.port !== choice.port ? now.port : null;
 }
 

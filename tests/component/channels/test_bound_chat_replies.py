@@ -398,8 +398,10 @@ def test_an_app_turn_paused_twice_sends_each_part_once(world):
     first = _attempt(resumed=False, stream=[
         _text("Checking files."), _tool_use(), _text("Now deleting X."), _tool_use()])
     first.pause()
+    assert B.wait_for_deliveries(10)  # a person answers in between
     second = _attempt(resumed=True, stream=[_text("Deleted X. Deleting Y."), _tool_use()])
     second.pause()
+    assert B.wait_for_deliveries(10)
     third = _attempt(resumed=True, stream=[_text("Done.")])
     third.finish("Now deleting X.Deleted X. Deleting Y.Done.")
     assert B.wait_for_deliveries(10)

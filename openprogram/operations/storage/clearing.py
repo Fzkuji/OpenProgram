@@ -17,6 +17,7 @@ from typing import Any
 from openprogram.host._platform.language import tr
 from openprogram.host._platform.disk_space import bytes_below
 
+from . import update_copies
 from .categories import BY_ID
 
 _log = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ def clearable(identifier: str, measured: dict[str, Any] | None) -> int:
     """
     measured = measured or {}
     if identifier == "backups":
-        return sum(size for _path, size in _older_backups())
+        sizes = measured.get("update_copies") or {}
+        return sum(size for _path, size in _older_backups()) + sum(sizes.get(row["name"], 0) for row in update_copies.listed()[1:])
     if identifier == "browser":
         return measured.get("recordings", 0)
     stays = (measured.get("stays") or {}).get(identifier, 0)
@@ -180,7 +182,14 @@ def _backups() -> tuple[int, int]:
 
     if backup_requests.running() or backup_requests.pending_restore():
         raise ClearError("in_use", tr("A backup or a restore is running.", "正在备份或恢复。"))
-    return _remove([path for path, _size in _older_backups()])
+    freed, left = _remove([path for path, _size in _older_backups()])
+    for row in update_copies.listed()[1:]:
+        try:
+            size, gone = update_copies.delete(row["name"])
+        except OSError:
+            size, gone = 0, False
+        freed, left = freed + size, left + (not gone)
+    return freed, left
 
 
 def _trash() -> tuple[int, int]:

@@ -279,14 +279,22 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
   // resize re-wraps the text and so moves the offset too, once a frame
   // through a whole sidebar drag; those scrolls measure, they do not reveal.
   let size = `${el.clientWidth}x${el.clientHeight}`;
+  let boxSize = "";
   let resizedAt = -Infinity;
   const onScroll = () => schedule(performance.now() - resizedAt > RESIZE_SCROLL_MS);
   const onMeasure = () => schedule(false);
-  const onResize = () => {
-    const next = `${el.clientWidth}x${el.clientHeight}`;
-    if (next !== size) {
-      size = next;
-      resizedAt = performance.now();
+  const onResize = (entries?: ResizeObserverEntry[]) => {
+    const rect = entries?.[entries.length - 1]?.contentRect;
+    if (typeof rect?.width === "number" && typeof rect?.height === "number") {
+      const next = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+      if (boxSize && next !== boxSize) resizedAt = performance.now();
+      boxSize = next;
+    } else {
+      const next = `${el.clientWidth}x${el.clientHeight}`;
+      if (next !== size) {
+        size = next;
+        resizedAt = performance.now();
+      }
     }
     onMeasure();
   };

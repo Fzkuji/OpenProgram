@@ -75,7 +75,7 @@
 <tr><th scope="row">打开</th><td>点击侧边栏左上角<strong>新聊天</strong>下方的<strong>搜索</strong>，或在任意位置按 <strong>⌘K</strong>（<strong>Ctrl+K</strong>），终端除外（归终端）；再按或 Escape 关闭</td></tr>
 <tr><th scope="row"><strong>分类</strong></th><td>通过标签栏或 <strong>←</strong>/<strong>→</strong> 在<strong>全部</strong>、<strong>对话</strong>、<strong>项目</strong>、<strong>程序</strong>与<strong>页面</strong>间切换</td></tr>
 <tr><th scope="row"><strong>对话</strong></th><td>优先列出最近未归档对话，显示所属项目与<strong>运行中</strong> / 相对时间；输入时同时搜索标题、预览、项目、渠道、消息正文和已归档历史</td></tr>
-<tr><th scope="row"><strong>操作</strong></th><td>新聊天、项目、程序、全部页面，以及聊天所在仓库的拉取请求</td></tr>
+<tr><th scope="row"><strong>操作</strong></th><td>新聊天、项目、程序、全部页面、每个设置页，以及聊天所在仓库的拉取请求</td></tr>
 </tbody>
 </table>
 
@@ -139,12 +139,14 @@
 <thead class="sr"><tr><th scope="col">队列项</th><th scope="col">含义或效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><strong>下一轮</strong></th><td>等待中</td></tr>
+<tr><th scope="row"><strong>插入当前轮</strong></th><td>运行中的轮次在下一步读取它</td></tr>
+<tr><th scope="row"><strong>用量限制</strong>、<strong>已归档</strong></th><td>限制重置后，或对话取消归档后发送。点<strong>立即发送</strong>则不等待</td></tr>
 <tr><th scope="row"><strong>等待连接</strong></th><td>连接恢复后发送</td></tr>
-<tr><th scope="row"><strong>未发送</strong>、<strong>未确认</strong></th><td>失败后。不阻挡后面的消息。重试同一命令，绝不作为新轮次重发。</td></tr>
+<tr><th scope="row"><strong>未发送</strong>、<strong>发送结果待确认</strong></th><td>失败后，并写明原因。不阻挡后面的消息。未确认的消息原样再次发送，不会启动第二个轮次</td></tr>
 <tr><th scope="row">悬停一行</th><td>时间和操作</td></tr>
 <tr><th scope="row">点文字</th><td>完整消息和附件；点附件预览</td></tr>
 <tr><th scope="row">编辑</th><td>文本和文件；保存保持位置，取消保持内容。完成前这条消息暂不发送。</td></tr>
-<tr><th scope="row"><strong>加入当前轮次</strong></th><td>与插话相同；显示在运行中回复末尾，此后不能编辑或移除</td></tr>
+<tr><th scope="row"><strong>插入当前轮</strong></th><td>与插话相同。轮次读取之前可以编辑或移除</td></tr>
 <tr><th scope="row">移除、<strong>全部清除</strong></th><td>一条，或除正在编辑外的全部</td></tr>
 </tbody>
 </table>
@@ -162,12 +164,11 @@
 <tr><th scope="row">知识库</th><td><code translate="no">+</code> 菜单中的<strong>知识库</strong>选择此对话搜索的<a href="../capabilities/knowledge.zh.html">知识库</a></td></tr>
 <tr><th scope="row">语音对话</th><td><code translate="no">/voice</code>、Ctrl+Shift+;（macOS 上是 ⌘⇧;）或空输入框里的声波按钮开始语音对话，回复进行中也可以。见<a href="voice-input.zh.html#voice-conversation">语音对话</a>。</td></tr>
 <tr><th scope="row">无法执行的命令</th><td>提示原因，文字留在输入框：<code translate="no">/skill</code> 没写名称、<code translate="no">/task</code> 没写内容、在新对话里用需要对话的命令。只输入 <code translate="no">/</code> 按回车不执行任何命令。</td></tr>
-<tr><th scope="row">插话长度</th><td>最多 4,096 字符，含每个附件的名称行；更长的留在队列</td></tr>
+<tr><th scope="row">插话长度</th><td>最多 4,096 字符，含每个附件的名称行；更长的等到下一轮</td></tr>
 <tr><th scope="row">插话附件</th><td>像已发送消息一样保存，按路径读取，支持图片的模型能看到</td></tr>
-<tr><th scope="row">排队文本</th><td>重新加载、关窗和重启后保留；下一个窗口在空闲时按序发送；两个窗口不会发送同一条</td></tr>
-<tr><th scope="row">排队附件</th><td>保存在本机。附件读取失败时，消息会保留在队列中。点击<strong>重试读取附件并发送</strong>，或编辑消息后重新添加附件。后续消息仍可发送。</td></tr>
-<tr><th scope="row">待处理插话、未确认投递</th><td>同样恢复，并复用原命令。重试绑定原执行；原执行被替换时指令保持未发送。</td></tr>
-<tr><th scope="row">停止后</th><td>队列等释放后按序发送。被停止取消的指令留作未发送草稿。</td></tr>
+<tr><th scope="row">排队文本</th><td>由运行该对话的电脑保存：每台设备看到同一份列表，没有打开的窗口时也按序发送。那台电脑接手之前由窗口保存；重新加载、关窗或重启都不会丢失</td></tr>
+<tr><th scope="row">排队附件</th><td>那台电脑接手之前保存在本机。附件读取失败时，点击<strong>重试读取附件并发送</strong>，或编辑消息后重新添加附件。后续消息仍可发送。</td></tr>
+<tr><th scope="row">停止后</th><td>等待的消息按序发送。原本要给被停止轮次的那条保留，标为<strong>未发送</strong>。</td></tr>
 <tr><th scope="row">已消费的补充</th><td>显示在回复前后两段之间；没有边界记录的旧历史显示在回复之前</td></tr>
 <tr><th scope="row">删除运行中的对话</th><td>停止轮次，关闭待处理的问题和审批，丢弃队列</td></tr>
 </tbody>
@@ -189,7 +190,7 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">发送的消息</th><td>立即显示，确认前为待定。随后出现占位（双环标记，减少动态时静止）；文本、thinking 和工具块按序流式显示。非默认 Agent 的回复带其名称。</td></tr>
-<tr><th scope="row">断开时</th><td>发送的消息进入队列。确认前连接断开时不自动重发：文本和文件回到输入框或队列。如果服务端其实已收到，退回的副本会自行移除。原样再发不会启动第二个轮次。</td></tr>
+<tr><th scope="row">断开时</th><td>发送的消息留在队列里，连接恢复后发出。确认前连接断开时，消息原样再次发送，不会启动第二个轮次；<code translate="no">/rename</code> 等命令则由你决定是否重试。</td></tr>
 <tr><th scope="row">刷新</th><td>恢复活动执行及其控件，包括审批等待后。没有输出不代表结束；过时的 Worker 注册不会让执行保持活动。</td></tr>
 <tr><th scope="row">历史读取失败</th><td>显示重试并保留缓存消息。读取 15 秒过期；重试不重新提交；迟到的响应不会替换更新的响应。</td></tr>
 <tr><th scope="row">快照过期</th><td><strong>Retry history</strong> 重读位置，<strong>Go to latest history</strong> 打开最新</td></tr>
@@ -406,14 +407,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">新建</th><td>新聊天输入框上方的幽灵按钮、<code translate="no">/private</code>、Cmd+Shift+N，或命令面板里的<strong>新建私密对话</strong>。手机上在新对话的设置里打开<strong>私密对话</strong>。已有消息的聊天不能改成私密对话。</td></tr>
+<tr><th scope="row">新建</th><td>新对话 <code translate="no">+</code> 菜单中的<strong>私密对话</strong>、<code translate="no">/private</code>、Cmd+Shift+N，或命令面板里的<strong>新建私密对话</strong>。手机上在新对话的设置里打开<strong>私密对话</strong>。已有消息的聊天不能改成私密对话。</td></tr>
 <tr><th scope="row">标记</th><td>输入框上方显示<strong>私密对话</strong>，标签页也用这个名字</td></tr>
 <tr><th scope="row">不进入</th><td>聊天列表、搜索、记忆、自动标题、导出、备份和电脑之间的同步。对话中也不读取记忆，Claude Code 和 Codex 自己的记忆功能也关闭。</td></tr>
-<tr><th scope="row">结束</th><td>关闭标签页或点标记。手机上点标记，或在项目页的<strong>打开的私密对话</strong>里点<strong>结束</strong>；返回之后也从那里重新打开。没有窗口开着的，24 小时没有消息后也会结束。</td></tr>
+<tr><th scope="row">结束</th><td>关闭标签页、点标记，或在 <code translate="no">+</code> 菜单中选择<strong>私密对话</strong>。手机上点标记，或在项目页的<strong>打开的私密对话</strong>里点<strong>结束</strong>；返回之后也从那里重新打开。没有窗口开着的，24 小时没有消息后也会结束。</td></tr>
 <tr><th scope="row">两个窗口</th><td>只要另一个窗口、浏览器或终端还开着它，它就保留</td></tr>
 <tr><th scope="row">OpenProgram 重启或更新</th><td>在显示它的窗口里接着进行。没有窗口显示的，在启动五分钟后删除</td></tr>
 <tr><th scope="row">一起删除</th><td>消息、附件、命令及输出的记录、文件历史、它的 Agent 启动的聊天，以及 Claude Code、Codex、Antigravity CLI、Gemini CLI、Hermes、OpenCode 和其他支持通过 ACP 删除对话的 Agent 为它保存的对话。这些对话在结束一分钟或更久之后删除。</td></tr>
-<tr><th scope="row">保留</th><td>Agent 写进项目的文件、发到其他聊天或频道的消息、token 数和费用，以及模型提供方保存的内容。Cursor、Antigravity 应用和其他没有提供删除对话方法的 Agent 会留下自己的副本，按钮的提示会写明是哪几个。Hermes 和 Gemini CLI 不能只为一个对话关闭自己的记忆功能，请在它们的设置里关闭。</td></tr>
+<tr><th scope="row">保留</th><td>Agent 写进项目的文件、发到其他聊天或频道的消息、token 数和费用，以及模型提供方保存的内容。Cursor、Antigravity 应用和其他没有提供删除对话方法的 Agent 会留下自己的副本，<strong>私密对话</strong>的提示会写明是哪几个。Hermes 和 Gemini CLI 不能只为一个对话关闭自己的记忆功能，请在它们的设置里关闭。</td></tr>
 </tbody>
 </table>
 

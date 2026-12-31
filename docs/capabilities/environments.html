@@ -14,8 +14,8 @@
 <p class="note">A <a href="../integrations/channels.html">channel</a> only decides where messages are mirrored. Binding one never moves where tools run.</p>
 <h2 id="pick-an-environment-for-a-new-chat">Open a project on a machine</h2>
 <ol class="flow fig-narrow">
-<li>In a new chat, open the project menu in the top bar and choose <strong>Open folder on…</strong>, or <strong>Add project folder…</strong> on the Projects page.</li>
-<li>Pick the machine. One that is not connected is greyed; <strong>Add device…</strong> opens Settings → Devices.</li>
+<li>In a new chat, pick the machine in the device chip above the message box (one that is not connected is greyed; <strong>Add device…</strong> opens Settings → Devices), or choose <strong>Add project folder…</strong> on the Projects page.</li>
+<li>If the machine has no projects yet, its folder picker opens right away. Otherwise open the project menu beside it to pick one of its projects or choose <strong>Open folder…</strong> directly on that machine.</li>
 <li>Pick the folder. This computer and a Docker machine use the usual folder picker. An SSH host or a WSL distribution opens a browser of its folders, starting in its remote folder or the home folder; type a path or step into a subfolder.</li>
 </ol>
 <p id="wsl">On Windows the list of machines also names each installed WSL distribution, such as <strong>Ubuntu (WSL)</strong>. Pick one and its folders open; it is added to your devices under its own name.</p>
@@ -24,7 +24,7 @@
 <li>The <strong>Terminal</strong> page opens a shell in the project's Linux folder; its <strong>Claude Code</strong> terminal starts the <code translate="no">claude</code> installed there.</li>
 <li>The folder browser also takes a Windows spelling, such as <code translate="no">\\wsl.localhost\Ubuntu\home\me</code> or <code translate="no">C:\work</code>. The latter opens as <code translate="no">/mnt/c/work</code>, where Linux tools are slower than in a Linux folder.</li>
 </ul>
-<p>The project menu lists projects under their machine, this computer first. The home project is always on this computer. The machine chip above the message box shows the project's machine; it cannot be switched there, because the project decides. To run on another machine, open a project there.</p>
+<p>In a new chat, the device chip above the message box picks the machine first, and the project menu lists that machine's projects with a direct <strong>Open folder…</strong> button. The home project is always on this computer. Once a conversation starts, its project and machine are fixed.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Dot beside a machine's icon</th><th scope="col">Means</th></tr></thead>
 <tbody>

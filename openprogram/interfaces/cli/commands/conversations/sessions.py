@@ -772,6 +772,8 @@ def _cmd_session_rename(session_id: str, title: str, *, as_json: bool = False) -
     if not clean_title:
         return emit_error(tr("Title cannot be empty", "标题不能为空"), as_json=as_json, code=2)
     db.update_session(session_id, title=clean_title, _user_titled=True)
+    from openprogram.runtime.harnesses.archive_sync import schedule_sync
+    schedule_sync(session_id, title=clean_title)
     updated = db.get_session(session_id) or {"id": session_id, "title": clean_title}
     if as_json:
         emit_json(updated)

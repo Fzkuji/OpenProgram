@@ -1,4 +1,4 @@
-"""The WebSocket's file actions answer a key and a paired computer about the files of the projects alone."""
+"""The WebSocket's file actions answer a key about the files of the projects alone."""
 import asyncio
 import json
 import types
@@ -7,7 +7,6 @@ import uuid
 import pytest
 
 from openprogram.interfaces.server import rbac, server
-from openprogram.interfaces.server.remote_machines import mesh_bridge
 from openprogram.interfaces.server.server_runtime.websocket_dispatch import _run_command
 from openprogram.interfaces.server.websocket_actions.files import websocket as file_actions
 from openprogram.state.store.project import project_store
@@ -74,10 +73,3 @@ def test_a_key_reads_the_files_of_a_project_and_nothing_outside_it(home):
         assert not ask(KEY, "project_file_tree", project_id="p1", path=outside)["data"].get("entries")
     # The person at this computer reads the home project.
     assert ask(OWNER, "project_file_read", project_id="default", path="salary.txt")["data"]["content"] == "1"
-
-
-def test_a_paired_computer_reads_no_file_of_the_home_project(home):
-    [refused] = asyncio.run(mesh_bridge.dispatch_local_ws_action_for_mesh(
-        "node-b", "project_file_read", {"action": "project_file_read", "project_id": "default", "path": "salary.txt"},
-        ("read_projects",)))
-    assert refused["code"] == "forbidden" and "home project" in refused["error"]

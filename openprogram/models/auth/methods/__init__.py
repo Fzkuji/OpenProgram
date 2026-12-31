@@ -14,7 +14,6 @@ Implemented:
   * :mod:`.api_key_paste`   — simplest: one prompt, one key
   * :mod:`.cli_import`      — read another CLI's on-disk auth file
   * :mod:`.credential_process`— shell out to a helper each API call
-  * :mod:`.sso`             — protocol stub (enterprise SSO placeholder)
 
 See individual modules for design notes. The pattern is consistent:
 each exposes a subclass of :class:`openprogram.models.auth.types.LoginMethod`
@@ -26,7 +25,6 @@ from .cli_import import CliImportMethod
 from .device_code import DeviceCodeConfig, DeviceCodeMethod
 from .credential_process import CredentialProcessMethod
 from .pkce_oauth import PkceConfig, PkceLoginMethod
-from .sso import SsoStubMethod
 
 __all__ = [
     "ApiKeyPasteMethod",
@@ -34,5 +32,4 @@ __all__ = [
     "DeviceCodeConfig", "DeviceCodeMethod",
     "CredentialProcessMethod",
     "PkceConfig", "PkceLoginMethod",
-    "SsoStubMethod",
 ]

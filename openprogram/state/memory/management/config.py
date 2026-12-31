@@ -27,6 +27,7 @@ class MemoryConfig:
     max_turns: int = 20
     max_budget_usd: float | None = None
     writer_enabled: bool = True
+    writer_extract_model: str = ""
     writer_trigger_tokens: int = 16_000
     # When a live conversation is written: ``auto`` captures promptly by
     # flushing on compaction, every ``writer_trigger_turns`` unwritten turns
@@ -78,6 +79,8 @@ class MemoryConfig:
             raise ValueError("max_turns must be positive")
         if self.max_budget_usd is not None and self.max_budget_usd <= 0:
             raise ValueError("max_budget_usd must be positive")
+        if not isinstance(self.writer_extract_model, str):
+            raise ValueError("writer_extract_model must be a string")
         if self.writer_trigger_tokens not in {8_000, 16_000, 32_000}:
             raise ValueError("writer_trigger_tokens must be 8000, 16000 or 32000")
         if self.writer_trigger not in WRITER_TRIGGERS:
@@ -191,10 +194,23 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
             raw_trigger_turns, DEFAULT_WRITER_TRIGGER_TURNS,
             minimum=4, maximum=200,
         )
+    raw_extract_model = writer.get("extract_model", "")
+    extract_model = (
+        raw_extract_model.strip()
+        if isinstance(raw_extract_model, str) else ""
+    )
+    raw_core_max_tokens = (
+        core.get("max_tokens")
+        if "max_tokens" in core else memory.get("core_max_tokens")
+    )
+    core_max_tokens = _integer(
+        raw_core_max_tokens, 2_000, minimum=0, maximum=100_000,
+    )
     max_budget_usd = _positive_float(
         writer.get("max_budget_usd") if "max_budget_usd" in writer else memory.get("max_budget_usd")
     )
     return MemoryConfig(
+        core_max_tokens=core_max_tokens,
         recent_limit=_integer(recent.get("limit"), 50),
         max_budget_usd=max_budget_usd,
         writer_enabled=(
@@ -202,6 +218,7 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
             if isinstance(writer.get("enabled"), bool)
             else True
         ),
+        writer_extract_model=extract_model,
         writer_trigger_tokens=_integer(
             writer.get("trigger_tokens"), 16_000,
             allowed={8_000, 16_000, 32_000},

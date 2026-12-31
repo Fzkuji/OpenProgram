@@ -25,8 +25,7 @@
   /* --- Corners that follow the screen's ------------------------------ */
   /* Whatever floats over the page keeps an even gap to the screen's edge
      and rounds its corners by the screen's radius less that gap, so its
-     corners run parallel to the screen's. The phone app writes the real
-     radius (apps/mobile WebShell.swift); a browser assumes a
+     corners run parallel to the screen's. The radius assumed is a
      current iPhone's when the screen has a home indicator, else a plain
      card corner. */
   :root {

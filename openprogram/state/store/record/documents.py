@@ -15,6 +15,8 @@ from typing import Any
 
 DOCUMENT = "document"
 JOBS, NOTICES, INBOX = "jobs.json", "notices.json", "inbox.json"
+#: The messages of a person that wait for their turn (``state/store/session/waiting_messages.py``).
+WAITING_MESSAGES = "waiting.json"
 REPORTS = "always_on_reports.jsonl"
 #: The states of a Job that is over; ``TERMINAL_STATUSES`` of the Jobs.
 ENDED_JOBS = frozenset({"completed", "cancelled", "errored"})
@@ -33,6 +35,7 @@ def _open_notice(content: Mapping[str, Any]) -> bool:
 #: change: the rows that are there say nothing of a document that is added.
 NAMED: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     JOBS: _open_job, NOTICES: _open_notice, INBOX: lambda content: bool(content.get("entries")),
+    WAITING_MESSAGES: lambda content: any(entry["state"] != "held" for entry in content["entries"]),
     REPORTS: lambda _content: True}
 
 
@@ -43,4 +46,4 @@ def is_open(name: str, text: str) -> bool:
         return True     # whoever owns it decides about what cannot be read
 
 
-__all__ = ["DOCUMENT", "ENDED_JOBS", "INBOX", "JOBS", "NAMED", "NOTICES", "REPORTS", "is_open"]
+__all__ = ["DOCUMENT", "ENDED_JOBS", "INBOX", "JOBS", "NAMED", "NOTICES", "REPORTS", "WAITING_MESSAGES", "is_open"]

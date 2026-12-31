@@ -13,7 +13,8 @@ export function isChannelSource(source: string | undefined): source is string {
 }
 
 export function channelName(channel: string, text: Text): string {
-  return channel === "wechat" ? text("WeChat", "微信") : CHANNEL_BRANDS[channel]?.name ?? channel;
+  const brand = CHANNEL_BRANDS[channel];
+  return brand ? text(brand.name, brand.zh ?? brand.name) : channel;
 }
 
 export interface ChannelSpeaker {

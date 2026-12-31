@@ -78,6 +78,7 @@ from openprogram.runtime.conversation.turn_runtime.completion import (
     complete_turn,
     deferred_close,
     detach_close,
+    end_failed_before_reply,
     end_without_reply,
     fail_turn,
     hand_over_close,
@@ -114,14 +115,10 @@ def finalize_turn(**kwargs) -> None:
 def _resolve_finalize_context(req: TurnRequest) -> tuple[Any, Optional[int]]:
     """Best-effort resolve ``(agent_profile, context_window)`` for ``finalize_turn``."""
     try:
-        from copy import deepcopy
         from openprogram.runtime.context.token_accounting.tokens import real_context_window as _rcw
 
-        profile = (
-            deepcopy(req.profile_snapshot) if req.profile_snapshot is not None
-            else _load_agent_profile(req.agent_id)
-        )
-        return profile, _rcw(_resolve_model(profile, finalize.model_that_answered(req)))
+        profile = turn_profile(req)
+        return profile, _rcw(turn_model(req, profile, finalize.model_that_answered(req)))
     except Exception:
         return None, None
 
@@ -813,20 +810,14 @@ def _run_turn_once(
         # status to the turns the owner sees.
         if not beside_conversation(req):
             db.update_session(req.session_id, status="running")
+    turn_performance.prepared("message_ms")
 
     import asyncio
     from openprogram.host.cancellation import Cancelled
     from openprogram.models.providers.failures.errors import ExecInterrupt
     from openprogram.runtime.conversation.run_control import is_worker_stopping
     from openprogram.runtime.events import emit_safe as _emit_safe
-    from openprogram.runtime.context.prompt_assembly.rollout_port import (
-        reset_active_rollout_template,
-        resolve_active_prompt_variant,
-        set_active_rollout_template,
-    )
 
-    _rollout_tpl_tok = None
-    _rollout_tpl_set = False
     _bindings: Optional[TurnBindings] = None
     _project_baseline = None
     _placeholder_inserted = False
@@ -836,20 +827,13 @@ def _run_turn_once(
     _ordered_blocks: list[dict] = []
 
     # 3-4. Everything after ``status="running"`` lives under one try/finally so
-    #      any failure during rollout resolution, TurnBindings.bind,
-    #      message_exists, open_placeholder, or the agent loop always releases
-    #      ContextVars and converges session status + error frame via
-    #      handle_turn_error.
+    #      any failure during TurnBindings.bind, message_exists,
+    #      open_placeholder, or the agent loop always releases ContextVars
+    #      and converges session status + error frame via handle_turn_error.
     try:
         _bind_usage_branch(db, req.session_id, getattr(req, "branch_id", None))
 
         # 事件层：用户轮已落盘，agent loop 即将启动。
-        _prompt_name = str(getattr(req, "agent_id", None) or "system")
-        _rollout_sel = resolve_active_prompt_variant(
-            _prompt_name,
-            workspace_id=_turn_ws,
-            sticky_key=req.session_id,
-        )
         _start_payload: dict[str, Any] = {
             "session_id": req.session_id,
             "user_msg_id": user_msg_id,
@@ -857,43 +841,68 @@ def _run_turn_once(
         }
         if _turn_ws:
             _start_payload["workspace_id"] = _turn_ws
-        _active_tpl_spec: dict[str, Any] | None = None
-        if isinstance(_rollout_sel, dict):
-            _status = str(_rollout_sel.get("status") or "")
-            _ver = int(_rollout_sel.get("version") or 1)
-            if _status == "active":
-                _start_payload["prompt_name"] = str(_rollout_sel.get("prompt_name") or _prompt_name)
-                _start_payload["prompt_version"] = f"v{_ver}"
-                _start_payload["rollout_version_int"] = _ver
-                _start_payload["rollout_arm"] = str(_rollout_sel.get("arm") or "baseline")
-            if isinstance(_rollout_sel.get("prompt_hash"), str) and _rollout_sel["prompt_hash"]:
-                _start_payload["prompt_hash"] = _rollout_sel["prompt_hash"]
-            if (
-                _status in {"active", "promoted", "rolled_back", "unconfigured"}
-                and isinstance(_rollout_sel.get("template_body"), str)
-                and _rollout_sel["template_body"].strip()
-            ):
-                _active_tpl_spec = {
-                    "template_body": _rollout_sel["template_body"],
-                    "mode": str(_rollout_sel.get("template_mode") or "append"),
-                    "variables": {
-                        "workspace_id": _turn_ws or "default",
-                        "session_id": req.session_id,
-                        "agent_id": _prompt_name,
-                        "prompt_version": f"v{_ver}",
-                    },
-                }
         _emit_safe("turn.start", "system", _start_payload, {"session": req.session_id})
 
         # 3. Per-turn ContextVar bindings (turn_context.py): GraphStore +
         #    DAG runtime + turn id + worktree cwd + deferred-tool set,
         #    plus the project auto-commit baseline snapshot.
-        _rollout_tpl_tok = set_active_rollout_template(_active_tpl_spec)
-        _rollout_tpl_set = True
         _bindings = TurnBindings.bind(
             req=req, assistant_msg_id=assistant_msg_id, db=db,
         )
         _project_baseline = _bindings.project_baseline
+
+        # 3a. Asynchronous audio attachment transcription stage: runs after
+        #     durable admission and ``chat_ack`` so slow local/cloud STT never
+        #     blocks message acknowledgement or pre-admission branch locks.
+        #     Skip importing and DB-reading on plain text turns with no
+        #     attachments so normal sends stay zero-overhead.
+        _raw_user_text = req.user_text if isinstance(req.user_text, str) else ""
+        _may_have_audio = bool(
+            restart_existing
+            or getattr(req, "has_audio_attachments", False)
+            or req.attachments
+            or not _raw_user_text.strip()
+            or "[attachment:" in _raw_user_text
+        )
+        if _may_have_audio:
+            from openprogram.runtime.conversation.turn_runtime.audio_prepare import prepare_turn_audio
+            _audio_outcome = prepare_turn_audio(
+                db=db,
+                req=req,
+                user_msg_id=user_msg_id,
+                on_event=on_event,
+                cancel_event=cancel_event,
+                restarted=restart_existing,
+            )
+            if _audio_outcome.worker_stopping:
+                raise ExecInterrupt("worker_stopping")
+            if _audio_outcome.cancelled:
+                raise Cancelled("audio transcription cancelled")
+            if not _audio_outcome.proceed_to_llm:
+                return end_failed_before_reply(
+                    TurnResult(
+                        final_text="",
+                        user_msg_id=user_msg_id,
+                        assistant_msg_id=assistant_msg_id,
+                        failed=True,
+                        error=_audio_outcome.message,
+                        error_reason=_audio_outcome.reason_code or "transcription_failed",
+                        error_retryable=True,
+                    ),
+                    {
+                        "type": "error",
+                        "session_id": req.session_id,
+                        "msg_id": user_msg_id,
+                        "content": _audio_outcome.message,
+                        "reason_code": _audio_outcome.reason_code or "transcription_failed",
+                        "retryable": True,
+                    },
+                    db=db,
+                    req=req,
+                    user_msg_id=user_msg_id,
+                    on_event=on_event,
+                    defer=defer,
+                )
 
         # 3b. Persist an assistant *placeholder* row so the row exists in
         #     the DB before tool_execution_end events start firing. This
@@ -1021,8 +1030,6 @@ def _run_turn_once(
         # Release the Agent method runtime hook. Runs on success,
         # exception, AND inside the early-return above (finally fires
         # before return is actually executed).
-        if _rollout_tpl_set:
-            reset_active_rollout_template(_rollout_tpl_tok)
         if _bindings is not None:
             _bindings.release(suspended=bool(
                 execution_context is not None
@@ -1095,6 +1102,33 @@ from openprogram.runtime.conversation.model_tools import (
     load_agent_profile as _load_agent_profile,
     resolve_model as _resolve_model,
 )
+
+
+def turn_profile(req: TurnRequest) -> dict:
+    """The Agent profile of the turn, the caller's own copy. Between ``TurnBindings.bind`` and the end
+    of the turn it is read once, so a profile saved meanwhile takes effect with the next turn."""
+    from copy import deepcopy
+
+    if req.profile_snapshot is not None:
+        return deepcopy(req.profile_snapshot)
+    resolved = getattr(req, "_resolved", None)
+    if resolved is None:
+        return _load_agent_profile(req.agent_id)
+    key = "profile", req.agent_id
+    if key not in resolved:
+        resolved[key] = _load_agent_profile(req.agent_id)
+    return deepcopy(resolved[key])
+
+
+def turn_model(req: TurnRequest, profile: dict, override: Optional[str]):
+    """The model ``override`` names, or the profile's own, looked up once as in ``turn_profile``."""
+    resolved = getattr(req, "_resolved", None)
+    if resolved is None or not override:
+        return _resolve_model(profile, override)
+    key = "model", override
+    if key not in resolved:
+        resolved[key] = _resolve_model(profile, override)
+    return resolved[key]
 
 
 def process_user_turn(req, *, on_event=None, cancel_event=None, execution_context=None):

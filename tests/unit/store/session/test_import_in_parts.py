@@ -105,3 +105,43 @@ def test_the_follower_writes_a_long_conversation_in_parts(tmp_path, make_store, 
     follower.wake(everything=True)
     [session_id] = follower.sessions_changed
     assert written == [1] * 6 and len(_texts(store, session_id)) == 12
+
+
+def test_existing_multipart_conversation_without_digest_or_on_whole_retry_aligns_whole(tmp_path, make_store) -> None:  # noqa: F811
+    """An existing session whose entry lacks ``digest`` (or retries with ``whole=True``) must
+    never feed a partial ``more=True`` slice into ``_align`` and stall forever on part 0."""
+    from openprogram.state.store.session.external_import.followed import SPACE
+
+    source, store = _Claude(tmp_path / "source"), make_store()
+    source.write([0, 1, 2, 3])
+    [created] = _sync(source.items(), store)
+    sid = created["session_id"]
+
+    # Simulate a legacy entry with turns=4 but no digest, then append turns 4 and 5.
+    key = _name(source.items()[0])
+    pair = store._open(sid)
+    assert pair is not None
+    with store._head_file_lock(pair[0]), pair[0].writing() as w:
+        entry = dict(w.get(SPACE, key) or {})
+        entry.pop("digest", None)
+        entry.pop("before", None)
+        entry.pop("turn", None)
+        entry.pop("blocks", None)
+        w.put(SPACE, key, entry)
+
+    source.write([0, 1, 2, 3, 4, 5])
+    [item] = source.items()
+    readings = list(_parts(item, lambda: _entries(store)[_name(item)], 1))
+    assert len(readings) == 1
+    assert not readings[0].more and readings[0].news.whole and len(readings[0].news.turns) == 6
+    [row] = _sync([decode(json.loads(json.dumps(encode(item, readings[0]))))], store)
+    assert (row["status"], row["turns_added"]) == ("appended", 2)
+    assert len(_texts(store, sid)) == 12
+    assert "digest" in _entries(store)[_name(item)]
+
+    # Retrying with whole=True on an existing multi-part conversation also aligns whole.
+    source.write([0, 1, 2, 3, 4, 5, 6])
+    [item2] = source.items()
+    whole_readings = list(_parts(item2, lambda: _entries(store)[_name(item2)], 1, whole=True))
+    assert len(whole_readings) == 1
+    assert not whole_readings[0].more and whole_readings[0].news.whole and len(whole_readings[0].news.turns) == 7

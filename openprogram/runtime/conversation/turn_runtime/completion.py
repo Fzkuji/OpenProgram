@@ -109,7 +109,37 @@ def end_without_reply(result: TurnResult, frame: dict, *, session_id: str, on_ev
     """Announce a turn maintenance did not admit: ``frame`` says what became of it."""
 
     def close(*, continuing: bool = False) -> None:
+        on_event({"type": "chat_response", "data": {**frame, "turn_continues": True} if continuing else frame})
+
+    attach_close(result, deferred_close(close))
+    if not defer:
+        hand_over_close(result, None)
+    return result
+
+
+def end_failed_before_reply(
+    result: TurnResult,
+    frame: dict,
+    *,
+    db: Any,
+    req: Any,
+    user_msg_id: str,
+    on_event,
+    defer: bool,
+) -> TurnResult:
+    """Close an admitted turn that ended before the LLM ran (e.g. unactionable
+    voice-only transcription failure/privacy block): settles ``status="running"``,
+    emits the error frame, and drains the inbox."""
+    from openprogram.runtime.conversation import turn_runtime as runtime
+
+    sid = req.session_id
+
+    def close(*, continuing: bool = False) -> None:
+        if not continuing and not beside_conversation(req):
+            mark_session_finished(db, sid, failed=True, own_msg_id=user_msg_id)
         on_event({"type": "chat_response", "data": frame})
+        if not continuing and not getattr(req, "background", False):
+            runtime._drain_send_message_inbox(sid)
 
     attach_close(result, deferred_close(close))
     if not defer:
@@ -151,14 +181,6 @@ def complete_turn(
         runtime._memory_jobs.submit(sid, runtime._memory_write)
         from openprogram.runtime.conversation import cache_refresh  # it loads the token counter
         cache_refresh.turn_ended(req, user_msg_id)
-        from openprogram.runtime import extension_link
-        extension_link.notify_turn_ended(
-            req=req,
-            anchor_id=user_msg_id,
-            assistant_msg_id=assistant_msg_id,
-            tool_calls=tool_calls,
-            final_text=final_text,
-        )
     emit_safe("turn.end", "system", {
         "session_id": sid, "user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
         "usage": {} if cancelled else {
@@ -193,6 +215,8 @@ def complete_turn(
                 "assistant_msg_id": assistant_msg_id, "content": final_text,
                 "blocks": blocks or (list(tap.blocks) if tap is not None else []),
                 **runtime._structured_output_fields(req), **runtime._usage_fields(usage),
+                # A stop hook goes on in another turn: the run is not over.
+                **({"turn_continues": True} if continuing else {}),
             }})
             if bound_reply is not None:
                 bound_reply.finish(final_text, attached_files=attached_files)

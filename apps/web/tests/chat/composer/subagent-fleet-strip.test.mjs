@@ -35,7 +35,9 @@ const {
   collectActiveSubAgents,
   hasActiveSubAgents,
 } = await import("../../../components/chat/composer/subagent-fleet-model.ts");
-const { SubAgentFleetStrip, inspectActiveSubAgent } = await import("../../../components/chat/composer/subagent-fleet-strip.tsx");
+const { SubAgentFleetStrip } = await import("../../../components/chat/composer/subagent-fleet-strip.tsx");
+const { inspectSubAgent } = await import("../../../components/chat/composer/inspect-sub-agent.ts");
+const { applyChatWsMessage } = await import("../../../lib/net/ws/chat-stream.ts");
 const { rowToShow } = await import("../../../lib/chat/history/row-to-show.ts");
 
 let view;
@@ -206,7 +208,41 @@ describe("SubAgentFleetStrip visibility, live status, collapse, inspect, and can
     assert.match(toggleBtn.textContent, /explorer, verifier/);
   });
 
-  test("inspectActiveSubAgent waits for collapsed .tl strip to mount step asynchronously, and avoids dangling rowToShow on fallback", async () => {
+  test("a sub-agent whose transcript was never opened says what it does; one that waits says so; folding is remembered", async () => {
+    const sid = "s-fleet";
+    const attach = (job, status, prompt) => ({ label: job, status, session_id: sid, job_id: job, prompt });
+    useSessionStore.setState({
+      messageOrder: { ...useSessionStore.getState().messageOrder, [sid]: ["turn-1"] },
+      rowsByView: { ...useSessionStore.getState().rowsByView, [sid]: { "turn-1": { id: "turn-1", role: "assistant", attachCards: [
+        { id: "c1", role: "assistant", attach: attach("one", "running", "\nCheck the login page\nand more") },
+        { id: "c2", role: "assistant", attach: attach("two", "queued", "Check the settings") },
+      ] } } },
+    });
+    localStorage.removeItem("openprogram.subagent-strip-folded");
+    view = await render(h(SubAgentFleetStrip, { sessionId: sid }));
+    const doing = (job) => view.container.querySelector(`[data-fleet-agent="${job}"] [data-fleet-doing]`).textContent;
+    assert.match(view.container.textContent, /1 active sub-agent · 1 queued/);
+    assert.equal(doing("one"), "Check the login page", "its task until it is heard of");
+    assert.equal(doing("two"), "Queued");
+    assert.match(view.container.querySelector("[data-fleet-rows]").className, /max-h-/);
+
+    const frame = (event) => applyChatWsMessage({ type: "chat_response", data: {
+      type: "stream_event", session_id: sid, msg_id: "job-turn", row_id: "job-reply", job_id: "one", event,
+    } });
+    await view.act(() => frame({ type: "tool_preparing", tool_call_id: "t1", tool: "read", phase: "ready",
+      target_hint: "/a/login.py", input: JSON.stringify({ path: "/a/login.py" }) }));
+    assert.match(doing("one"), /Reading .*login\.py/);
+    await view.act(() => frame({ type: "text", text: "Done" }));
+    assert.equal(doing("one"), "Writing the reply");
+
+    await view.act(() => view.container.querySelector('button[aria-expanded="true"]').click());
+    await view.unmount();
+    view = await render(h(SubAgentFleetStrip, { sessionId: sid }));
+    assert.equal(view.container.querySelector("[data-fleet-rows]"), null, "still folded after coming back");
+    localStorage.removeItem("openprogram.subagent-strip-folded");
+  });
+
+  test("inspectSubAgent waits for collapsed .tl strip to mount step asynchronously, and avoids dangling rowToShow on fallback", async () => {
     // 1. Collapsed `.tl[data-open="0"]` strip opens asynchronously after `.tl-toggle` click.
     const tl = document.createElement("div");
     tl.className = "tl";
@@ -235,7 +271,7 @@ describe("SubAgentFleetStrip visibility, live status, collapse, inspect, and can
     tl.appendChild(toggle);
     document.body.appendChild(tl);
 
-    await inspectActiveSubAgent(
+    await inspectSubAgent(
       {
         key: "job-async",
         cardId: "card-async",
@@ -257,7 +293,7 @@ describe("SubAgentFleetStrip visibility, live status, collapse, inspect, and can
 
     // 2. Off-window fallback checks out branch without leaving dangling rowToShow.subAgent.
     rowToShow.subAgent = null;
-    await inspectActiveSubAgent(
+    await inspectSubAgent(
       {
         key: "job-off",
         cardId: "card-off",

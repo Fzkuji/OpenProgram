@@ -116,7 +116,7 @@ def test_the_table_chooses_what_the_router_chooses(app, table):
         for literal, open_ended in _patterns(route) if isinstance(route, Route) else ():
             if not open_ended:
                 methods.setdefault(literal, {"HEAD", "TRACE"}).update(route.methods or ())
-    assert len(methods) > 400
+    assert len(methods) > 300
     wrong = []
     for path, asked in sorted(methods.items()):
         found = table.exact(path)
@@ -145,7 +145,7 @@ def test_head_and_a_refused_method_are_answered_as_by_the_router(app, table, sta
             answers[stack] = [
                 (status, {name.lower() for name in (headers.get(b"allow") or b"").decode().split(", ")}, body)
                 for path, method in (("/healthz", "HEAD"), ("/healthz", "DELETE"), ("/api/settings", "HEAD"),
-                                     ("/api/settings", "TRACE"), ("/api/mesh/peers", "TRACE"))
+                                     ("/api/settings", "TRACE"), ("/api/folder-trust", "TRACE"))
                 for status, headers, body, _ in [_request(app, path, method, token=state.token)]
             ]
         finally:
@@ -233,7 +233,7 @@ def test_the_included_routers_are_read_off_the_loop(state, monkeypatch):
     assert _request(app, "/healthz")[0] == 200
     assert readers == []
     _request(app, "/api/sessions/none/anything", token=state.token)
-    assert len(readers) > 300 and threading.main_thread() not in readers
+    assert len(readers) > 100 and threading.main_thread() not in readers
 
 
 def test_a_page_file_still_passes_the_owner_check(app):

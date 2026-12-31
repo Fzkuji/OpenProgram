@@ -6,8 +6,10 @@
  * Completely invisible (returns `null`, 0 DOM height) whenever no sub-agents
  * or background agent jobs are actively running in the current session. When
  * 1+ sub-agents are live, renders a compact collapsible `MotionDrawer` strip
- * with active count, each agent's role/name, orbiting live indicator
- * (`StepOrbit`), live `doing` status, click-to-inspect/jump, and cancel.
+ * with how many run and how many wait, each agent's role/name, orbiting live
+ * indicator (`StepOrbit`), what it is doing, click-to-inspect/jump, and
+ * cancel. It shows about five rows and scrolls the rest; folding it is
+ * remembered.
  */
 import { useMemo, useState, type MouseEvent } from "react";
 import { ArrowUpRight, ChevronRight, Square } from "lucide-react";
@@ -15,118 +17,31 @@ import { ArrowUpRight, ChevronRight, Square } from "lucide-react";
 import { BotGlyph } from "@/components/avatar/bot/bot-glyph";
 import { ShimmerText } from "@/components/chat/messages/execution/shimmer-text";
 import { StepOrbit } from "@/components/chat/messages/execution/step-orbit";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useToolPreparing } from "@/lib/chat/tool-preparing";
-import { loadSubAgentTranscript, subAgentChatKey } from "@/lib/chat/transcript/sub-agent-transcripts";
+import { useJobDoing } from "@/lib/chat/transcript/job-doing";
+import { subAgentChatKey } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { useNow } from "@/lib/clock/use-now";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
 import { useTranslation } from "@/lib/i18n";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
-import { checkoutBranch } from "@/lib/runtime-bridge/session/checkout";
-import * as conversationsModule from "@/lib/runtime-bridge/session/conversations";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { useSessionStore } from "@/lib/session-store";
+import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 import { cn } from "@/lib/utils";
 
 import {
   collectActiveSubAgents,
+  isQueued,
   subAgentFleetStatusText,
   type ActiveSubAgent,
 } from "./subagent-fleet-model";
+import { inspectSubAgent } from "./inspect-sub-agent";
 
-function cssEscape(value: string): string {
-  return typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value;
-}
-
-function flashElement(el: HTMLElement): void {
-  el.scrollIntoView?.({ behavior: "smooth", block: "center" });
-  el.classList.add("dag-flash");
-  window.setTimeout(() => el.classList.remove("dag-flash"), 1400);
-}
-
-function nextFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, 16);
-  });
-}
-
-async function waitForStepElement(headSelector: string, msgSelector: string, maxAttempts = 16): Promise<HTMLElement | null> {
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    await nextFrame();
-    const found = (headSelector ? document.querySelector<HTMLElement>(headSelector) : null)
-      ?? document.querySelector<HTMLElement>(msgSelector);
-    if (found) return found;
-  }
-  return null;
-}
-
-/** Reveal and inspect an active sub-agent in the transcript, or open its branch. */
-export async function inspectActiveSubAgent(
-  agent: ActiveSubAgent,
-  currentSessionId: string,
-  event?: { metaKey?: boolean; ctrlKey?: boolean },
-): Promise<void> {
-  if (typeof document !== "undefined" && agent.targetSessionId === currentSessionId) {
-    const headSelector = agent.headId
-      ? `.tl-step[data-head-id="${cssEscape(agent.headId)}"]`
-      : "";
-    const msgSelector = `.tl-step[data-msg-id="${cssEscape(agent.cardId)}"]`;
-    const anchorSelector = `[data-msg-id="${cssEscape(agent.anchorId)}"], [data-msg-ids~="${cssEscape(agent.anchorId)}"]`;
-
-    let stepEl = (headSelector ? document.querySelector<HTMLElement>(headSelector) : null)
-      ?? document.querySelector<HTMLElement>(msgSelector);
-
-    if (!stepEl && agent.headId) {
-      const strip = document.querySelector<HTMLElement>(`.tl[data-subagent-heads~="${cssEscape(agent.headId)}"]`);
-      if (strip?.getAttribute("data-open") === "0") {
-        strip.querySelector<HTMLElement>(".tl-toggle")?.click();
-        // Collapsed execution strips mount children asynchronously via React + MotionDrawer.
-        stepEl = await waitForStepElement(headSelector, msgSelector);
-      } else {
-        stepEl = (headSelector ? document.querySelector<HTMLElement>(headSelector) : null)
-          ?? document.querySelector<HTMLElement>(msgSelector);
-      }
-    }
-
-    if (stepEl) {
-      const headBtn = stepEl.querySelector<HTMLElement>('.tl-step-head[aria-expanded="false"]');
-      headBtn?.click();
-      flashElement(stepEl);
-      return;
-    }
-
-    const anchorEl = document.querySelector<HTMLElement>(anchorSelector);
-    if (anchorEl) {
-      flashElement(anchorEl);
-      return;
-    }
-  }
-
-  // Fallback when the sub-agent's transcript lives in another session or off-window branch.
-  if (!agent.targetSessionId) return;
-  const target = (await loadSubAgentTranscript(agent.targetSessionId, agent.key, {
-    jobId: agent.jobId || undefined,
-    headId: agent.headId || undefined,
-  })) || agent.headId;
-  if (
-    agent.targetSessionId !== currentSessionId
-    && "openSessionAtBranch" in conversationsModule
-    && typeof conversationsModule.openSessionAtBranch === "function"
-  ) {
-    await conversationsModule.openSessionAtBranch(agent.targetSessionId, target || undefined, {
-      currentSessionId,
-      split: Boolean(event?.metaKey || event?.ctrlKey),
-    });
-    return;
-  }
-  if (target) {
-    await checkoutBranch(agent.targetSessionId, target);
-  }
-}
+const FOLDED_KEY = "openprogram.subagent-strip-folded";
 
 function FleetAgentRow({
   agent,
@@ -137,7 +52,7 @@ function FleetAgentRow({
 }) {
   const { text } = useTranslation();
   const cancelling = agent.status === "cancelling";
-  const running = !cancelling;
+  const running = !cancelling && !isQueued(agent);
   const chatKey = agent.targetSessionId ? subAgentChatKey(agent.targetSessionId, agent.key) : "";
   const replyId = useSessionStore((state) =>
     running && chatKey ? state.messageOrder[chatKey]?.at(-1) : undefined,
@@ -151,7 +66,9 @@ function FleetAgentRow({
   const reply = useSessionStore((state) =>
     running && chatKey && replyId ? state.rowsByView[chatKey]?.[replyId] : undefined,
   );
+  const job = useJobDoing((state) => (agent.jobId ? state[agent.jobId] : undefined));
   const liveStatus = subAgentFleetStatusText(agent, {
+    job,
     blocks: reply?.blocks,
     retry: reply?.retryStatus,
     preparing,
@@ -164,7 +81,7 @@ function FleetAgentRow({
   const canCancel = Boolean(agent.executionId && typeof agent.statusVersion === "number");
 
   function handleInspect(event: MouseEvent<HTMLButtonElement>) {
-    void inspectActiveSubAgent(agent, sessionId, event);
+    void inspectSubAgent(agent, sessionId, event);
   }
 
   function handleCancel(event: MouseEvent<HTMLButtonElement>) {
@@ -175,7 +92,7 @@ function FleetAgentRow({
 
   return (
     <div
-      className="flex items-center gap-1 border-t border-(--border-light) pr-1.5 first:border-t-0"
+      className="flex shrink-0 items-center gap-1 border-t border-(--border-light) pr-1.5 first:border-t-0"
       data-fleet-agent={agent.key}
       data-status={agent.status}
     >
@@ -220,7 +137,7 @@ function FleetAgentRow({
 
 export function SubAgentFleetStrip({ sessionId }: { sessionId: string | null }) {
   const { text } = useTranslation();
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(() => readLocal(FOLDED_KEY) !== "1");
   const order = useSessionStore((state) => (sessionId ? state.messageOrder[sessionId] : undefined));
   const rows = useSessionStore((state) => (sessionId ? state.rowsByView[sessionId] : undefined));
 
@@ -232,9 +149,12 @@ export function SubAgentFleetStrip({ sessionId }: { sessionId: string | null }) 
   // Completely invisible (0 DOM height) whenever no sub-agents are running.
   if (!sessionId || agents.length === 0) return null;
 
-  const countLabel = agents.length === 1
-    ? text("1 active sub-agent", "1 个运行中的子 Agent")
-    : text(`${agents.length} active sub-agents`, `${agents.length} 个运行中的子 Agent`);
+  const queued = agents.filter(isQueued).length;
+  const active = agents.length - queued;
+  const countLabel = [
+    active ? text(`${active} active sub-agent${active === 1 ? "" : "s"}`, `${active} 个运行中的子 Agent`) : "",
+    queued ? text(`${queued} queued`, `${queued} 个排队中`) : "",
+  ].filter(Boolean).join(" · ");
   const summaryNames = agents.map((a) => a.name).join(", ");
 
   return (
@@ -249,18 +169,18 @@ export function SubAgentFleetStrip({ sessionId }: { sessionId: string | null }) 
         type="button"
         className="flex w-full min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-2.5 py-1.5 font-sans text-fs-xs text-text-primary hover:bg-(--bg-hover) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--focus-ring)"
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          writeLocal(FOLDED_KEY, open ? "1" : "0");
+          setOpen(!open);
+        }}
       >
         <span className="relative isolate flex size-(--ui-control-inline) shrink-0 items-center justify-center rounded-sm bg-(--bg-primary) text-(--tone) [--tone:var(--accent-blue)]">
-          <StepOrbit />
+          {active ? <StepOrbit /> : null}
           <BotGlyph shape={subAgentShape(agents[0].name)} size={12} className="relative" aria-hidden="true" />
         </span>
         <span className="shrink-0 font-medium text-text-bright">
           <MorphLabel text={countLabel} />
         </span>
-        <Badge variant="secondary" aria-hidden="true">
-          {agents.length}
-        </Badge>
         {!open ? (
           <span className="min-w-0 flex-1 truncate text-left text-text-muted">{summaryNames}</span>
         ) : (
@@ -273,7 +193,7 @@ export function SubAgentFleetStrip({ sessionId }: { sessionId: string | null }) 
         />
       </button>
       <MotionDrawer open={open} slidePx={4} scaleFrom={0.995}>
-        <div className="flex flex-col border-t border-(--border-light)">
+        <div className="flex max-h-[min(9rem,25vh)] flex-col overflow-y-auto overscroll-contain border-t border-(--border-light)" data-fleet-rows="">
           {agents.map((agent) => (
             <FleetAgentRow key={agent.key} agent={agent} sessionId={sessionId} />
           ))}

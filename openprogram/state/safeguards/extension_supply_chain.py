@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.locking import advisory_lock
@@ -121,6 +121,8 @@ class ExtensionPin:
     pinned_at: float = 0.0
     signature_b64: str | None = None
     pubkey_b64: str | None = None
+    #: What the check of an installed skill or plugin found (``skill_scanner``).
+    held: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -198,6 +200,7 @@ class ExtensionSupplyChainStore:
             pinned_at=float(row.get("pinned_at") or 0.0),
             signature_b64=str(row["signature_b64"]) if row.get("signature_b64") else None,
             pubkey_b64=str(row["pubkey_b64"]) if row.get("pubkey_b64") else None,
+            held=tuple(one for one in row.get("held") or () if isinstance(one, dict)),
         )
 
     def record_pin(
@@ -209,6 +212,7 @@ class ExtensionSupplyChainStore:
         source: str = "",
         signature_b64: str | None = None,
         pubkey_b64: str | None = None,
+        held: Iterable[dict[str, Any]] = (),
     ) -> ExtensionPin:
         ckey = self._compound_key(kind, key)
         clean_sha = str(sha256 or "").strip().lower()
@@ -226,6 +230,7 @@ class ExtensionSupplyChainStore:
             pinned_at=time.time(),
             signature_b64=signature_b64,
             pubkey_b64=pubkey_b64,
+            held=tuple(held),
         )
         with self._changing():
             pins = self._load_locked(to_change=True)

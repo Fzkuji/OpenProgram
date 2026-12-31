@@ -485,12 +485,12 @@ function PermissionRulesPanelInner({
   const title = text("Permission Rules", "权限规则");
   const description = scope === "global"
     ? text(
-        "Optional deny, ask, and allow rules across all conversations (deny > ask > allow). Supports bash(cmd:*), read_file(**/.env*), web_fetch(domain:...), and mcp__server__*.",
-        "对所有对话生效的可选拒绝、询问与允许规则（拒绝 > 询问 > 允许）。支持 bash(命令:*)、read_file(**/.env*)、web_fetch(domain:...) 与 mcp__server__*。",
+        "Optional deny, ask, and allow rules across all conversations (deny > ask > allow). Supports bash(cmd:*), bash(risk:high), read_file(**/.env*), web_fetch(domain:...), and mcp__server__*.",
+        "对所有对话生效的可选拒绝、询问与允许规则（拒绝 > 询问 > 允许）。支持 bash(命令:*)、bash(risk:high)、read_file(**/.env*)、web_fetch(domain:...) 与 mcp__server__*。",
       )
     : text(
-        "Rules travel with the project. Supports bash(cmd:*), read_file(**/.env*), web_fetch(domain:host), and mcp__server__*.",
-        "规则跟随项目保存。支持 bash(命令:*)、read_file(**/.env*)、web_fetch(domain:域名) 与 mcp__server__*。",
+        "Rules travel with the project. Supports bash(cmd:*), bash(risk:high), read_file(**/.env*), web_fetch(domain:host), and mcp__server__*.",
+        "规则跟随项目保存。支持 bash(命令:*)、bash(risk:high)、read_file(**/.env*)、web_fetch(domain:域名) 与 mcp__server__*。",
       );
 
   return (

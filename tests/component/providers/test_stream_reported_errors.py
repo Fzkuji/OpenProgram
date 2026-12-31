@@ -159,7 +159,7 @@ def test_a_refused_request_is_sent_once(provider, failure, reason, store, sse_se
 
 
 @pytest.mark.parametrize("failure, status", [
-    (_failed("rate_limit_exceeded", "Rate limit reached for gpt-5"), "cooling"),
+    (_failed("rate_limit_exceeded", "Rate limit reached for your organization"), "cooling"),
     (_failed("insufficient_quota", "You exceeded your current quota"), "quota"),
 ], ids=["rate-limit", "spent"])
 @pytest.mark.parametrize("provider", ["openai", "openai-codex"])

@@ -2,19 +2,11 @@ import { create } from "zustand";
 import {
   browserConnectionOpen,
   listedBrowserResources,
-  previewTabId,
-  requestResourceControl,
-  useBrowserResourceStore,
   type BrowserControlState,
   type BrowserLastOperation,
   type SessionResource,
 } from "../../chat/resources/session-resources.ts";
 import { translateText } from "../../i18n/index.ts";
-
-export type HumanYieldEvent = {
-  type: string;
-  key?: string;
-};
 
 export type BrowserControlResource = {
   id: string;
@@ -25,23 +17,6 @@ export type BrowserControlResource = {
   controlState?: BrowserControlState;
 };
 
-export type PendingYield = {
-  since: number;
-  commandId: string;
-  generation: number;
-  posted: boolean;
-  failed?: boolean;
-};
-
-export type PendingClose = {
-  tabId: string;
-  resourceId: string;
-  generation: number;
-  associationIds: string[];
-  executionIds: string[];
-  error?: string;
-};
-
 type MarkerRecord = {
   operation: BrowserLastOperation;
   generation: number;
@@ -49,42 +24,32 @@ type MarkerRecord = {
 };
 
 type BrowserControlStateStore = {
-  pending: Record<string, PendingYield>;
   showActions: boolean;
   history: Record<string, BrowserLastOperation[]>;
   markers: Record<string, MarkerRecord>;
   resumeError: Record<string, string>;
-  pendingCloses: PendingClose[];
-  inflight: Record<string, true>;
   /** The conversations whose run is going, kept by the session store
    *  (session-store/index.ts); null until it reports. */
   running: Record<string, true> | null;
 };
 
-const STOP_UNCONFIRMED_MS = 5000;
 const HISTORY_LIMIT = 20;
 const MARKER_TTL_MS = 1800;
 
 export const useBrowserControlStore = create<BrowserControlStateStore>(() => ({
-  pending: {},
   showActions: true,
   history: {},
   markers: {},
   resumeError: {},
-  pendingCloses: [],
-  inflight: {},
   running: null,
 }));
 
 export function resetBrowserControl(): void {
   useBrowserControlStore.setState({
-    pending: {},
     showActions: true,
     history: {},
     markers: {},
     resumeError: {},
-    pendingCloses: [],
-    inflight: {},
     running: null,
   });
 }
@@ -99,71 +64,9 @@ export function setRunningConversations(ids: Iterable<string>): void {
   useBrowserControlStore.setState({ running });
 }
 
-export function isHumanYieldEvent(_event: HumanYieldEvent): boolean {
-  return false;
-}
-
-function pendingKey(resourceId: string, generation: number): string {
-  return `${resourceId}:${generation}`;
-}
-
-function clearPendingLease(resourceId: string, generation: number): void {
-  const key = pendingKey(resourceId, generation);
-  const current = useBrowserControlStore.getState();
-  if (!current.pending[key] && !current.inflight[key]) return;
-  const pending = { ...current.pending };
-  delete pending[key];
-  const inflight = { ...current.inflight };
-  delete inflight[key];
-  useBrowserControlStore.setState({ pending, inflight });
-}
-
-function acknowledgeIngestedControl(): void {
-  const current = new Map<string, {
-    resourceId: string;
-    generation: number;
-    sequence: number;
-    states: Set<string>;
-  }>();
-  for (const row of listedBrowserResources()) {
-    const resourceId = row.resourceId || row.id;
-    const generation = row.generation || 0;
-    const sequence = row.sequence ?? 0;
-    const key = pendingKey(resourceId, generation);
-    const state = row.controlState || "unknown";
-    const seen = current.get(key);
-    if (!seen || sequence > seen.sequence) {
-      current.set(key, { resourceId, generation, sequence, states: new Set([state]) });
-    } else if (sequence === seen.sequence) {
-      seen.states.add(state);
-    }
-  }
-  for (const group of current.values()) {
-    if (![...group.states].every(state => state === "paused" || state === "waiting" || state === "closed" || state === "idle")) continue;
-    clearPendingLease(group.resourceId, group.generation);
-  }
-}
-
-useBrowserResourceStore.subscribe((state, prev) => {
-  if (state.rows === prev.rows) return;
-  acknowledgeIngestedControl();
-});
-
-export function displayedControlState(
-  resource: BrowserControlResource,
-  opts: { now?: number } = {},
-): BrowserControlState {
+export function displayedControlState(resource: BrowserControlResource): BrowserControlState {
   const backend = resource.controlState || "unknown";
-  if (!browserConnectionOpen() && backend !== "closed") return "unknown";
-  if (backend === "paused" || backend === "waiting" || backend === "closed" || backend === "idle") return backend;
-  const lease = useBrowserControlStore.getState().pending[pendingKey(resource.resourceId, resource.generation)];
-  if (lease && !lease.failed) {
-    const now = opts.now ?? Date.now();
-    if (now - lease.since >= STOP_UNCONFIRMED_MS) return "stop_unconfirmed";
-    return "yielding";
-  }
-  if (backend === "stop_unconfirmed" || lease?.failed) return "stop_unconfirmed";
-  return backend;
+  return browserConnectionOpen() || backend === "closed" ? backend : "unknown";
 }
 
 function toControlResource(resource: BrowserControlResource | SessionResource): BrowserControlResource {
@@ -183,144 +86,6 @@ function toControlResource(resource: BrowserControlResource | SessionResource): 
 function notify(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent("op:browser-resource-ingested", { detail: {} }));
-}
-
-export function markScopeYielding(
-  resource: BrowserControlResource | SessionResource,
-  deps: { now?: () => number; commandId?: string } = {},
-): BrowserControlState {
-  const row = toControlResource(resource);
-  if (!row.resourceId) return displayedControlState(row);
-  const key = pendingKey(row.resourceId, row.generation);
-  if (row.controlState === "idle" || row.controlState === "closed") {
-    const current = useBrowserControlStore.getState();
-    if (current.pending[key] || current.inflight[key]) {
-      clearPendingLease(row.resourceId, row.generation);
-      notify();
-    }
-    return displayedControlState(row);
-  }
-  const current = useBrowserControlStore.getState();
-  if (!current.pending[key]) {
-    useBrowserControlStore.setState({
-      pending: {
-        ...current.pending,
-        [key]: {
-          since: (deps.now || Date.now)(),
-          commandId: deps.commandId || crypto.randomUUID(),
-          generation: row.generation,
-          posted: false,
-        },
-      },
-      markers: Object.fromEntries(
-        Object.entries(current.markers).filter(([id]) => id !== row.resourceId),
-      ),
-    });
-  } else {
-    useBrowserControlStore.setState({
-      markers: Object.fromEntries(
-        Object.entries(current.markers).filter(([id]) => id !== row.resourceId),
-      ),
-    });
-  }
-  notify();
-  return displayedControlState(row);
-}
-
-async function postPauseOnce(
-  row: BrowserControlResource,
-  deps: { postControl?: typeof requestResourceControl } = {},
-): Promise<BrowserControlState> {
-  const key = pendingKey(row.resourceId, row.generation);
-  const current = useBrowserControlStore.getState();
-  const lease = current.pending[key];
-  if (!lease) return displayedControlState(row);
-  if (current.inflight[key]) return displayedControlState(row);
-  const shown = displayedControlState(row);
-  const expiredOrFailed = shown === "stop_unconfirmed" || !!lease.failed;
-  if (lease.posted && !expiredOrFailed) return shown;
-  const retryPosted = lease.posted && expiredOrFailed;
-  const commandId = retryPosted ? crypto.randomUUID() : lease.commandId;
-  useBrowserControlStore.setState({
-    pending: {
-      ...current.pending,
-      [key]: {
-        ...lease,
-        posted: true,
-        failed: false,
-        commandId,
-        since: expiredOrFailed ? Date.now() : lease.since,
-      },
-    },
-    inflight: { ...current.inflight, [key]: true },
-  });
-  notify();
-  try {
-    const posted = await (deps.postControl || requestResourceControl)({
-      conversationSessionId: row.conversationSessionId,
-      resourceId: row.resourceId,
-      action: "pause",
-      commandId,
-      generation: row.generation,
-    });
-    const state = posted.control_state
-      || ("controlState" in posted ? (posted as { controlState?: BrowserControlState }).controlState : undefined);
-    if (state === "paused" || state === "idle" || state === "closed") {
-      clearPendingLease(row.resourceId, row.generation);
-      notify();
-      return state;
-    }
-    const latest = useBrowserControlStore.getState();
-    const inflight = { ...latest.inflight };
-    delete inflight[key];
-    const currentLease = latest.pending[key];
-    if (state === "stop_unconfirmed") {
-      useBrowserControlStore.setState({
-        inflight,
-        pending: currentLease
-          ? { ...latest.pending, [key]: { ...currentLease, failed: true } }
-          : latest.pending,
-      });
-      notify();
-      return "stop_unconfirmed";
-    }
-    useBrowserControlStore.setState({ inflight });
-  } catch {
-    const latest = useBrowserControlStore.getState();
-    const inflight = { ...latest.inflight };
-    delete inflight[key];
-    const currentLease = latest.pending[key];
-    useBrowserControlStore.setState({
-      inflight,
-      pending: currentLease
-        ? { ...latest.pending, [key]: { ...currentLease, failed: true } }
-        : latest.pending,
-    });
-  }
-  notify();
-  return displayedControlState(row);
-}
-
-/** Native path: markScopeYielding. postControl/post:true is explicit HTTP pause. */
-export function signalHumanBrowserInput(
-  resource: BrowserControlResource | SessionResource,
-  _deps: {
-    postControl?: typeof requestResourceControl;
-    now?: () => number;
-    commandId?: string;
-    post?: boolean;
-  } = {},
-): Promise<BrowserControlState> {
-  return Promise.resolve(displayedControlState(toControlResource(resource)));
-}
-
-export async function requestExplicitPause(
-  resource: BrowserControlResource | SessionResource,
-  deps: { postControl?: typeof requestResourceControl; now?: () => number; commandId?: string } = {},
-): Promise<BrowserControlState> {
-  const row = toControlResource(resource);
-  markScopeYielding(row, deps);
-  return postPauseOnce(row, deps);
 }
 
 export function setControlNotice(resourceId: string, message: string): void {
@@ -374,50 +139,6 @@ export function revealPendingApproval(
   return shown;
 }
 
-export async function requestResumeAgent(
-  resource: BrowserControlResource | SessionResource,
-  deps: { postControl?: typeof requestResourceControl; commandId?: string } = {},
-): Promise<BrowserControlState | null> {
-  const row = toControlResource(resource);
-  if (!browserConnectionOpen()) return null;
-  const shown = displayedControlState(row);
-  if (shown === "waiting") {
-    setControlNotice(row.resourceId, translateText("Needs your confirmation", "需要你确认"));
-    return "waiting";
-  }
-  if (shown !== "paused") {
-    setControlNotice(row.resourceId, translateText("Status changed. Try again", "状态已更新，请重试"));
-    return null;
-  }
-  try {
-    const posted = await (deps.postControl || requestResourceControl)({
-      conversationSessionId: row.conversationSessionId,
-      resourceId: row.resourceId,
-      action: "resume",
-      commandId: deps.commandId || crypto.randomUUID(),
-      generation: row.generation,
-    });
-    const state = posted.control_state
-      || ("controlState" in posted ? (posted as { controlState?: BrowserControlState }).controlState : undefined)
-      || "unknown";
-    if (state === "paused") return "paused";
-    clearPendingLease(row.resourceId, row.generation);
-    const resumeError = { ...useBrowserControlStore.getState().resumeError };
-    delete resumeError[row.resourceId];
-    useBrowserControlStore.setState({ resumeError });
-    return state;
-  } catch (error) {
-    useBrowserControlStore.setState(state => ({
-      resumeError: {
-        ...state.resumeError,
-        [row.resourceId]: error instanceof Error ? error.message : translateText("Resume failed", "恢复失败"),
-      },
-    }));
-    notify();
-    return "paused";
-  }
-}
-
 export function toggleShowActions(): boolean {
   const showActions = !useBrowserControlStore.getState().showActions;
   useBrowserControlStore.setState({
@@ -445,20 +166,19 @@ function liveCueAllowed(input: {
   geometryRevision?: number;
 }): boolean {
   const state = useBrowserControlStore.getState();
-  const blocked = !!state.pending[pendingKey(input.resourceId, input.generation)]
-    || input.controlState === "yielding"
+  const blocked = input.controlState === "yielding"
     || input.controlState === "paused"
     || input.controlState === "waiting"
     || input.controlState === "stop_unconfirmed"
     || input.controlState === "unknown";
   const failed = input.operation.phase === "failed" || input.operation.phase === "unknown";
   const point = input.operation.point;
-  const viewport = point && typeof point.width === "number" && point.width > 0
+  const viewport = !!point && typeof point.width === "number" && point.width > 0
     && typeof point.height === "number" && point.height > 0;
   const frame = typeof input.operation.frame_id === "string" && input.operation.frame_id.length > 0;
   const geometryOk = input.geometryRevision === undefined
     || input.operation.geometry_revision === input.geometryRevision;
-  return !blocked && !failed && state.showActions && !!point && viewport && frame && geometryOk;
+  return !blocked && !failed && state.showActions && viewport && frame && geometryOk;
 }
 
 export function recordOperationCue(input: {
@@ -559,11 +279,8 @@ export function resumeErrorFor(resourceId: string): string | undefined {
  *  that run winding down, so once the run has ended they all show as idle.
  *  A paused run holds nothing: the interface has no pausing of its own,
  *  only the Agent operating the page or not. */
-export function presentedControlState(
-  resource: BrowserControlResource,
-  opts: { now?: number } = {},
-): BrowserControlState {
-  const state = displayedControlState(resource, opts);
+export function presentedControlState(resource: BrowserControlResource): BrowserControlState {
+  const state = displayedControlState(resource);
   if (state === "active" || state === "yielding" || state === "stop_unconfirmed") {
     const running = useBrowserControlStore.getState().running;
     return !running || running[resource.conversationSessionId] ? "active" : "idle";
@@ -588,84 +305,8 @@ export function browserTakeoverKind(
   return "pause";
 }
 
-export function pendingCloseRequest(): PendingClose | null {
-  return useBrowserControlStore.getState().pendingCloses[0] ?? null;
-}
-
-function shownControlState(row: SessionResource): BrowserControlState {
-  const control = controlResourceFromSession(row);
-  return (control ? displayedControlState(control) : row.controlState) || "unknown";
-}
-
-export function requestCloseBrowserPage(
-  row: SessionResource,
-  tabs: readonly { id: string }[],
-): "closed" | "pending" | "unavailable" | "error" {
-  const tabId = previewTabId(row);
-  return tabId && tabs.some(tab => tab.id === tabId) ? "closed" : "unavailable";
-}
-
-/** Human strip/menu/Cmd+W close: only idle/non-browser tabs proceed now. */
-export function selectTabsReadyForHumanClose<T extends { id: string; kind: string }>(
-  tabsToClose: readonly T[],
-  _allTabs: readonly { id: string }[] = tabsToClose,
-): T[] {
-  return [...tabsToClose];
-}
-
-export function settlePendingClose(
-  closeTab: (id: string) => void,
-): boolean {
-  const pendingCloses = useBrowserControlStore.getState().pendingCloses;
-  if (pendingCloses.length === 0) return false;
-  const remaining: PendingClose[] = [];
-  const closedIds = new Set<string>();
-  let closed = false;
-  for (const pending of pendingCloses) {
-    if (closedIds.has(pending.tabId)) continue;
-    const rows = listedBrowserResources().filter(row => row.resourceId === pending.resourceId);
-    const matching = rows.filter(row => (row.generation || 0) === pending.generation);
-    const inspect = matching[0] || rows[0];
-    if (inspect) {
-      const shown = shownControlState(inspect);
-      if (shown === "unknown" || shown === "stop_unconfirmed") {
-        remaining.push(pending);
-        continue;
-      }
-    }
-    if (matching.length === 0) {
-      if (rows.length === 0) {
-        closeTab(pending.tabId);
-        closedIds.add(pending.tabId);
-        closed = true;
-      }
-      continue;
-    }
-    const released = matching.every(row => (
-      row.controlState === "paused" || row.controlState === "waiting"
-      || row.controlState === "idle" || row.controlState === "closed"
-      || row.status === "closed" || row.status === "idle"
-    ));
-    if (!released) {
-      remaining.push(pending);
-      continue;
-    }
-    closeTab(pending.tabId);
-    closedIds.add(pending.tabId);
-    closed = true;
-  }
-  useBrowserControlStore.setState({
-    pendingCloses: remaining.filter(item => !closedIds.has(item.tabId)),
-  });
-  return closed;
-}
-
-export function clearYieldingOnDisconnect(): void {
-  useBrowserControlStore.setState({
-    pending: {},
-    markers: {},
-    inflight: {},
-  });
+export function clearMarkersOnDisconnect(): void {
+  useBrowserControlStore.setState({ markers: {} });
 }
 
 if (typeof window !== "undefined") {
@@ -673,5 +314,4 @@ if (typeof window !== "undefined") {
     const tabId = (event as CustomEvent<{ tabId?: string; windowId?: string; geometryRevision?: number }>).detail?.tabId;
     if (tabId) clearMarkersForTab(tabId);
   });
-
 }

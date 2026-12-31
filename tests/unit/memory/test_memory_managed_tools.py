@@ -39,7 +39,7 @@ def test_the_writer_gets_file_tools_and_no_shell(managed):
     from openprogram.state.memory.management.tools import TOOLS
 
     _, _, handlers = managed
-    names = {"Read", "Write", "Edit", "Move", "Delete", "Grep", "Glob"}
+    names = {"ApplyRecords", "Read", "Write", "Edit", "Move", "Delete", "Grep", "Glob"}
     assert set(handlers) == names
     assert {entry["function"]["name"] for entry in TOOLS} == names
 

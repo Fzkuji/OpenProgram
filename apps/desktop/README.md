@@ -26,7 +26,7 @@ Override the startup URL entirely with `OPENPROGRAM_DESKTOP_URL=http://... npm r
   `main.js` exactly as before; managed mode loads `main.js` from a sealed version
   through `start(context)`. `shell/` must keep working with every version whose
   `shell_compat` falls within `shell/compat.json`.
-- `scripts/` holds build steps (packaging, install, the `afterPack` hook).
+- `scripts/` holds build steps (packaging, install).
 - `tests/` holds the `npm run check` suite, grouped like `main/` (`windows/`,
   `web-views/`, `self-update/`, `terminal/`, `worker/`); run one with `npm run check:<name>`.
 - `build/icon.icns` is maintained by hand from `build/AppIcon.icon`: nothing
@@ -47,8 +47,7 @@ resources:
 `npm run dist` builds the unpacked app in a random temporary directory, smoke-tests
 its runtime, and copies it to `apps/desktop/dist/local/OpenProgram.app`, replacing
 the previous build there. It never installs: `/Applications/OpenProgram.app` is the
-official release and changes only through its own updater, and the development
-App is installed by `scripts/local-instances/install-dev-app.sh`. Versioned DMG/ZIP
+official release and changes only through its own updater. Versioned DMG/ZIP
 files remain release artifacts because immutable releases and automatic updates
 need them.
 

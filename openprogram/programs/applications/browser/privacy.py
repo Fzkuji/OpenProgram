@@ -19,9 +19,23 @@ PASSWORD_VALUES_SCRIPT = """() => Array.from((() => {
 })())"""
 
 
+def _answers(frame) -> bool:
+    """Whether a frame inside the page has a document to ask. One that waits for its server (an advertisement
+    that never comes) shows nothing, and asking it would wait as long."""
+    if not frame.url:
+        return False
+    try:
+        frame.wait_for_selector(":root", state="attached", timeout=1000)
+        return True
+    except Exception:
+        return False
+
+
 def password_values(page) -> tuple[str, ...]:
     values = []
     for frame in getattr(page, "frames", None) or [page]:
+        if frame is not getattr(page, "main_frame", frame) and not _answers(frame):
+            continue
         captured = frame.evaluate(PASSWORD_VALUES_SCRIPT)
         if not isinstance(captured, list) or any(not isinstance(value, str) for value in captured):
             raise RuntimeError("Cannot safely redact browser password fields")

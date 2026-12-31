@@ -110,7 +110,7 @@
 <tbody>
 <tr><th scope="row">哪个服务器</th><td>gitlab.com；<code translate="no">config.json</code> 中 <code translate="no">gitlab.servers</code> 的条目，按网页地址或远端使用的其他主机名匹配；以 <code translate="no">gitlab</code> 开头的主机；<code translate="no">glab</code> 已登录的主机。其他服务器交给 <code translate="no">gh</code> 判断，它认识 GitHub Enterprise；如果它也不认识，就询问用户。</td></tr>
 <tr><th scope="row">请求</th><td><code translate="no">gitlab_api.py</code>：使用保存在此处的令牌；没有时在文件夹所在处通过 <code translate="no">glab api</code>；再没有则不登录。第一种从这台电脑经由受管客户端发出（<code translate="no">git_host_http.py</code>，使用方 <code translate="no">forge.gitlab.owner</code>），也可以访问私有网络，只使用 https。不跟随指向其他服务器的重定向；为服务器提供的证书可以是服务器自己的，也可以是签发机构的。监视项目的定时任务以同样的方式访问。</td></tr>
-<tr><th scope="row">令牌</th><td>保存在凭据存储中（<code translate="no">secrets.db</code>，工作区 <code translate="no">git-hosting</code>，不会提供给任何沙箱），保存前先验证。<code translate="no">gitlab.accounts</code> 只有用户、范围和到期日，没有令牌。备份只有在包含凭据时才有它。</td></tr>
+<tr><th scope="row">令牌</th><td>保存在凭据存储中（<code translate="no">secrets.db</code>，工作区 <code translate="no">git-hosting</code>），保存前先验证。<code translate="no">gitlab.accounts</code> 只有用户、范围和到期日，没有令牌。备份只有在包含凭据时才有它。</td></tr>
 <tr><th scope="row">证书</th><td>状态目录中的 <code translate="no">forge/certificates/</code>；没有时使用 Git 的 <code translate="no">http.sslCAInfo</code> 或 <code translate="no">glab</code> 的 <code translate="no">ca_cert</code>。系统的证书始终同时受信任。</td></tr>
 <tr><th scope="row">读取</th><td>使用每个服务器都有的 REST。GraphQL 补充列表中的流水线和改动行数；它没有响应时只缺少这些内容。项目和账号保留一分钟。</td></tr>
 <tr><th scope="row">草稿</th><td>GitLab 以标题标识草稿。前缀不显示，编辑时保留，标记为可以审阅或转为草稿时移除或添加。</td></tr>
@@ -173,7 +173,7 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">GIT_OPTIONAL_LOCKS=0</code> 让状态读取不与用户的 git 争用。<code translate="no">GIT_TERMINAL_PROMPT=0</code> 让需要凭据的推送失败而不是挂起。</p>
-<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 forge 存储里的一条绑定，代表 <code translate="no">gh</code> 的登录而不是 GitHub App，尝试次数由拉取请求看护（watchdog）记录。它那一轮的提示由运行时写出（<code translate="no">display="runtime"</code>）：聊天只显示回复，记忆跳过它。</p>
+<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 <code translate="no">openprogram/state/forge_connections.py</code> 里的一条绑定，代表 <code translate="no">gh</code> 的登录，尝试次数由拉取请求看护（watchdog）记录。它那一轮的提示由运行时写出（<code translate="no">display="runtime"</code>）：聊天只显示回复，记忆跳过它。</p>
 </details>
 
 <h2>实现状态</h2>

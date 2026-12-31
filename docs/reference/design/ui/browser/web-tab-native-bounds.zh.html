@@ -61,7 +61,7 @@
 <h2 id="residual">残留：分屏网页跑在框架前面</h2>
 <p>原生网页和 App 的 DOM 是两个合成器客户端，窗格移动时分屏网页可能偏离框架。悬浮预览用 hold 遮住了这一点，分屏窗格没有 hold。</p>
 <dl class="pairs">
-<dt>实测</dt><dd>开发版 App，负载 4.6 到 6.2 下 24 次分屏侧栏移动：979 次绘制中 112 次偏离，最多 13 px</dd>
+<dt>实测</dt><dd>macOS App，负载 4.6 到 6.2 下 24 次分屏侧栏移动：979 次绘制中 112 次偏离，最多 13 px</dd>
 </dl>
 <details>
 <summary>为什么逐帧上报修不了</summary>
@@ -80,7 +80,7 @@
 </details>
 
 <h2 id="guests">为什么网页不作为 App 帧的 guest</h2>
-<p><code translate="no">&lt;webview&gt;</code> guest 随 DOM 移动、裁剪、折叠，不需要边界。在开发版 App 和 Electron 45 上，负载 6 到 12 下 48 次分屏面板移动没有一次绘制偏离框架，移动帧也略省（中位数 3.2 到 3.4 ms，对比 3.7 到 3.9）。决定因素是 Agent 的输入：</p>
+<p><code translate="no">&lt;webview&gt;</code> guest 随 DOM 移动、裁剪、折叠，不需要边界。在使用 Electron 45 的 macOS App 里，负载 6 到 12 下 48 次分屏面板移动没有一次绘制偏离框架，移动帧也略省（中位数 3.2 到 3.4 ms，对比 3.7 到 3.9）。决定因素是 Agent 的输入：</p>
 <table class="stack">
 <thead><tr><th scope="col">Agent 输入</th><th scope="col">Guest</th><th scope="col">原生视图</th></tr></thead>
 <tbody>

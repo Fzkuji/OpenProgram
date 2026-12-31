@@ -10,7 +10,6 @@ import os
 import sqlite3
 import time
 import tomllib
-from pathlib import Path
 
 import pytest
 
@@ -355,26 +354,6 @@ def test_bring_back_skips_while_the_gateway_is_named(home, monkeypatch):
     _config(home, "openai")
     codex_app.bring_back(home)
     assert moved[0][0][1] == "openai" and moved[0][1]["from_provider"] == "openprogram"
-
-
-def test_t3_threads_stay_on_the_gateway(home, tmp_path, monkeypatch):
-    settings = tmp_path / "t3" / "userdata" / "settings.json"
-    settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps({"providerInstances": {"openprogram-codex": {"config": {"homePath": str(home)}}}}))
-    assert codex_app.t3_codex_runs_in(home)
-    assert not codex_app.t3_codex_runs_in(tmp_path / "elsewhere")
-    settings.write_text("{not json")
-    assert codex_app.t3_codex_runs_in(home)
-    settings.write_text(json.dumps({"providerInstances": {"openprogram-codex": {"config": {}}}}))
-    db = _threads_db(home, [
-        ("aaaa-1", "", "deepseek/x", "openprogram", "Codex Desktop", ""),
-        ("bbbb-2", "", "deepseek/x", "openprogram", "T3 Code", ""),
-        ("cccc-3", "", "deepseek/x", "openai", "T3 Code", ""),
-    ])
-    _config(home, "openai")
-    codex_app.bring_back(home)
-    assert _providers(db) == {"aaaa-1": "openai", "bbbb-2": "openprogram", "cccc-3": "openprogram"}
-    assert codex_app.t3_started("t3 code") and not codex_app.t3_started("Codex Desktop")
 
 
 # Codex's ChatGPT sign-in and the provider table

@@ -2,8 +2,8 @@
 
 Wraps the `semble` Python library (tree-sitter chunking + Model2Vec
 static embeddings + BM25, fused with reciprocal rank fusion). A repo path
-gets one SembleIndex, built on its first call (seconds). The two used last
-are kept (a call with a kept one takes milliseconds).
+gets one SembleIndex, built on its first call (seconds to minutes). The two
+used last are kept, and each call first reads the files that changed since.
 
 The packaged runtime does not carry semble (with its tree-sitter grammars,
 tokenizers and Hugging Face client, about 53 MB unpacked) nor its code
@@ -12,11 +12,12 @@ Settings > Features, where they are the "Code search" row.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from openprogram.state.extra_packages import (
     HUGGINGFACE,
@@ -185,6 +186,9 @@ def remove() -> None:
 _INDEXES_KEPT = 2
 _index_cache: "OrderedDict[str, Any]" = OrderedDict()
 _build_lock = threading.Lock()
+# One for each repo: bringing an index up to date changes it in place, so
+# nobody else may search it meanwhile.
+_repo_locks: "defaultdict[str, threading.Lock]" = defaultdict(threading.Lock)
 
 
 def _resolve_path(path: Optional[str]) -> str:
@@ -207,7 +211,39 @@ def _kept_index(path: str) -> Any | None:
         return None
 
 
-def _get_or_build_index(path: str) -> Any:
+def _up_to_date(index: Any, path: str) -> Any:
+    """``index`` with the files read again that were changed, added or deleted under ``path`` since it was built.
+
+    Unchanged files keep their chunks and embeddings: building the index of a repo of 9,600 files takes two
+    minutes, looking for its changes under a second.
+    """
+    from semble.index.create import create_index_from_path
+    from semble.index.file_walker import walk_files
+    from semble.index.files import FileStatus, get_extensions, get_file_status
+    from semble.index.types import PreviousIndex
+
+    root = Path(path).resolve()
+    now: dict[str, int] = {}
+    for file in walk_files(root, get_extensions(index.content)):
+        try:
+            if get_file_status(file, None) == FileStatus.VALID:
+                now[str(file.relative_to(root))] = file.stat().st_mtime_ns
+        except OSError:    # deleted meanwhile
+            continue
+    if now == {name: entry.mtime_ns for name, entry in index._manifest.items()}:
+        return index
+    # The previous parts are changed in place: an index left half changed by an error is not kept.
+    _index_cache.pop(path, None)
+    bm25, vectors, chunks, manifest = create_index_from_path(
+        root, model=index.model, content=index.content, display_root=root,
+        previous=PreviousIndex(index.chunks, index._semantic_index.vectors, index._manifest, index._bm25_index))
+    return type(index)(index.model, bm25, vectors, chunks, index._model_path, root=root,
+                       content=index.content, manifest=manifest)
+
+
+@contextmanager
+def current_index(path: str) -> Iterator[Any]:
+    """The index of the files under ``path`` as they are now, for the searches inside the block."""
     # The first search downloads semble and its model.
     try:
         install()
@@ -218,20 +254,20 @@ def _get_or_build_index(path: str) -> Any:
         ) from exc
     from semble import SembleIndex
 
-    cached = _kept_index(path)
-    if cached is not None:
-        return cached
-    with _build_lock:
-        cached = _kept_index(path)
-        if cached is not None:
-            return cached
-        # The pinned revision's folder: semble would otherwise load whatever
-        # the repository's main is when it is online.
-        idx = SembleIndex.from_path(path, model_path=str(model_snapshot()) if _pinned() else None)
-        _index_cache[path] = idx
+    with _repo_locks[path]:
+        index = _kept_index(path)
+        if index is not None:
+            index = _up_to_date(index, path)
+        else:
+            with _build_lock:
+                # The pinned revision's folder: semble would otherwise load whatever
+                # the repository's main is when it is online.
+                index = SembleIndex.from_path(path, model_path=str(model_snapshot()) if _pinned() else None)
+        _index_cache[path] = index
+        _index_cache.move_to_end(path)
         if len(_index_cache) > _INDEXES_KEPT:
             _index_cache.popitem(last=False)
-        return idx
+        yield index
 
 
 def _format_results(results: list) -> str:

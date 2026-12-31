@@ -591,26 +591,6 @@ def test_a_file_search_walks_the_folder_outside_the_conversation_lane(held, monk
     assert lane_busy_during_walk == [before]
 
 
-def test_noting_a_queued_message_never_waits_for_the_conversation(held):
-    """``goal_queue`` keeps a flag in memory: a held conversation does not
-    delay it at all."""
-    from openprogram.interfaces.server.routes.execution import goal
-
-    endpoint = _route(goal, "/api/sessions/{session_id}/goal/queue")
-
-    async def scenario():
-        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
-        start = time.monotonic()
-        response = await endpoint(SID, {"waiting": True})
-        took = time.monotonic() - start
-        held.release.set()
-        holder.join()
-        return took, response
-
-    took, response = asyncio.run(scenario())
-    assert took < 0.1 and response.status_code == 200
-
-
 # --- Many waiters on one conversation, and the others ----------------------
 
 

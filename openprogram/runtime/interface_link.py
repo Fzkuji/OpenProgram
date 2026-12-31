@@ -48,6 +48,9 @@ class InterfaceLink(Protocol):
     def session_on_screen(self, session_id: str) -> bool:
         """Whether a connected client shows the session in a window that is not hidden."""
 
+    def tell_owner(self, kind: str, key: str, body: str, *, title: str, session_id: str, urgent: bool) -> None:
+        """Tell the owner of a report or a reminder, once per key, where they are."""
+
     def document_file(self, page: str) -> str:
         """The installed file of one product documentation page, or ``""``."""
 
@@ -56,6 +59,9 @@ class InterfaceLink(Protocol):
 
     def run_state_changed(self, session_id: str) -> None:
         """Send the session's current run state to every client."""
+
+    def start_waiting_messages(self) -> float | None:
+        """Start the messages of a person whose branch is free; when to look again, ``None`` when none waits."""
 
 
 _link: InterfaceLink | Any | None = None
@@ -118,6 +124,14 @@ def session_on_screen(session_id: str) -> bool:
     return bool(_link.session_on_screen(session_id)) if _link is not None else False
 
 
+def tell_owner(kind: str, key: str, body: str, *, title: str, session_id: str = "", urgent: bool = False) -> None:
+    """Tell the owner where they are, once per ``key``; ``urgent`` also while they are looking.
+
+    ``kind`` is ``report``, ``reminder`` or ``attention``; the title and the body may be a ``Both``."""
+    if _link is not None:
+        _link.tell_owner(kind, key, body, title=title, session_id=session_id, urgent=urgent)
+
+
 def document_file(page: str) -> str:
     """The installed file of a product documentation page (``capabilities/workflows/authoring``)."""
     return _link.document_file(page) if _link is not None else ""
@@ -138,3 +152,12 @@ def run_state_changed(session_id: str) -> None:
     interrupted turn goes on."""
     if _link is not None:
         _link.run_state_changed(session_id)
+
+
+def start_waiting_messages() -> float | None:
+    """Start the messages of a person whose branch is free.
+
+    The interface that took them starts them. When to look again without a
+    signal: a time, infinity while they wait for something that is announced,
+    ``None`` when none waits."""
+    return _link.start_waiting_messages() if _link is not None else None

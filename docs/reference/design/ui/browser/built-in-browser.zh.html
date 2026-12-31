@@ -236,7 +236,7 @@
 <tr><th scope="row">Client Hints</th><td>Electron 不发 <code translate="no">Sec-CH-UA</code>。<code translate="no">webtab-client-hints.js</code> 在网页标签页第一次请求安全源时从回环页读一次 <code translate="no">getHighEntropyValues()</code>，从不在启动时读（1.6.0 的 App 在这个页面刚用过时退出会崩溃），然后向安全源发送 <code translate="no">Sec-CH-UA</code>、<code translate="no">-Mobile</code>、<code translate="no">-Platform</code>，以及源在 <code translate="no">Accept-CH</code> 中点名的高熵提示</td></tr>
 <tr><th scope="row">权限</th><td><code translate="no">webtab-permissions.js</code> 放行 Chrome 静默允许的（全屏、指针锁定、写剪贴板、外部协议），对摄像头、麦克风、定位、通知等在标签所在窗口弹原生对话框，其余拒绝。回答按源存在 <code translate="no">webtab-permissions.json</code>；清除网页标签 Cookie 时一并忘记。未决权限读作 <code translate="no">denied</code>，因为 Electron 的检查处理器只有是或否。</td></tr>
 <tr><th scope="row">无人查看的网页请求权限</th><td>不在聚焦窗口里显示的网页发出的请求只拒绝这一次，不保存，用户打开该网页时再询问。</td></tr>
-<tr><th scope="row">引擎</th><td><code translate="no">apps/desktop/package.json</code> 固定的 Electron 跟随 Chrome 稳定版（Electron 45 是 Chromium 156）；安装版按<a href="../../distribution/dev-instance.zh.html">稳定版和开发版实例</a>获取</td></tr>
+<tr><th scope="row">引擎</th><td><code translate="no">apps/desktop/package.json</code> 固定的 Electron 跟随 Chrome 稳定版（Electron 45 是 Chromium 156）；安装版随带有新外壳的发布版获取</td></tr>
 <tr><th scope="row">不修补</th><td><code translate="no">window.chrome</code> 为空，没有 Widevine。需要完整 Chrome 的网页是另一套设计：Agent 在用户自己的 Chrome 里工作。</td></tr>
 </tbody>
 </table>

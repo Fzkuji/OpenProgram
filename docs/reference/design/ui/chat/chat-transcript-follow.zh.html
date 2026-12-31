@@ -82,7 +82,7 @@
 <table class="stack">
 <thead><tr><th scope="col">入口</th><th scope="col">贴底</th><th scope="col">动作</th></tr></thead>
 <tbody>
-<tr><th scope="row">发送：输入框提交、欢迎页首条、真正调用 <code translate="no">sendChatMessage</code> 的队列出队、被接受的排队或转向、斜杠或内置命令提交、等待答复</th><td>在最新窗口上立即为真。在旧窗口上保持假，跳转按钮保留，最新页加载后为真</td><td>280 ms 缓动滚动（减少动态时瞬时），通过尾部 <code translate="no">[data-turn-stage]</code> 将刚发送的用户气泡停在距顶部 16 px 处并<a href="#send-latch">锁定</a>。到位时才隐藏跳转按钮，等待时不隐藏</td></tr>
+<tr><th scope="row">发送：输入框提交、欢迎页首条、启动轮次的排队行、被接受的排队或转向、斜杠或内置命令提交、等待答复</th><td>在最新窗口上立即为真。在旧窗口上保持假，跳转按钮保留，最新页加载后为真</td><td>280 ms 缓动滚动（减少动态时瞬时），通过尾部 <code translate="no">[data-turn-stage]</code> 将刚发送的用户气泡停在距顶部 16 px 处并<a href="#send-latch">锁定</a>。到位时才隐藏跳转按钮，等待时不隐藏</td></tr>
 <tr><th scope="row">跳到最新（主会话：挂在 <code translate="no">#chatView</code> 上；并排会话：头部按钮，无挂载、无实时条）</th><td>确认最新已在屏幕上后为真</td><td>等最新页，再逐帧驱动 480 ms 缓动滚动，起点最多在最新处上方 1.5 屏；减少动态时瞬时。<a href="#jump-completion">完成判定</a></td></tr>
 <tr><th scope="row">滚轮、指针、滚动键、定位到某条消息</th><td>顶部上移就脱离。滚到底部重新贴底；停在底部之前，视图留在原处。没有纵向位移的滚轮事件不算</td><td>无。取消<a href="#lifecycle">待完成的工作</a></td></tr>
 <tr><th scope="row">增长：流式、工具、KaTeX、行测量和回收、上方插入一页更早的行、窗口变矮</th><td>绝不脱离。唯一例外是读者自己引起的增长：指针按住时，或点击、向上滚轮、向上键之后 600 ms 内，增长把最新处推到 240 px 以下才脱离（手动展开一个块）</td><td>贴底、在最新窗口、无跳转进行中时贴到最新；读者那次输入期间不贴</td></tr>

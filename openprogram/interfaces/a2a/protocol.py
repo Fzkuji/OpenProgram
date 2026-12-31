@@ -87,14 +87,6 @@ def build_agent_card(
             "inputModes": ["text/plain", "application/json"],
             "outputModes": ["text/plain", "application/json"],
         },
-        {
-            "id": "openprogram.workflow.orchestrate",
-            "name": "Durable DAG Workflows",
-            "description": "Run checkpointed multi-step workflows, swarms, and semantic code intelligence.",
-            "tags": ["workflows", "swarm", "code-graph"],
-            "inputModes": ["text/plain", "application/json"],
-            "outputModes": ["application/json", "text/plain"],
-        },
     ]
     if skills is not None:
         eff_skills = list(skills)
@@ -110,7 +102,7 @@ def build_agent_card(
                 break
     card: dict[str, Any] = {
         "name": "OpenProgram Agent Platform",
-        "description": "Autonomous agent harness, durable workflows, sandbox execution & semantic code engine.",
+        "description": "Autonomous agent harness, sandbox execution & semantic code engine.",
         "url": f"{base}/a2a",
         "version": "1.0.0",
         "protocolVersion": eff_proto,
@@ -142,7 +134,7 @@ def build_agent_card(
             "bearerAuth": {
                 "type": "http",
                 "scheme": "bearer",
-                "bearerFormat": "JWT / opk_ / op_mcp_at_",
+                "bearerFormat": "op_mcp_at_",
             },
             "oauth2": {
                 "type": "oauth2",

@@ -18,6 +18,7 @@ import { fileURLToPath } from 'url';
 import { extractAttachmentMentions } from '../../../web/lib/chat/send/attachment-marker.ts';
 import { execFileNoThrow } from '../runtime/utils/execFileNoThrow.js';
 import type { Attachment } from '../ws/wire.generated.js';
+import { backendBase, backendFetch } from './backend.js';
 import { tr } from '../i18n.js';
 
 export const IMAGE_TYPES: Record<string, string> = {
@@ -276,6 +277,19 @@ export function buildOutgoing(
     }
   }
   return { text: out, attachments: payload };
+}
+
+const IMAGE_READ_MS = 20_000;
+
+/** The bytes of an image the conversation keeps, or null when they cannot be read. */
+export async function keptImage(path: string, sessionId: string): Promise<Buffer | null> {
+  try {
+    const query = new URLSearchParams({ path, session_id: sessionId });
+    const answer = await backendFetch(`${backendBase()}/api/file-raw?${query}`, { signal: AbortSignal.timeout(IMAGE_READ_MS) });
+    return answer.ok ? Buffer.from(await answer.arrayBuffer()) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

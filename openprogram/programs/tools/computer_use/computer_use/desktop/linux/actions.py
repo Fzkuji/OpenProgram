@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 from ..cross_platform.base import (MAX_COPY_CHARS, MAX_TEXT_CHARS, BadArgument, NotDispatched, ComputerUseError, Report,
-    check_cancelled, find_text, menu_key, menu_path, seconds_arg)
+    check_cancelled, find_text, menu_key, menu_path, seconds_arg, waited)
 from ..cross_platform.tree import role_name
 from .x11 import App, _MENU_ITEMS, _NOT_TEXT_ROLES, _TOGGLE_ROLES, _atspi
 from . import x11
@@ -15,6 +15,10 @@ class Actions:
     """``act`` and the element actions: text, values, selection, focus, clipboard and menus."""
 
     def act(self, session: str, action: str, args: dict[str, Any]) -> str:
+        if action == "wait":
+            with self._lock:
+                self.resolve_app(args.get("app") or "", launch=False)
+            return waited(args)
         with self._lock:
             handler = getattr(self, f"_do_{action}", None)
             if handler is None:
@@ -24,14 +28,6 @@ class Actions:
                 return handler(app, self._states.get((session, app.pid)), args)
             app, state = self._state_for(session, args.get("app") or "")
             return handler(app, state, args)
-
-    def _do_wait(self, app, state, args) -> str:
-        rest = seconds_arg(args.get("seconds")) or 1.0
-        deadline = time.monotonic() + rest
-        while time.monotonic() < deadline:
-            check_cancelled()
-            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
-        return f"waited {rest:g}s"
 
     def _insert(self, acc, text: str) -> bool:
         """Insert ``text`` at the caret of an editable element, in the background."""

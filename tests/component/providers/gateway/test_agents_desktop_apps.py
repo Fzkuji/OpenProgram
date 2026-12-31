@@ -75,7 +75,6 @@ def test_mac_bundle_one_folder_down_and_through_spotlight(tmp_path, monkeypatch)
     assert desktop_apps.version(far_app) == "9.0"
     assert base.app_bundles(far_app) == [far]
     assert len(asked) == 1 and "com.far.test" in asked[0] and "com.deepseek.dsh.test" in asked[0]
-    assert not base.mac_app_removed(far_app)
 
 
 def test_spotlight_parse_leaves_the_trash() -> None:
@@ -93,17 +92,16 @@ def test_an_agent_with_its_desktop_app_is_no_leftover(tmp_path, monkeypatch) -> 
     apps.mkdir()
     monkeypatch.setattr(desktop_apps, "app_folders", lambda: [apps])
     monkeypatch.setattr(base, "find_tool", lambda name: "")
-    from openprogram.models.gateway.agents import mu
-    agent = mu.agent()
-    (Path.home() / ".mu" / "agent").mkdir(parents=True)
-    (Path.home() / ".mu" / "agent" / "settings.json").write_text("{}")
+    agent = _agent("dsh")
+    (Path.home() / ".dsh").mkdir()
+    (Path.home() / ".dsh" / "config.json").write_text("{}")
     assert agent.installed() and agent.cli_gone()
-    _bundle(apps, "mu.app", "io.github.qybaihe.mu", "0.3.9")
+    _bundle(apps, "DeepSeek Harness.app", "com.deepseek.dsh", "0.3.9")
     assert not agent.cli_gone() and agent.has_app()
     assert desktop_apps.app_version(agent) == "0.3.9"
-    # only the app: still mu, here
+    # only the app: still installed
     import shutil
-    shutil.rmtree(Path.home() / ".mu")
+    shutil.rmtree(Path.home() / ".dsh")
     assert agent.installed()
 
 
@@ -170,8 +168,8 @@ def test_on_windows_a_desktop_apps_folder_is_never_a_leftover(monkeypatch) -> No
     (Path.home() / ".dsh").mkdir()
     (Path.home() / ".dsh" / "config.json").write_text("{}")
     assert not _agent("dsh").cli_gone()
-    hermes = _agent("hermes", "hermes", Path.home() / ".dsh")
-    assert hermes.cli_gone()
+    cli_only = _agent("tool", "tool", Path.home() / ".dsh")
+    assert cli_only.cli_gone()
 
 
 # Linux
@@ -224,11 +222,8 @@ def test_linux_packages_and_appimage_entries(tmp_path, monkeypatch) -> None:
     assert desktop_apps.installed(codex) and desktop_apps.version(codex) == "26.1027.30824"
 
 
-def test_every_desktop_app_of_magpies_table_is_declared() -> None:
-    windows = {"dsh": "DeepSeek Harness/DeepSeek Harness.exe", "ds_bot": "DS Bot/DS Bot.exe", "mu": "mu/mu.exe",
-               "craft-agents": "@craft-agentelectron/Craft Agents.exe", "kun": "Kun/Kun.exe",
-               "penguin": "PenguinHarness/PenguinHarness.exe", "antigravity": "antigravity/Antigravity.exe",
-               "minimax_code": "MiniMax Code/MiniMax Code.exe", "vibe": "le-chat-desktop/Vibe.exe"}
+def test_every_desktop_app_is_declared() -> None:
+    windows = {"dsh": "DeepSeek Harness/DeepSeek Harness.exe", "antigravity": "antigravity/Antigravity.exe"}
     for agent_id in desktop_apps.DESKTOP:
         assert desktop_apps.apps_of(agent_id), agent_id
     for agent_id, exe in windows.items():

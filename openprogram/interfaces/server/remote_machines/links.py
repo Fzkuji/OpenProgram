@@ -3,8 +3,9 @@
 For every switched-on machine with an ``openprogram`` connection this
 Worker keeps one WebSocket to that computer's Worker, signed in with the
 device credential from pairing. It asks for that computer's conversations
-and projects, holds the answers in memory while connected, and takes the rows
-that computer sends into them; what a frame does not say it asks for again.
+and projects once, holds the answers in memory while connected, and takes the
+rows that computer sends into them; what a frame does not say it asks for,
+with the stamp of the list it has, and gets only what changed since.
 Nothing is written to disk. Windows get no row from here: each conversation
 whose row is another one now is named to the sender of this computer's list
 (``session.listing.ListSender``).
@@ -27,6 +28,8 @@ forwarded to it.
 from __future__ import annotations
 
 import asyncio
+import functools
+import itertools
 import json
 import logging
 import ssl
@@ -48,14 +51,22 @@ _log = logging.getLogger(__name__)
 RETRY_SECONDS = 5.0
 #: Seconds a burst of change notices waits before the lists are asked for again.
 REFRESH_DELAY_SECONDS = 0.4
+#: Seconds between two questions for what no frame told.
 RECONCILE_SECONDS = 60.0
+#: Every so many of them the whole list is asked for: what changes without a stamp (``build_sessions_since``) is right again.
+WHOLE_LIST_EVERY = 10
 #: Frames from the other computer that mean its lists changed and need a re-ask.
-CHANGE_FRAMES = frozenset({
-    "sessions_list", "projects_changed", "session_alias_changed",
-    "running_task", "running_task_clear", "chat_ack", "app_activity",
-})
+CHANGE_FRAMES = frozenset({"projects_changed", "session_alias_changed"})
+#: They mean it too from a Worker whose list has no stamp: it does not send a row for each change.
+UNSTAMPED_CHANGE_FRAMES = CHANGE_FRAMES | {"running_task", "running_task_clear", "chat_ack"}
 #: Frames that say themselves what changed. Workers up to 1.17.0 send parts of rows, and several in one frame.
-ROW_FRAMES = frozenset({"session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted"})
+ROW_FRAMES = frozenset({
+    "session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted", "app_activity"})
+#: The fields asked of a project. Its conversations, their number and its last use are in the rows; a Worker that does
+#: not know ``fields`` sends them too, and there they count (``_project_of``).
+PROJECT_FIELDS = (
+    "name", "path", "is_default", "path_missing", "path_replaced", "location_state", "location_revision", "status",
+    "hidden", "icon", "description", "source_folders", "same_as", "same_as_choice", "created_at")
 NEEDS_UPDATE = Both("The other computer's OpenProgram needs an update before it can be used from here.",
                     "另一台电脑上的 OpenProgram 需要更新，之后才能从这里使用它。")
 
@@ -282,15 +293,23 @@ def remote_projects(local_session_ids: set[str]) -> list[dict]:
     with _lock:
         snapshot = {machine_id: list(items) for machine_id, items in _projects.items()}
         blocked = _ambiguous_ids.copy()
+        members: dict[str | None, list[dict]] = {}
+        for row in _rows_shown().values():
+            members.setdefault(row["project_id"], []).append(row)
     projects: list[dict] = []
     for machine_id, items in snapshot.items():
         for project in items:
             if not isinstance(project, dict) or not project.get("id"):
                 continue
-            ids = [sid for sid in project.get("session_ids") or [] if sid not in local_session_ids and sid not in blocked]
+            key = project_key(machine_id, str(project["id"]))
+            rows = members.get(key, ())
+            listed = project["session_ids"] or [] if "session_ids" in project else [row["id"] for row in rows]
+            ids = [sid for sid in listed if sid not in local_session_ids and sid not in blocked]
             projects.append({
                 **project,
-                "id": project_key(machine_id, str(project["id"])),
+                "id": key,
+                "updated_at": max([project.get("updated_at") or 0, *(row.get("updated_at") or 0 for row in rows)])
+                              or project.get("created_at") or 0,
                 "machine_id": machine_id,
                 "is_default": False,
                 "session_ids": ids,
@@ -378,7 +397,8 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
 def _without_conversations(projects: list[dict] | None) -> list[dict]:
     """The projects without what their conversations change: the rows and the counts tell that."""
     return [{name: value for name, value in project.items()
-             if name not in ("session_ids", "session_count", "unarchived_session_count")} for project in projects or ()]
+             if name not in ("session_ids", "session_count", "unarchived_session_count", "updated_at")}
+            for project in projects or ()]
 
 
 def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False,
@@ -402,13 +422,16 @@ def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False,
 
 
 def _take_frame(machine_id: str, frame: dict) -> bool:
-    """Apply one of ``ROW_FRAMES``. False when it has a part of a row that is not held here: only that computer's list
-    has the rest."""
+    """Apply one of ``ROW_FRAMES``. False when it does not have all of a row: only that computer's list has the rest."""
     kind, data = frame["type"], frame.get("data") if isinstance(frame.get("data"), dict) else {}
     if kind == "session_updated":
         told = [(data.get("id"), data)]
     elif kind == "session_deleted":
         told = [(frame.get("session_id"), None)]
+    elif kind == "app_activity":
+        # One that is in no list has no row to change; it brings what its app does with it when it gets one.
+        told = [(sid, {"app_activity": data.get("activity")}) for sid in [data.get("session_id")]
+                if sid in _sessions.get(machine_id, {})]
     elif kind == "sessions_batch_updated":
         told = [(sid, data.get("patch") or {}) for sid in data.get("ids") or ()]
     else:
@@ -419,6 +442,10 @@ def _take_frame(machine_id: str, frame: dict) -> bool:
             continue
         # Each row of a list has the name of its project. Without it, it is a part of one, or a record.
         if row is None or "project" in row:
+            if row is not None and row.get("updated_at", 0) is None:
+                # One that runs is sent without its time and its last words (``ListSender.tell``).
+                row = {**row, **{name: held.get(sid, {}).get(name) for name in ("updated_at", "last")}}
+                complete = False
             rows[sid] = row
         elif sid in held:
             rows[sid] = {**held[sid], **row}
@@ -513,7 +540,7 @@ def _websocket_client() -> tuple[Any, Any]:
 
 
 def _admitted_via(
-    route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any]
+    route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any], known: bool = False
 ) -> tuple[bool, str | None]:
     """Whether the credential may go to ``route`` and the effective proxy URL (None on direct fallback)."""
     import httpx
@@ -528,7 +555,7 @@ def _admitted_via(
         if "ssl" in tls:
             through["verify"] = tls["ssl"]
         try:
-            return proof.admits(route, token, timeout=timeout, **through)
+            return (proof.trusted if known else proof.admits)(route, token, timeout=timeout, **through)
         except httpx.ConnectError as exc:
             if "CERTIFICATE_VERIFY_FAILED" in str(exc):
                 _forget_tls_context()
@@ -540,11 +567,6 @@ def _admitted_via(
         if proxy_url and peer._is_proxy_connect_error(exc, proxied=True) and peer._allows_direct_fallback():
             return ask(None), None
         raise
-
-
-def _admitted(route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any]) -> bool:
-    """Whether the credential may go to ``route``, asked the way the WebSocket will go (``machines.proof``)."""
-    return _admitted_via(route, token, timeout, proxy_url, tls)[0]
 
 
 def _should_retry_ws_direct(exc: BaseException, proxy_url: str | None) -> bool:
@@ -567,8 +589,9 @@ def _should_retry_ws_direct(exc: BaseException, proxy_url: str | None) -> bool:
     return peer._allows_direct_fallback()
 
 
-async def open_socket(route: str, token: str):
-    """A WebSocket to another computer's Worker, signed in as this paired computer."""
+async def open_socket(route: str, token: str, *, known: bool = False):
+    """A WebSocket to another computer's Worker, signed in as this paired computer. ``known``: a recent proof of the
+    address is enough, such as the one that the machine's own connection keeps (``proof.heard``)."""
     from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
 
     connect, connection = await asyncio.to_thread(_websocket_client)
@@ -585,7 +608,7 @@ async def open_socket(route: str, token: str):
         tls["proxy_ssl"] = await _tls_context()
     timeout = 5.0 if is_local else 15.0
     # An address passes from one computer to another: the credential is sent once this one is known.
-    admitted, effective_proxy = await asyncio.to_thread(_admitted_via, route, token, timeout, proxy_url, tls)
+    admitted, effective_proxy = await asyncio.to_thread(_admitted_via, route, token, timeout, proxy_url, tls, known)
     if not admitted:
         raise ConnectionError(Both(f"{route} is another computer's now", f"{route} 现在是另一台电脑的地址"))
     effective_tls = tls if effective_proxy else {k: v for k, v in tls.items() if k != "proxy_ssl"}
@@ -633,19 +656,24 @@ async def open_best_socket(
     token: str,
     *,
     preferred: str = "",
+    known: bool = False,
     local_prefer_s: float = 0.3,
 ) -> tuple[str, Any]:
-    """Race all routes concurrently (Happy Eyeballs) preferring local/LAN within *local_prefer_s*."""
+    """Race all routes concurrently (Happy Eyeballs) preferring local/LAN within *local_prefer_s*.
+
+    ``known``: a page's connection beside the machine's own, which goes to *preferred*. That one counts at once, and
+    no address is asked again for a proof it gave lately (:func:`open_socket`)."""
     ordered = list(dict.fromkeys([r for r in ([preferred] + list(routes)) if r]))
     if not ordered:
         raise ValueError("no routes available")
+    dial = functools.partial(open_socket, known=True) if known else open_socket
     if len(ordered) == 1:
-        return ordered[0], await open_socket(ordered[0], token)
+        return ordered[0], await dial(ordered[0], token)
 
     local_routes = [r for r in ordered if _is_local_route(r)]
 
     async def _attempt(route: str) -> tuple[str, Any]:
-        return route, await open_socket(route, token)
+        return route, await dial(route, token)
 
     pending: dict[asyncio.Task[tuple[str, Any]], str] = {
         asyncio.create_task(_attempt(r)): r for r in ordered
@@ -682,7 +710,7 @@ async def open_best_socket(
                         last_exc = exc
                     continue
 
-                if _is_local_route(win_route):
+                if _is_local_route(win_route) or known and win_route == preferred:
                     if remote_winner is not None:
                         await _close_quietly(remote_winner[1])
                     return win_route, sock
@@ -865,6 +893,7 @@ async def _session(machine_id: str, socket) -> None:
     from .forward import _is_local
 
     pending: asyncio.TimerHandle | None = None
+    pending_whole = False
     loop = asyncio.get_running_loop()
     ready = False
     reconcile: asyncio.Task | None = None
@@ -872,33 +901,43 @@ async def _session(machine_id: str, socket) -> None:
     # What was asked of a computer that proves its key, and the connection as the list of my devices uses it.
     asked: dict[str, str] = {}
     link: Any = None
+    # The stamp of the list held here, "" for none, and the digest of the projects: what changed since is all that is asked.
+    stamp = digest = ""
+    stamped = True
 
     def say(data: dict, action: str = "my_devices", last: bool = False):
         return asyncio.run_coroutine_threadsafe(socket.send(json.dumps({"action": action, **data})), loop)
 
-    async def ask() -> None:
-        # Omit the cursor and limit to request the complete catalog (the
-        # paginated sidebar broadcasts are only invalidation notices).
-        await socket.send(json.dumps({"action": "list_sessions", "local_only": True, "include_archived": True}))
-        await socket.send(json.dumps({"action": "list_projects", "local_only": True}))
+    async def ask(whole: bool = False) -> None:
+        # Without a cursor and a limit: the paginated sidebar broadcasts are only invalidation notices.
+        await socket.send(json.dumps({"action": "list_sessions", "local_only": True, "include_archived": True,
+                                      "since": "" if whole else stamp}))
+        await socket.send(json.dumps({"action": "list_projects", "local_only": True, "fields": PROJECT_FIELDS, "known": digest}))
 
-    def ask_later() -> None:
-        nonlocal pending
+    def ask_later(whole: bool = False) -> None:
+        nonlocal pending, pending_whole
+        # Kept apart from the stamp: the answer to an earlier question may set that one meanwhile.
+        pending_whole |= whole
         if pending is None:
             def fire() -> None:
-                nonlocal pending
-                pending = None
-                run_in_background(ask(), what="asking a remote machine for its lists")
+                nonlocal pending, pending_whole
+                run_in_background(ask(pending_whole), what="asking a remote machine for its lists")
+                pending, pending_whole = None, False
             pending = loop.call_later(REFRESH_DELAY_SECONDS, fire)
 
     async def reconcile_lists() -> None:
         try:
-            while True:
+            for turn in itertools.count(1):
                 await asyncio.sleep(RECONCILE_SECONDS)
-                await ask()
+                await ask(whole=turn % WHOLE_LIST_EVERY == 0)
         except Exception:
             # Let the reader exit and the normal reconnect path take over.
             await _close_quietly(socket)
+
+    def heard() -> None:
+        # Pages and requests go to the address of this connection without another proof while it answers.
+        from openprogram.host.machines import proof
+        proof.heard(route_of(machine_id), _signed_in.get(machine_id, ""))
 
     async def _iter_frames():
         try:
@@ -907,6 +946,7 @@ async def _session(machine_id: str, socket) -> None:
             _WSConnectionClosed = ()  # type: ignore[misc, assignment]
         if hasattr(socket, "recv"):
             while True:
+                heard()
                 try:
                     yield await asyncio.wait_for(socket.recv(), timeout=35.0)
                 except TimeoutError:
@@ -972,12 +1012,22 @@ async def _session(machine_id: str, socket) -> None:
             elif kind == "sessions_list" and isinstance(frame.get("data"), list):
                 if (frame.get("broadcast") or frame.get("append") or frame.get("has_more")
                         or frame.get("include_archived") is False or frame.get("local_only") is False):
-                    ask_later()
+                    # Many changed at once, and no frame says which of them run or wait now.
+                    ask_later(whole=True)
+                    continue
+                rows = [row for row in frame["data"] if isinstance(row, dict)]
+                if frame.get("changes") is True:
+                    _take(machine_id, {**{str(row["id"]): row for row in rows if row.get("id") and not row.get("machine_id")},
+                                       **dict.fromkeys(sid for sid in frame.get("removed") or () if isinstance(sid, str))})
                 else:
-                    _store(machine_id, "sessions", [row for row in frame["data"] if isinstance(row, dict)])
+                    _store(machine_id, "sessions", rows)
+                stamp = str(frame.get("stamp") or "")
+                stamped = bool(stamp)
             elif kind == "projects_list":
-                projects = (frame.get("data") or {}).get("projects")
+                listed = frame.get("data") or {}
+                projects = listed.get("projects")
                 if isinstance(projects, list):
+                    digest = str(listed.get("digest") or "")
                     _store(machine_id, "projects", [p for p in projects if isinstance(p, dict)])
             elif kind == "external_transcript_changed" and isinstance(frame.get("data"), dict):
                 from openprogram.interfaces.server import server as _s
@@ -999,7 +1049,7 @@ async def _session(machine_id: str, socket) -> None:
             elif kind in ROW_FRAMES:
                 if not _take_frame(machine_id, frame):
                     ask_later()
-            elif kind in CHANGE_FRAMES:
+            elif kind in (CHANGE_FRAMES if stamped else UNSTAMPED_CHANGE_FRAMES):
                 ask_later()
     finally:
         if link is not None:

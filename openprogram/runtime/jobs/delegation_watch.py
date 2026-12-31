@@ -5,7 +5,7 @@ The spend bound is per delegation tree; the runtime bound is a hard stop.
 These are soft bounds kept beside resource governance, not inside it. A
 governance limit (``agent.resource_limits.*``) makes a Job "strict": every
 synchronous tool is refused because it has no guaranteed stop boundary,
-and a priced cost ceiling refuses models whose price is unknown. That is
+and a token ceiling refuses requests it cannot bound. That is
 right for a limit the owner set on purpose and wrong for a default every
 helper gets, so the defaults here watch from outside and stop a Job the
 cooperative way (cascade cancel), the same way a person's Stop does.
@@ -14,9 +14,8 @@ cooperative way (cascade cancel), the same way a person's Stop does.
   turn, and everything they started, share one allowance. A spawn past it
   is refused, and the running ones are stopped with
   ``budget.tree_cost_exhausted``; the conversation gets the usual notice.
-  Only usage with a known price counts (Pi's per-child cost example and
-  the Codex app's usage warning are the references; neither stops on an
-  unknown price either).
+  What the calls were charged counts (``models/providers/charges.py``): a
+  plan's calls and calls of unknown price add nothing.
 * **Stall** (``agent.stall_minutes``, 10): no model or tool activity for
   that long marks the helper stalled and tells its caller once; nothing is
   stopped (ZCode's stall detection).
@@ -123,7 +122,7 @@ def tree_jobs(session_id: str, turn_id: str) -> list[Job]:
 
 
 def spend_usd(ledger: Any, job_ids: Iterable[str]) -> Decimal:
-    """Known-price spend of these Jobs in the usage ledger."""
+    """What the calls of these Jobs were charged."""
     total = Decimal(0)
     for job_id in job_ids:
         try:

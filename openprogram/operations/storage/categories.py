@@ -57,18 +57,19 @@ CATEGORIES: tuple[Category, ...] = (
         loses_zh="项目里的文件不受影响，但回退将无法恢复命令和 Agent 到目前为止改动或删除的内容。"),
     Category(
         "history", "Earlier versions of files", "文件的历史版本",
-        "Earlier versions of project documents and of files that agents edited. They go with their conversation "
-        "or project.",
-        "项目文档和 Agent 编辑过的文件的历史版本，会随所属的对话或项目一起删除。",
-        paths=("shadow-git", "project-file-history")),
+        "Earlier versions of project documents. They go with their project.",
+        "项目文档的历史版本，会随所属的项目一起删除。",
+        paths=("project-file-history",)),
     Category(
         "backups", "Backups", "备份",
-        "Archives of this profile. The newest five automatic ones are kept, those you made until you delete them.",
-        "这个 profile 的归档文件。自动备份只保留最新的五份，你创建的备份会保留到你删除为止。",
-        paths=("backups", "pitr"), page="/settings/backup",
-        loses="Automatic backups and those made before a restore are deleted, except the newest one. Backups you "
-              "made or added stay.",
-        loses_zh="自动备份和恢复之前创建的备份会被删除，只留下其中最新的一份。你自己创建或添加的备份不受影响。"),
+        "Archives of this profile, and copies of the data made before an update. The newest two automatic archives are "
+        "kept, those you made until you delete them.",
+        "这个 profile 的归档文件，以及更新前的数据副本。自动备份只保留最新的两份，你创建的备份会保留到你删除为止。",
+        paths=("backups",), page="/settings/backup",
+        loses="Automatic backups and those made before a restore are deleted, except the newest one, and so are the "
+              "copies made before an update. Backups you made or added stay.",
+        loses_zh="自动备份和恢复之前创建的备份会被删除，只留下其中最新的一份；更新前的数据副本同样只留下最新的一份。"
+                 "你自己创建或添加的备份不受影响。"),
     Category(
         "trash", "Trash", "回收站",
         "Files that agents and the Files page deleted, and sessions of other agents you deleted. Files go after "
@@ -132,11 +133,11 @@ CATEGORIES: tuple[Category, ...] = (
         "知识库的搜索索引、笔记和网页文本。可以在知识库页面里逐个移除。",
         paths=("knowledge",), page="/knowledge"),
     Category(
-        "worktrees", "Work copies and sandboxes", "工作副本与沙箱",
-        "Git worktrees and sandboxes in which agents work, with changes that may be nowhere else. `openprogram "
+        "worktrees", "Work copies", "工作副本",
+        "Git worktrees in which agents work, with changes that may be nowhere else. `openprogram "
         "worktrees` lists and removes them.",
-        "Agent 工作所在的 Git worktree 和沙箱，其中的改动可能没有保存在别处。用 `openprogram worktrees` 查看和移除。",
-        paths=("worktrees", "sandboxes", "sandbox_snapshots.sqlite", "object_store")),
+        "Agent 工作所在的 Git worktree，其中的改动可能没有保存在别处。用 `openprogram worktrees` 查看和移除。",
+        paths=("worktrees",)),
     Category(
         OTHER, "Memory, settings and records", "记忆、设置与记录",
         "Memory, agents, settings, projects, scheduled tasks, usage history and sign-ins.",

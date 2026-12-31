@@ -69,7 +69,6 @@ import { isEmptyStreamingAssistant, operationStatusText } from "@/lib/chat/run/r
 import { goesOnFrom, UserBubble } from "./user-bubble";
 import * as agentEventRowModule from "../cards/agent-event-row";
 import * as agentNoticesModule from "@/lib/chat/transcript/agent-notices";
-import { PendingSteers } from "./pending-steers";
 import { CitationSources } from "./web-sources";
 import { isProviderSearch } from "@/lib/chat/transcript/web-sources";
 import { blockIds, ownedChildren, spawnFacts } from "@/lib/chat/transcript/owned-children";
@@ -661,9 +660,6 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               {text("This reply was interrupted.", "这次回复被中断了。")}
             </div>
           ) : null}
-          {streaming && !embedded && bubbleSessionId && msg.id
-            ? <PendingSteers sessionId={bubbleSessionId} replyId={msg.id} />
-            : null}
           {/* Only while no call of the reply says it: an outside agent's can read as running (harness-engines.html). */}
           {waitingApproval && !effBlocks?.some((block) => block.state === "waiting") ? (
             <div className="pending-body" role="status">

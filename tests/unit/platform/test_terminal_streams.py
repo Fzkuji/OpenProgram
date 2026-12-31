@@ -93,13 +93,11 @@ def test_a_secret_after_a_plain_answer_is_the_next_line(monkeypatch) -> None:
             os.close(write_end)
 
 
-def test_a_channel_login_without_a_token_saves_nothing(monkeypatch, capsys) -> None:
+def test_a_channel_login_saves_only_what_can_start(monkeypatch, capsys, tmp_path) -> None:
     from openprogram.interfaces.channels import accounts
     from openprogram.interfaces.cli.commands.background_processes.channels import _login_account
 
-    saved = []
-    monkeypatch.setattr(accounts, "get", lambda *_args: object())
-    monkeypatch.setattr(accounts, "update_credentials", lambda *args: saved.append(args))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     answers = iter(["", EOFError()])
 
     def nothing(_prompt):
@@ -109,14 +107,21 @@ def test_a_channel_login_without_a_token_saves_nothing(monkeypatch, capsys) -> N
         return answer
 
     monkeypatch.setattr(terminal, "read_secret", nothing)
-    with pytest.raises(SystemExit):
-        _login_account("slack", "default")
-    assert not saved
+    assert not _login_account("slack", "default")
     assert "No token given" in capsys.readouterr().err
 
-    monkeypatch.setattr(terminal, "read_secret", lambda prompt: " token " if "bot" in prompt else "")
-    _login_account("slack", "default")
-    assert saved == [("slack", "default", {"bot_token": "token"})]
+    # One of two values cannot start the account: nothing is saved, and the message names the other.
+    monkeypatch.setattr(terminal, "read_secret", lambda prompt: " bot " if "Bot" in prompt else "")
+    assert not _login_account("slack", "default")
+    assert "App-level token" in capsys.readouterr().err
+    assert accounts.list_all_accounts() == []
+
+    monkeypatch.setattr(terminal, "read_secret", lambda prompt: " bot " if "Bot" in prompt else "app")
+    assert _login_account("slack", "default")
+    # An empty entry keeps the saved value.
+    monkeypatch.setattr(terminal, "read_secret", lambda prompt: "new" if "Bot" in prompt else "")
+    assert _login_account("slack", "default")
+    assert accounts.load_credentials("slack", "default") == {"bot_token": "new", "app_token": "app"}
 
 
 def test_logout_asks_nobody_when_stdin_is_the_null_device(monkeypatch, capsys) -> None:

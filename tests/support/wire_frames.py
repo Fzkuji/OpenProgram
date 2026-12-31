@@ -11,6 +11,8 @@ from openprogram.runtime.execution.control.command_schema import (
 
 _FRAMES = {
     "chat_ack": (wire.ChatAckFrame,),
+    "chat_waiting": (wire.ChatWaitingFrame,),
+    "waiting_messages": (wire.WaitingMessagesFrame,),
     ("chat_response", "result"): (wire.TurnResultFrame,),
     # A send that started no turn, or a turn that failed.
     ("chat_response", "error"): (wire.ChatRefusalFrame, wire.TurnErrorFrame),
@@ -29,6 +31,8 @@ def definitions_of(frame: dict) -> tuple[type, ...]:
         return (wire.AccessRefusal,)
     if frame.get("action") == "chat":
         return (wire.ChatCommand,)
+    if frame.get("action") == "waiting_message":
+        return (wire.WaitingMessageCommand,)
     if frame.get("type") == "execution.command":
         return (CancelRequestCommand if "client_request_id" in frame else _COMMANDS[frame["action"]],)
     data = frame.get("data")

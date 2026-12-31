@@ -1,4 +1,4 @@
-"""What a user types after ``codex`` or ``dima`` in PowerShell reaches the
+"""What a user types after ``codex`` in PowerShell reaches the
 program whole, though npm installs a batch file whose arguments cmd.exe reads."""
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.models.gateway.agents import codex_cli, codex_cli_launch, shellfn
+from openprogram.models.gateway.agents import codex_cli, codex_cli_launch
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows batch files")
 
@@ -89,10 +89,3 @@ def test_the_powershell_function_codex(npm_codex, tmp_path, monkeypatch) -> None
     monkeypatch.setattr(codex_cli.codex, "home", lambda: tmp_path / "codex")
     out = _powershell(codex_cli._function("powershell", []) + "\ncodex exec \"first`nsecond\" 'x?a=1&echo=2' '%PATHEXT%'")
     assert json.loads(out) == ["exec", "first\nsecond", "x?a=1&echo=2", "%PATHEXT%"]
-
-
-def test_dimas_function_runs_what_its_name_does_in_powershell(folder) -> None:
-    (folder / "dima.cmd").write_text("@echo cmd %*\n")
-    (folder / "dima.ps1").write_text("foreach ($a in $args) { $a }\n")
-    function = shellfn.launch_function("powershell", [str(folder / "gone.exe")], "dim", {"bin": "dima", "env": {}})
-    assert _powershell(function + "\ndima \"first`nsecond\" 'a&b'").split() == ["first", "second", "a&b"]

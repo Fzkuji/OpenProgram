@@ -38,7 +38,6 @@ from openprogram.runtime.execution.run_control.binding import (
 )
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.authority import (
-    mesh_peer_authority,
     owner_authority,
     paired_channel_authority,
 )
@@ -50,9 +49,9 @@ from openprogram.state.store.session.session_store import SessionStore
 ROOT = Path(__file__).resolve().parents[4]
 OWNER = owner_authority("owner/install/0000000000000001")
 PAIRED = paired_channel_authority("telegram", "acct1", "user_42", "Alice")
-SCOPED_API_KEY = {
-    "speaker_kind": "api_key",
-    "speaker_id": "key/ci",
+SCOPED_CLIENT = {
+    "speaker_kind": "oauth_client",
+    "speaker_id": "client/ci",
     "speaker_display": "CI Bot",
     "principal_id": "owner/install/0000000000000001",
     "authority_tier": "owner",
@@ -338,26 +337,16 @@ def test_commit_epoch_edit_gate_rejections_and_xml_breakout_resistance(store: Se
     )
     assert "AUTHORITY_CAPABILITY_DENIED" in out_paired
 
-    # 3. Scoped principal (api_key) and mesh peer denied.
+    # 3. Scoped principal denied.
     out_scoped = _context_manage_impl(
         "commit_epoch",
         working_state="Summary of work",
         keep_recent_turns=2,
         session_id=sid,
-        caller_authority=SCOPED_API_KEY,
+        caller_authority=SCOPED_CLIENT,
         db=store,
     )
     assert "AUTHORITY_CAPABILITY_DENIED" in out_scoped
-
-    out_mesh = _context_manage_impl(
-        "commit_epoch",
-        working_state="Summary of work",
-        keep_recent_turns=2,
-        session_id=sid,
-        caller_authority=mesh_peer_authority("node_9", "Peer"),
-        db=store,
-    )
-    assert "AUTHORITY_CAPABILITY_DENIED" in out_mesh
 
     # 4. Forged / incomplete authority denied fail-closed.
     out_forged = _context_manage_impl(

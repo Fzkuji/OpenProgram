@@ -1,4 +1,4 @@
-"""What is kept within a limit without being asked: logs, preview pictures and code indexes.
+"""What is kept within a limit without being asked: logs, preview pictures, code indexes and copies made before an update.
 
 The Worker's daily pass calls :func:`apply`, which also makes the space that is kept for deleting. Snapshots, automatic backups, the
 trash, versions and recordings keep their own limits, where each of them is written.
@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import time
+from contextlib import closing, suppress
 from pathlib import Path
+
+from openprogram.host._platform.filesystem import filesystem_path
 
 _log = logging.getLogger(__name__)
 
@@ -25,6 +29,8 @@ def apply() -> None:
     from openprogram.state import disk_reserve
     from openprogram.state.paths import get_state_dir
 
+    from . import update_copies
+
     state = Path(get_state_dir())
     rotate_worker_log(state / "worker.log")
     logs = state / "logs"
@@ -33,6 +39,7 @@ def apply() -> None:
         rotate_worker_log(log, limit_bytes=LOG_BYTES, keep=1)
     remove_oldest(state / "cache" / "file-thumbnails", limit_bytes=THUMBNAIL_BYTES)
     remove_old_indexes(state / "repo_index", unused_seconds=INDEX_SECONDS)
+    update_copies.remove_older()
     disk_reserve.keep()
 
 
@@ -71,15 +78,26 @@ def remove_oldest(folder: Path, *, limit_bytes: int) -> int:
 
 
 def remove_old_indexes(folder: Path, *, unused_seconds: float) -> int:
-    """Delete the code indexes nothing was written to for ``unused_seconds``; how many."""
+    """Delete the code indexes nothing was written to for ``unused_seconds``; how many. The others lose their journals."""
     cutoff = time.time() - unused_seconds
     removed = 0
     for path, info in _files(folder, "*.sqlite"):
         journal = path.with_name(path.name + "-wal")
-        if info.st_mtime >= cutoff or journal.exists():     # with a journal it is open now, or was left open
+        written = info.st_mtime
+        if journal.exists():
+            with suppress(OSError):
+                written = max(written, journal.stat().st_mtime)
+            _fold(path)
+        if written >= cutoff or journal.exists():       # still with a journal: it is open now
             continue
         removed += _delete(path)
     return removed
+
+
+def _fold(database: Path) -> None:
+    """Move the journal that a killed process left into the database. SQLite deletes it unless somebody has it open."""
+    with suppress(sqlite3.Error), closing(sqlite3.connect(filesystem_path(database), timeout=1)) as connection:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
 
 __all__ = ["INDEX_SECONDS", "LOG_BYTES", "THUMBNAIL_BYTES", "apply", "remove_old_indexes", "remove_oldest"]

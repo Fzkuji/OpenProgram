@@ -51,13 +51,13 @@
 <thead><tr><th scope="col">读取端点的时机</th><th scope="col">条件</th></tr></thead>
 <tbody>
 <tr><th scope="row">打开状态页</th><td>这个账户上次读取超过 10 分钟，不管当时回了什么；先应答，再在后台读</td></tr>
-<tr><th scope="row">用户要求刷新</th><td>&mdash;</td></tr>
+<tr><th scope="row">用户要求刷新</th><td>所有服务商同时读取；刷新最迟 8 秒后给出结果，更慢的服务商读到后单独更新</td></tr>
 <tr><th scope="row">回复失败</th><td>因 402、429 或额度消息失败；每个账户每 10 分钟最多一次</td></tr>
 <tr><th scope="row">刚添加了密钥</th><td>&mdash;</td></tr>
 </tbody>
 </table>
-<p class="note">被拒的读取（401、5xx、解析不了的响应体）也算一次读取：否则拒绝这个密钥的端点每次打开都会被再问一遍。</p>
-<p>每个账户同时只有一个读取；额度端点返回 429 时，该账户按 Retry-After 暂停，没有就暂停 5 分钟。读取用已配置的安全 HTTP 客户端，固定在端点的源上，以探测类型 <code translate="no">quota</code> 记录。</p>
+<p class="note">被拒的读取（401、5xx、解析不了的响应体）也算一次读取：否则拒绝这个密钥的端点每次打开都会被再问一遍。连续两次拒绝，或连续两次回答里没有额度的端点，6 小时后或用户刷新时才再问；显示的原因是服务商的原话。</p>
+<p>到期的账户同时读取，每个请求最多 5 秒。每个账户同时只有一个读取；额度端点返回 429 时，该账户按 Retry-After 暂停，没有就暂停 5 分钟。读取用已配置的安全 HTTP 客户端，固定在端点的源上，以探测类型 <code translate="no">quota</code> 记录。</p>
 <p>每次读取按服务商和账户记在 <code translate="no">usage.db</code>（<code translate="no">quota_reads</code>），Worker 和每次 CLI 运行都按这条记录判断：</p>
 <ul>
 <li>记下：发出时间、HTTP 状态、失败原因、429 暂停、失败回复上次触发读取的时间；</li>

@@ -247,6 +247,12 @@ _STAGES = {
     "turn_attempt": (
         ("ms", "attempt", "一次尝试"), ("ack_ms", "send to acknowledgement", "从发送到确认"),
         ("queue_ms", "execution queue", "执行队列"), ("request_ms", "acknowledgement to request", "从确认到请求"),
+        ("start_ms", "request: start of the attempt", "请求前：启动执行尝试"),
+        ("message_ms", "request: message and history", "请求前：保存消息并读取历史"),
+        ("bind_ms", "request: context of the turn", "请求前：绑定回合上下文"),
+        ("resolve_ms", "request: tools, model and prompt", "请求前：解析工具、模型和提示词"),
+        ("context_ms", "request: assembly of the history", "请求前：组装历史"),
+        ("send_ms", "request: loop and connection", "请求前：执行循环与连接"),
         ("frame_ms", "first content to first frame", "从首个内容到首帧"), ("tool_ms", "all tools of a turn", "一轮的全部工具"),
         ("compaction_ms", "compaction", "压缩"), ("finish_ms", "finish", "收尾"),
         ("cpu_ms", "processor time of a turn", "一轮的处理器时间"),
@@ -326,7 +332,8 @@ def _turn_section(summary: TurnSummary, top: int) -> list[str]:
         for row in sorted(rows, key=lambda r: r["ms"], reverse=True)[:top]:
             labels = "  ".join(f"{key}={row[key]}" for key in (
                 "task", "execution", "attempt", "turn", "request", "model", "tool", "occurrence",
-                "status", "reason", "steps", "tools", "ack_ms", "queue_ms", "request_ms", "frame_ms", "tool_ms",
+                "status", "reason", "steps", "tools", "ack_ms", "queue_ms", "request_ms", "start_ms", "message_ms",
+                "bind_ms", "resolve_ms", "context_ms", "send_ms", "frame_ms", "tool_ms",
                 "compaction_ms", "finish_ms", "cpu_ms", "process_cpu_ms", "reused", "load",
                 "first_token_ms", "first_text_ms",
                 "bytes", "input_tokens", "output_tokens", "retries",

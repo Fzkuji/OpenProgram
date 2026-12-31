@@ -196,7 +196,7 @@ def test_tool_is_registered_with_a_valid_schema():
     assert schema["type"] == "object"
     assert set(schema["properties"]) == {
         "session_id", "head_id", "start_turn", "end_turn",
-        "include_function_calls", "max_chars",
+        "include_function_calls", "max_chars", "find", "around_message_id",
     }
     # Every parameter optional: the tool defaults to the current session.
     assert not schema.get("required")

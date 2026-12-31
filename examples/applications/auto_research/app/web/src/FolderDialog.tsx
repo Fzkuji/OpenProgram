@@ -1,6 +1,6 @@
 // The page's own folder browser, for hosts where the system folder chooser cannot open.
 import { useEffect, useState } from "react";
-import { ArrowUp, Folder, GitBranch, Home } from "lucide-react";
+import { ArrowUp, Folder, GitBranch, GitBranchPlus, Home } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,14 +10,16 @@ import { explain } from "./App";
 
 interface Listing { path: string; parent: string; home: string; is_repo: boolean; entries: { name: string; path: string; is_repo: boolean }[] }
 
-export function FolderDialog({ open, onOpenChange, start, onChoose }: {
-  open: boolean; onOpenChange(open: boolean): void; start: string; onChoose(path: string): void;
+export function FolderDialog({ open, onOpenChange, start, onChoose, onInitRepo }: {
+  open: boolean; onOpenChange(open: boolean): void; start: string;
+  onChoose(path: string): void; onInitRepo?: (path: string) => Promise<void>;
 }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(false);
 
   const go = async (path: string, allowHomeFallback = false) => {
     setError("");
@@ -48,7 +50,7 @@ export function FolderDialog({ open, onOpenChange, start, onChoose }: {
   };
   useEffect(() => { if (open) void go(start, true); }, [open]);  // eslint-disable-line react-hooks/exhaustive-deps
 
-  const target = selected || (listing?.is_repo ? listing.path : "");
+  const target = selected || listing?.path || "";
   const targetIsRepo = selected ? !!listing?.entries.find((e) => e.path === selected)?.is_repo : !!listing?.is_repo;
   const crumbs = listing ? listing.path.split("/").filter(Boolean).map((part, i, all) => ({ part, path: "/" + all.slice(0, i + 1).join("/") })) : [];
 
@@ -95,8 +97,18 @@ export function FolderDialog({ open, onOpenChange, start, onChoose }: {
         <DialogFooter className="items-center sm:justify-between">
           <span className="truncate text-xs text-text-muted">{target ? (targetIsRepo ? "" : "这个文件夹不是 Git 仓库") : "选一个文件夹"}</span>
           <div className="flex gap-2">
-            <Button variant="elevated" onClick={() => onOpenChange(false)}>取消</Button>
-            <Button disabled={!target || !targetIsRepo} onClick={() => onChoose(target)}>打开</Button>
+            <Button variant="elevated" disabled={initializing} onClick={() => onOpenChange(false)}>取消</Button>
+            {target && !targetIsRepo && onInitRepo ? (
+              <Button disabled={initializing} onClick={async () => {
+                setInitializing(true);
+                try { await onInitRepo(target); } finally { setInitializing(false); }
+              }}>
+                <GitBranchPlus className="size-3.5" />
+                {initializing ? "正在初始化…" : "初始化 Git 并打开"}
+              </Button>
+            ) : (
+              <Button disabled={!target || !targetIsRepo} onClick={() => onChoose(target)}>打开</Button>
+            )}
           </div>
         </DialogFooter>
       </DialogContent>

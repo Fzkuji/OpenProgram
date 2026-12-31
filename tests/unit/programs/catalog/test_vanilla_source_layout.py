@@ -12,19 +12,19 @@ EXPECTED_SOURCES = {
         "read", "terminal_use", "translate_document", "worktree", "write", "write_stdin",
     },
     "web": {
-        "dependency_docs", "image_analyze", "image_generate", "pdf", "project_preview",
+        "dependency_docs", "image_analyze", "image_generate", "project_preview",
         "web_fetch", "web_search",
     },
-    "knowledge": {"collections", "context_manage", "memory", "read_conversation", "research"},
+    "knowledge": {"collections", "context_manage", "memory", "read_conversation", "research", "search_sessions"},
     "planning": {"goal", "open_work", "plan_mode", "todo", "work_board"},
-    "agents": {"agent", "mixture_of_agents", "send_message", "speculative_solve"},
+    "agents": {"agent", "send_message"},
     # routine_command is no tool: it answers the /routine command.
     "jobs": {"cron", "routine", "routine_command"},
     # repo_index is no tool: it re-exports state.code_index for its old importers.
-    "code": {"execute_code", "lsp", "ptc_execute", "repo_graph", "repo_index", "semble"},
+    "code": {"execute_code", "lsp", "pr", "ptc_execute", "repo_graph", "repo_index", "semble"},
     "interaction": {"always_on_preference", "always_on_report", "always_on_schedule", "ask_user", "canvas", "chat_send", "clarify", "secure_input", "send_file", "workbench"},
     "runtime": {"framework", "help", "mcp_meta", "plugin", "program", "resource", "skill"},
-    "computer_use": {"computer_use", "sandbox_visual"},
+    "computer_use": {"computer_use"},
     "system": {"self_update"},
 }
 

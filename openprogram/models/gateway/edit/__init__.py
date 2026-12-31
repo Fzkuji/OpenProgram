@@ -22,8 +22,8 @@ from typing import Any
 from .dotenv import dotenv_edit, dotenv_load
 from .jsonc import jsonc_edit, jsonc_load, valid_jsonc
 from .mark import mark_dotenv, mark_toml, mark_yaml
-from .text import (ROW_MARK, ConfigText, ConfigUnreadable, Explained, SqliteRowText, delete_path, get_path, row_path, set_path,
-                   split_path, target, write_atomic, write_bytes_atomic)
+from .text import (ConfigText, ConfigUnreadable, Explained, delete_path, get_path, set_path, split_path, target,
+                   write_atomic, write_bytes_atomic)
 from .toml_text import toml_edit, toml_load, toml_value
 from .yaml_text import yaml_edit, yaml_load
 
@@ -33,7 +33,6 @@ FORMATS = ("toml", "json", "jsonc", "yaml", "dotenv")
 __all__ = [
     "FORMATS", "ConfigText", "ConfigUnreadable", "Explained", "load", "edit", "get_path", "set_path",
     "delete_path", "split_path", "target", "write_atomic", "write_bytes_atomic", "toml_value", "valid_jsonc",
-    "ROW_MARK", "SqliteRowText", "row_path",
 ]
 
 
@@ -50,12 +49,10 @@ def load(fmt: str, text: str, where: str = "config") -> dict[str, Any]:
 
 
 def edit(fmt: str, text: str, *, sets: dict[str, Any] | None = None, deletes: list[str] | None = None,
-         where: str = "config", members: dict[str, Any] | None = None) -> str:
-    """``text`` with dotted ``sets`` and ``deletes``; TOML/YAML/dotenv lines marked.
-    ``members`` tells OpenProgram's entries of a shared list (TOML's
-    ``[[key]]`` blocks of the user's then stay as written)."""
+         where: str = "config") -> str:
+    """``text`` with dotted ``sets`` and ``deletes``; TOML/YAML/dotenv lines marked."""
     if fmt == "toml":
-        return mark_toml(toml_edit(text, sets=sets, deletes=deletes, where=where, members=members), text)
+        return mark_toml(toml_edit(text, sets=sets, deletes=deletes, where=where), text)
     if fmt in ("json", "jsonc"):
         return jsonc_edit(text, sets=sets, deletes=deletes, where=where)
     if fmt == "yaml":

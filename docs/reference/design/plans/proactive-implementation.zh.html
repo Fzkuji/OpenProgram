@@ -49,7 +49,7 @@
 <p>每次工具调用都写一个 DAG 节点，记录输入、输出和调用者（聊天中的调用见 <code translate="no">turn_runtime/call_records.py</code>，<code translate="no">Agent</code> 方法内的调用见 <code translate="no">runtime/agent/runtime/history.py</code>）。声明为 <code translate="no">hidden</code> 的 Program 不写节点，闸门决定和模型响应时间也不是节点。DAG 作为因果记录因此不完整，审计读取 <code translate="no">events.jsonl</code> 里的事件。</p>
 
 <h2 id="verification">检查接线改动</h2>
-<p><code translate="no">py_compile</code>、相关单元测试、部署到开发版、<code translate="no">/healthz</code> 健康、通过 Web UI 发一条真实消息（前端改动先 <code translate="no">npm --prefix apps/web run build</code>）。</p>
+<p><code translate="no">py_compile</code>、相关单元测试、<a href="../repository/integration.zh.html#delivery">安装到稳定版 App</a>、<code translate="no">/healthz</code> 健康、通过 Web UI 发一条真实消息（前端改动先 <code translate="no">npm --prefix apps/web run build</code>）。</p>
 <p>检查事件顺序时，让一个回合调用一次工具，查看该会话的 <code translate="no">events.jsonl</code>。请求调用工具的那次模型响应先结束，随后才正式派发工具。后续模型请求有自己的响应事件。</p>
 <pre translate="no" tabindex="0"><code>user.prompt_submitted → model.response_started → model.response_completed → tool.before → tool.after</code></pre>
 <p class="note">每条的 metadata 都带 session 和 turn。</p>

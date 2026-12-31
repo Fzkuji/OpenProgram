@@ -5,6 +5,7 @@ import json
 from collections.abc import Callable, Iterable
 from decimal import Decimal, ROUND_CEILING
 from typing import Any, Mapping
+from openprogram.models.providers.charges import charged_usd
 from openprogram.runtime.jobs.types import Job
 from openprogram.models.usage.ledger import UsageLedger
 from openprogram.runtime.jobs.resource_governance.limits import (
@@ -157,13 +158,12 @@ def _scope_usage_breakdown(ledger: UsageLedger, tables, scope_id: str) -> dict[s
         if (key := row["reservation_id"]).endswith(":token") and key not in recorded
         and tables.get("usage_reservations", key.removesuffix(":token") + ":cost") is None
     )
+    charges = [charged_usd(row["provider"], row["cost_total"], row["cost_source"]) for row in events]
     return {
         "actual_tokens": sum(int(row["total_tokens"] or 0) for row in events),
-        "actual_cost_microusd": _total_cost_microusd(row["cost_total"] for row in events),
+        "actual_cost_microusd": _total_cost_microusd(charge for charge in charges if charge is not None),
         "unknown_token_scopes": external,
-        "unknown_cost_events": external + unpriced + sum(
-            (row["cost_source"] or "unknown") == "unknown" for row in events
-        ),
+        "unknown_cost_events": external + unpriced + sum(charge is None for charge in charges),
         "reserved_tokens": sum(int(row["reserved_tokens"] or 0) for row in reservations),
         "reserved_cost_microusd": sum(
             int(row["reserved_cost_microusd"] or 0) for row in reservations

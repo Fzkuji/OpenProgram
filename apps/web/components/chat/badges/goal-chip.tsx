@@ -56,7 +56,6 @@ function controlReason(reason: string | null | undefined, zh: boolean): string {
     execution_unavailable: ["The execution's status has not been read yet.", "执行状态尚未读到。"],
     unknown_external_effects: ["Operation outcomes must be checked before verification.", "验收前需要确认外部操作的结果。"],
     unfinished_conversation_execution: ["Related executions have not finished.", "关联执行尚未结束。"],
-    managed_work_unfinished: ["Goal-owned background work is still running or its outcome is unknown.", "此 Goal 的后台工作仍在运行，或其结果未知。"],
     pending_wait: ["Answer the pending approval or question in the execution details.", "请在执行详情中处理待答审批或问题。"],
     active_children: ["Child executions are still active. Inspect their status below.", "子任务仍未结束，请在下方查看其状态。"],
     unfinished_todos: ["Complete the remaining todos before verification.", "请先完成剩余待办，再进行验收。"],
@@ -87,6 +86,11 @@ function stopReason(goal: GoalState, zh: boolean): string {
       const turns = Number.parseInt(raw, 10) || 2;
       return t(`${turns} automatic turns in a row called no tool, so the Goal stopped. Resume to try again, or edit the Goal.`,
         `连续 ${turns} 个自动轮次没有调用任何工具，Goal 已停下。可以继续重试，或修改目标。`);
+    }
+    case "verification_repeated": {
+      const [count, detail] = raw.split(" verifications in a row failed for the same reason: ");
+      return t(`${count} verifications in a row failed for the same reason, so the Goal stopped. Resume to try again, or edit the Goal. Reason: ${detail}`,
+        `连续 ${count} 次验收因同一原因未通过，Goal 已停下。可以继续重试，或修改目标。原因：${detail}`);
     }
     case "execution_failed": return t(`The last turn did not finish (${raw}). Resume starts a new turn.`, `上一轮没有正常结束（${raw}），继续会开始新的轮次。`);
     case "plan_mode": return t("A Goal does not continue on its own in Plan mode. Leave Plan mode, then resume.", "Plan 模式下 Goal 不会自动续跑。退出 Plan 模式后再继续。");
@@ -252,7 +256,8 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
   const now = useNow(!historical && !terminal && (resting || hasDeadline));
   const restLeft = resting ? Math.max(0, goal.rest!.until! - now) : 0;
   const deadlineLeft = hasDeadline ? Math.max(0, goal.deadline_at! - now) : 0;
-  const restLabel = resting
+  const waiting = resting && goal.rest?.verify !== undefined;
+  const restLabel = waiting ? text("Waiting to verify", "等待验收") : resting
     ? text(`Resting · continues in ${formatElapsed(restLeft)}`, `休息中 · ${formatElapsed(restLeft, text)}后继续`) : "";
   const budget = goal.budget ?? {};
   const reason = stopReason(goal, zh);
@@ -390,10 +395,11 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
           </div>
 
           {resting ? <div role="status" className={styles.reason}>
-            <p>{text(`Resting: no turn runs and no model is used. It continues by itself in ${formatElapsed(restLeft)}.`,
-              `休息中：不运行轮次，也不消耗模型用量，${formatElapsed(restLeft, text)}后自动继续。`)}
+            <p>{waiting ? text("No turn of the Goal runs and no model is used. It continues by itself.", "Goal 不运行轮次，也不消耗模型用量，之后自动继续。")
+              : text(`Resting: no turn runs and no model is used. It continues by itself in ${formatElapsed(restLeft)}.`,
+                `休息中：不运行轮次，也不消耗模型用量，${formatElapsed(restLeft, text)}后自动继续。`)}
               {goal.rest?.reason ? <><br />{text("Waiting for", "在等")}: {goal.rest.reason}</> : null}</p>
-            {!historical ? <Button variant="elevated" disabled={busy} onClick={() => void mutate("wake")}>{text("Continue now", "现在继续")}</Button> : null}
+            {!historical && !waiting ? <Button variant="elevated" disabled={busy} onClick={() => void mutate("wake")}>{text("Continue now", "现在继续")}</Button> : null}
           </div> : null}
           {!historical && !terminal ? <div className={styles.reason}>
             <p>{hasDeadline

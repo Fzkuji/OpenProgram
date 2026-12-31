@@ -77,26 +77,14 @@ def test_it_opens_no_console_window():
 
 @_needs_git
 def test_the_limit_of_a_git_command_ends_git(tmp_path):
-    from openprogram.state.worktree import folder_git, manager, merge_train
+    from openprogram.state.worktree import folder_git, manager
 
     waiting = ("-c", f"alias.wait=!sleep {_LONG}", "wait")
     began = time.monotonic()
     code, _out, error = folder_git._git(str(tmp_path), *waiting, timeout=0.4)
     assert code == 1 and "timed out" in error
-    with pytest.raises(subprocess.TimeoutExpired):
-        merge_train._git(tmp_path, *waiting, timeout=0.4)
     assert time.monotonic() - began < _SOON
     assert manager._run_git("--version", cwd=str(tmp_path))[0] == 0
-
-
-@_needs_git
-def test_the_limit_of_a_development_deployment_ends_git(tmp_path):
-    from openprogram.operations.self_update.control import dev_deploy
-
-    began = time.monotonic()
-    with pytest.raises(subprocess.TimeoutExpired):
-        dev_deploy._git(tmp_path, "-c", f"alias.wait=!sleep {_LONG}", "wait", timeout=0.4)
-    assert time.monotonic() - began < _SOON
 
 
 @_needs_git
@@ -477,27 +465,3 @@ def test_a_cancelled_call_ends_its_credential_helper(tmp_path):
     asyncio.run(cancelled())
     time.sleep(1.3)
     assert not late.exists()
-
-
-# ── the check commands of an Antigravity agent ─────────────────────────────
-
-def test_the_limit_of_a_check_ends_what_it_left_in_the_background(tmp_path):
-    from openprogram.models.gateway.agents.fasttools import checks
-
-    waiting = tmp_path / "waiting.py"
-    waiting.write_text(f"import time; time.sleep({_LONG})")
-    python = sys.executable
-    command = (f"cmd /c 'start /b \"\" \"{python}\" \"{waiting}\"'" if os.name == "nt"
-               else f"'{python}' '{waiting}' & exit 0")
-    began = time.monotonic()
-    result = checks.run_one(str(tmp_path), checks.Check(cmd=command), 1)
-    assert time.monotonic() - began < _SOON + 1
-    assert result.timeout and not result.ok
-
-
-def test_a_check_shows_what_it_printed_as_written(tmp_path):
-    from openprogram.models.gateway.agents.fasttools import checks
-
-    result = checks.run_one(str(tmp_path), checks.Check(cmd="echo '项目 café'; exit 3"), 60)
-    assert result.out.strip() == "项目 café"
-    assert (result.ok, result.code) == (False, 3)

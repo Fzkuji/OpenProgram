@@ -170,25 +170,6 @@ def test_sibling_token_reservations_share_session_budget_atomically(tmp_path) ->
 
 
 
-def test_cost_budget_fails_closed_when_price_is_unknown(tmp_path) -> None:
-    ledger = UsageLedger(tmp_path / "usage.db")
-    resolved = resolve_resource_limits(
-        ResourceLimits(max_cost_usd="1.00"), scheduler_capacity=4,
-    )
-    governor = ResourceGovernor(ledger, limit_resolver=lambda _sid, _job: resolved)
-    governor.admit_job(
-        Job(id="t_1", parent_session_id="s1", prompt="one", agent_id="a"),
-        persist=lambda _job: None,
-    )
-
-    denied = governor.reserve_cost("t_1", 100_000, price_known=False)
-
-    assert denied.accepted is False
-    assert denied.reason_code == "quota.cost_unavailable"
-    assert ledger.run_tables().handle.count("usage_reservations") == 0
-
-
-
 def test_settlement_records_actual_usage_and_releases_reservation_delta(tmp_path) -> None:
     ledger = UsageLedger(tmp_path / "usage.db")
     resolved = resolve_resource_limits(

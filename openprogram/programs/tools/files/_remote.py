@@ -15,25 +15,14 @@ computer are. What a shell command changes there is not.
 """
 from __future__ import annotations
 
-from collections import deque
 import contextlib
-from contextvars import ContextVar
-from dataclasses import dataclass
 import os
 import posixpath
 import re
 import shlex
-import tempfile
 from typing import Any, Callable, Optional
 
 from openprogram.host._platform.filesystem import filesystem_path
-from openprogram.host.backend.mesh import (
-    MeshExecutionBackend,
-    MeshTarget,
-    format_mesh_uri,
-    parse_mesh_uri,
-    text_there,
-)
 from openprogram.host.machines.remote import (
     FRESH,
     RemoteFS,
@@ -45,7 +34,7 @@ from openprogram.host.machines.remote import (
     stale_message,
     version,
 )
-from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTROL, matcher, normalized_glob
+from openprogram.state.files.search_scope import matcher, normalized_glob
 from openprogram.state.files.text_encoding import HEAD_BYTES, holds_text, wide_encoding
 from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_after_mesh_edit,
@@ -116,13 +105,7 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int
     if path.lower().endswith(".pdf") or data[:5] == b"%PDF-":
         if outline:
             return local._outline_unavailable(f"{host}:{path}", "PDF document")
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-            tmp.write(data)
-        try:
-            out = local._read_pdf(tmp.name, offset, limit)
-        finally:
-            os.unlink(tmp.name)
-        return out.replace(tmp.name, f"{host}:{path}")
+        return local._read_pdf(f"{host}:{path}", offset, limit, data)
     if mime_of(data[:32]):
         if outline:
             return local._outline_unavailable(f"{host}:{path}", "binary file")
@@ -182,16 +165,9 @@ class OnMachine:
     def __init__(self, fs: RemoteFS) -> None:
         self.fs = fs
 
-    def _machine(self, _path: str) -> Any:
-        """Under what the read baseline of the file is kept."""
-        return self.fs.machine
-
     def _uri(self, path: str) -> str:
         """How the undo of a turn names the file."""
         return file_uri(self.fs.machine, path)
-
-    def _read(self, path: str) -> bytes:
-        return self.fs.read_bytes(path)
 
     def _ask(self, call: Callable[[str], Any], path: str) -> Any:
         """What ``call`` finds out about ``path``, ``None`` without a file there."""
@@ -227,8 +203,8 @@ class OnMachine:
         return int(said, 8) if said else None
 
     def read_seen(self, path: str) -> bytes | None:
-        data = self._ask(self._read, path)
-        if data is not None and (state := check_fresh(self._machine(path), path, data)) != FRESH:
+        data = self._ask(self.fs.read_bytes, path)
+        if data is not None and (state := check_fresh(self.fs.machine, path, data)) != FRESH:
             raise Refused(stale_message(self.shown(path), state))
         return data
 
@@ -266,7 +242,7 @@ class OnMachine:
                                    mode=_octal(change.had))
 
     def mark_seen(self, path: str, data: bytes) -> None:
-        mark_seen(self._machine(path), path, data)
+        mark_seen(self.fs.machine, path, data)
 
     def announce(self, path: str, op: str, _text: str | None) -> None:
         _emit(path, op)
@@ -276,13 +252,10 @@ def _octal(mode: int | None) -> str:
     return "" if mode is None else f"{mode:03o}"
 
 
-def place(*paths: str) -> ThisComputer | OnMachine:
-    """Where the files at ``paths`` are, for a tool that changes them: where the conversation works, or on paired
-    computers."""
+def place() -> ThisComputer | OnMachine:
+    """Where the conversation works, for a tool that changes files."""
     fs = remote_target()
-    if fs is not None:
-        return OnMachine(fs)
-    return OnPairedComputer() if any(map(is_mesh_uri, paths)) else THIS_COMPUTER
+    return THIS_COMPUTER if fs is None else OnMachine(fs)
 
 
 # ---- discovery ----------------------------------------------------------
@@ -479,441 +452,11 @@ def list_dir(fs: RemoteFS, path: str, show_hidden: bool) -> str:
     return "\n".join(rows)
 
 
-# ---- native mesh:// URI dispatch across paired computers -----------------
-
-
-_MESH_BACKEND_FACTORY: ContextVar[Optional[Callable[[MeshTarget], MeshExecutionBackend]]] = ContextVar(
-    "openprogram_mesh_backend_factory",
-    default=None,
-)
-_MESH_URI_AUTH_CONTEXT: ContextVar[Optional[dict[str, object]]] = ContextVar(
-    "openprogram_mesh_uri_auth_context",
-    default=None,
-)
-
-
-def set_mesh_backend_factory(
-    factory: Optional[Callable[[MeshTarget], MeshExecutionBackend]],
-) -> None:
-    """Bind or clear an override factory constructing ``MeshExecutionBackend`` for ``mesh://`` URIs."""
-    _MESH_BACKEND_FACTORY.set(factory)
-
-
-def set_mesh_uri_auth_context(ctx: Optional[dict[str, object]]) -> None:
-    """Bind or clear caller authority/taint context for ``mesh://`` URI checks."""
-    _MESH_URI_AUTH_CONTEXT.set(ctx)
-
-
-def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
-    """Require host-owner authority and non-tainted session context for native ``mesh://`` operations.
-
-    A refusal is raised as :class:`~openprogram.runtime.permissions.refusal.Refused`, which the
-    tool executor turns into the standard denied result; the ``mesh_*`` helpers let it through.
-    """
-    from openprogram.runtime.permissions import refusal
-
-    if os.environ.get("OPENPROGRAM_ALLOW_SCOPED_MESH_URI", "").strip().lower() in {"1", "true", "yes", "on"}:
-        return
-    auth_ctx = _MESH_URI_AUTH_CONTEXT.get()
-    if auth_ctx is None and _MESH_BACKEND_FACTORY.get() is not None:
-        return
-    if isinstance(auth_ctx, dict):
-        tier = str(auth_ctx.get("authority_tier") or "owner").strip().lower()
-        sp_kind = str(auth_ctx.get("speaker_kind") or "").strip().lower()
-        taint = str(auth_ctx.get("taint_tier") or "trusted_owner").strip().lower()
-        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
-
-        if tier != "owner" or sp_kind in SCOPED_SPEAKER_KINDS:
-            raise refusal.mesh_owner(uri, "work with scoped or non-owner authority")
-        if taint == "suspicious_injection" or (write and taint == "untrusted_external"):
-            raise refusal.mesh_taint(uri, taint)
-        return
-
-    try:
-        from openprogram.runtime.permissions import session_facts
-        from openprogram.state.safeguards import taint_ledger as _taint
-        from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
-        from openprogram.state.paths import get_run_state_path, get_state_dir
-
-        sf = session_facts.facts()
-        exec_id = sf.current_execution_id()
-        sid = sf.current_session_id()
-        if exec_id:
-            from openprogram.runtime.execution.store import ExecutionStore
-
-            estore = ExecutionStore(get_run_state_path())
-            exec_rec = estore.get_execution(exec_id)
-            if exec_rec is not None:
-                req = sf.turn_request_for(estore, exec_rec)
-                if req is not None:
-                    req_tier = str(getattr(req, "authority_tier", "") or "").strip().lower()
-                    req_kind = str(getattr(req, "speaker_kind", "") or "").strip().lower()
-                    req_spid = str(getattr(req, "speaker_id", "") or "").strip()
-                    if (req_tier and req_tier != "owner") or req_kind in SCOPED_SPEAKER_KINDS or (
-                        req_spid and req_spid != LOCAL_OWNER_SPEAKER
-                    ):
-                        raise refusal.mesh_owner(uri, "a turn the owner did not start")
-        if sid and (
-            _taint._DEFAULT_LEDGER is not None
-            or (get_state_dir() / "security" / "taint_ledger.sqlite").exists()
-        ):
-            rec = _taint.get_taint_ledger().get_session(sid)
-            if rec is not None and (
-                rec.tier == "suspicious_injection" or (write and rec.tier == "untrusted_external")
-            ):
-                raise refusal.mesh_taint(uri, rec.tier)
-    except refusal.Refused:
-        raise
-    except Exception as exc:
-        raise refusal.mesh_check_failed(uri, f"{type(exc).__name__}: {exc}") from exc
-
-
-def is_mesh_uri(path: str | None) -> bool:
-    """Return True when *path* targets a paired mesh computer via ``mesh://<node>/<project>[/<path>]``."""
-    return isinstance(path, str) and path.strip().startswith("mesh://")
-
-
-@dataclass(frozen=True)
-class _MeshMachineRef:
-    id: str
-
-
-def _mesh_backend(uri: str, *, write: bool = False) -> tuple[MeshExecutionBackend, MeshTarget, str]:
-    _assert_mesh_uri_authorized(uri, write=write)
-    target = parse_mesh_uri(uri)
-    factory = _MESH_BACKEND_FACTORY.get()
-    backend = factory(target) if factory is not None else MeshExecutionBackend(target.node_id, target.project_id)
-    canon = format_mesh_uri(target.node_id, target.project_id, target.rel_path)
-    return backend, target, canon
-
-
-def mesh_read(uri: str, offset: int, limit: int, *, outline: bool = False) -> str:
-    """Read a file on a paired mesh computer via ``mesh://<node>/<project>/<path>``."""
-    from . import read as local
-    from ._edit_match import line_texts
-
-    try:
-        backend, target, canon = _mesh_backend(uri)
-        if not target.rel_path:
-            return f"Error: {canon} is a project root, not a file"
-        text, missing = text_there(backend.read_file_result(target.rel_path))
-    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
-        return f"Error reading {uri}: {exc}"
-
-    warning = f"[This file cannot be changed from here: {missing}]" if missing else None
-    if outline:
-        return local.format_outline(target.rel_path, text.removeprefix("\ufeff"), offset, limit, shown=canon, warning=warning)
-    data = text.encode("utf-8", "replace")
-    mark_seen(_MeshMachineRef(backend.machine_id), canon, data)
-    return local.numbered_page(line_texts(text.removeprefix("\ufeff")), offset, limit, shown=canon, path=target.rel_path,
-                               warning=warning)
-
-
-def _local_mesh_actor_id(backend: MeshExecutionBackend) -> str:
-    with contextlib.suppress(Exception):
-        if hasattr(backend, "_get_store"):
-            st = backend._get_store()
-            if st is not None:
-                return str(st.get_identity().node_id)
-    return str(getattr(backend, "machine_id", "local") or "local")
-
-
-def _lease_project_id(target: MeshTarget) -> str:
-    """The project's own id, which write leases are keyed by: ``mesh://B/B:app`` and
-    ``mesh://B/app`` name the same project, and both lease ``app``."""
-    node_part, sep, project = target.project_id.partition(":")
-    return project if sep and project and node_part == target.node_id else target.project_id
-
-
-class OnPairedComputer(OnMachine):
-    """The files of paired computers, by their ``mesh://`` URI. What is read and written here is their text
-    in UTF-8: the computer that has a file decodes and encodes it, and compares it with that text."""
-
-    def __init__(self) -> None:
-        self._files: dict[str, tuple[MeshExecutionBackend, MeshTarget]] = {}
-        self._leases: dict[str, tuple[str, int]] = {}
-
-    def _asked(self, operation: str, path: str, *args: Any, **options: Any) -> dict[str, Any]:
-        backend, target = self._files[path]
-        try:
-            return getattr(backend, operation)(target.rel_path, *args, **options)
-        except RuntimeError as exc:
-            raise OSError(str(exc)) from exc
-
-    def _machine(self, path: str) -> _MeshMachineRef:
-        return _MeshMachineRef(self._files[path][0].machine_id)
-
-    def _uri(self, path: str) -> str:
-        return path
-
-    def _read(self, path: str) -> bytes:
-        text, missing = text_there(self._asked("read_file_result", path))
-        if missing:
-            raise Refused(f"Error: refusing to change {path}: {missing}")
-        return text.encode("utf-8")
-
-    def locate(self, path: str, tool: str, *, creates: bool = False) -> tuple[str, str | None]:
-        if not is_mesh_uri(path):
-            raise Refused(f"Error: {tool} cannot mix local paths and mesh:// URIs in one patch")
-        try:
-            backend, target, canon = _mesh_backend(path, write=True)
-        except (OSError, ValueError) as exc:
-            raise Refused(f"Error: {exc}") from exc
-        if not target.rel_path:
-            raise Refused(f"Error: {canon} is a project root, not a file")
-        self._files[canon] = backend, target
-        return canon, None
-
-    def shown(self, path: str) -> str:
-        return path
-
-    def taken(self, path: str) -> bool:
-        said = self._ask(lambda uri: self._asked("stat_file", uri), path)
-        return said is not None and bool(said.get("exists", True))
-
-    def mode(self, _path: str) -> int | None:
-        return None
-
-    def staged(self, _source_path: str, _path: str) -> bytes:
-        raise Refused("Error: source_path is not available for mesh:// URIs; pass text content directly")
-
-    def prepare(self, change: Change) -> None:
-        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
-        # The limit of the computer that receives the write, checked here before any file changes.
-        from openprogram.operations.mesh.remote_ops import _MAX_WRITE_BYTES
-
-        if len(change.after or b"") > _MAX_WRITE_BYTES:
-            raise Refused(f"Error: {change.path} exceeds max write size {_MAX_WRITE_BYTES} bytes")
-        backend, target = self._files[change.path]
-        holder = _local_mesh_actor_id(backend)
-        granted, lease = get_mesh_continuity_hub().acquire_resource_lease(
-            _lease_project_id(target), target.rel_path, holder, ttl_s=30.0, reason=f"mesh_tool:{change.path}"[:128])
-        if not granted:
-            raise Refused(f"Error: {change.path} is write-locked by {lease.holder_node_id} "
-                          f"(scope={lease.scope}, fencing_token={lease.fencing_token})")
-        self._leases[change.path] = holder, int(lease.fencing_token)
-        super().prepare(change)
-
-    def _release(self, path: str) -> None:
-        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
-
-        if path not in self._leases:
-            return
-        target = self._files[path][1]
-        holder, token = self._leases.pop(path)
-        with contextlib.suppress(Exception):
-            get_mesh_continuity_hub().release_resource_lease(
-                _lease_project_id(target), target.rel_path, holder, fencing_token=token)
-
-    def take_back(self, change: Change, _attempt: None, _error: str) -> None:
-        self._release(change.path)
-
-    def write(self, change: Change) -> None:
-        condition = {"expected": version(change.before), "fencing_token": self._leases[change.path][1]}
-        if change.after is None:
-            self._asked("delete_file", change.path, **condition)
-        else:
-            self._asked("write_file", change.path, change.after.decode("utf-8"), **condition)
-
-    def record(self, change: Change) -> None:
-        super().record(change)
-        self._release(change.path)
-
-
-def mesh_list_dir(uri: str, show_hidden: bool = False) -> str:
-    """List directory contents on a paired mesh computer via ``mesh://`` URI."""
-    from .list import _fmt_size
-
-    try:
-        backend, target, _canon = _mesh_backend(uri)
-        entries = backend.list_files(target.rel_path)
-    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
-        return f"Error listing {uri}: {exc}"
-
-    rows: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name") or "")
-        if not name or (not show_hidden and name.startswith(".")):
-            continue
-        if entry.get("is_dir"):
-            rows.append(f"{name}/")
-        else:
-            size = int(entry.get("size") or 0)
-            rows.append(f"{name}  {_fmt_size(size)}")
-    rows.sort(key=lambda r: r.rstrip("/").split("  ")[0])
-    if not rows:
-        return f"(empty{' — pass show_hidden=true to include dotfiles' if not show_hidden else ''})"
-    return "\n".join(rows)
-
-
-def _below(folder: str, path: str) -> str:
-    """``path`` from ``folder`` on, both from the project folder."""
-    return path.removeprefix(f"{folder}/") if folder else path
-
-
-def mesh_grep(
-    pattern: str,
-    uri: str,
-    glob_filter: str | None = None,
-    output_mode: str = "files_with_matches",
-    case_insensitive: bool = False,
-    *,
-    file_type: str | None = None,
-    fixed_strings: bool = False,
-    context_lines: int = 0,
-    head_limit: int | None = None,
-    offset: int = 0,
-    include_ignored: bool = False,
-) -> str:
-    """Search files inside a paired mesh project via ``mesh://`` URI."""
-    from .grep import _matches_file_type, with_ignored_hint
-
-    matches_glob = matcher(glob_filter or "")
-    if matches_glob is None:
-        return f"Error: invalid glob pattern {glob_filter!r}: a `[` or `{{` is not closed"
-    try:
-        backend, target, canon = _mesh_backend(uri)
-        eff_pat = str(pattern)
-        answer = backend.grep_result(
-            eff_pat,
-            target.rel_path,
-            fixed_strings=bool(fixed_strings),
-            case_insensitive=bool(case_insensitive),
-            glob_filter=str(glob_filter or ""),
-            file_type=str(file_type or ""),
-            context_lines=max(0, min(10, int(context_lines or 0))),
-            include_ignored=bool(include_ignored),
-            max_matches=500 if output_mode != "content" or head_limit is None else min(500, max(1, int(offset or 0) + int(head_limit))),
-        )
-    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
-        return f"Error grepping {uri}: {exc}"
-
-    matches = answer.get("matches") or []
-    note = str(answer.get("incomplete") or "")
-    if len(matches) >= 500:
-        note = "Only the first 500 matching lines were read; narrow the pattern, the path or the glob."
-    note = f"\n[{note}]" if note else ""
-    filtered: list[tuple[str, int, str, str]] = []
-    for m in matches:
-        if not isinstance(m, dict):
-            continue
-        rel = str(m.get("path") or "").lstrip("/")
-        if not matches_glob(_below(target.rel_path, rel)):
-            continue
-        if file_type and not _matches_file_type(posixpath.basename(rel), file_type):
-            continue
-        try:
-            m_uri = format_mesh_uri(target.node_id, target.project_id, rel)
-        except ValueError:
-            continue
-        mkind = str(m.get("kind") or "match")
-        filtered.append((m_uri, int(m.get("line") or 0), str(m.get("text") or ""), mkind))
-
-    if not filtered:
-        return ("No matches" if include_ignored else with_ignored_hint("No matches")) + note
-    start = max(0, int(offset))
-    cap = 500 if head_limit is None else max(1, int(head_limit))
-    if output_mode == "content":
-        rows = [
-            f"{m_uri}-{ln}-{txt}" if mkind == "context" else f"{m_uri}:{ln}:{txt}"
-            for m_uri, ln, txt, mkind in filtered
-        ]
-        paged = rows[start : start + cap]
-        return ("\n".join(paged) if paged else "No matches") + note
-    if output_mode == "count":
-        counts: dict[str, int] = {}
-        for m_uri, _ln, _txt, mkind in filtered:
-            if mkind == "context":
-                continue
-            counts[m_uri] = counts.get(m_uri, 0) + 1
-        rows = [f"{m_uri}:{cnt}" for m_uri, cnt in counts.items()]
-        paged = rows[start : start + cap]
-        return ("\n".join(paged) if paged else "No matches") + note
-    seen_files = list(dict.fromkeys(m_uri for m_uri, _ln, _txt, mkind in filtered if mkind != "context"))
-    if not seen_files:
-        seen_files = list(dict.fromkeys(m_uri for m_uri, _ln, _txt, _mk in filtered))
-    paged = seen_files[start : start + cap]
-    return ("\n".join(paged) if paged else "No matches") + note
-
-
-def mesh_glob(pattern: str, uri: str, *, include_ignored: bool = False) -> str:
-    """Match files under a paired mesh directory via ``mesh://`` URI."""
-    raw_pat = str(pattern or "").strip()
-    if raw_pat.startswith("/") or ".." in raw_pat.replace("\\", "/").split("/"):
-        return (
-            f"Error: pattern must be relative to `path` and must not escape it, got {pattern!r}"
-        )
-    try:
-        backend, target, canon = _mesh_backend(uri)
-    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
-        return f"Error globbing {uri}: {exc}"
-
-    matches = matcher(raw_pat)
-    if matches is None:
-        return f"Error: invalid glob pattern {pattern!r}: a `[` or `{{` is not closed"
-    base_rel = target.rel_path
-    skipped = (VERSION_CONTROL if include_ignored else SKIPPED_FOLDERS) - set(normalized_glob(raw_pat).split("/"))
-    q: deque[tuple[str, int]] = deque([(base_rel, 0)])
-    matched_uris: list[str] = []
-    dirs_visited = 0
-
-    try:
-        listed = backend.find_files(base_rel, raw_pat, include_ignored=include_ignored)
-        # A computer with an older version lists one folder at a time and reads no ignore file.
-        while listed is None and q and dirs_visited < 500:
-            cur_dir, depth = q.popleft()
-            dirs_visited += 1
-            entries = backend.list_files(cur_dir)
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                name = str(entry.get("name") or "")
-                if not name or name in {".", ".."} or name in skipped or "/" in name or "\\" in name:
-                    continue
-                child_rel = f"{cur_dir}/{name}" if cur_dir else name
-                if entry.get("is_dir"):
-                    if depth < 8:
-                        q.append((child_rel, depth + 1))
-                    continue
-                if matches(_below(base_rel, child_rel)):
-                    try:
-                        matched_uris.append(format_mesh_uri(target.node_id, target.project_id, child_rel))
-                    except ValueError:
-                        continue
-        for child_rel in listed or ():
-            with contextlib.suppress(ValueError):
-                matched_uris.append(format_mesh_uri(target.node_id, target.project_id, child_rel))
-    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
-        return f"Error globbing {uri}: {exc}"
-
-    stopped = ""
-    if listed is None:
-        matched_uris = sorted(set(matched_uris))
-        if q:
-            stopped = (f"\n[Stopped after {dirs_visited} folders. Name a smaller folder in the URI, or update "
-                       "OpenProgram on that computer: newer versions list all of it.]")
-    if not matched_uris:
-        hint = "" if include_ignored else " (ignored files are left out; `include_ignored=true` lists them)"
-        return f"No matches for {pattern!r} under {canon}{hint}{stopped}"
-    if len(matched_uris) > 500:
-        return f"# {len(matched_uris)} matches (showing 500)\n" + "\n".join(matched_uris[:500]) + stopped
-    return f"# {len(matched_uris)} matches\n" + "\n".join(matched_uris) + stopped
-
-
 __all__ = [
     "glob",
     "grep",
-    "is_mesh_uri",
     "list_dir",
-    "mesh_glob",
-    "mesh_grep",
-    "mesh_list_dir",
-    "mesh_read",
     "read",
     "remote_target",
     "resolve_remote",
-    "set_mesh_backend_factory",
-    "set_mesh_uri_auth_context",
 ]

@@ -155,6 +155,10 @@ class _Sent(TypedDict):
     protocol: NotRequired[int | None]
 
 
+class _Holds(TypedDict):
+    part: _Part
+
+
 def test_the_two_renderings_of_a_record():
     assert wire_types.render_typescript("made", (_Part, _Sent)).splitlines() == [
         "// made", "", "",
@@ -168,6 +172,8 @@ def test_the_two_renderings_of_a_record():
         assert line in swift
     assert 'var parts: [_Part]? { return (json["parts"] as? [[String: Any]]).map { $0.map(_Part.init(json:)) } }' in (
         wire_types.render_swift("made", sent=(), received=(_Sent,)))
+    assert 'var part: [String: Any]? { return json["part"] as? [String: Any] }' in (
+        wire_types.render_swift("made", sent=(_Part,), received=(_Holds,)))
 
 
 def test_repeat_send_identifies_the_original_receipt_and_its_branch():

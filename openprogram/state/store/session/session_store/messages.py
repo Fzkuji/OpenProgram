@@ -180,13 +180,14 @@ class MessagesOperations:
             # first node). Any other insert — a compaction summary, a
             # side-branch write — leaves head alone; explicit moves go
             # through set_head (context/compaction.md §5).
-            advanced = (advance_head and not caller and (node.metadata or {}).get("covers_ids") is None
+            is_summary_node = (node.metadata or {}).get("covers_ids") is not None
+            advanced = (advance_head and not caller and not is_summary_node
                         and (head is None or predecessor == head))
             from ..branch_config import advance_branch, carry_branch
             meta = session_log.read_meta()
             if advanced:
                 advance_branch(meta, session_id, node.id, idx.nodes_by_id)
-            elif not caller:
+            elif not caller and not is_summary_node:
                 carry_branch(meta, predecessor, node.id)
             meta["updated_at"] = shared.time.time()
             self._store_meta(session_log, idx, meta, lists=True)

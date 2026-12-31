@@ -5,8 +5,7 @@ After yetone/magpie ``internal/gateway/selfproof.go`` and the probe of
 ``answersAsMagpie``, ``magpieAt``, ``magpieAsked``; MIT License, Copyright
 (c) yetone). Every OpenProgram's gateway info (``GET /gateway/openai/v1``)
 names itself ``openprogram``, so a reverse proxy in front of this gateway and
-an OpenProgram on a server of the user's (imported into Nowledge Mem over
-this one's provider) answer the same. A probe asks the info with
+an OpenProgram on a server of the user's answer the same. A probe asks the info with
 ``?self=<nonce>`` and this gateway answers ``self``: HMAC-SHA256 of the nonce
 under a secret made once in the gateway's state folder, so every process of
 this profile answers alike. The secret never leaves it: another
@@ -17,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -136,12 +136,29 @@ def answers_as_self(status: int, body: Any, nonce: str) -> bool:
     return isinstance(body, dict) and body.get("name") == NAME and is_proof(nonce, body.get(PARAM))
 
 
+def on_another_machine(base: str) -> bool:
+    """``base`` is an http(s) address on a host that isn't this computer."""
+    try:
+        u = urlparse(base)
+    except ValueError:
+        return False
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False
+    host = u.hostname
+    if host == "localhost":
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not ip.is_loopback and not ip.is_unspecified
+
+
 def _probe(base: str, path: str) -> bool:
     """``base`` (an address cut off before the gateway's own path ``path``)
     answers as this gateway: ``GET base+path?self=<nonce>``. One on this
     computer is asked as a local app's API is, one elsewhere under the
     outbound policy of a configured provider's address."""
-    from .agents.kun import on_another_machine
     url, nonce = ask(base.rstrip("/") + path)
     if not on_another_machine(base):
         from .agents import local_api

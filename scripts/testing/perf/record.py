@@ -1,4 +1,4 @@
-"""Record the development instance's /api and /ws traffic for the scenario paths.
+"""Record the running Worker's /api and /ws traffic for the scenario paths.
 
     .venv/bin/python -m scripts.testing.perf.record RAW.json
 
@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE = "http://127.0.0.1:18200"
+BASE = "http://127.0.0.1:18100"
 READ_ACTIONS = re.compile(r"^(list|get|load|fetch|read|query|search|subscribe|watch|ping|framework_interface_register|project_file_tree|session_worktrees|git_folder_(status|pull_request)|review_scope|turn_history_state)")
 # These two write only when they carry a value; without one they read back
 # the current mode. A folder size "peek" only reads a cached size.
@@ -49,7 +49,7 @@ def _auth_url() -> str:
     if not python.exists():
         python = Path(sys.executable).with_name("openprogram")
     output = subprocess.check_output(
-        [str(python), "--profile", "dev", "web", "auth-url", "--base-url", BASE], text=True)
+        [str(python), "web", "auth-url", "--base-url", BASE], text=True)
     return output.strip().splitlines()[-1]
 
 
@@ -98,7 +98,7 @@ def record(target: Path) -> None:
             http.append(entry)
             return route.fulfill(response=response, body=body)
 
-        context.route(re.compile(r"^http://127\.0\.0\.1:18200/api/.*"), on_api)
+        context.route(re.compile(r"^http://127\.0\.0\.1:18100/api/.*"), on_api)
 
         def on_ws(ws):
             server = ws.connect_to_server()
@@ -126,7 +126,7 @@ def record(target: Path) -> None:
             ws.on_message(client_message)
             server.on_message(server_message)
 
-        context.route_web_socket(re.compile(r"^ws://127\.0\.0\.1:18200/ws.*"), on_ws)
+        context.route_web_socket(re.compile(r"^ws://127\.0\.0\.1:18100/ws.*"), on_ws)
         page = context.new_page()
 
         def mark(name: str) -> None:

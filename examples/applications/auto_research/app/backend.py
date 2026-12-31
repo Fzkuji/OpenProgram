@@ -151,6 +151,112 @@ def pick_folder(value, context):
     return {"path": done.stdout.strip().rstrip("/") or "/"}
 
 
+_PROTECTED_HOME_SUBDIRS = frozenset({
+    "Desktop", "Downloads", "Documents", "Applications", "Library",
+    "Movies", "Music", "Pictures", "Public", "Projects",
+})
+_PROTECTED_ROOTS = frozenset({"/Users", "/home", "/tmp", "/var", "/etc", "/opt", "/usr", "/System", "/Applications"})
+_DEFAULT_GITIGNORE = (
+    "# OS & editor noise\n"
+    ".DS_Store\n"
+    "Thumbs.db\n\n"
+    "# LaTeX build artifacts\n"
+    "*.aux\n"
+    "*.bbl\n"
+    "*.blg\n"
+    "*.fdb_latexmk\n"
+    "*.fls\n"
+    "*.log\n"
+    "*.out\n"
+    "*.synctex.gz\n"
+    "*.toc\n\n"
+    "# Python / Node environments\n"
+    "__pycache__/\n"
+    ".venv/\n"
+    "node_modules/\n"
+)
+
+
+def _git_identity_args(paper: Path) -> list[str]:
+    """Fallback commit author identity only when git user.name or user.email is unset."""
+    args: list[str] = []
+    for key, fallback in (("user.name", "Auto Research"), ("user.email", "auto-research@local")):
+        got = subprocess.run(["git", "-C", str(paper), "config", "--get", key], capture_output=True, text=True, timeout=10)
+        if got.returncode != 0 or not got.stdout.strip():
+            args.extend(["-c", f"{key}={fallback}"])
+    return args
+
+
+def init_repo(value, context):
+    """Initialize a Git repository in a user-chosen project folder with safety guards and a safe root commit."""
+    raw = str((value or {}).get("path") or "").strip()
+    if not raw:
+        raise ValueError("choose a project folder first")
+    paper = Path(raw).expanduser().resolve()
+    if not paper.is_dir():
+        raise ValueError(f"{paper} is not a folder")
+    if (paper / ".git").exists():
+        branch = subprocess.run(["git", "-C", str(paper), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=15)
+        head = subprocess.run(["git", "-C", str(paper), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=15)
+        return {
+            "project": str(paper),
+            "branch": branch.stdout.strip() if branch.returncode == 0 else "",
+            "head": head.stdout.strip() if head.returncode == 0 else "",
+            "created_gitignore": False,
+            "already_repo": True,
+        }
+
+    home = Path.home().resolve()
+    protected = {home, *(home / name for name in _PROTECTED_HOME_SUBDIRS)}
+    if paper == paper.parent or paper in protected or str(paper) in _PROTECTED_ROOTS:
+        raise ValueError(f"{paper} is a protected folder and cannot be initialized as a Git repository")
+
+    for ancestor in paper.parents:
+        if (ancestor / ".git").exists():
+            raise ValueError(f"{paper} is inside an existing Git repository ({ancestor})")
+
+    try:
+        for child in paper.iterdir():
+            if child.is_dir() and not child.name.startswith(".") and (child / ".git").exists():
+                raise ValueError(f"{paper} contains existing Git repositories ({child.name})")
+    except PermissionError as exc:
+        raise ValueError(f"{paper} cannot be read: {exc}") from exc
+
+    init = subprocess.run(["git", "init", "-q", "-b", "main", str(paper)], capture_output=True, text=True, timeout=30)
+    if init.returncode != 0:
+        init = subprocess.run(["git", "init", "-q", str(paper)], capture_output=True, text=True, timeout=30)
+    if init.returncode != 0:
+        raise RuntimeError(init.stderr.strip() or f"git init failed in {paper}")
+
+    gitignore = paper / ".gitignore"
+    created_gitignore = False
+    if not gitignore.exists():
+        gitignore.write_text(_DEFAULT_GITIGNORE, encoding="utf-8")
+        created_gitignore = True
+
+    identity = _git_identity_args(paper)
+    if created_gitignore:
+        add = subprocess.run(["git", "-C", str(paper), "add", "--", ".gitignore"], capture_output=True, text=True, timeout=15)
+        if add.returncode != 0:
+            raise RuntimeError(add.stderr.strip() or "git add .gitignore failed")
+        commit_cmd = ["git", "-C", str(paper), *identity, "commit", "-q", "-m", "Initialize repository for Auto Research"]
+    else:
+        commit_cmd = ["git", "-C", str(paper), *identity, "commit", "--allow-empty", "-q", "-m", "Initialize repository for Auto Research"]
+    committed = subprocess.run(commit_cmd, capture_output=True, text=True, timeout=30)
+    if committed.returncode != 0:
+        raise RuntimeError(committed.stderr.strip() or "initial git commit failed")
+
+    branch = subprocess.run(["git", "-C", str(paper), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=15)
+    head = subprocess.run(["git", "-C", str(paper), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=15)
+    return {
+        "project": str(paper),
+        "branch": branch.stdout.strip() if branch.returncode == 0 else "main",
+        "head": head.stdout.strip() if head.returncode == 0 else "",
+        "created_gitignore": created_gitignore,
+        "already_repo": False,
+    }
+
+
 # Operations.
 
 def overview(value, context):
@@ -601,7 +707,7 @@ def reveal(value, context):
     return {"opened": value["path"]}
 
 
-operations = {"projects": projects, "browse": browse, "pick_folder": pick_folder, "overview": overview,
+operations = {"projects": projects, "browse": browse, "pick_folder": pick_folder, "init_repo": init_repo, "overview": overview,
               "run_task": run_task, "artifacts": artifacts, "pages": pages, "read_text": read_text,
               "read_file": read_file, "suggest_kind": suggest_kind, "set_brief": set_brief, "scan": scan,
               "set_progress": set_progress, "approve": approve, "result": result, "pending": pending,

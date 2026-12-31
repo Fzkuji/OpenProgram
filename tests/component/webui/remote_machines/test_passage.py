@@ -26,10 +26,10 @@ from starlette.websockets import WebSocketDisconnect
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from openprogram.interfaces.server import rbac
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.remote_machines import forward, links, passage
 from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER, listener, listener_config
+from tests.support.limited_callers import CallerTokens
 
 FILE = random.Random(7).randbytes(3_000_000)
 PICTURE = b"\x89PNG\r\n\x1a\n" + random.Random(8).randbytes(200_000)
@@ -159,7 +159,6 @@ def anyio_backend():
 async def workers(monkeypatch, tmp_path):
     """The three Workers; ``here`` reaches ``there`` as ``studio``, ``there`` reaches ``beyond`` as ``beyond``."""
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
-    rbac.reset_api_key_store()
     here, there, beyond = (Worker(name) for name in ("here", "there", "beyond"))
     for worker in (here, there, beyond):
         await worker.start()
@@ -176,7 +175,6 @@ async def workers(monkeypatch, tmp_path):
                           via=f"{here.origin}/via/studio")
     for worker in (here, there, beyond):
         await worker.stop()
-    rbac.reset_api_key_store()
 
 
 def bearer(token: str, **more: str) -> dict[str, str]:
@@ -287,8 +285,8 @@ async def test_the_clients_credential_reaches_no_other_computer(workers):
 
 
 @pytest.mark.anyio
-async def test_only_the_owner_takes_the_passage(workers):
-    every, _ = rbac.get_api_key_store().issue_key("ci", workspace_id="default", role="owner", scopes=("*",))
+async def test_only_the_owner_takes_the_passage(workers, monkeypatch):
+    every = CallerTokens(monkeypatch).issue("ci", role="owner", scopes=("*",))
     auth = workers.here.auth
     cookie = {"Cookie": f"{auth.device_cookie_name}={workers.phone}", "Origin": workers.here.origin}
     async with http() as client:

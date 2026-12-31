@@ -353,16 +353,24 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
         user_media = user_md.get("media")
         if user_media and refused_text(user_md):
             user_media = None
+        audio_entries = user_md.get("audio_attachments")
+        has_audio_entries = isinstance(audio_entries, list) and bool(audio_entries) and not refused_text(user_md)
         model_input = user_md.get("model_input")
         if user_node.id == "ROOT" or (
             not _text(user_node.output).strip()
             and not _text(model_input).strip()
             and not user_media
+            and not has_audio_entries
         ):
             return None
         # ``model_input`` is what the model read for this turn when it
         # differs from the visible message (a ``/skill`` expansion).
         raw_text = _text(model_input or user_node.output)
+        if has_audio_entries:
+            from openprogram.state.audio_attachments import render_audio_attachments_for_model
+            rendered_audio = render_audio_attachments_for_model(audio_entries)
+            if rendered_audio and rendered_audio not in raw_text:
+                raw_text = f"{raw_text}\n\n{rendered_audio}".strip() if raw_text.strip() else rendered_audio
         text = render_model_input_from(user_md, _elide(raw_text, user_node))
         text = with_turn_block(text, _stored_turn_block(user_node, audience))
         from openprogram.runtime.context.session_dag.media_content import as_references, with_media

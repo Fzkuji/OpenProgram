@@ -22,7 +22,6 @@ from openprogram.programs.applications.live_control.codex_voice import voice_pro
 from openprogram.programs.applications.live_control.executor import LiveExecutor
 from openprogram.programs.applications.live_control.frames import Frame, FrameRing
 from openprogram.programs.applications.live_control.realtime import (
-    TOOLS,
     LiveEvent,
     RealtimeLiveSession,
 )
@@ -665,9 +664,6 @@ def test_prompts_document_element_refs_and_untrusted_screen_data_rule():
     assert "#ID" in prompt or "#N" in prompt
     assert "data" in prompt.lower() and "instruction" in prompt.lower()
 
-    annotate_tool = next(t for t in TOOLS if t["name"] == "annotate")
-    assert "ref" in annotate_tool["parameters"]["properties"]
-
 
 def test_realtime_attaches_elements_note_and_handles_annotate_ref():
     win = _window(app_name="Mail", window_title="Inbox")
@@ -735,10 +731,10 @@ def test_realtime_attaches_elements_note_and_handles_annotate_ref():
             assert 'Elements of "Mail – Inbox":' in sent_frames[0][1]
             assert '#1 button "New Message" 812,64' in sent_frames[0][1]
 
-            ann_out = await rt._handle_tool("annotate", {"ref": "#1", "label": "Here"})
+            ann_out = await rt._handle_tool("show", {"lines": ['mark #1 "Here"']})
             assert ann_out["ok"] is True
-            assert ann_out["annotation"]["x"] == 800.0
-            assert ann_out["annotation"]["y"] == 50.0
+            assert ann_out["drawn"][0]["x"] == 800.0
+            assert ann_out["drawn"][0]["y"] == 50.0
         finally:
             await rt.close()
 
@@ -1265,7 +1261,7 @@ def test_the_list_of_a_picture_of_one_window_says_what_it_shows():
         tracker.close()
 
 
-def test_quick_step_finds_labels_by_current_native_ref_before_reading_pixels(monkeypatch):
+def test_act_finds_labels_by_current_native_ref_before_reading_pixels(monkeypatch):
     from openprogram.programs.applications.live_control.executor import ExecResult
     from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
 
@@ -1285,15 +1281,15 @@ def test_quick_step_finds_labels_by_current_native_ref_before_reading_pixels(mon
         frame = rt.ring.push(jpeg=b"files", width=800, height=600, window=windows.target)
         assert "#2" in tracker.get_prompt_elements(frame)
         for line in ('double "Document"', 'drag "Document" "Folder"', "drag #1 #2"):
-            assert (await rt._handle_tool("quick_step", {"line": line}))["ok"]
+            assert (await rt._handle_tool("act", {"lines": [line]}))["ok"]
         drag = {"x1": 30, "y1": 20, "x2": 120, "y2": 20}
         assert sent == [{"ref": "#1"}, drag, drag]
         windows.shown.clear()
-        assert not (await rt._handle_tool("quick_step", {"line": "drag #1 #2"}))["ok"]
+        assert not (await rt._handle_tool("act", {"lines": ["drag #1 #2"]}))["ok"]
         assert len(sent) == 3
         windows.shown[windows.target.key] = windows.target
         for line in ('double "#1"', 'click "T1" right', 'drag "#1" #2', 'double #1'):
-            assert (await rt._handle_tool("quick_step", {"line": line}))["ok"]
+            assert (await rt._handle_tool("act", {"lines": [line]}))["ok"]
         assert sent[3:] == [{"ref": "#3"}, {"ref": "#4", "button": "right", "count": 1},
                             {**drag, "x1": 230}, {"ref": "#1"}]
 

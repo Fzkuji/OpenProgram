@@ -13,14 +13,10 @@ Each level includes what the levels before it do:
   migration of the stores. The worker starts again as well, at a moment the
   owner chooses.
 * ``app``: the App's own code. The App starts again.
-
-The development instance's deploy decides by the same rules
-(:func:`between_releases`, ``operations/self_update/control/dev_release.py``).
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-import csv
+from collections.abc import Callable
 from dataclasses import dataclass
 import os
 from pathlib import Path, PurePosixPath
@@ -28,7 +24,6 @@ import re
 
 from openprogram.host._platform import filesystem
 from openprogram.host._platform import runtime_layout as paths
-from openprogram.host._platform.dev_releases import Releases
 from openprogram.host._platform.runtime_layout import Layout
 
 from . import sharing, store
@@ -167,42 +162,4 @@ def between(layout: Layout, running: str, candidate: str, *, shell: str | None =
     return _impact(found)
 
 
-def installed_hashes(site: Path) -> dict[str, str]:
-    """The files of the ``openprogram`` package in ``site`` with the hashes its installer recorded."""
-    record = next(iter(sorted(site.glob("openprogram-*.dist-info/RECORD"))), None)
-    if record is None:
-        raise FileNotFoundError(f"no installed openprogram in {site}")
-    with open(record, encoding="utf-8", newline="") as stream:
-        # A command in ``bin/`` names its interpreter's folder; what it starts is an entry point.
-        return {row[0]: row[1] for row in csv.reader(stream) if len(row) > 1 and not row[0].startswith("..")}
-
-
-#: What a development release has outside the ``openprogram`` package: the key of
-#: its record that identifies it, and the part a difference in it counts as.
-_RECORDED = {"dependencies": ("packages", "core"), "sidecar": ("sidecar", "core"), "helper": ("helper", "core")}
-
-
-def between_releases(releases: Releases, running: str | None, candidate: str, *,
-                     others: Iterable[tuple[str, str]] = ()) -> Impact:
-    """What replacing one development release by another restarts.
-
-    ``others`` are ``(part, level)`` pairs that differ outside the releases:
-    the App shell. A release that cannot be compared restarts the Worker.
-    """
-    found = set(others)
-    try:
-        if running is None:
-            raise ValueError("the running Worker names no release")
-        before, after = ({_RELEASE_INFO.sub(_DIST_INFO[:-1], "/" + name)[1:]: value
-                          for name, value in installed_hashes(releases.site_packages(name_)).items()}
-                         for name_ in (running, candidate))
-        found |= _parts(before, after, "", lambda one, other: one == other, lambda _part_: True)
-        old, new = releases.record(running), releases.record(candidate)
-        # An empty value is an unknown one: the checkout held changes that Git does not.
-        found |= {part for key, part in _RECORDED.items() if not new.get(key) or old.get(key) != new[key]}
-    except (OSError, ValueError, KeyError, csv.Error):
-        found.add(("unknown", "core"))
-    return _impact(found)
-
-
-__all__ = ["Impact", "LEVELS", "OUTER_LAYERS", "between", "between_releases", "installed_hashes"]
+__all__ = ["Impact", "LEVELS", "OUTER_LAYERS", "between"]

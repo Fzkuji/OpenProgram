@@ -483,8 +483,6 @@ class SelfUpdateStore:
                 if now - record.state.updated_at < min_age_seconds:
                     continue
                 directory = self._update_dir(record.request.update_id)
-                if (directory / "owner-repair.json").exists():
-                    continue
                 for name in PAYLOAD_DIRECTORIES:
                     payload = directory / name
                     if payload.is_symlink() or not payload.is_dir():
@@ -699,6 +697,11 @@ class SelfUpdateStore:
                 filesystem.remove_file(marker)
                 filesystem.sync_directory(self.root)
         return UpdateRecord(record.request, state)
+
+    def retire_unlocked(self, record: UpdateRecord) -> None:
+        """End an update of the previous update system, which no controller finishes any more."""
+        if not is_terminal(record.state.phase):
+            self._retire_unlocked(record, read_only=False)
 
     def _load_active_unlocked(self, *, read_only: bool = False) -> UpdateRecord | None:
         path = self.root / "active.json"

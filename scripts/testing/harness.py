@@ -1,4 +1,4 @@
-"""Run the offline Harness checks used by development deployments.
+"""Run the offline Harness checks.
 
 Run after installing the locked Python and Node dependencies. Clients run
 with temporary home directories. Reports contain test counts and paths, and
@@ -82,7 +82,6 @@ GROUPS = {
         "tests/component/agent/execution/test_turn_record.py",
         "tests/component/runtime/test_tool_resource_scheduling.py",
         "tests/unit/security/test_open_permissions_gates.py",
-        "tests/unit/execution/test_wave8_workflow_engine_and_dlq.py",
         "tests/unit/agent/behavior/test_tool_loop_guard.py",
         "tests/unit/runtime/test_tool_calls.py",
         "tests/unit/permissions/test_epoch_refusal.py",
@@ -151,8 +150,6 @@ GROUPS = {
         "tests/integration/execution/test_harness_scenarios.py",
         "tests/unit/execution/test_harness_scenario_report.py",
         "tests/unit/execution/test_wave8_verification_gate_and_evals.py",
-        "tests/component/runtime/test_wave20c_evals_simulator_arena_optimizer.py",
-        "tests/component/execution/test_harness_evaluation.py",
         "tests/component/repository/test_harness_checks.py",
     ),
     "history": (
@@ -176,7 +173,6 @@ GROUPS = {
         "tests/integration/execution/test_chat_client_parity.py",
         "tests/component/cli/test_goal_commands.py",
         "tests/component/cli/test_session_delivery.py",
-        "tests/component/config/test_dev_instance.py",
         "tests/unit/core/test_backend_endpoint.py",
         "tests/component/webui/runtime/test_session_delete_receipts.py",
         "tests/component/webui/chat/test_session_control_receipts.py",
@@ -220,7 +216,7 @@ GROUPS = {
         "apps/web/tests/chat/composer/working-dir-updates.test.mjs",
         "apps/web/tests/projects/project-list-routing.test.mjs",
         "apps/web/tests/chat/transcript/transcript-updates-live.test.mjs",
-        "apps/web/tests/chat/send/returned-sends.test.mjs",
+        "apps/web/tests/chat/send/send-connection.test.mjs",
         "apps/web/tests/live-control/composer-menu-row.test.mjs",
     ),
     "web_rendering": (
@@ -402,8 +398,7 @@ def main() -> int:
         env.update(memory_disk.environment())
         directory = Path(temp)
         report = directory / "cases.xml"
-        # The managed build checkout can live inside the Dev profile, so no test
-        # caches are left in the tree. The bytecode is kept outside it for this
+        # No test caches are left in the tree. The bytecode is kept outside it for this
         # run: without any, every process a test starts compiles the program again.
         env["PYTHONPYCACHEPREFIX"] = str(directory / "bytecode")
         workers = _workers()

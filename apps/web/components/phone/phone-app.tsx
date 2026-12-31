@@ -29,8 +29,6 @@ import { useTranslation } from "@/lib/i18n";
 import { prefetchAgents } from "@/lib/agents/agents-query";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { api } from "@/lib/net/api";
-import { navigate } from "@/lib/nav/navigate";
-import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { getQueryClient } from "@/lib/query-client";
 import { reopenRails, railChosenFrom } from "@/components/ui/secondary-rail";
 import { PhoneRouteContext, type PhoneRouteBack } from "@/lib/layout/phone-route";
@@ -71,9 +69,6 @@ function SessionRoute({ f7route }: RouteProps) {
   return <PhoneConversation sessionId={sessionId} />;
 }
 
-/** The first pages of the tab bar's Settings and Agents tabs. */
-const TAB_ROOT = /^\/(settings|agents)(\/|$)/;
-
 /** Settings, Agents and the other pages: Framework7's bar over the page,
  *  whose own header leaves out its bar (lib/layout/phone-route.ts). On a
  *  list's content page, Back names the list and goes back to it. */
@@ -89,13 +84,6 @@ function NextRoute() {
   if (ownPage && kept !== latest) setKept(latest);
   const children = ownPage ? latest : kept;
   const [back, setBack] = useState<PhoneRouteBack | null>(null);
-  // Settings and Agents keep one address for their list and the content
-  // page a row opens; the tab bar (native, TelegramShell.swift) shows on
-  // the list only, as Telegram's does on a tab's first page.
-  useEffect(() => {
-    callMobile("tabContent", { open: !!back });
-    return () => callMobile("tabContent", { open: false });
-  }, [back]);
   const toList = () => {
     if (!back) return;
     const from = railChosenFrom();
@@ -118,11 +106,6 @@ function NextRoute() {
       {shownBack ? (
         // Back to the list is the page's own: the View stays on this page.
         <Navbar backLink={shownBack.label} backLinkUrl="#" onBackClick={toList} />
-      ) : Boolean(mobileBridge()) && TAB_ROOT.test(window.location.pathname) ? (
-        // A tab's first page in the native iOS shell (Settings, Agents):
-        // the native tab bar is the way out, as in Telegram, so no Back.
-        // Phone Web has no native tab bar and always shows Back.
-        <Navbar />
       ) : (
         <Navbar {...backTo(text("Projects", "项目"))} />
       )}
@@ -239,17 +222,6 @@ export function PhoneApp({ children }: { children: ReactNode }) {
   // Going back in history (Back, or the edge swipe) returns a page to its
   // list. Listened for here, not by the page: going back remounts the page
   // during the event, and a listener removed then is not called.
-  // The native tab bar's turns (apps/mobile/ios/OpenProgram/WebShell.swift):
-  // Next's router draws the page for the address, Framework7's View follows.
-  // A tab takes the page's place at once, with no slide and no Back to the
-  // tab before, as Telegram's tabs do (phone-router.ts: a replace of
-  // another kind of page reloads the View's page without animating).
-  useEffect(() => {
-    const w = window as Window & { openprogramNavigate?: (url: string, replace: boolean) => void };
-    w.openprogramNavigate = (target, replace) => navigate(target, replace);
-    return () => { delete w.openprogramNavigate; };
-  }, []);
-
   useEffect(() => {
     window.addEventListener("popstate", reopenRails);
     return () => {

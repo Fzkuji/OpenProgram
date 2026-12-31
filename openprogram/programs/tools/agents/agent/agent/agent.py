@@ -666,6 +666,33 @@ def _create_standalone_session(
     return new_sid, None
 
 
+def _stays_here(caller_authority: Any, sid: str, envelope: Any, where: str) -> str:
+    """Why work of this turn may not go to another computer, or ``""``."""
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.safeguards.taint_ledger import _DEFAULT_LEDGER, get_taint_ledger
+
+    if not isinstance(caller_authority, dict) or not caller_authority:
+        return f"[agent error] owner authority is required to delegate subagent to {where}"
+    if (str(caller_authority.get("authority_tier") or "").strip().lower() != "owner"
+            or str(caller_authority.get("speaker_kind") or "").strip().lower() in SCOPED_SPEAKER_KINDS):
+        return f"[agent error] non-owner turn cannot delegate subagent to {where}"
+    if envelope is not None and envelope.max_cost_usd is not None and float(envelope.max_cost_usd) <= 0.0:
+        return f"[agent error] subagent budget exhausted before remote delegation to {where}"
+    if _DEFAULT_LEDGER is not None or (get_state_dir() / "security" / "taint_ledger.sqlite").exists():
+        found = get_taint_ledger().get_session(sid)
+        if found is not None and found.tier in {"suspicious_injection", "untrusted_external"}:
+            return f"[agent error] session taint {found.tier!r} blocks remote node delegation to {where}"
+    return ""
+
+
+def _there(ref: str) -> dict[str, str]:
+    """``ref`` as the other computer takes it: one of its Agents, or an outside agent."""
+    folded = " ".join(ref.split()).casefold()
+    harness = next((name for name, (names, _) in OUTSIDE_HELPERS.items() if folded in names), "")
+    return {"agent": "" if harness else ref, "harness": harness}
+
+
 def _agent_impl(
     prompt: str,
     description: str = "",
@@ -677,10 +704,10 @@ def _agent_impl(
     isolation: str = "",
     agent: str = "",
     budget: dict[str, Any] | None = None,
-    node_id: str = "",
     new_session: bool = False,
     working_dir: str = "",
     preset: str = "",
+    device: str = "",
 ) -> str:
     """Implementation body. Pulled out of the @function-wrapped binding
     so unit tests can drive it directly with their own ContextVars
@@ -692,7 +719,11 @@ def _agent_impl(
         return ("[agent error] agent() only starts NEW agents. To give work to an "
                 f"agent that already exists, call send_message(to={to.strip()!r}, "
                 "message=…); its reply comes back to you automatically.")
-    if (working_dir or "").strip() and not new_session:
+    on_device = (device or "").strip()
+    if on_device and ((preset or "").strip() or budget or (start_from or "").strip().lower() == "fork"):
+        return ("[agent error] with device, leave out preset and budget, which hold only here, and start_from='fork': "
+                "the agent there starts fresh, or in the conversation there that start_from names.")
+    if (working_dir or "").strip() and not new_session and not on_device:
         return "[agent error] working_dir requires new_session=true (creates a standalone session in that folder)."
     isolation = (isolation or "").strip().lower()
     if isolation and isolation not in ("worktree", "none"):
@@ -713,7 +744,10 @@ def _agent_impl(
     active_preset = None
     preset_profile_snapshot: dict[str, Any] | None = None
     outside: str | None = None
-    if requested_preset_raw:
+    if on_device:
+        # Its Agents and outside agents are that computer's.
+        chosen_agent, spec, helper_model = requested_ref or "main", None, None
+    elif requested_preset_raw:
         from openprogram.runtime.agent_registry.builtin_agents import (
             SPECIALIST_PRESET_IDS,
             specialist_preset,
@@ -915,99 +949,27 @@ def _agent_impl(
                                    "give the rest of the work to one of them with send_message "
                                    "(see list_agents), or do it here")
 
-    # Launch subagent on a paired remote mesh computer when ``node_id`` is given.
-    target_node = str(node_id or "").strip()
-    if target_node:
-        from openprogram.host.backend.mesh import get_mesh_subagent_runner
-        from openprogram.runtime.execution.projections.public import project_id_for_session
-        from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
-        from openprogram.state.paths import get_state_dir
-        from openprogram.state.safeguards.taint_ledger import _DEFAULT_LEDGER, get_taint_ledger
+    if on_device:
+        from openprogram.operations.own_computers.computer import Away
+        from openprogram.programs.tools import paired_computer
+        from openprogram.runtime.context.session_database import default_db
 
-        if not isinstance(caller_authority, dict) or not caller_authority:
-            release_fanout_slot(sid, aid)
-            return f"[agent error] owner authority is required to delegate subagent to remote node {target_node!r}"
-        req_tier = str(caller_authority.get("authority_tier") or "").strip().lower()
-        req_kind = str(caller_authority.get("speaker_kind") or "").strip().lower()
-        req_spid = str(caller_authority.get("speaker_id") or "").strip()
-        if (
-            req_tier != "owner"
-            or req_kind in SCOPED_SPEAKER_KINDS
-            or (req_spid and req_spid != LOCAL_OWNER_SPEAKER)
-        ):
-            release_fanout_slot(sid, aid)
-            return f"[agent error] non-owner turn cannot delegate subagent to remote node {target_node!r}"
-        if eff_env is not None and eff_env.max_cost_usd is not None and float(eff_env.max_cost_usd) <= 0.0:
-            release_fanout_slot(sid, aid)
-            return f"[agent error] subagent budget exhausted before remote delegation to {target_node!r}"
-        if _DEFAULT_LEDGER is not None or (get_state_dir() / "security" / "taint_ledger.sqlite").exists():
-            trec = get_taint_ledger().get_session(sid)
-            if trec is not None and trec.tier in {"suspicious_injection", "untrusted_external"}:
-                release_fanout_slot(sid, aid)
-                return f"[agent error] session taint {trec.tier!r} blocks remote node delegation to {target_node!r}"
-
-        runner = get_mesh_subagent_runner()
-        if runner is None:
-            release_fanout_slot(sid, aid)
-            return f"[agent error] mesh subagent runner is unavailable for remote node {target_node!r}"
-        import inspect as _inspect
-        import time as _time
-        import uuid as _mesh_uuid
-
-        remote_sid = f"sub_{sid}_{_mesh_uuid.uuid4().hex[:8]}"
-        active_project_id = project_id_for_session(sid) or "default"
-        eff_timeout = (
-            max(5.0, float(eff_env.max_wall_seconds))
-            if eff_env is not None and eff_env.max_wall_seconds is not None
-            else 300.0
-        )
-        last_delta_t = 0.0
-
-        def _on_remote_frame(frame: dict[str, Any]) -> None:
-            nonlocal last_delta_t
-            now_m = _time.monotonic()
-            ftype = str(frame.get("frame_type") or frame.get("type") or frame.get("kind") or "delta")
-            is_final = bool(frame.get("final", False) or ftype in {"done", "error"})
-            if (now_m - last_delta_t) < 1.0 and not is_final:
-                return
-            last_delta_t = now_m
-            emit_safe(
-                "subagent.remote.delta",
-                "agent",
-                {
-                    "node_id": target_node,
-                    "session_id": remote_sid,
-                    "kind": ftype,
-                    "final": is_final,
-                },
-            )
-
-        try:
-            sig = _inspect.signature(runner)
-            params_sig = sig.parameters
-            accepts_kw = any(
-                p.kind == _inspect.Parameter.VAR_KEYWORD for p in params_sig.values()
-            )
-            extra_kw: dict[str, Any] = {}
-            if accepts_kw or "timeout_s" in params_sig:
-                extra_kw["timeout_s"] = eff_timeout
-            if accepts_kw or "on_frame" in params_sig:
-                extra_kw["on_frame"] = _on_remote_frame
-            remote_res = runner(
-                target_node,
-                prompt,
-                remote_sid,
-                active_project_id,
-                chosen_agent or label or "worker",
-                **extra_kw,
-            )
-            set_chain_generations(generations + 1)
-            set_chain_messages(messages + 1)
-            reply_text = str(remote_res.get("reply_text") or "").strip() or "(remote subagent returned no text)"
-            return f"[remote agent node={target_node} session={remote_sid}]\n\n{reply_text}"
-        except Exception as exc:  # noqa: BLE001
-            release_fanout_slot(sid, aid)
-            return f"[agent error] remote node {target_node!r} delegation failed: {type(exc).__name__}: {exc}"
+        refused = _stays_here(caller_authority, sid, eff_env, on_device)
+        if not refused and (default_db().get_session(sid) or {}).get("private"):
+            refused = "[agent error] a private conversation leaves none on another computer; run commands there with bash and device"
+        if not refused and eff_env is not None and eff_env.restricted_fields():
+            refused = f"[agent error] this agent works under limits that hold only here: {', '.join(eff_env.restricted_fields())}"
+        if not refused:
+            try:
+                return paired_computer.run_subtask(
+                    on_device, prompt, title=label or " ".join(prompt.split())[:60],
+                    **_there(requested_ref), folder=(working_dir or "").strip(),
+                    conversation="" if (start_from or "fresh").strip().lower() == "fresh" else start_from.strip(),
+                    generations=generations + 1)
+            except Away as exc:
+                refused = f"[agent error] {exc.message}"
+        release_fanout_slot(sid, aid)
+        return refused
 
     # Resolve the start point: fresh (default), fork, or a node address.
     mode = (start_from or "").strip() or "fresh"
@@ -1505,12 +1467,9 @@ _PARAMETERS = {
             "type": "object",
             "description": "max_cost_usd, max_tokens, max_turns, max_tool_calls, max_wall_seconds, allowed_tools, denied_tools, read_only.",
         },
-        "node_id": {
-            "type": "string",
-            "description": "Remote mesh node_id.",
-        },
         "new_session": {"type": "boolean", "description": "Create standalone session instead of sub-branch."},
         "working_dir": {"type": "string", "description": "Folder for standalone session (with new_session=true)."},
+        "device": {"type": "string", "description": "Paired computer to start it on (omit = here)."},
     },
     "required": ["prompt"],
 }
@@ -1518,16 +1477,21 @@ _PARAMETERS = {
 
 def _describe() -> dict:
     """The description with the roster of Agents other agents may start."""
-    from .prompt import roster_text
+    from openprogram.programs.tools import paired_computer
+    from .prompt import DEVICE_LINE, roster_text
+
+    named = paired_computer.names()
+    parameters = paired_computer.parameters_without("agent", *([] if named else ["device"]))
+    description = DESCRIPTION + (DEVICE_LINE.format(named=named) if named else "")
     try:
         from openprogram.runtime.agent_registry.delegation import roster
         saved = roster()
         names = {(name or agent_id).casefold() for agent_id, name, _ in saved}
         extra = [row for row in outside_roster() if row[1].casefold() not in names and row[0] not in names]
-        return {"description": DESCRIPTION + roster_text(sorted(saved + extra, key=lambda row: row[0]))}
+        description += roster_text(sorted(saved + extra, key=lambda row: row[0]))
     except Exception:
         _log.debug("agent roster not rendered", exc_info=True)
-        return {"description": DESCRIPTION}
+    return {"description": description, "parameters": parameters}
 
 
 @function(
@@ -1553,8 +1517,8 @@ def agent(
     agent_id: str = "",
     to: str = "",
     budget: dict[str, Any] | None = None,
-    node_id: str = "",
     preset: str = "",
+    device: str = "",
 ) -> str | ToolReturn:
     """Start a new agent for a bounded task.
 
@@ -1563,6 +1527,7 @@ def agent(
     execution id at once and the result comes back as a notice.
     ``new_session=True`` creates a standalone session visible in the
     sidebar and ``list_agents(scope='all')``; ``working_dir`` picks its folder.
+    ``device`` starts it on another computer that is paired and waits for it.
     ``preset`` selects a built-in read-only specialist ('explorer', 'verifier').
     ``agent_id`` is the older name of ``agent`` and is still accepted;
     ``to`` is refused with a pointer to send_message.
@@ -1575,10 +1540,10 @@ def agent(
         archive_when_done=archive_when_done,
         isolation=isolation,
         budget=budget,
-        node_id=node_id,
         new_session=new_session,
         working_dir=working_dir,
         preset=preset,
+        device=device,
     )
     # A spawn that never started is a failed call, not a reply.
     if isinstance(out, str) and out.startswith("[agent error]"):

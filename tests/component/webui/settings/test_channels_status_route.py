@@ -60,29 +60,15 @@ def test_turned_off_and_no_token_come_first(client) -> None:
     assert _state(test_client) == "off"
 
 
-def test_a_crash_loop_is_reconnecting_though_the_thread_is_alive(client) -> None:
+def test_an_adapter_without_a_connection_is_reconnecting_though_its_thread_is_alive(client) -> None:
     _heartbeats.heartbeat("telegram", "status-test")
-    _heartbeats.record_retry("telegram", "status-test", settles_in=60)
+    _heartbeats.record_retry("telegram", "status-test")
     response = client[0].get("/api/channels/telegram/status-test/status").json()
     assert response["state"] == "reconnecting"
     assert response["alive"] is False
 
 
-def test_reconnecting_says_when_to_read_again(client) -> None:
-    # The mark runs out with no event; the window reads again then.
-    _heartbeats.heartbeat("telegram", "status-test")
-    _heartbeats.record_retry("telegram", "status-test", settles_in=60)
-    response = client[0].get("/api/channels/telegram/status-test/status").json()
-    assert 0 < response["recheck_in"] <= 60
-
-
-def test_a_reconnect_that_settled_is_alive_again(client) -> None:
-    _heartbeats.heartbeat("telegram", "status-test")
-    _heartbeats.record_retry("telegram", "status-test", settles_in=-1)
-    assert _state(client[0]) == "alive"
-
-
 def test_a_stop_reason_beats_a_reconnect(client) -> None:
-    _heartbeats.record_retry("telegram", "status-test", settles_in=60)
+    _heartbeats.record_retry("telegram", "status-test")
     _heartbeats.record_stop("telegram", "status-test", _heartbeats.STOP_SIGNED_OUT)
     assert _state(client[0]) == "signed_out"

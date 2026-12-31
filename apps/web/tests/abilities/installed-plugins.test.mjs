@@ -1,4 +1,4 @@
-// Installed plugins enable directly without a blocking trust-elevation dialog.
+// Installed plugins turn on with one click; one that waits for trust asks once, with the reason.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { installLoader, STUBS } from "../_support/load.mjs";
@@ -18,8 +18,9 @@ installLoader({
       "  plugins: globalThis.__plugins ?? [],",
       "  toggle: async (name, enabled) => {",
       "    (globalThis.__toggled ??= []).push([name, enabled]);",
-      "    return globalThis.__toggleReply ?? { name, enabled, loaded: enabled };",
+      "    return (globalThis.__toggleReplies ?? []).shift() ?? { name, enabled, loaded: enabled };",
       "  },",
+      "  setTrust: async (name, level) => { globalThis.__toggled.push([name, level]); },",
       "  uninstall: async () => ({ success: true, log: '' }),",
       "  reload: async () => ({}),",
       "});",
@@ -27,7 +28,7 @@ installLoader({
   },
   replace: {
     "/components/ui/switch.tsx": "import { createElement as h } from 'react'; export const Switch = ({ checked, onCheckedChange, ...rest }) => h('button', { role: 'switch', 'aria-checked': String(checked), onClick: () => onCheckedChange(!checked), ...rest });",
-    "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
+    "/components/ui/confirm-dialog.tsx": "export const confirmAction = async (asked) => { (globalThis.__confirmed ??= []).push(asked.description); return globalThis.__answer; };",
     "/components/plugins/dialogs/plugin-options-dialog.tsx": "export const PluginOptionsDialog = () => null;",
     "/components/plugins/dialogs/validate-plugin.tsx": "export const ValidatePluginDialog = () => null;",
     "/components/plugins/dialogs/plugin-detail.tsx": "export const PluginDetailDialog = () => null;",
@@ -49,7 +50,8 @@ afterEach(async () => {
   view = null;
   globalThis.__plugins = [];
   globalThis.__toggled = [];
-  globalThis.__toggleReply = undefined;
+  globalThis.__toggleReplies = [];
+  globalThis.__confirmed = [];
 });
 
 test("enabling an installed plugin calls toggle directly without opening a trust dialog", async () => {
@@ -62,19 +64,35 @@ test("enabling an installed plugin calls toggle directly without opening a trust
   await click(view, toggleBtn);
   assert.deepEqual(globalThis.__toggled, [["demo", true]]);
   assert.equal(view.container.querySelector('[role="alert"]'), null);
-  assert.doesNotMatch(view.container.textContent, /Raise trust level/);
 });
 
-test("a backend trust or load error renders inline instead of a blocking dialog", async () => {
+test("a plugin that waits for trust shows why, and one answer trusts it and turns it on", async () => {
+  const why = "locked stays off until you trust it. The check of its files found: ...";
   globalThis.__plugins = [
-    { name: "locked", version: "1.0.0", description: "Explicitly downgraded", source: "git", trust: "untrusted", enabled: false, loaded: false },
+    { name: "locked", version: "1.0.0", description: "", source: "git", trust: "untrusted", enabled: false, loaded: false },
   ];
-  globalThis.__toggleReply = { error: "trust=untrusted; please elevate trust before enabling", code: "trust" };
+  globalThis.__toggled = [];
   view = await render(h(InstalledList));
-  await click(view, view.container.querySelector('[aria-label="Enable locked"]'));
+  const turnOn = view.container.querySelector('[aria-label="Enable locked"]');
+  globalThis.__toggleReplies = [{ error: why, code: "trust" }, { error: why, code: "trust" }];
+  globalThis.__answer = false;
+  await click(view, turnOn);
+  await view.act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   assert.deepEqual(globalThis.__toggled, [["locked", true]]);
-  const alert = view.container.querySelector('[role="alert"]');
-  assert.ok(alert);
-  assert.match(alert.textContent, /trust=untrusted/);
-  assert.doesNotMatch(view.container.textContent, /Raise trust level/);
+  globalThis.__answer = true;
+  await click(view, turnOn);
+  await view.act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(globalThis.__toggled.slice(1), [["locked", true], ["locked", "community"], ["locked", true]]);
+  assert.deepEqual(globalThis.__confirmed, [why, why]);
+  assert.equal(view.container.querySelector('[role="alert"]'), null);
+});
+
+test("a load error renders inline", async () => {
+  globalThis.__plugins = [
+    { name: "broken", version: "1.0.0", description: "", source: "git", trust: "community", enabled: false, loaded: false },
+  ];
+  globalThis.__toggleReplies = [{ error: "missing dependencies: other" }];
+  view = await render(h(InstalledList));
+  await click(view, view.container.querySelector('[aria-label="Enable broken"]'));
+  assert.match(view.container.querySelector('[role="alert"]').textContent, /missing dependencies/);
 });

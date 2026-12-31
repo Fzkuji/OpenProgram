@@ -182,7 +182,7 @@ class SharedLoginSpent(AuthNeedsReauthError):
 #
 # One ChatGPT sign-in is one refresh-token family, and on this machine the
 # Codex CLI's ``auth.json`` is where that family lives: the Codex CLI reads
-# and refreshes it, a delegated credential (a development instance, or any
+# and refreshes it, a delegated credential (another profile, or any
 # profile that linked the CLI's login) reads it on every call, and an
 # OpenProgram ``oauth`` credential for the same account mirrors every
 # refresh into it. Whoever spends the refresh token does so holding the

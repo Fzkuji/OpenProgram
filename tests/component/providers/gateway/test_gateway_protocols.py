@@ -482,53 +482,9 @@ def test_a_level_in_the_model_id_is_asked_over_the_body(client, provider) -> Non
     assert unknown.status_code == 404
 
 
-def test_models_tell_cursor_private_inference_their_apis(monkeypatch) -> None:
-    from openprogram.models.gateway import conversion, model_information
-    rows = [{"id": "anthropic/claude-sonnet-4-5", "api": "anthropic-messages", "reasoning": True,
-             "thinking_levels": ["low", "high"], "context_window": 200000, "max_tokens": 64000, "vision": True},
-            {"id": "openai/gpt-5", "api": "openai-responses"},
-            {"id": "deepseek/deepseek-chat", "api": "openai-completions"},
-            {"id": "google/gemini-3", "api": "google-generative-ai"},
-            {"id": "openrouter/anthropic/claude-x", "api": "openai-completions"}]
-    monkeypatch.setattr(conversion, "enabled_model_refs", lambda: rows)
-    assert all("api_types" not in m for m in model_information.models_list()["data"])
-    listed = {m["id"]: m for m in model_information.models_list(model_information.CURSOR_LOCAL)["data"]}
-    assert listed["anthropic/claude-sonnet-4-5"]["api_types"] == ["anthropic_messages"]
-    assert listed["anthropic/claude-sonnet-4-5"]["capabilities"] == {
-        "supports_tool_use": True, "supports_streaming": True, "output_modalities": ["text"],
-        "supports_reasoning": True, "reasoning_effort": ["low", "high"], "context_length": 200000,
-        "max_output_tokens": 64000, "supports_vision": True}
-    assert listed["openai/gpt-5"]["api_types"] == ["responses"]
-    assert listed["deepseek/deepseek-chat"]["api_types"] == ["chat_completions"]
-    assert listed["google/gemini-3"]["api_types"] == ["chat_completions", "responses", "anthropic_messages"]
-    # a Claude its provider serves on Chat is asked there: no Anthropic Messages to prefer
-    assert listed["openrouter/anthropic/claude-x"]["api_types"] == ["chat_completions"]
-
-
-def test_cursor_private_inference_lists_with_its_own_key(monkeypatch) -> None:
-    """Cursor Private Inference asks /models with the key it is given, so the
-    list it reads carries api_types, which it picks a model's API from."""
-    from openprogram.interfaces.server.routes import gateway
-    from openprogram.models.gateway import conversion
-    from openprogram.models.gateway.agents import cursor_local
-    from openprogram.models.gateway.keys import token_for
-    monkeypatch.setattr(conversion, "enabled_model_refs",
-                        lambda: [{"id": "anthropic/claude-sonnet-4-5", "api": "anthropic-messages"}])
-    from openprogram.models.gateway import agents
-    monkeypatch.setattr(agents, "all_agents", lambda: [cursor_local.agent()])
-    app = FastAPI()
-    gateway.register(app)
-    with TestClient(app) as test_client:
-        own = test_client.get("/gateway/openai/v1/models",
-                              headers={"Authorization": f"Bearer {token_for(cursor_local.ID)}"}).json()
-        plain = test_client.get("/gateway/openai/v1/models").json()
-    assert own["data"][0]["api_types"] == ["anthropic_messages"]
-    assert "api_types" not in plain["data"][0]
-
-
 def test_gateway_outbound_sanitizes_tool_call_ids_across_all_protocols(client, provider, monkeypatch) -> None:
     import re
-    from openprogram.models.gateway import advisor, gemini, ollama, web_search
+    from openprogram.models.gateway import advisor, gemini, web_search
     from openprogram.models.providers.catalog.api_registry import get_api_provider, register_api_provider
     from openprogram.models.providers.types import ServerToolUse
 
@@ -586,14 +542,12 @@ def test_gateway_outbound_sanitizes_tool_call_ids_across_all_protocols(client, p
                       if p["choices"] and p["choices"][0]["delta"].get("tool_calls"))
     assert stream_cid == c_ids[1] and len(stream_cid) <= 40
 
-    # 4. Gemini & Ollama gateways strip '|fc_...'
+    # 4. The Gemini gateway strips '|fc_...'
     gemini_model = Model(id="scripted-1", name="s", api=_API, provider=_PROVIDER, base_url="")
     msg = AssistantMessage(content=[ToolCall(id=composite_id, name="read", arguments={"p": "1"})],
                            api=_API, provider=_PROVIDER, model="scripted-1", timestamp=1)
     gem_body = gemini.response_body(gemini_model, msg)
     assert gem_body["candidates"][0]["content"]["parts"][0]["functionCall"]["id"] == "call_fd28b6e0d91243ae991e3bcea40b7634"
-    oll_body = ollama.reply_body("m", False, msg)
-    assert oll_body["message"]["tool_calls"][0]["id"] == "call_fd28b6e0d91243ae991e3bcea40b7634"
 
     # 5. Advisor and web_search server_tool_use IDs strip '|fc_...' and stay <= 64 chars
     adv_id = advisor.server_id(composite_id)

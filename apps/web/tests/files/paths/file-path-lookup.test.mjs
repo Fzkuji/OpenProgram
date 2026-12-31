@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { lookupFilePaths, knownFilePath, resetFilePathLookup } = await import("../../../lib/files/file-path-lookup.ts");
+const { lookupFilePaths, lookupPathTargets, knownFilePath, knownPathTarget, resetFilePathLookup } = await import("../../../lib/files/file-path-lookup.ts");
 
-function worker(files) {
+function worker(files, folders = {}) {
   const requests = [];
   const fetch = async (url) => {
     const params = new URL(url, "http://worker").searchParams;
     requests.push({ paths: params.getAll("path"), session: params.get("session_id") });
-    const answer = Object.fromEntries(params.getAll("path").map(path => [path, files[path] ?? null]));
-    return new Response(JSON.stringify({ files: answer }), { status: 200 });
+    const fileAnswer = Object.fromEntries(params.getAll("path").map(path => [path, files[path] ?? null]));
+    const folderAnswer = Object.fromEntries(params.getAll("path").map(path => [path, folders[path] ?? null]));
+    return new Response(JSON.stringify({ files: fileAnswer, folders: folderAnswer }), { status: 200 });
   };
   return { fetch, requests };
 }
@@ -48,4 +49,19 @@ test("many paths are split into requests of 64; a failing worker leaves them all
   resetFilePathLookup(async () => { throw new Error("offline"); });
   const answers = await lookupFilePaths("s1", ["x.pdf"]);
   assert.equal(answers.get("x.pdf"), null);
+});
+
+test("folders come back typed separately from files and stay cached", async () => {
+  const { fetch, requests } = worker({ "a.pptx": "/w/a.pptx" }, { "/w/sub": "/w/sub" });
+  resetFilePathLookup(fetch);
+  const targets = await lookupPathTargets("s1", ["a.pptx", "/w/sub", "gone"]);
+  assert.deepEqual(targets.get("a.pptx"), { path: "/w/a.pptx", kind: "file" });
+  assert.deepEqual(targets.get("/w/sub"), { path: "/w/sub", kind: "folder" });
+  assert.equal(targets.get("gone"), null);
+  assert.deepEqual(knownPathTarget("s1", "/w/sub"), { path: "/w/sub", kind: "folder" });
+  assert.equal(knownFilePath("s1", "/w/sub"), null, "file-only callers never mistake a folder for a file");
+  const filesOnly = await lookupFilePaths("s1", ["a.pptx", "/w/sub"]);
+  assert.equal(filesOnly.get("a.pptx"), "/w/a.pptx");
+  assert.equal(filesOnly.get("/w/sub"), null);
+  assert.equal(requests.length, 1);
 });

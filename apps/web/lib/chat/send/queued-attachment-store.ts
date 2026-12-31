@@ -1,13 +1,12 @@
 /**
  * Attachment bytes of queued rows, kept in the composer's IndexedDB store so
  * a row with files survives a reload like a text row does. Chat attachments
- * travel inline with the turn (there is no upload before send), so the bytes
- * have to be kept locally until the row is sent.
+ * travel inline with the message (there is no upload before send), so the
+ * bytes have to be kept here until the Worker has the message.
  *
  * localStorage carries the row with `attachmentsStored`; a restored row waits
  * (`attachmentsPending`) until its files are read back, and never sends
- * without them. The bytes stay while the row is being sent, until the server
- * answered: a page that closes first could not write them back in time.
+ * without them. The bytes go when the row does.
  */
 import {
   deleteQueuedAttachments,
@@ -39,8 +38,8 @@ export function setQueuedAttachmentBackend(next: QueuedAttachmentBackend | null)
 type Row = QueuedAttachments & { id: string; attachmentsPending?: boolean; storedAttachmentIds?: string[] };
 type Queues = Record<string, Row[]>;
 
-// Writes run one after another: a row removed for sending and restored after
-// a failed write must end with its record present, not deleted.
+// Writes run one after another, so the last change of a row's files is the
+// one that is kept.
 let writes: Promise<void> = Promise.resolve();
 function serial(write: () => Promise<void>): Promise<void> {
   writes = writes.then(write, write).catch(() => {});
@@ -55,38 +54,18 @@ function rowsWithFiles(queues: Queues): Map<string, Row> {
   return rows;
 }
 
-/** Rows out of the queue whose send waits for its ACK, with their session. */
-const sending = new Map<string, string>();
-
-/** `rowId` leaves the queue to be sent: its files stay stored. */
-export function holdQueuedAttachments(sessionId: string, rowId: string): void {
-  sending.set(rowId, sessionId);
-}
-
-/** The send is settled and its row does not come back. */
-export function releaseQueuedAttachments(rowId: string): void {
-  if (sending.delete(rowId)) void serial(() => backend.remove(rowId));
-}
-
-/** The conversation is gone, and its sends with it. */
-export function releaseSessionAttachments(sessionId: string): void {
-  for (const [rowId, owner] of [...sending]) if (owner === sessionId) releaseQueuedAttachments(rowId);
-}
-
 /** Store the files of rows that gained or changed them; drop the files of
  *  rows that left the queue. Resolves once the writes are done. */
 export function syncQueuedAttachments(previous: Queues, next: Queues): Promise<void> {
   const before = rowsWithFiles(previous);
   const after = rowsWithFiles(next);
   for (const [id, row] of after) {
-    // Back in the queue, or never sent.
-    sending.delete(id);
     const old = before.get(id);
     if (!queuedHasAttachments(row) || old?.attachmentsPending || (old && old.images === row.images && old.docs === row.docs)) continue;
     const data = { images: row.images ?? [], docs: row.docs ?? [] };
     void serial(() => backend.save(id, data));
   }
-  for (const id of before.keys()) if (!after.has(id) && !sending.has(id)) void serial(() => backend.remove(id));
+  for (const id of before.keys()) if (!after.has(id)) void serial(() => backend.remove(id));
   return writes;
 }
 

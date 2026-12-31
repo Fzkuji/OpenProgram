@@ -56,25 +56,21 @@ globalThis.__testToasts = toasts;
 
 const { handleArchiveSyncState } = await import("../../../lib/net/ws/frames/session-list.ts");
 
-test("archive_sync_state shows an info toast when it is deferred and a warning when it failed", () => {
+test("archive_sync_state says once per app what an archive waits for, and warns when it was given up", () => {
   toasts.length = 0;
-
-  handleArchiveSyncState({ session_id: "s-1", desired: true, status: "deferred" });
-  assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].opts.tone, "info");
-  assert.match(toasts[0].message, /Archived locally/);
-
-  handleArchiveSyncState({ session_id: "s-1", desired: false, status: "deferred" });
-  assert.equal(toasts.length, 2);
-  assert.equal(toasts[1].opts.tone, "info");
-  assert.match(toasts[1].message, /Unarchived locally/);
-
-  handleArchiveSyncState({ session_id: "s-1", desired: false, status: "failed" });
-  assert.equal(toasts.length, 3);
-  assert.equal(toasts[2].opts.tone, "warn");
-
-  handleArchiveSyncState({ session_id: "s-1", desired: false, status: "synced" });
-  handleArchiveSyncState({ session_id: "s-1", desired: true, status: "unsupported" });
-  handleArchiveSyncState({ session_id: "s-1", desired: true, status: "pending" });
-  assert.equal(toasts.length, 3);
+  const said = (data) => {
+    handleArchiveSyncState({ session_id: "s-1", desired: true, app: "Claude", ...data });
+    return toasts.at(-1);
+  };
+  const closed = said({ status: "waiting", until: "app_closed" });
+  assert.equal(closed.message, "Archived here. Claude follows once Claude is closed.");
+  assert.equal(closed.opts.tone, "info");
+  assert.equal(said({ session_id: "s-2", status: "waiting", until: "app_closed" }).opts.key, closed.opts.key);
+  assert.match(said({ status: "waiting", until: "app_open", app: "Antigravity", desired: false }).message,
+    /^Unarchived here.*once Antigravity is open/);
+  assert.match(said({ status: "waiting", until: "reply_over" }).message, /done with this conversation/);
+  assert.equal(said({ status: "failed" }).opts.tone, "warn");
+  assert.equal(toasts.length, 5);
+  said({ status: "synced" });
+  assert.equal(toasts.length, 5);
 });

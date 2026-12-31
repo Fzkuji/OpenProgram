@@ -109,7 +109,7 @@ def test_local_builds_keep_identity_and_refuse_rotation(tmp_path):
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec")
 @pytest.mark.parametrize("folder", ["local-signing", "developer-id/TEAM"])
 def test_candidate_sandbox_cannot_read_signing_material(tmp_path, monkeypatch, folder):
-    from openprogram.operations.self_update.control.supervisor import _sandbox_profile
+    from openprogram.operations.self_update.trial.sandbox import _sandbox_profile
     owner = tmp_path / "owner"
     secret = owner / "Library/Application Support/OpenProgram" / folder / "password"
     secret.parent.mkdir(parents=True)

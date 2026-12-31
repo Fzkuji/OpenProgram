@@ -226,3 +226,17 @@ def reveal_in_file_manager(target: str) -> dict:
     except OSError as e:
         return {"error": failed(e)}
     return {"ok": True}
+
+
+def open_folder_in_file_manager(target: str) -> dict:
+    """Open directory ``target`` in a window of the worker machine's file
+    manager. The caller has already checked that the path is an allowed
+    directory."""
+    from openprogram.host._platform import file_manager
+    try:
+        subprocess.Popen(file_manager.open_folder_command(target))
+    except file_manager.NoFileManager as e:
+        return {"error": Refusal(str(e), system_code(e), chinese_of(e))}
+    except (OSError, ValueError) as e:
+        return {"error": failed(e)}
+    return {"ok": True}

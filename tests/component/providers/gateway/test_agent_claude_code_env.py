@@ -500,3 +500,24 @@ def test_client_settings_change_the_claude_cli_default_only(home):
     result = client.put("/api/harnesses/models", json={"harness": "claude_code", "model": ""})
     assert result.status_code == 200 and not result.json()["config"]["applied"]
     assert setting_value("harnesses.claude_code.model") == "openrouter/gpt-6"
+
+
+# No agent is given the gateway key; each gets one naming it
+
+def test_no_agent_is_given_the_gateway_key(home) -> None:
+    from openprogram.models.gateway.agents import all_agents, engine
+    from openprogram.models.gateway.keys import agent_of_key, gateway_key
+    for agent in all_agents():
+        key = engine.agent_key(agent)
+        assert key != gateway_key() and agent_of_key(key), agent.id
+
+
+def test_claude_code_files_hold_a_key_naming_it(home) -> None:
+    from openprogram.models.gateway.agents import claude_code, engine
+    from openprogram.models.gateway.keys import agent_of_key, gateway_key
+    engine.connect("claude_code", {"model": "deepseek/deepseek-chat"})
+    settings = _json(claude_code.config_path())
+    assert agent_of_key(settings["env"]["ANTHROPIC_AUTH_TOKEN"]) == "claude_code"
+    launch = claude_code.launch_settings("deepseek/deepseek-chat", None, "chat-1")
+    assert gateway_key() not in launch.read_text()
+    assert agent_of_key(_json(launch)["env"]["ANTHROPIC_AUTH_TOKEN"]) == "claude_code"

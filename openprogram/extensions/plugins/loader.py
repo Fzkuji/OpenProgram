@@ -506,18 +506,14 @@ def _split_frontmatter(text: str) -> tuple[dict[str, str], str]:
     return fm, "\n".join(lines[end + 1:])
 
 
-def _check(p: Plugin, *, force: bool = False) -> None:
-    """Refuse a plugin that names code, or whose trust, static security scan,
-    compatibility or dependencies fail."""
+def _check(p: Plugin) -> None:
+    """Refuse a plugin that names code, or whose pin, trust, compatibility or
+    dependencies fail."""
     name = p.name
     refusal = code_refusal(p.manifest)
     if refusal:
         p.error = refusal
         raise PluginContainsCode(refusal)
-    level = _trust.get_trust(name)
-    if level == "untrusted":
-        p.error = "trust=untrusted; please elevate trust before enabling"
-        raise PermissionError(p.error)
     from openprogram.state.safeguards.extension_supply_chain import (
         compute_directory_sha256,
         get_extension_supply_chain_store,
@@ -525,67 +521,33 @@ def _check(p: Plugin, *, force: bool = False) -> None:
 
     pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "warn").strip().lower() or "warn"
     store = get_extension_supply_chain_store()
-    obs_digest = ""
-    pin_verified = False
-    if p.manifest.root:
-        root_path = Path(p.manifest.root)
-        if pin_mode != "off" and store.get_pin("plugin", name) is not None:
-            try:
-                obs_digest = compute_directory_sha256(root_path)
-                pin_ok, pin_reason = store.verify_pin("plugin", name, obs_digest)
-            except Exception as exc:
-                pin_ok, pin_reason = False, f"plugin SHA-256 verification error: {exc}"
-            pin_verified = pin_ok
-            if not pin_ok:
-                if pin_mode == "strict":
-                    p.error = pin_reason
-                    raise PermissionError(pin_reason)
-                _log.warning("plugin %s supply-chain warning: %s", name, pin_reason)
-
-        from openprogram.state.safeguards.skill_scanner import (
-            SecurityScanBlockedError,
-            evaluate_scan_policy,
-            get_install_scan_policy,
-            has_scan_override,
-            record_scan_override,
-            scan_directory,
-        )
-
-        scan_policy = get_install_scan_policy()
-        if scan_policy != "off" and root_path.is_dir():
-            report = scan_directory(root_path, trust_tier=f"plugin:{p.manifest.source_kind or 'local'}")
-            if report.verdict != "clean":
-                if not obs_digest:
-                    try:
-                        obs_digest = compute_directory_sha256(root_path)
-                    except Exception:
-                        obs_digest = ""
-                owner_override = bool(
-                    report.verdict == "block"
-                    and (
-                        (obs_digest and has_scan_override("plugin", name, obs_digest))
-                        or (level == "verified" and pin_verified)
-                    )
-                )
-                allowed, detail = evaluate_scan_policy(
-                    report,
-                    kind="plugin",
-                    subject=name,
-                    policy=scan_policy,
-                    force=force,
-                    owner_override=owner_override,
-                )
-                if not allowed:
-                    p.error = f"plugin {name!r} blocked by static security scanner: {detail}"
-                    raise SecurityScanBlockedError(report, p.error)
-                if report.verdict == "block" and force and obs_digest:
-                    record_scan_override(
-                        "plugin",
-                        name,
-                        obs_digest,
-                        reason="activation_force_override",
-                        findings=report.blocking_findings,
-                    )
+    pin = store.get_pin("plugin", name)
+    if p.manifest.root and pin_mode != "off" and pin is not None:
+        root = Path(p.manifest.root)
+        try:
+            pin_ok, pin_reason = store.verify_pin("plugin", name, compute_directory_sha256(root))
+        except Exception as exc:
+            pin_ok, pin_reason = False, f"plugin SHA-256 verification error: {exc}"
+        if not pin_ok:
+            if pin_mode == "strict":
+                p.error = pin_reason
+                raise PermissionError(pin_reason)
+            _log.warning("plugin %s supply-chain warning: %s", name, pin_reason)
+            if pin.source in ("npm", "git") and not pin.signature_b64:
+                # Its files changed since they were checked: once more, then it is pinned as it is now.
+                from .installer import check_and_pin
+                try:
+                    check_and_pin(name, root, pin.source)
+                except Exception:  # noqa: BLE001 - it is warned about above and checked at the next start
+                    _log.warning("plugin %s was not checked again", name, exc_info=True)
+                pin = store.get_pin("plugin", name)
+    if _trust.get_trust(name) == "untrusted":
+        if pin is not None and pin.held:
+            from .installer import held_text
+            p.error = held_text(name, pin.held)
+        else:
+            p.error = "trust=untrusted; please elevate trust before enabling"
+        raise PermissionError(p.error)
     ok, reason = check_compatibility(p.manifest.compatibility, _HOST_VERSION)
     if not ok:
         p.error = f"incompatible: {reason}"
@@ -611,8 +573,8 @@ def _check(p: Plugin, *, force: bool = False) -> None:
         raise RuntimeError(p.error)
 
 
-def load_plugin(name: str, *, force: bool = False) -> Plugin:
-    """加载并启用单个 plugin。trust 或静态安全扫描不通过时拒绝。"""
+def load_plugin(name: str) -> Plugin:
+    """加载并启用单个 plugin。trust 不通过时拒绝。"""
     paths.sanitize_name(name)
     with _lock:
         p = _plugins.get(name)
@@ -622,7 +584,7 @@ def load_plugin(name: str, *, force: bool = False) -> Plugin:
             return p
         p.error = ""
         try:
-            _check(p, force=force)
+            _check(p)
             notice = _activate(p)
         except Exception as e:
             p.enabled = False

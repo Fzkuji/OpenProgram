@@ -26,9 +26,6 @@ def prepare_command(
     from openprogram.host._platform.filesystem import container_path, drive_path
 
     if workdir is None or workdir == "":
-        if backend_id == "mesh" and worktree:
-            # A peer starts a command in its own project folder and takes no absolute one.
-            return _in_remote_folder(command, worktree), None, worktree
         reported = worktree or (os.getcwd() if backend_id == "local" else None)
         return command, worktree, reported
     if not isinstance(workdir, str) or not workdir.strip() or "\x00" in workdir:
@@ -81,7 +78,7 @@ def prepare_command(
             return f"cd {shlex.quote(shell_target)} || exit\n{command}", base, target
         return command, target, target
 
-    if backend_id not in {"ssh", "wsl", "docker", "mesh"}:
+    if backend_id not in {"ssh", "wsl", "docker"}:
         raise ValueError(f"backend {backend_id!r} does not support explicit workdir")
     # A host policy cannot authorize paths in another filesystem. Do not use
     # host realpath/stat, or silently disable sandboxing for a remote override.

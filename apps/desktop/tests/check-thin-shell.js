@@ -108,9 +108,6 @@ function writePointer(root, values = {}) {
   assert.equal(store.chooseMode({ isPackaged: true, resourcesPath, root }).mode, "managed");
   fs.mkdirSync(path.join(resourcesPath, "runtime"));
   assert.equal(store.chooseMode({ isPackaged: true, resourcesPath, root }).mode, "embedded");
-  fs.rmSync(path.join(resourcesPath, "runtime"), { recursive: true });
-  fs.writeFileSync(path.join(resourcesPath, "instance.json"), "{}");
-  assert.equal(store.chooseMode({ isPackaged: true, resourcesPath, root }).mode, "embedded");
 
   fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(path.join(root, "developer.json"), JSON.stringify({ checkout: "/checkout", python: "/usr/bin/python3" }));

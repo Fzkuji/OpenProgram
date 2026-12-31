@@ -1,11 +1,13 @@
 """A conversation archived or deleted in its app is archived here too.
 
-On every full pass of the live loop (``live``) each synced conversation is
-checked against what its app shows now. One its app archived, or no longer
-has, is archived here: the person's turns here stay, and the conversation
-can be taken out of the archive as any other. One the app shows again (taken
-out of its archive there) comes back here too, if it was archived here
-because of the app; one taken out of the archive here stays out.
+Once an app's list is read with other conversations or another archive than
+before, and on every full pass of the live loop (``live``), each synced
+conversation is checked against what its app shows now. One its app archived,
+or no longer has, is archived here: the person's turns here stay, and the
+conversation can be taken out of the archive as any other. One the app shows
+again (taken out of its archive there) comes back here too, if every app of it
+had it archived (:data:`FLAG`); one archived here that an app of it still shows
+stays archived, and one taken out of the archive here stays out.
 
 What counts as gone differs by app. DeepSeek Harness, Antigravity, Cursor
 and Hermes come in only by the sync, so one their app no longer lists is
@@ -31,9 +33,9 @@ _log = logging.getLogger(__name__)
 #: shown there, None not known.
 Verdict = Callable[[str, dict], Optional[bool]]
 
-#: The flag a conversation archived here because of its app carries in ``imported_from``.
+#: The flag in ``imported_from`` of a conversation that its app has in its archive, or no longer has. One
+#: taken out of the archive here has it until its app shows it: the person's choice stands.
 FLAG = "archived_in_app"
-
 
 #: The harnesses whose sessions Settings → Third-Party Harnesses moves to OpenProgram's trash
 #: (``models/usage/harnesses/manage``), each with the agent its conversations sync under.
@@ -94,29 +96,34 @@ def marked(ids: set[str], archived: set[str]) -> Verdict:
     return verdict
 
 
-def has_pending_outbound(row: dict) -> bool:
-    """Whether ``row`` has an outbound archive sync waiting to settle."""
-    sync = row.get("external_archive_sync")
-    return isinstance(sync, dict) and sync.get("status") in ("pending", "deferred")
+#: What the apps a conversation belongs to have still to be told of it: ``archived``, ``title`` and
+#: ``pinned`` as they are here, each until every app has it (``runtime/harnesses/archive_sync``).
+#: ``updated_at`` stays after that.
+TELLS = "external_archive_sync"
+CHANGES = ("archived", "title", "pinned")
 
 
-_outbound_flusher: Optional[Callable[..., Any]] = None
+def untold(row: dict) -> dict[str, Any]:
+    """The changes made here that an app of the conversation ``row`` does not have yet."""
+    kept = row.get(TELLS)
+    if not isinstance(kept, dict):
+        return {}
+    if "status" in kept:    # as an earlier version kept it, one it gave up on included
+        waits = kept["status"] in ("pending", "deferred") and isinstance(kept.get("desired"), bool)
+        return {"archived": kept["desired"]} if waits else {}
+    return {name: kept[name] for name in CHANGES if name in kept}
 
 
-def register_outbound_flusher(fn: Optional[Callable[..., Any]]) -> None:
-    """Register the runtime handler that flushes pending outbound archive syncs."""
-    global _outbound_flusher
-    _outbound_flusher = fn
+def told_since(row: dict, read_at: float) -> bool:
+    """Whether an app was told something of the conversation after ``read_at``: what was read of
+    the app then can be older than that."""
+    kept = row.get(TELLS)
+    return isinstance(kept, dict) and float(kept.get("updated_at") or 0) >= read_at
 
 
-def flush_pending_outbound(**kwargs: Any) -> int:
-    """Flush pending outbound archive syncs via the registered runtime handler."""
-    return int(_outbound_flusher(**kwargs) or 0) if _outbound_flusher is not None else 0
-
-
-def follow(store, verdicts: dict[str, Optional[Verdict]]) -> set[str]:
+def follow(store, verdicts: dict[str, Optional[Verdict]], read_at: Optional[dict[str, float]] = None) -> set[str]:
     """Archive here what the apps archived or deleted, and bring back what they show again;
-    the conversations here that changed."""
+    the conversations here that changed. ``read_at``: when each app's list was read."""
     changed: set[str] = set()
     held = in_trash()
     followed = Followed(store)
@@ -129,6 +136,7 @@ def follow(store, verdicts: dict[str, Optional[Verdict]]) -> set[str]:
     # an engine started here (a turn of OpenProgram's own conversation run on Hermes) is
     # OpenProgram's: that thread going from the app's list archives nothing here.
     from_app: set[str] = set()
+    read: dict[str, float] = {}
     for agent, verdict, source_id, entry in (
             (agent, verdict, *known) for agent, verdict in verdicts.items() if verdict is not None for known in followed.all(agent).items()):
         if f"{agent}:{source_id}" in held:
@@ -142,14 +150,18 @@ def follow(store, verdicts: dict[str, Optional[Verdict]]) -> set[str]:
                 undecided_codex.add(session_id)
             continue
         shown[session_id] = shown.get(session_id, False) or not gone
+        read[session_id] = min((read_at or {}).get(agent, float("inf")), read.get(session_id, float("inf")))
         if not entry.get("engine"):
             from_app.add(session_id)
+    archived_here = {row["id"] for row in store.list_sessions(limit=None, archived=True)} if shown else set()
     for session_id, still_shown in shown.items():
         gone = not still_shown
         if gone and session_id in undecided_codex:
             continue
+        if gone and session_id in archived_here:
+            continue    # as it is here: not opened for it
         row = store.get_session_meta(session_id)
-        if not row or has_pending_outbound(row):
+        if not row or "archived" in untold(row) or told_since(row, read[session_id]):
             continue
         imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}
         if gone and session_id not in from_app and not imported.get("agent"):

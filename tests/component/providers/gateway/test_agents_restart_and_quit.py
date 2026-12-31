@@ -17,7 +17,7 @@ from openprogram.models.gateway.agents.running import WinProc
 
 @pytest.fixture
 def registry(agent_home, monkeypatch):
-    """A registry of two file agents: ``workbuddy`` (an app restarted after a
+    """A registry of two file agents: ``antigravity`` (an app restarted after a
     change) and ``plain``."""
     from openprogram.models.gateway import agents
 
@@ -27,9 +27,9 @@ def registry(agent_home, monkeypatch):
                      dir=lambda: path.parent,
                      wire=lambda at: [Write(path, "json", sets={"baseUrl": at.base("openai-chat"), "model": at.model})],
                      **more)
-    made = [file_agent("workbuddy", notice=lambda: "restart WorkBuddy to use this",
-                       notice_off=lambda: "restart WorkBuddy to go back to its own models",
-                       app=App("com.tencent.workbuddy.mac", ("WorkBuddy.app",))),
+    made = [file_agent("antigravity", notice=lambda: "restart Antigravity to use this",
+                       notice_off=lambda: "restart Antigravity to go back to its own models",
+                       app=App("com.google.antigravity", ("Antigravity.app",))),
             file_agent("plain")]
     monkeypatch.setattr(agents, "all_agents", lambda: list(made))
     return agent_home
@@ -40,41 +40,40 @@ def registry(agent_home, monkeypatch):
 def test_disconnect_says_its_advice_until_the_next_change(registry, monkeypatch) -> None:
     from openprogram.models.gateway.agents import engine, marks
     monkeypatch.setattr(running, "_find", lambda agent, fresh=False: None)
-    row = engine.connect("workbuddy", {"model": "deepseek/deepseek-chat"})
-    assert row["notice"] == "restart WorkBuddy to use this"
-    row = engine.disconnect("workbuddy")
-    assert row["notice"] == "restart WorkBuddy to go back to its own models"
+    row = engine.connect("antigravity", {"model": "deepseek/deepseek-chat"})
+    assert row["notice"] == "restart Antigravity to use this"
+    row = engine.disconnect("antigravity")
+    assert row["notice"] == "restart Antigravity to go back to its own models"
     # kept across a reload: it is in the state folder
-    assert marks.disconnected_at("workbuddy") is not None
-    assert engine.status("workbuddy")["notice"] == "restart WorkBuddy to go back to its own models"
+    assert marks.disconnected_at("antigravity") is not None
+    assert engine.status("antigravity")["notice"] == "restart Antigravity to go back to its own models"
     # an agent with no off-state advice says nothing
     engine.connect("plain", {"model": "deepseek/deepseek-chat"})
     assert engine.disconnect("plain")["notice"] == ""
     # the next connect takes it away
-    engine.connect("workbuddy", {"model": "deepseek/deepseek-chat"})
-    assert marks.disconnected_at("workbuddy") is None
-    assert engine.status("workbuddy")["notice"] == "restart WorkBuddy to use this"
+    engine.connect("antigravity", {"model": "deepseek/deepseek-chat"})
+    assert marks.disconnected_at("antigravity") is None
+    assert engine.status("antigravity")["notice"] == "restart Antigravity to use this"
 
 
 def test_restart_offered_after_a_disconnect(registry, monkeypatch) -> None:
     from openprogram.models.gateway.agents import engine
     started = time.time() - 3600
     monkeypatch.setattr(running, "_find", lambda agent, fresh=False: running.AppRun(None, None, started))
-    assert engine.connect("workbuddy", {"model": "deepseek/deepseek-chat"})["restart"]
-    row = engine.disconnect("workbuddy")
+    assert engine.connect("antigravity", {"model": "deepseek/deepseek-chat"})["restart"]
+    row = engine.disconnect("antigravity")
     assert row["restart"] and not row["config"]["applied"]
-    assert engine.changed_at("workbuddy") and engine.changed_at("workbuddy") > started
+    assert engine.changed_at("antigravity") and engine.changed_at("antigravity") > started
     # an app started since is on what it reads now
     monkeypatch.setattr(running, "_find", lambda agent, fresh=False: running.AppRun(None, None, time.time() + 5))
-    assert not engine.status("workbuddy")["restart"]
+    assert not engine.status("antigravity")["restart"]
     # the plain agent's app is no restartable one
     assert running.app_behind(Agent(id="plain", name="P", icon="", path=lambda: registry, wire=lambda at: []),
                               time.time()) is None
 
 
 def test_restart_apps_are_magpies() -> None:
-    assert set(running.RESTART_APPS) == {"claude_desktop", "workbuddy", "workbuddy-ai", "openmausbot", "pi_desktop",
-                                         "antigravity", "codex-app", "codex"}
+    assert set(running.RESTART_APPS) == {"claude_desktop", "antigravity", "codex-app", "codex"}
     cases = [
         ("claude_desktop", r"C:\Users\u\AppData\Local\AnthropicClaude\app-2.9939.2\claude.exe", True),
         ("claude_desktop", r"C:\Users\u\AppData\Local\AnthropicClaude\claude.exe", True),
@@ -82,15 +81,11 @@ def test_restart_apps_are_magpies() -> None:
         ("claude_desktop", r"C:\Program Files\WindowsApps\AnthropicPBC.Claude_1.0.0.0_x64__fnn82j28hfe8t\app\Claude.exe", True),
         ("claude_desktop", r"C:\Users\u\.local\bin\claude.exe", False),
         ("claude_desktop", r"C:\Users\u\AppData\Local\AnthropicClaude\Update.exe", False),
-        ("workbuddy", r"C:\Program Files\WorkBuddy\WorkBuddy.exe", True),
-        ("workbuddy", r"C:\Program Files\WorkBuddy AI\WorkBuddy.exe", False),
-        ("workbuddy", r"C:\Program Files\WorkBuddy\resources\cli\codebuddy.exe", False),
-        ("openmausbot", r"C:\Users\u\AppData\Local\Programs\openmausbot\OpenMausBot.exe", True),
         ("antigravity", r"C:\Users\u\AppData\Local\Programs\antigravity\Antigravity.exe", True),
     ]
     for agent_id, image, want in cases:
         assert running.RESTART_APPS[agent_id].win(image) is want, (agent_id, image)
-    assert running.RESTART_APPS["workbuddy-ai"].win is None
+    assert running.RESTART_APPS["codex-app"].win is None
 
 
 def test_runs_script() -> None:
@@ -140,24 +135,24 @@ def windows(monkeypatch):
     monkeypatch.setattr(running, "WIN_POLL", 0.02)
 
 
-def _workbuddy() -> Agent:
-    return Agent(id="workbuddy", name="WorkBuddy", icon="", path=lambda: None, wire=lambda at: [])
+def _antigravity() -> Agent:
+    return Agent(id="antigravity", name="Antigravity", icon="", path=lambda: None, wire=lambda at: [])
 
 
 @pytest.mark.parametrize("case", ["tray", "asking", "quits itself"])
 def test_windows_restart_ends_an_app_in_the_tray(windows, monkeypatch, case) -> None:
-    exe = r"C:\Program Files\WorkBuddy\WorkBuddy.exe"
+    exe = r"C:\Users\u\AppData\Local\Programs\antigravity\Antigravity.exe"
     state = {"alive": True, "start": time.time() - 3600, "closed": 0.0}
 
     def procs(name):
         if state["closed"] and case == "quits itself" and time.monotonic() - state["closed"] >= 0.06:
             state["alive"] = False
-        if not state["alive"] or name.lower() != "workbuddy.exe":
+        if not state["alive"] or name.lower() != "antigravity.exe":
             return []
         return [WinProc(11, 10, exe, f'"{exe}" --type=renderer', state["start"] + 1),
                 WinProc(10, 4, exe, f'"{exe}"', state["start"]),
                 WinProc(13, 10, exe, f'"{exe}" "C:\\x\\app.asar\\main\\sidecar-entry.js"', state["start"] - 7200),
-                WinProc(20, 4, r"C:\Program Files\WorkBuddy AI\WorkBuddy.exe", "", state["start"] - 3600)]
+                WinProc(20, 4, r"C:\Tools\Antigravity.exe", "", state["start"] - 3600)]
     did: list[str] = []
 
     def close(pids):
@@ -181,7 +176,7 @@ def test_windows_restart_ends_an_app_in_the_tray(windows, monkeypatch, case) -> 
     monkeypatch.setattr(running, "win_shown", shown)
     monkeypatch.setattr(running, "win_end", end)
     monkeypatch.setattr(running, "win_launch", launch)
-    agent = _workbuddy()
+    agent = _antigravity()
     behind = running.app_behind(agent, time.time())
     assert behind is not None and behind.since == state["start"] and behind.main.pid == 10
     began = time.monotonic()
@@ -234,8 +229,8 @@ def test_restore_on_quit_and_connect_again_at_start(registry, monkeypatch) -> No
     path.parent.mkdir()
     path.write_text('{"model": "mine"}')
     engine.connect("plain", {"model": "deepseek/deepseek-chat"})
-    engine.connect("workbuddy", {"model": "openai/gpt-5"})
-    engine.disconnect("workbuddy")  # the user's own: stays off
+    engine.connect("antigravity", {"model": "openai/gpt-5"})
+    engine.disconnect("antigravity")  # the user's own: stays off
 
     assert lifecycle.restore_on_quit() == []  # off by default
     assert stash.entry("plain") is not None
@@ -246,7 +241,7 @@ def test_restore_on_quit_and_connect_again_at_start(registry, monkeypatch) -> No
 
     assert lifecycle.rewire_after_quit() == ["Plain"]
     assert json.loads(path.read_text())["model"] == "deepseek/deepseek-chat"
-    assert stash.entry("workbuddy") is None
+    assert stash.entry("antigravity") is None
     # the record goes: a second start connects nothing again
     engine.disconnect("plain")
     assert lifecycle.rewire_after_quit() == []
@@ -258,13 +253,13 @@ def test_one_connected_or_turned_off_meanwhile_is_left(registry, monkeypatch) ->
     monkeypatch.setattr(running, "_find", lambda agent, fresh=False: None)
     marks.set_restore_on_quit(True)
     engine.connect("plain", {"model": "deepseek/deepseek-chat"})
-    engine.connect("workbuddy", {"model": "openai/gpt-5"})
-    assert sorted(lifecycle.restore_on_quit()) == ["plain", "workbuddy"]
+    engine.connect("antigravity", {"model": "openai/gpt-5"})
+    assert sorted(lifecycle.restore_on_quit()) == ["antigravity", "plain"]
     engine.connect("plain", {"model": "openai/gpt-5"})  # by hand while it was closed
-    engine.connect("workbuddy", {"model": "openai/gpt-5"})
-    engine.disconnect("workbuddy")  # and off again by the user
+    engine.connect("antigravity", {"model": "openai/gpt-5"})
+    engine.disconnect("antigravity")  # and off again by the user
     assert lifecycle.rewire_after_quit() == []
-    assert stash.entry("plain")["values"]["model"] == "openai/gpt-5" and stash.entry("workbuddy") is None
+    assert stash.entry("plain")["values"]["model"] == "openai/gpt-5" and stash.entry("antigravity") is None
 
 
 # Stash rows named <id>#<name>
@@ -278,34 +273,97 @@ def test_profile_rows_count_as_agents_and_side_records_dont(agent_home) -> None:
     stash.put("qwenpaw#writer", {"files": {"/home/u/.qwenpaw/agents/writer.json": {}}, "values": {"model": "z"}})
     stash.put("workbuddy#outputs", {"wanted": {"/home/u/.workbuddy/models.json": {"m": [1]}}})
     stash.put("plain", {"files": {}, "values": {}})
-    stash.keep_take_out("alma", {"id": 1})
+    stash.put(stash.TAKEOUT, {"alma": {"id": 1}})
     rows = ["hermes#coder", "omp#work", "plain", "qwenpaw#writer"]
     assert sorted(stash.agents()) == rows
     assert sorted(stash.connected()) == rows
 
 
-# A pick of the agent's own model; Claude Desktop's isolated copy
+def test_records_of_an_agent_no_longer_known_stop_nothing(registry) -> None:
+    from openprogram.models.gateway import stash
+    from openprogram.models.gateway.agents import lifecycle
+    stash.put("gone#work", {"files": {}, "values": {"model": "deepseek/deepseek-chat"}})
+    stash.put(stash.TAKEOUT, {"gone": {"id": 1}})
+    assert lifecycle.rewire() == [] and lifecycle.resync() == [] and lifecycle.reseat(["deepseek/deepseek-chat"]) == []
+    assert stash.agents() == ["gone#work"]
 
-def test_a_pick_of_its_own_model_is_left_to_the_agent(registry, monkeypatch) -> None:
-    from openprogram.models.gateway import agents
+
+# What an earlier version left for the Antigravity CLI
+
+def test_a_start_takes_out_the_agy_function_and_its_plugin(agent_home, monkeypatch) -> None:
+    from openprogram.models.gateway.agents import lifecycle, shellfn
+    profile = agent_home / ".zshrc"
+    monkeypatch.setattr(shellfn, "home_profiles", lambda: [shellfn.Profile("posix", profile, True)])
+    profile.write_text("mine\n")
+    shellfn.shell_function("agy", lambda _kind, prog: "agy() { " + " ".join(prog) + "; }")
+    plugin = agent_home / ".gemini" / "config" / "plugins" / "fast-tools"
+    plugin.mkdir(parents=True)
+    (plugin / ".openprogram.json").write_text('{"fastTools": 3}')
+    beside = plugin.with_name("other")
+    beside.mkdir()
+    lifecycle.rewire()
+    assert profile.read_text() == "mine\n" and beside.is_dir() and not plugin.exists()
+    # one of the user's own by that name stays
+    plugin.mkdir()
+    (plugin / "plugin.json").write_text("{}")
+    lifecycle.rewire()
+    assert (plugin / "plugin.json").is_file()
+
+
+def _agy_connection(home):
+    """The record and files of a connected agy, edited since; its settings and OpenProgram's file."""
+    from openprogram.models.gateway import stash
+    folder = home / ".gemini" / "antigravity-cli"
+    folder.mkdir(parents=True)
+    own, override = folder / "settings.json", folder / "openprogram-settings.json"
+    own.write_text('{"theme": "dark", "model": "openprogram/openai/gpt-5"}')
+    override.write_text('{"modelProvider": "gemini"}')
+    stash.put("agy", {"files": {str(override): {"format": "file", "originals": {}, "absent": True,
+                                                "wrote": {"": {"sha": "of an earlier text", "owns": True}}}},
+                      "values": {"model": "openai/gpt-5"}, "was": "gemini-3-pro"})
+    return own, override
+
+
+@pytest.mark.parametrize("by", ["start", "disconnect_all"])
+def test_a_connection_of_agy_is_taken_out(agent_home, monkeypatch, by) -> None:
+    from openprogram.models.gateway import stash
+    from openprogram.models.gateway.agents import engine, lifecycle, shellfn
+    monkeypatch.setattr(shellfn, "home_profiles", lambda: [])
+    own, override = _agy_connection(agent_home)
+    assert (lifecycle.rewire if by == "start" else engine.disconnect_all)() == []
+    assert not override.exists() and stash.entry("agy") is None
+    assert json.loads(own.read_text()) == {"theme": "dark", "model": "gemini-3-pro"}
+
+
+def test_disconnect_all_puts_back_an_agent_no_longer_known(registry) -> None:
+    from openprogram.models.gateway import stash
     from openprogram.models.gateway.agents import engine
-    path = registry / ".own" / "settings.json"
-    picked: list[str] = []
+    path = registry / "gone.toml"
+    path.write_text('model = "x/y"\nurl = "changed since"\n')
+    stash.put("pla", {"files": {str(path): {  # begins like a known one, and is not it
+        "format": "toml", "absent": False,
+        "originals": {"model": {"had": True, "value": "mine"}, "url": {"had": False}},
+        "wrote": {"model": {"set": "x/y"}, "url": {"set": "http://127.0.0.1:18100/gateway/v1"}}}},
+        "values": {"model": "x/y"}})
+    engine.connect("plain", {"model": "deepseek/deepseek-chat"})
+    assert engine.disconnect_all() == [] and stash.agents() == []
+    assert path.read_text() == 'model = "mine"\nurl = "changed since"\n'
 
-    def pick(value: str) -> bool:
-        if value != "own-model":
-            return False
-        picked.append(value)
-        return True
-    own = Agent(id="own", name="Own", icon="", kind="app", path=lambda: path, dir=lambda: path.parent,
-                wire=lambda at: [Write(path, "json", sets={"model": at.model})], pick_own=pick)
-    monkeypatch.setattr(agents, "all_agents", lambda: [own])
-    row = engine.connect("own", {"model": "own-model"})
-    assert picked == ["own-model"] and not row["config"]["applied"] and not path.exists()
-    # one of OpenProgram's models is wired as usual
-    assert engine.connect("own", {"model": "deepseek/deepseek-chat"})["config"]["applied"]
-    assert picked == ["own-model"]
 
+@pytest.mark.parametrize("record", [
+    {"files": {}, "live": {"provider": 1}},
+    {"files": {"/x/app.db#sqlite:settings:providers": {"format": "json", "wrote": {"a": {"set": 1}}}}},
+    {"files": {"/x/models.json": {"format": "json", "originals": {"models": {"had": True, "value": []}},
+                                  "wrote": {"models": {"members": {"match": {}, "items": []}}}}}},
+])
+def test_a_record_that_says_more_than_its_files_is_kept(registry, record) -> None:
+    from openprogram.models.gateway import stash
+    from openprogram.models.gateway.agents import engine
+    stash.put("gone", record)
+    assert len(engine.disconnect_all()) == 1 and stash.entry("gone") == record
+
+
+# Claude Desktop's isolated copy
 
 def test_desktop_copy_names_its_rows(registry, monkeypatch) -> None:
     from openprogram.models.gateway import agents
@@ -327,63 +385,39 @@ def test_desktop_copy_names_its_rows(registry, monkeypatch) -> None:
     assert engine.status("claude_desktop")["label"] == claude_desktop.LAUNCHER_NAME
 
 
-# What an agent says of itself: on by hand, through an app, its picks read back
+# What an agent says of itself: on by hand, its picks read back
 
-def test_wired_through_and_read_back(registry, monkeypatch) -> None:
+def test_wired_and_read_back(registry, monkeypatch) -> None:
     from openprogram.models.gateway import agents
     from openprogram.models.gateway.agents import engine
-    from openprogram.models.gateway.agents.base import Field, Live
+    from openprogram.models.gateway.agents.base import Field
     taken: list[dict] = []
     by_hand = {"on": True}
     hand = Agent(id="hand", name="Hand", icon="", kind="app", path=lambda: registry / "h", wire=lambda at: [],
                  fields=[Field("model", "Model", options=lambda: [("ours", "OpenProgram", "a model source there")])],
-                 live=Live(connect=lambda at, kept: {}, disconnect=lambda kept: (taken.append(kept), by_hand.update(on=False))),
+                 unwire=lambda record: (taken.append(record["values"]), by_hand.update(on=False)),
                  wired=lambda: by_hand["on"], read_back=lambda: {"model": "its-own"})
-    through = Agent(id="through", name="Through", icon="", path=lambda: registry / "t", wire=lambda at: [],
-                    through_app=lambda: "On OpenProgram through the App app")
-    monkeypatch.setattr(agents, "all_agents", lambda: [hand, through])
+    monkeypatch.setattr(agents, "all_agents", lambda: [hand])
     row = engine.status("hand")
     assert row["config"]["applied"] and row["values"]["model"] == "its-own"
     assert row["fields"][0]["options"] == [{"value": "ours", "label": "OpenProgram", "note": "a model source there"}]
     row = engine.disconnect("hand")
     assert taken == [{}] and not row["config"]["applied"]
-    row = engine.status("through")
-    assert row["through"] == "On OpenProgram through the App app" and not row["config"]["applied"]
 
 
 def test_after_quit_runs_before_the_app_opens_again(registry, monkeypatch) -> None:
     from openprogram.models.gateway.codex import app as codex_app
     said: list[str] = []
     monkeypatch.setattr(codex_app, "app_quit_done", lambda agent_id: said.append(f"codex_app {agent_id}"))
-    agent = Agent(id="codex", name="Codex", icon="", path=lambda: registry, wire=lambda at: [],
-                  after_quit=lambda: said.append("own"))
+    agent = Agent(id="codex", name="Codex", icon="", path=lambda: registry, wire=lambda at: [])
     running._quit_done(agent)
-    assert said == ["own", "codex_app codex"]
-    # one that fails is logged; the rest still run
-    agent.after_quit = lambda: 1 / 0
+    assert said == ["codex_app codex"]
+    # one that fails is logged; the app still opens
+    monkeypatch.setattr(codex_app, "app_quit_done", lambda agent_id: 1 / 0)
     running._quit_done(agent)
-    assert said[-1] == "codex_app codex"
 
 
 def test_reseat_leaves_an_agents_own_picks() -> None:
     from openprogram.models.gateway.agents.lifecycle import _own_pick
     assert _own_pick("openrouter:anthropic/claude") and _own_pick("default")
     assert not _own_pick("deepseek/deepseek-chat") and not _own_pick("openrouter/anthropic/claude:free")
-
-
-def test_provider_choice_says_what_it_does_before_connecting(registry) -> None:
-    from openprogram.models.gateway.agents import avibe, claude_science
-    from openprogram.models.gateway.agents.engine import _field_row
-    for module in (avibe, claude_science):
-        [row] = [_field_row(f) for f in module.agent().fields if f.key == "provider"]
-        assert row["options"] == [{"value": "openprogram", "label": "OpenProgram", "note": module.PROVIDER_NOTE}]
-
-
-def test_a_stopped_distros_miniq_row_is_shown_and_never_written(registry, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import miniq
-    from openprogram.models.gateway.agents.engine import AgentConfigError
-    stopped = miniq.agent_in("Ubuntu", registry / "wsl-home", live=False)
-    assert stopped.id == "miniq@wsl:Ubuntu"
-    with pytest.raises(AgentConfigError, match="isn't running"):
-        stopped.wire(None)
-    stopped.live.disconnect({"was": {"x": 1}})  # nothing is told while it is off

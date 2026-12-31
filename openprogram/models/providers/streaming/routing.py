@@ -756,96 +756,10 @@ def reset_adaptive_model_router() -> None:
         _DEFAULT_ROUTER = None
 
 
-async def hedged_execute(
-    candidates: list[ModelRouteCandidate] | tuple[ModelRouteCandidate, ...],
-    invoke_fn: Callable[[ModelRouteCandidate], Any],
-    *,
-    hedge_delay_s: float | None = None,
-    router: AdaptiveModelRouter | None = None,
-) -> tuple[ModelRouteCandidate, Any, bool]:
-    """Execute ``candidates[0]`` and speculatively hedge with ``candidates[1]`` on tail latency."""
-    if not candidates:
-        raise ValueError("candidates must be non-empty")
-    import asyncio
-
-    primary = candidates[0]
-    t_primary = asyncio.create_task(invoke_fn(primary))
-    t_backup: asyncio.Task[Any] | None = None
-    try:
-        if len(candidates) < 2:
-            return primary, await t_primary, False
-
-        delay = float(hedge_delay_s) if hedge_delay_s is not None else 0.0
-        if hedge_delay_s is None:
-            base_ms = 250.0
-            if router is not None:
-                with router._lock:
-                    st = router._stats.get((str(primary.provider), str(primary.model_id)))
-                    if st is not None:
-                        base_ms = max(250.0, 1.5 * float(st.ewma_latency_ms))
-            delay = base_ms / 1000.0
-        delay = max(0.005, delay)
-
-        done, _pending = await asyncio.wait({t_primary}, timeout=delay)
-        if t_primary in done:
-            try:
-                res = t_primary.result()
-                return primary, res, False
-            except Exception:
-                backup = candidates[1]
-                return backup, await invoke_fn(backup), True
-
-        backup = candidates[1]
-        t_backup = asyncio.create_task(invoke_fn(backup))
-        task_map = {t_primary: (primary, False), t_backup: (backup, True)}
-        done2, pending2 = await asyncio.wait(
-            {t_primary, t_backup},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        last_exc: BaseException | None = None
-        winner: tuple[ModelRouteCandidate, Any, bool] | None = None
-        for dt in done2:
-            if winner is not None:
-                # Consume any secondary completed task exception silently
-                if not dt.cancelled():
-                    dt.exception()
-                continue
-            try:
-                cand, is_h = task_map[dt]
-                winner = (cand, dt.result(), is_h)
-            except BaseException as exc:
-                last_exc = exc
-        if winner is not None:
-            for pt in pending2:
-                if not pt.done():
-                    pt.cancel()
-            if pending2:
-                await asyncio.gather(*pending2, return_exceptions=True)
-            return winner
-
-        if pending2:
-            for pt in pending2:
-                try:
-                    cand, is_h = task_map[pt]
-                    res = await pt
-                    return cand, res, is_h
-                except BaseException as exc:
-                    last_exc = exc
-        assert last_exc is not None
-        raise last_exc
-    except BaseException:
-        for t in (t_primary, t_backup):
-            if t is not None and not t.done():
-                t.cancel()
-        await asyncio.gather(*(t for t in (t_primary, t_backup) if t is not None), return_exceptions=True)
-        raise
-
-
 __all__ = [
     "AdaptiveModelRouter",
     "ModelRouteCandidate",
     "get_adaptive_model_router",
-    "hedged_execute",
     "reset_adaptive_model_router",
     "routed",
 ]

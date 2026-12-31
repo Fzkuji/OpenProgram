@@ -7,10 +7,12 @@ import {
   reconcileToolPreparing,
   type ToolPreparingEvent,
 } from "@/lib/chat/tool-preparing";
+import { settleAgentInvocation } from "@/lib/agents/settle-agent-invocation";
 import { followShownChannel } from "@/lib/channels/channel-health";
+import { deliveryFailureReason } from "@/lib/channels/delivery-failure";
 import { canProjectForegroundTask } from "@/lib/chat/decisions/running-task-clear";
 import { handleAppActivity } from "@/lib/chat/run/app-activity";
-import { bindPendingStop, finishStoppedSend, stopHolds } from "@/lib/chat/run/pending-stop";
+import { bindPendingStop, finishStoppedSend } from "@/lib/chat/run/pending-stop";
 import { setRunActive, setRunning } from "@/lib/chat/run/run-slot";
 import { offSelectedBranch } from "@/lib/chat/run/selected-branch";
 import {
@@ -29,25 +31,25 @@ import {
   hasPendingFirstAck,
   hasPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
-import { settleDelivered } from "@/lib/chat/send/send-queue";
+import { admitSendBranch, settleDelivered } from "@/lib/chat/send/send-queue";
 import { sendRefusalNotice } from "@/lib/chat/send/send-refusal-notice";
+import { applyWaitingMessages } from "@/lib/chat/send/waiting-messages";
 import { appendLocalNotice } from "@/lib/chat/transcript/apply-read";
 import type { TurnWindow, WireTurn } from "@/lib/chat/transcript/model/history-window";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { applyChatWsMessage } from "@/lib/net/ws/chat-stream";
 import { handleCompaction, handleContextStats } from "@/lib/net/ws/frames/context";
-import { emitRunDagTurnEnd, emitRunDagUpdate } from "@/lib/execution/run-dag-events";
-import type { TNode } from "@/components/chat/messages/execution/tree-types";
+import { emitRunDagTurnEnd } from "@/lib/execution/run-dag-events";
 import { clearSendPlaceholder, handleRunningTask, handleRunningTaskClear } from "@/lib/net/ws/frames/runs";
 import { sendAnswer } from "@/lib/net/ws/send-answer";
 import { getSocket } from "@/lib/net/ws/socket";
 import {
   conflictsWithPendingAck,
+  dropSendRow,
   frameNamesPendingSend,
-  markSendNotSent,
-  pendingSendHasRow,
   rejectUnadmittedSend,
+  releaseSendSlot,
   unconfirmedSend,
 } from "@/lib/net/ws/unacked-sends";
 import { REPEAT_SEND, workerSupports } from "@/lib/net/ws/worker-capabilities";
@@ -63,6 +65,7 @@ import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { applyFirstRead } from "@/lib/runtime-bridge/session/transcript-updates";
 import { selectRow, useSessionStore } from "@/lib/session-store";
 import { chatAckIsActive, useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import type { ChatWaiting } from "@/lib/net/ws/wire.generated";
 import type { FrameHandlers } from "./frame";
 
 /** An answer of the dispatcher to the send that waits in its conversation.
@@ -74,24 +77,39 @@ export function settleSendAnswer(frame: { type?: string; error?: unknown; data?:
   if (!id) return false;
   const answer = sendAnswer(frame, { sessionId: sid, clientRequestId: id, requestId: undefined, ...currentTransmission(sid) });
   if (!answer) return false;
-  // A command has no row to say it in.
-  const hasRow = pendingSendHasRow(sid);
-  if (answer.refused) refuseSend(sid, id, answer.code);
+  if (answer.refused) rejectUnadmittedSend(sid, answer.code, sendRefusalNotice(answer.code, translateText));
   else unconfirmedSend(sid, id);
-  if (!hasRow) {
-    const notice = answer.refused ? sendRefusalNotice(answer.code, translateText) : undefined;
-    showToast(notice ?? translateText("Delivery unconfirmed", "发送结果待确认"), { tone: "error", sessionId: sid });
-  }
   return true;
 }
 
-/** The send ran nothing: its row says so, and its content goes back. */
-function refuseSend(sid: string, id: string, code: string): void {
-  markSendNotSent(sid, getPendingUserMessageId(sid), code);
-  rejectUnadmittedSend(sid, code);
-  const task = useSessionStore.getState().runningTasks[sid];
-  if (task?.client_request_id === id && !task.execution_id && !task.msg_id) {
-    useSessionStore.getState().setRunningTaskFor(sid, null, "always");
+/** The Worker has the message and no turn of it stands behind this answer: it
+ *  waits on the Worker's list, or left it. Its row and bubble go. `branchId`
+ *  is the branch it waits for. */
+function takenByWorker(sid: string, requestId: string, branchId?: string): void {
+  if (requestId === getPendingUserRequestId(sid)) {
+    // Its first message made the draft a conversation.
+    admitSendBranch(sid, requestId, branchId);
+    if (!branchId || !offSelectedBranch(branchId, useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id)) {
+      settleAgentInvocation(sid);
+    }
+    dropSendRow(sid);
+    // A Stop that named it holds it on the Worker's list.
+    finishStoppedSend(sid, requestId);
+    clearPendingFirstAck(sid);
+    acknowledgePendingUserText(sid);
+    clearPendingUserText(sid);
+    releaseSendSlot(sid, requestId);
+  }
+  settleDelivered(sid, requestId);
+}
+
+/** Take the Worker's list of a conversation. A message on it needs no copy
+ *  here, whatever became of the answer to its send. */
+export function takeWaitingMessages(sessionId: unknown, list: unknown): void {
+  if (!applyWaitingMessages(sessionId, list)) return;
+  const sid = sessionId as string;
+  for (const { id } of (list as { messages: { id: string }[] }).messages) {
+    if (id !== getPendingUserRequestId(sid)) settleDelivered(sid, id);
   }
 }
 
@@ -110,7 +128,7 @@ interface ChatAckData {
   permission_mode?: string;
   /** Set by a function dispatch (retry_function) whose top-level code node
    *  was pre-created on disk at dispatch time — lets us hydrate the
-   *  transcript immediately instead of waiting for the first tree_update. */
+   *  transcript immediately instead of waiting for the first update. */
   function_run?: boolean;
   retry_request_id?: string;
   /** Set when a Job (sub-agent or a message from another conversation)
@@ -143,10 +161,8 @@ export function finishAcknowledgedReceipt(data: ChatAckData): void {
   if (current && (current.execution_id !== eid || current.msg_id !== msg
     || (current.client_request_id && current.client_request_id !== request)
     || version < (current.status_version ?? 0))) return;
-  const held = stopHolds.get(sid);
-  if (held && held.executionId !== eid) return;
   recoverTerminalTurn(sid, eid, msg);
-  if (current || held) handleRunningTaskClear(sid, data);
+  if (current) handleRunningTaskClear(sid, data);
 }
 
 export function wsHandleChatAck(data: ChatAckData): void {
@@ -170,11 +186,11 @@ export function wsHandleChatAck(data: ChatAckData): void {
     else bindPendingStop(sid, data, "ack");
     const current = state.runningTasks[sid];
     if (current?.client_request_id === data.client_request_id && !current.msg_id && !current.execution_id) {
-      state.setRunningTaskFor(sid, null, "always");
+      state.setRunningTaskFor(sid, null);
     }
     return;
   }
-  if (sid && data.client_request_id && frameNamesPendingSend(sid, data)) settleDelivered(sid, data.client_request_id);
+  if (sid && data.client_request_id) settleDelivered(sid, data.client_request_id);
   if (data.session_id && data.first_read) applyFirstRead(data.session_id, data.first_read);
   if (data.session_id && data.function_run) settleFunctionRetry(data.session_id, data.retry_request_id);
   if (data.session_id) {
@@ -271,7 +287,7 @@ export function wsHandleChatAck(data: ChatAckData): void {
       handleRunningTask(data.admitted_branch_id ? { ...data, branch_id: data.admitted_branch_id } : data);
     } else if (finished && ((!identified && (current || stoppedSendEnded))
       || (data.execution_id && current?.execution_id === data.execution_id))) {
-      state.setRunningTaskFor(sid, null, "always");
+      state.setRunningTaskFor(sid, null);
       if (isActive) setRunning(false);
     }
     if (data.receiptStatus && !finished && !identified && current) {
@@ -311,6 +327,12 @@ function receiveAdmission(data: Record<string, unknown> | undefined): boolean {
   const sid = typeof data.session_id === "string" ? data.session_id : "";
   const id = typeof data.client_request_id === "string" ? data.client_request_id : "";
   const code = data.code;
+  if (sid && id && (code === "request_withdrawn"
+    || (code === "request_admitted" && !(typeof data.status_version === "number" && data.status_version >= 1)))) {
+    // It left the Worker's list: withdrawn, or read by a turn that was running.
+    takenByWorker(sid, id);
+    return true;
+  }
   const receipt = code === "request_admitted" || code === "request_pending" || code === "request_conflict";
   if (!sid || !id) return receipt;
   const pending = frameNamesPendingSend(sid, data);
@@ -318,10 +340,10 @@ function receiveAdmission(data: Record<string, unknown> | undefined): boolean {
   if (!pending && code !== "request_admitted") return true;
   if (code === "request_pending") {
     // Only this socket's handshake can authorize an automatic repeat.
-    // Otherwise the ACK deadline returns an unanswered draft for review.
+    // Otherwise the ACK deadline leaves the message for review.
     if (workerSupports(REPEAT_SEND) === true) admissionPending(sid, id, data.retry_after_ms);
   } else if (code === "request_conflict") {
-    refuseSend(sid, id, code);
+    rejectUnadmittedSend(sid, code);
   } else if (typeof data.original_msg_id === "string" && data.original_msg_id
     && typeof data.execution_id === "string" && data.execution_id) {
     const ack = {
@@ -332,13 +354,12 @@ function receiveAdmission(data: Record<string, unknown> | undefined): boolean {
       receiptStatus: typeof data.status === "string" ? data.status : "unknown",
     };
     if (pending && conflictsWithPendingAck(sid, ack)) return true;
-    if (ack.status_version === undefined || !Number.isSafeInteger(ack.status_version) || ack.status_version < 1) {
-      if (pending) unconfirmedSend(sid, id);
-      return true;
-    }
     if (!observeAdmission(sid, ack, "receipt")) return true;
     if (pending) acceptChatAck(ack);
-    else finishAcknowledgedReceipt(ack);
+    else {
+      settleDelivered(sid, id);
+      finishAcknowledgedReceipt(ack);
+    }
   } else if (pending) {
     unconfirmedSend(sid, id);
   }
@@ -410,7 +431,7 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
     return;
   }
   // `run_active` is a REJECTION of a turn that never started, not the end
-  // of one. The chat-stream reducer re-queues the text; this side must
+  // of one. The chat-stream reducer keeps the message; this side must
   // stay out of it entirely — falling through would clear the running
   // task of the run that is still going and append an assistant row for
   // a reply that will never exist.
@@ -472,11 +493,11 @@ function showChannelDeliveryFailure(data: ChatResponseData): void {
   const label = data.channel === "wechat"
     ? translateText("WeChat", "微信")
     : String(data.channel_label || data.channel || "") || translateText("the channel", "渠道");
-  const kind = String(data.error_kind || "unknown");
+  const reason = deliveryFailureReason(String(data.error_kind || "unknown"), translateText);
   showToast(
     translateText(
-      `The reply was not delivered to ${label} (${kind}).`,
-      `回复没有发到${label}（${kind}）。`,
+      `The reply was not delivered to ${label} (${reason}).`,
+      `回复没有发到${label}（${reason}）。`,
     ),
     {
       tone: "error",
@@ -486,30 +507,20 @@ function showChannelDeliveryFailure(data: ChatResponseData): void {
   );
 }
 
-/** Toast an error frame that names no turn. Returns true when it rejected
- *  this client's pending send for the session, which it then settles. */
+/** An error frame that names no turn: a toast, unless it rejected this
+ *  client's pending send, whose row then says it. True in that case. */
 function settleUnscopedChatError(data: ChatResponseData): boolean {
   const content = String(data.content || data.code || "")
     || translateText("Request failed", "请求失败");
-  showToast(content, { tone: "error" });
   const sid = typeof data.session_id === "string" ? data.session_id : "";
-  if (!sid) return false;
-  const rejectsSend = frameNamesPendingSend(sid, data) && (hasPendingFirstAck(sid)
+  const rejectsSend = Boolean(sid) && frameNamesPendingSend(sid, data) && (hasPendingFirstAck(sid)
     || (typeof data.code === "string" && !!data.code && hasPendingUserText(sid)));
-  if (!rejectsSend) return false;
-  const store = useSessionStore.getState();
-  const pendingId = getPendingUserMessageId(sid);
-  if (pendingId && selectRow(sid, pendingId)(store)) {
-    store.applyLocalChange(sid, {
-      kind: "local_patch", rowId: pendingId,
-      fields: {
-        status: "error", rawType: "error", ...(content ? { errorDetail: content } : {}),
-        ...(typeof data.reason === "string" ? { errorReason: data.reason } : {}),
-      },
-    });
+  if (!rejectsSend) {
+    showToast(content, { tone: "error" });
+    return false;
   }
   useCenterTabs.getState().markSessionSent(sid, false);
-  rejectUnadmittedSend(sid, typeof data.code === "string" ? data.code : undefined);
+  rejectUnadmittedSend(sid, typeof data.code === "string" ? data.code : undefined, content);
   if (!hasPendingUserText(sid)) clearSendPlaceholder(sid);
   return true;
 }
@@ -539,22 +550,21 @@ export function handleChatResponse(data: ChatResponseData): void {
     // as a transient system row in the transcript. Not persisted
     // server-side (same as a REPL console print), so it drops on reload.
     // The frame does not end a running turn: /goal status mid-run leaves
-    // that run going. Only the command's own send settles here: it was
-    // no message, so a bubble drawn for it (a command typed before the
-    // registry loaded) goes, and only the reply line stays.
+    // that run going. Only the command's own send settles here, and only
+    // when the frame names it: it was no message, so a bubble drawn for it
+    // (a command typed before the registry loaded) goes, and only the reply
+    // line stays.
     // A reply is in this page's language already; a notice to every client brings both.
     const said = data as { content?: unknown; content_zh?: unknown };
     const content = translateText(String(said.content ?? ""), String(said.content_zh || said.content || ""));
-    const store = useSessionStore.getState();
-    if (sid) {
-      const pendingId = getPendingUserMessageId(sid);
-      if (pendingId && selectRow(sid, pendingId)(store)?.status === "pending") {
-        store.applyLocalChange(sid, { kind: "local_remove", rowId: pendingId });
-      }
-      clearPendingUserText(sid);
+    const requestId = data.client_request_id;
+    if (sid && typeof requestId === "string" && requestId && requestId === getPendingUserRequestId(sid)) {
+      dropSendRow(sid);
       clearPendingFirstAck(sid);
+      acknowledgePendingUserText(sid);
+      clearPendingUserText(sid);
       useCenterTabs.getState().markSessionSent(sid, false);
-      clearSendPlaceholder(sid);
+      releaseSendSlot(sid, requestId);
     }
     if (sid && content) {
       appendLocalNotice(sid, {
@@ -571,22 +581,11 @@ export function handleChatResponse(data: ChatResponseData): void {
     if (targetsActive) handleFollowUpQuestion(data as { question?: string });
     return;
   }
-  if (type === "tree_update") {
-    if (sid && data.tree && typeof data.tree === "object") {
-      emitRunDagUpdate({
-        sessionId: sid,
-        msgId: typeof data.msg_id === "string" ? data.msg_id : undefined,
-        funcName: typeof data.function === "string" ? data.function : undefined,
-        tree: data.tree as TNode,
-      });
-    }
-    return;
-  }
   if (type === "tool_preparing") {
     handleToolPreparingFrame(data, sid);
     return;
   }
-  if (type === "stream_event" || type === "user_message" || type === "status") {
+  if (type === "stream_event" || type === "user_message" || type === "status" || type === "audio_transcription_updated") {
     if (type === "stream_event") handleToolPreparingFrame(data, sid);
     return;
   }
@@ -708,6 +707,11 @@ export const chatFrames: FrameHandlers = {
   chat_ack: ({ data: d }) => {
     acceptChatAck(d ?? {});
   },
+  chat_waiting: ({ data: d }) => {
+    const { session_id: sid, client_request_id: id, message } = (d ?? {}) as Partial<ChatWaiting>;
+    if (sid && id) takenByWorker(sid, id, message?.branch_id);
+  },
+  waiting_messages: ({ data: d }) => takeWaitingMessages(d?.session_id, d),
   chat_response: ({ data: d }) => {
     if (receiveAdmission(d)) return;
     const responseType = (d as { type?: unknown } | undefined)?.type;
@@ -719,7 +723,7 @@ export const chatFrames: FrameHandlers = {
     // High-frequency token/nested-stream deltas are pure transcript/stream
     // frames batched onto rAF by text-frames.ts; skip redundant legacy
     // bookkeeping scans on every token.
-    if (responseType !== "stream_event" && responseType !== "execution_stream" && responseType !== "tool_preparing") {
+    if (responseType !== "stream_event" && responseType !== "execution_stream" && responseType !== "tool_preparing" && responseType !== "audio_transcription_updated") {
       wsHandleChatResponse((d ?? {}) as never);
     }
   },

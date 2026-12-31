@@ -47,9 +47,9 @@ _NOT_BEFORE_USE = {
     # begins to answer (routes/catalog/applications.py), turns and the
     # function list load it on use.
     "openprogram.programs": "the application service's start, a turn or the function list",
-    # Mesh encryption and GitHub App signing: the mesh transport's start
-    # (operations/mesh/transport.py) and a forge call that signs.
-    "cryptography": "the mesh transport's start or a GitHub App token",
+    # The key of a paired device (host/my_devices/key.py) and notices to a
+    # browser (interfaces/server/web_push.py).
+    "cryptography": "the key of a paired device or a notice to a browser",
 }
 
 WORKER_BUDGET = 2000

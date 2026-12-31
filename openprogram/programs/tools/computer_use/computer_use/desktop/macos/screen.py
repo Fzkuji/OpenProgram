@@ -29,7 +29,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from ..cross_platform import held_input, keys as keymap
-from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
+from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled, glide
 from .skylight import SYNTHETIC_EVENT_USER_DATA, tag_synthetic_event
 from .window_watch import OVERLAY_TITLE
 
@@ -491,20 +491,26 @@ class MacScreen:
         except Exception:
             _log.debug("MacScreen.release_all failed", exc_info=True)
 
-    def move(self, point: tuple[float, float]) -> None:
+    def move(self, point: tuple[float, float], seconds: float = 0.0) -> None:
+        """Move the pointer, or drag with a held button. With ``seconds`` it travels there from where it is."""
         cg = self._cg()
+        self._abort.clear()
         with self._lock:
             with self._state_lock:
                 held_mouse = self._held_mouse
-            if held_mouse is not None:
-                _, _, code, drag_kind = self._mouse_kinds(cg, held_mouse[1])
-                self._mouse(cg, drag_kind, point, code, click_state=1)
-                with self._state_lock:
-                    if self._held_mouse is not None:
-                        self._held_mouse = (point, held_mouse[1])
-            else:
-                self._mouse(cg, cg.kCGEventMouseMoved, point, cg.kCGMouseButtonLeft)
-        time.sleep(0.02)
+            for at in glide(self.pointer(), point, seconds) if seconds > 0 else (point,):
+                if self._abort.is_set():
+                    return
+                if held_mouse is not None:
+                    _, _, code, drag_kind = self._mouse_kinds(cg, held_mouse[1])
+                    self._mouse(cg, drag_kind, at, code, click_state=1)
+                    with self._state_lock:
+                        if self._held_mouse is not None:
+                            self._held_mouse = (at, held_mouse[1])
+                else:
+                    self._mouse(cg, cg.kCGEventMouseMoved, at, cg.kCGMouseButtonLeft)
+        if not seconds:
+            time.sleep(0.02)
 
     def click(self, point: tuple[float, float], button: str, count: int, modifiers: str = "",
               hold: float = 0.0) -> None:

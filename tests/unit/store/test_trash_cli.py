@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+import os
 
 import pytest
 
@@ -75,12 +75,20 @@ def test_trash_parser_exposes_list_and_restore_verbs():
     )
 
 
-@pytest.mark.parametrize("method, answer", [
-    ("mesh", "run this command there"), ("remote_sandbox", "keeps no trash")])
-def test_a_machine_without_a_trash_read_from_here_says_so(monkeypatch, capsys, method, answer):
-    from openprogram.host import machines
-    from openprogram.interfaces.cli.commands.maintenance.trash import _cmd_trash_list
+def test_the_size_limit_leaves_the_last_day_and_removes_one_large_run_before_many_small_ones(tmp_path):
+    from openprogram.host.sandbox.trash_retention import Policy, prune
 
-    monkeypatch.setattr(machines, "get_machine", lambda machine_id: SimpleNamespace(id=machine_id, method=method))
-    assert _cmd_trash_list("other") == 1
-    assert answer in capsys.readouterr().err
+    now = 1_800_000_000.0
+
+    def run(name, size, hours):
+        folder = tmp_path / "owner" / name
+        folder.mkdir(parents=True)
+        (folder / "manifest.jsonl").write_bytes(b"x" * size)
+        for path in (folder / "manifest.jsonl", folder):
+            os.utime(path, (now - hours * 3600,) * 2)
+        return folder
+
+    small, large, larger_today = run("small", 10, 480), run("large", 900, 25), run("today", 900, 1)
+
+    assert prune(tmp_path, Policy(max_age_days=30, max_bytes=100), now=now) == [large]
+    assert small.exists() and larger_today.exists()

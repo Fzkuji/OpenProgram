@@ -1,9 +1,8 @@
 """Durable admission gate while a self-update switches the running code.
 
-On the ``versions`` backend the marker carries a ``deadline``: admission closes
-only from step 3 of activation until step 11, and an expired marker is ignored,
-so a dead controller cannot close admission forever. ``legacy_app`` writes the
-older marker, without a deadline, from ``ready``.
+The marker carries a ``deadline``: admission closes only from step 3 of
+activation until step 11, and an expired marker is ignored, so a dead
+controller cannot close admission forever.
 """
 
 from __future__ import annotations
@@ -66,23 +65,22 @@ def holds_turns(marker: dict | None) -> bool:
     return closes_admission(marker) and "deadline" in (marker or {})
 
 
-def enter_maintenance(update_id: str, *, deadline: float | None = None) -> None:
+def enter_maintenance(update_id: str, *, deadline: float) -> None:
     store = SelfUpdateStore()
     with store._locked():  # one lock domain with active update state
         record = store._load_unlocked(update_id)
-        allowed = "activating" if deadline is not None else "ready"
-        if record.state.phase.value != allowed:
-            raise RuntimeError(f"maintenance requires an update in {allowed}")
+        if record.state.phase.value != "activating":
+            raise RuntimeError("maintenance requires an update in activating")
         current = load_maintenance(store)
         if current is not None:
             if current.get("update_id") != update_id:
                 raise RuntimeError("maintenance is owned by another self-update")
-            if deadline is None or current.get("deadline") == deadline:
+            if current.get("deadline") == deadline:
                 return
-        value = {"schema": 1, "update_id": update_id, "entered_at": time.time()}
-        if deadline is not None:
-            value.update(schema=2, protocol=PROTOCOL_VERSION, deadline=deadline)
-        store._write_json(_path(store), value)
+        store._write_json(_path(store), {
+            "schema": 2, "protocol": PROTOCOL_VERSION, "update_id": update_id,
+            "entered_at": time.time(), "deadline": deadline,
+        })
 
 
 def leave_maintenance(update_id: str) -> None:
@@ -95,7 +93,6 @@ def _leave_maintenance_unlocked(store: SelfUpdateStore, update_id: str) -> None:
     current = load_maintenance(store)
     if current is not None and current.get("update_id") != update_id:
         raise RuntimeError("maintenance is owned by another self-update")
-    # A hot swap never entered maintenance but still needs its diagnosis.
     from ..repair.diagnosis import prepare_after_rollback
     try:
         prepare_after_rollback(store, store._load_unlocked(update_id))

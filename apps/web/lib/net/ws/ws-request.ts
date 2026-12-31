@@ -758,7 +758,8 @@ export function wsRequest<T = unknown>(
       }
       if (
         m.type === responseType
-        && (!id || m.data?.action === action)
+        // The id already names this request; not every answer repeats its action.
+        && (!id || m.data?.action === undefined || m.data.action === action)
         && (!match || match(m.data as T))
       ) {
         finish(m.data as T);

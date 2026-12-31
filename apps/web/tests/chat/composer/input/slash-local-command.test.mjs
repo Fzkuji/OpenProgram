@@ -18,22 +18,27 @@ installLoader({ stubs: {
     "useSessionStore.getState = () => state;",
   ].join("\n"),
   "@/lib/abilities/skills-store": [
-    "const state = globalThis.__skillsState = { skills: [{ name: 'x' }], changes: 0, fetchSkills() {} };",
+    "const state = globalThis.__skillsState = { changes: 0 };",
     "export const useSkills = (select) => select(state);",
     "export const skillHref = (name) => `/skills/${name}`;",
   ].join("\n"),
   "@/lib/tabs/center-tabs-store": "export const useCenterTabs = { getState: () => ({ openDraftSessionTab: () => 'local_x' }) };",
   "@/lib/runtime-bridge/session/conversations": "export const newSession = () => {};",
   "@/lib/format-utils/toast": "export const showToast = () => {};",
-  "@/lib/i18n": "export const translateText = (en) => en;",
+  "@/lib/i18n": "export const translateText = (en) => en; export const useTranslation = () => ({ text: (en) => en });",
+  "@/components/solar-icons": "export const SolarIcon = () => null;",
   "@/lib/nav/navigate": "export const navigate = (path) => (globalThis.__navigated ??= []).push(path);",
   "@/lib/chat/rewind/rewind-actions": "export const openRewindPicker = () => {};",
 } });
 installDom();
 const read = [];
-globalThis.fetch = async (url) => ({
-  ok: read.push(String(url)) > 0,
-  json: async () => (String(url).startsWith("/api/commands?")
+let down = false;
+let refused = false;
+globalThis.fetch = async (url) => {
+  read.push(String(url));
+  if (down) throw new TypeError("the Worker is starting");
+  if (refused) return new Response(JSON.stringify({ error: "project not found" }), { status: 404 });
+  return new Response(JSON.stringify(String(url).startsWith("/api/commands?")
     ? {
         commands: [{ name: `of-${new URL(url, "http://x").searchParams.get("session_id")}`, source: "project",
           source_label: "(project)", description: "", argument_hint: "", user_invocable: true, hidden: false, type: "prompt" }],
@@ -48,8 +53,8 @@ globalThis.fetch = async (url) => ({
             argument_hint: "", user_invocable: true, hidden: false, type: "local" },
         ],
       }
-    : {}),
-});
+    : {}));
+};
 
 const { createElement, useRef } = await import("react");
 const { useSlashMenu, filterSlashCommands } = await import("../../../../components/chat/composer/slash/use-slash-menu.ts");
@@ -175,5 +180,43 @@ test("a skill of the project that is not trusted opens its page instead of runni
   const submitter = { busy: false, sendChat: () => assert.fail("sent"), sendCommand: () => assert.fail("sent") };
   assert.equal(hook.current.runCommand("/deploy", submitter), "ran");
   assert.deepEqual(globalThis.__navigated, ["/skills/deploy"]);
+  await view.unmount();
+});
+
+test("while the Worker starts the menu says that commands are missing, and shows them when it answers", async () => {
+  const { SlashMenu } = await import("../../../../components/chat/composer/slash/slash-menu.tsx");
+  const warn = console.warn;
+  console.warn = () => {};
+  down = true;
+  read.length = 0;
+  const { hook, view } = await mountMenu("C", { input: "/of", focused: true, chat: { sessionId: "C", projectId: null } });
+  assert.equal(hook.current.visible, true);
+  assert.equal(hook.current.loading, true);
+  const props = () => ({ ...hook.current, onPick() {} });
+  const menu = await render(createElement("div", null,
+    createElement("div", null, createElement(SlashMenu, props())), createElement("div", { "data-composer-input": "" })));
+  assert.match(document.body.textContent, /Loading skills and commands/);
+  await menu.unmount();
+
+  down = false;
+  await view.act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+  console.warn = warn;
+  assert.deepEqual(read, ["/api/commands?session_id=C", "/api/commands?session_id=C"]);
+  assert.equal(hook.current.loading, false);
+  assert.deepEqual(hook.current.matches.map((c) => c.name), ["/of-C"]);
+  await view.unmount();
+});
+
+test("a refused read is asked again at the next slash, not in a loop", async () => {
+  refused = true;
+  read.length = 0;
+  const chat = { sessionId: "D", projectId: null };
+  const { hook, view, type } = await mountMenu("D", { input: "/of", focused: true, chat });
+  await view.act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual([read.length, hook.current.loading], [1, false]);
+  refused = false;
+  await type({ input: "" });
+  await type({ input: "/of" });
+  assert.deepEqual(hook.current.matches.map((c) => c.name), ["/of-D"]);
   await view.unmount();
 });

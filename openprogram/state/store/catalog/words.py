@@ -37,7 +37,7 @@ _SAME = dict(zip("İıſΣς\u00b5\u03d0\u03f5\u03d1\u1fbe\u03f0\u03d6\u03f1\u03
                  "\u0432\u0434\u043e\u0441\u0442\u0442\u044a\u0463\ua64b\u1e61\ufb05", strict=True))
 _OTHER_FORM = re.compile(f"[{''.join(_SAME)}]")
 _META = re.compile(r"[.*+?^${}()|\[\]\\]").search
-_ONLY_WORDS = re.compile(r"[^\W_]+(?:\s+[^\W_]+)+").fullmatch
+_ONLY_WORDS = re.compile(r"[^\W_]+(?:\s+[^\W_]+)*").fullmatch
 
 
 def _without_case(text: str) -> str:
@@ -107,9 +107,9 @@ def parse(query: str) -> Query:
             pass    # a text such as `foo(`
         return Query(_ignoring_case(query), query, False, None)
     if _ONLY_WORDS(query):
-        # Between words a person types a space, where the text may have a new line, a comma or a quote.
-        matches = re.compile("[\\W_]+".join(map(re.escape, query.split())), re.IGNORECASE)
-        return Query(matches, query, False, _phrase(query))
+        # Between words a person types a space, where the text may have a new line, a comma or a quote. Between a
+        # Latin and a Chinese, Japanese or Korean word one writes a space or none: `macOS上` is also `macOS 上`.
+        return Query(re.compile(_words_in_a_row(query), re.IGNORECASE), query, False, _phrase(query))
     return Query(_ignoring_case(query), query, False, _phrase(query))
 
 
@@ -118,17 +118,24 @@ def _ignoring_case(text: str) -> re.Pattern[str]:
 
 
 def _phrase(text: str) -> re.Pattern[str] | None:
-    pattern = ""
-    after_cjk = True
+    pattern = _words_in_a_row(text, marks_within=True)
+    if not pattern:
+        return None
+    first = _WORD.search(text)
+    begins = "" if first is None or _IS_CJK(first[0]) else f"(?<![^\\W_{_CJK}])"
+    return re.compile(begins + pattern, re.IGNORECASE)
+
+
+def _words_in_a_row(text: str, *, marks_within: bool = False) -> str:
+    """``marks_within``: signs may also stand between the characters of a Chinese, Japanese or Korean word."""
+    pattern, was_cjk = "", False
     for word in _WORD.findall(text):
-        if _IS_CJK(word):
-            pattern += ("[\\W_]*" if pattern else "") + "[\\W_]*".join(word)
-            after_cjk = True
-        else:
-            pattern += ("" if not pattern else "[\\W_]*" if after_cjk else "[\\W_]+")
-            pattern += (f"(?<![^\\W_{_CJK}])" if not pattern else "") + re.escape(word)
-            after_cjk = False
-    return re.compile(pattern, re.IGNORECASE) if pattern else None
+        cjk = bool(_IS_CJK(word))
+        joined = cjk != was_cjk or cjk and marks_within
+        pattern += ("" if not pattern else "[\\W_]*" if joined else "[\\W_]+")
+        pattern += "[\\W_]*".join(word) if cjk and marks_within else re.escape(word)
+        was_cjk = cjk
+    return pattern
 
 
 def _required(pattern: str) -> Tree:

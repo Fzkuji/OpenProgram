@@ -197,16 +197,12 @@ def test_defer_inline_post_edit_diagnostics_still_syncs_lsp_and_index(
     events: list[tuple[str, Any]] = []
     monkeypatch.setattr("openprogram.host.lsp.sync_warm_file", lambda p, deleted=False: events.append(("lsp", (p, deleted))) or 1)
     monkeypatch.setattr("openprogram.state.code_index.notify_repo_file_changed", lambda p: events.append(("idx", p)) or 1)
-    monkeypatch.setattr(
-        "openprogram.host.backend.mesh.notify_local_workspace_mutated",
-        lambda p: events.append(("mesh", p)),
-    )
 
     with defer_inline_post_edit_diagnostics():
         note = _post_edit_sync.sync_after_file_mutation(str(target), op="edit", content="def broken(:\n")
 
     assert note == ""
-    assert [kind for kind, _ in events] == ["lsp", "idx", "mesh"]
+    assert [kind for kind, _ in events] == ["lsp", "idx"]
 
 
 # ---------------------------------------------------------------------------
@@ -548,7 +544,6 @@ def test_sync_restored_workspace_files_handles_restored_deleted_and_remote(
         str(existing),
         str(removed),
         str(existing),  # duplicate ignored
-        "mesh://node-1/proj/a.py",
         "machine://m1/home/a.py",
     ])
 

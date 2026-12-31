@@ -37,6 +37,8 @@ const backend = {
 };
 const { setQueuedAttachmentBackend, syncQueuedAttachments } = await import("../../../../lib/chat/send/queued-attachment-store.ts");
 setQueuedAttachmentBackend(backend);
+const { noteWorkerCapabilities } = await import("../../../../lib/net/ws/worker-capabilities.ts");
+noteWorkerCapabilities({ capabilities: ["waiting_messages", "repeat_send"] });
 const { useSendQueue, registerChatSender, restorePendingAttachments, forgetQueuedSends } = await import("../../../../lib/chat/send/send-queue.ts");
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
 
@@ -49,7 +51,7 @@ const settings = { thinking: "medium", webSearchEnabled: false, background: fals
 const flush = () => syncQueuedAttachments({}, {});
 
 test("enqueue stores the files, removal drops them, a restored row keeps them", async () => {
-  useSessionStore.getState().setRunningTaskFor("S", { session_id: "S", msg_id: "busy" }, "never");
+  useSessionStore.getState().setRunningTaskFor("S", { session_id: "S", msg_id: "busy" });
   const id = useSendQueue.getState().enqueue("S", { ...settings, text: "see files", images: [image], docs: [doc] });
   await flush();
   assert.equal(idb.get(id).images[0].attachment.data, "AAA=");
@@ -65,7 +67,7 @@ test("enqueue stores the files, removal drops them, a restored row keeps them", 
   useSendQueue.getState().removeDraft("S", id);
   await flush();
   assert.equal(idb.has(id), false);
-  useSessionStore.getState().setRunningTaskFor("S", null, "never");
+  useSessionStore.getState().setRunningTaskFor("S", null);
 });
 
 test("a restored row waits for its files and then sends them", async () => {
@@ -74,7 +76,8 @@ test("a restored row waits for its files and then sends them", async () => {
   useSessionStore.getState().setComposerSettings({ active_branch_id: "restored" }, "R");
   idb.set("q-restored", { images: [{ ...image, previewUrl: null }], docs: [doc] });
   useSendQueue.setState(s => ({ queues: { ...s.queues, R: [
-    { id: "q-restored", branchId: "restored", text: "with files", queuedAt: 1, ...settings, attachmentsPending: true },
+    { id: "q-restored", branchId: "restored", text: "with files", queuedAt: 1, ...settings, attachmentsPending: true,
+      request: { requestId: "r1", branchId: null, outcome: "unsent" } },
   ] } }));
   useSendQueue.getState().drain("R");
   assert.equal(sent.length, 0, "never sends without its files");
@@ -83,7 +86,6 @@ test("a restored row waits for its files and then sends them", async () => {
   await restorePendingAttachments("R");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].branchId, "restored");
-  assert.equal(sent[0].hasAttachments, true);
   assert.equal(sent[0].attachments.length, 2, "image and document bytes travel inline");
   assert.equal(sent[0].attachments[0].data, "AAA=");
   await flush();
@@ -101,7 +103,6 @@ test("a send without an answer puts the row back with its files; a deleted conve
   await flush();
   assert.ok(idb.has(id));
   sent[0].onReject({});
-  sent[0].onAck();
   await flush();
   assert.ok(idb.has(id), "the row is back in the queue");
   useSendQueue.getState().retryDraft("D", id);
@@ -115,7 +116,8 @@ test("a restored row whose files are gone keeps its text and waits for a retry",
   const sent = [];
   registerChatSender(args => { sent.push(args); return true; });
   useSendQueue.setState(s => ({ queues: { ...s.queues, G: [
-    { id: "q-gone", text: "lost files", queuedAt: 1, ...settings, attachmentsPending: true },
+    { id: "q-gone", text: "lost files", queuedAt: 1, ...settings, attachmentsPending: true,
+      request: { requestId: "r2", branchId: null, outcome: "unsent" } },
   ] } }));
   await restorePendingAttachments("G");
   assert.equal(sent.length, 0);
@@ -152,7 +154,8 @@ for (const caption of ["read both", ""]) {
     queue.endEdit(session, id);
     queue.drain(session);
     assert.equal(sent.length, 0);
-    assert.equal(queue.clearDrafts(session), 1);
+    queue.clearDrafts(session);
+    assert.equal(useSendQueue.getState().queues[session], undefined);
     await flush();
   });
 }
@@ -227,7 +230,7 @@ test("an edit can replace unreadable files, while cancellation preserves the ori
   await flush();
 });
 
-test("files returning after a branch switch cannot drain on the new branch", async () => {
+test("files returning after a branch switch go to the branch the message was written for", async () => {
   const sent = [];
   registerChatSender(args => { sent.push(args); return true; });
   const id = restoreRow("switch", "stay here");
@@ -236,9 +239,8 @@ test("files returning after a branch switch cannot drain on the new branch", asy
   useSendQueue.getState().retryDraft("switch", id);
   useSessionStore.getState().setComposerSettings({ active_branch_id: "other" }, "switch");
   await afterRestore();
-  assert.equal(sent.length, 0);
-  assert.equal(useSendQueue.getState().queues.switch[0].branchId, "original");
-  assert.equal(useSendQueue.getState().removeDraft("switch", id), true);
+  assert.deepEqual(sent.map(item => item.branchId), ["original"]);
+  sent[0].onAck();
   await flush();
   assert.equal(idb.has(id), false);
 });
@@ -251,13 +253,15 @@ test("a late attachment read cannot restore a cleared queue or block a later mes
   queue.enqueue("clear", { ...settings, text: "next" });
   await restorePendingAttachments("clear");
   assert.deepEqual(sent.map(item => item.text), ["next"]);
+  sent[0].onAck();
   idb.set(id, { images: [image], docs: [doc] });
   let finish;
   setQueuedAttachmentBackend({ ...backend, async load() { return new Promise(resolve => { finish = resolve; }); } });
   try {
     queue.retryDraft("clear", id);
     await afterRestore();
-    assert.equal(queue.clearDrafts("clear"), 1);
+    queue.clearDrafts("clear");
+    assert.equal(useSendQueue.getState().queues["clear"], undefined);
     finish({ images: [image], docs: [doc] });
     await afterRestore();
     await flush();

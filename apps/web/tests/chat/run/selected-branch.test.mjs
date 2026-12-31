@@ -25,7 +25,7 @@ test("a frame is off the selection only when both branches are known and differ"
 test("the end of a turn on the branch left does not clear the selected branch's run", () => {
   const store = useSessionStore.getState();
   store.setComposerSettings({ active_branch_id: "branch_b" }, "s");
-  store.setRunningTaskFor("s", { session_id: "s", msg_id: "on_b", execution_id: "exec_b" }, "never");
+  store.setRunningTaskFor("s", { session_id: "s", msg_id: "on_b", execution_id: "exec_b" });
   wsHandleChatResponse({ type: "result", session_id: "s", msg_id: "on_a", execution_id: "exec_a",
     branch_id: "branch_a", content: "done" });
   assert.equal(useSessionStore.getState().runningTasks.s?.execution_id, "exec_b");

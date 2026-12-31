@@ -94,15 +94,75 @@ def test_worker_runs_adapters_via_run_forever() -> None:
     assert "run_forever(" in src
 
 
-def test_a_crash_marks_the_adapter_as_reconnecting() -> None:
+def test_a_crash_shows_reconnecting_until_the_platform_answers() -> None:
     _heartbeats.clear_stop("faketg", "a1")
-    _Adapter(["crash", "clean"]).run_forever(threading.Event())
+    channel = _Adapter(["crash", "clean"])
+    channel.run_forever(threading.Event())
     assert _heartbeats.is_retrying("faketg", "a1")
-    _heartbeats.clear_stop("faketg", "a1")
+    channel.connected()
     assert not _heartbeats.is_retrying("faketg", "a1")
 
 
-def test_a_clean_run_does_not_mark_reconnecting() -> None:
-    _heartbeats.clear_stop("faketg", "a1")
-    _Adapter(["clean"]).run_forever(threading.Event())
-    assert not _heartbeats.is_retrying("faketg", "a1")
+class _Answer:
+    def __init__(self, status: int = 200, data: dict | None = None) -> None:
+        self.status_code, self.data = status, data or {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            error = RuntimeError(f"HTTP {self.status_code}")
+            error.response = self
+            raise error
+
+    def json(self) -> dict:
+        return self.data
+
+
+def _wechat_states(answers, monkeypatch, tmp_path) -> list[str]:
+    """What the status shows after each of ``answers`` to the WeChat poll."""
+    from openprogram.interfaces.channels import accounts
+    from openprogram.interfaces.channels.implementations import wechat
+
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    accounts.create("wechat", "poll")
+    accounts.save_credentials("wechat", "poll", {"bot_token": "t", "ilink_bot_id": "b"})
+    _heartbeats.clear_stop("wechat", "poll")
+    states: list[str] = []
+    left = list(answers)
+
+    def shown() -> str:
+        return _heartbeats.get_stop("wechat", "poll") or (
+            "reconnecting" if _heartbeats.is_retrying("wechat", "poll") else "alive")
+
+    class _Client:
+        def post(self, *_args, **_kwargs):
+            if len(left) < len(answers):
+                states.append(shown())
+            if not left:
+                stop.set()
+                return _Answer()
+            answer = left.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def close(self) -> None:
+            pass
+
+    stop = threading.Event()
+    monkeypatch.setattr(stop, "wait", lambda timeout=None: stop.is_set())
+    monkeypatch.setattr(wechat, "_wechat_client", lambda base: _Client())
+    wechat.WechatChannel("poll").run(stop)
+    _heartbeats.clear_stop("wechat", "poll")
+    return states
+
+
+def test_wechat_polls_that_fail_show_reconnecting_until_one_works(monkeypatch, tmp_path) -> None:
+    down = ConnectionError("offline")
+    assert _wechat_states([down, down, _Answer(), down], monkeypatch, tmp_path) == [
+        "alive", "reconnecting", "alive", "alive"]
+
+
+def test_wechat_refusals_show_signed_out_and_the_poll_goes_on(monkeypatch, tmp_path) -> None:
+    refused = _Answer(401)
+    assert _wechat_states([refused, refused, refused, _Answer()], monkeypatch, tmp_path) == [
+        "alive", "reconnecting", "signed_out", "alive"]

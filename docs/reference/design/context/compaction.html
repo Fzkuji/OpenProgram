@@ -190,7 +190,9 @@
 <p>In <code translate="no">classic</code> mode, <code translate="no">compaction/prompts.py</code> writes one sectioned summary (User intent, All user messages, Decisions and constraints, Completed work, Current work, Next step, Relevant files). In <code translate="no">clm_epoch</code> fallback mode, <code translate="no">CLM_WORKING_STATE_PROMPT</code>, <code translate="no">CLM_FORK_WORKING_STATE_PROMPT</code>, and <code translate="no">CLM_INTRA_TURN_SUMMARY_PROMPT</code> produce plain Markdown <code translate="no">&lt;working-context&gt;</code> data, carry forward <code translate="no">&lt;staged-notes&gt;</code> and ruled-out paths, and prohibit emitting reserved XML zone headers.</p>
 <ul>
 <li>Missing sections trigger one reminder (<code translate="no">NUDGE</code>); still incomplete, the compaction fails without writing.</li>
-<li>Fallback output caps at 20,000 tokens (quarter of smaller windows) and at <code translate="no">context.clm_max_working_state_tokens</code> (default 8,000) in CLM modes; truncation fails instead of keeping partial text.</li>
+<li>A fallback summary may be 20,000 tokens long, or <code translate="no">context.clm_max_working_state_tokens</code> (default 8,000) less the staged notes in CLM modes, and 4,096 inside a turn; the prompt states the limit.</li>
+<li>Reasoning counts towards a provider's output cap, so a reasoning model gets 16,000 tokens more to think with. The whole output stays within a quarter of the window.</li>
+<li>A finished summary over the CLM limit is rewritten shorter from its own text, without sending the conversation again. Truncated text is never kept.</li>
 <li>Every summary renders as user input; Zones 1–6 separate verified runtime data from assistant-authored data.</li>
 </ul>
 

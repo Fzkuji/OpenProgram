@@ -44,7 +44,7 @@ See ``docs/reference/design/cli/slash-commands.html`` for the full design.
 - **`keybindings.py`** — ``/keybindings``: show or change keyboard shortcuts
 - **`loader.py`** — Scan command source directories and yield parsed entries
 - **`own_names.py`** — The slash names OpenProgram uses itself, in any of its interfaces
-- **`permissions.py`** — ``/permissions`` built-in slash command: interactive 12-layer permission decision inspector
+- **`permissions.py`** — ``/permissions`` built-in slash command: interactive 10-layer permission decision inspector
 - **`registry.py`** — Process-wide merge of every command source
 - **`template.py`** — Render a command body with user-supplied arguments and env
 - **`terminal_setup.py`** — ``/terminal-setup [apply] [TERMINAL]``: Shift+Enter for the terminal OpenProgram runs in

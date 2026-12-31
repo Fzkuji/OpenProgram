@@ -5,7 +5,7 @@ Health endpoint (status badge):
 
 Accounts CRUD:
   GET    /api/channels/accounts
-  POST   /api/channels/accounts          {channel, account_id, token}
+  POST   /api/channels/accounts          {channel, account_id, credentials}
   DELETE /api/channels/accounts/{channel}/{account_id}
 
 Group chat access:
@@ -26,7 +26,6 @@ specific envelope 类型). WeChat QR 登录因为是流式仍走 WS
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import time
@@ -43,8 +42,7 @@ _log = logging.getLogger(__name__)
 class AddAccountRequest(BaseModel):
     channel: str
     account_id: str
-    token: str
-    app_token: str | None = None
+    credentials: dict[str, str]
 
 
 class AddGroupUserRequest(BaseModel):
@@ -91,47 +89,6 @@ def _account_key(path) -> str | None:
     return f"{parts[at - 1]}:{parts[at + 1]}"
 
 
-_WEBHOOK_PLATFORMS = frozenset({"feishu", "dingtalk"})
-_MAX_CHANNEL_WEBHOOK_BYTES = 256 * 1024
-
-
-def _dispatch_channel_webhook(
-    platform: str,
-    account_id: str,
-    headers: dict[str, str],
-    body: bytes,
-) -> tuple[int, dict]:
-    """Verify and dispatch an inbound channel webhook off the event loop."""
-    from openprogram.interfaces.channels import accounts as _acc
-
-    ch = str(platform or "").strip().lower()
-    acct = str(account_id or "").strip()
-    if ch not in _WEBHOOK_PLATFORMS:
-        return 404, {"error": "unknown_webhook_channel"}
-    try:
-        _acc._validate_path_id(acct, "account id")
-    except ValueError:
-        return 400, {"error": "invalid_account_id"}
-    if not _acc.is_enabled(ch, acct) or not _acc.is_configured(ch, acct):
-        return 404, {"error": "channel_account_not_active"}
-
-    if ch == "feishu":
-        from openprogram.interfaces.channels.implementations.feishu import dispatch_webhook
-    else:
-        from openprogram.interfaces.channels.implementations.dingtalk import dispatch_webhook
-    try:
-        return dispatch_webhook(acct, headers, body)
-    except (ValueError, RuntimeError):
-        _log.warning(
-            "channel webhook dispatch failed for %s:%s due to account configuration",
-            ch, acct, exc_info=True,
-        )
-        return 503, {"error": "channel_account_misconfigured"}
-    except Exception:  # noqa: BLE001 - never leak internal errors on unauthenticated ingress
-        _log.exception("unexpected channel webhook dispatch error for %s:%s", ch, acct)
-        return 500, {"error": "webhook_dispatch_failed"}
-
-
 def register(app: FastAPI) -> None:
     # Accounts the CLI adds, enables or signs in change the status too.
     from openprogram.interfaces.channels import _heartbeats  # noqa: F401 - publishes ``channels``
@@ -147,17 +104,20 @@ def register(app: FastAPI) -> None:
         from openprogram.interfaces.channels._heartbeats import (
             get_last_seen,
             get_stop,
-            retry_remaining,
+            is_retrying,
         )
 
-        def not_running(state: str, **extra) -> JSONResponse:
+        from openprogram.interfaces.channels.delivery import _outbox
+        delivery = _outbox.state(platform, account_id)
+
+        def not_running(state: str) -> JSONResponse:
             return JSONResponse(
                 content={
                     "alive": False,
                     "state": state,
                     "last_seen_at": None,
                     "age_seconds": None,
-                    **extra,
+                    **delivery,
                 }
             )
 
@@ -169,10 +129,8 @@ def register(app: FastAPI) -> None:
         stop_reason = get_stop(platform, account_id)
         if stop_reason is not None:
             return not_running(stop_reason)
-        left = retry_remaining(platform, account_id)
-        if left is not None:
-            # The mark runs out on its own; the window reads again then.
-            return not_running("reconnecting", recheck_in=round(left, 1))
+        if is_retrying(platform, account_id):
+            return not_running("reconnecting")
         last = get_last_seen(platform, account_id)
         if last is None:
             # Usable account with no thread yet: the worker starts it
@@ -186,6 +144,7 @@ def register(app: FastAPI) -> None:
                 "state": "alive",
                 "last_seen_at": last,
                 "age_seconds": time.time() - last,
+                **delivery,
             }
         )
 
@@ -203,34 +162,22 @@ def register(app: FastAPI) -> None:
             }
             for a in _acc.list_all_accounts()
         ]
-        return JSONResponse(content={"accounts": rows})
+        return JSONResponse(content={"accounts": rows, "forms": _acc.credential_forms()})
 
     @app.post("/api/channels/accounts")
     def add_account(request: Request, req: AddAccountRequest):
         _require_local_request(request)
         from openprogram.interfaces.channels import accounts as _acc
-        from openprogram.interfaces.server.request_validation import (
-            validate_channel_account_credentials,
-        )
 
         try:
-            ch, acct_id, creds = validate_channel_account_credentials(
-                req.channel, req.account_id, req.token, req.app_token,
-            )
+            _acc.sign_in(req.channel, req.account_id, req.credentials)
         except ValueError as exc:
             raise HTTPException(400, said(exc)) from exc
-        try:
-            _acc.create(ch, acct_id)
-        except ValueError:
-            # already exists — fall through to credential update
-            pass
-        try:
-            _acc.save_credentials(ch, acct_id, creds)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
-        return JSONResponse(
-            content={"ok": True, "channel": ch, "account_id": acct_id},
-        )
+        return JSONResponse(content={
+            "ok": True, "channel": req.channel.strip().lower(), "account_id": req.account_id.strip(),
+        })
 
     @app.delete("/api/channels/accounts/{channel}/{account_id}")
     def remove_account(request: Request, channel: str, account_id: str):
@@ -392,24 +339,6 @@ def register(app: FastAPI) -> None:
                 detail=tr("pending pairing code not found or expired", "配对码不存在或已过期"),
             )
         return JSONResponse(content={"ok": True, "user_id": user_id})
-
-    @app.post("/hooks/channels/{platform}/{account_id}")
-    async def channel_webhook(platform: str, account_id: str, request: Request):
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in request.stream():
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > _MAX_CHANNEL_WEBHOOK_BYTES:
-                return JSONResponse({"error": "payload_too_large"}, status_code=413)
-            chunks.append(chunk)
-        body = b"".join(chunks)
-        headers = {k.lower(): v for k, v in request.headers.items()}
-        status_code, payload = await asyncio.to_thread(
-            _dispatch_channel_webhook, platform, account_id, headers, body,
-        )
-        return JSONResponse(content=payload, status_code=status_code)
 
     @app.delete("/api/channels/access/{channel}/{account_id}/{user_id}")
     def revoke_pairing(

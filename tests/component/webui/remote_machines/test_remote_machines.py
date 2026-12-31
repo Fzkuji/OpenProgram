@@ -230,7 +230,7 @@ def test_the_other_worker_is_told_how_the_page_reads_a_conversation_first(cfg_pa
         "token": "opd1.0123456789abcdef.secret", "device_id": "0123456789abcdef"}})
     socket = _Socket()
 
-    async def opened(routes, token, *, preferred=""):
+    async def opened(routes, token, *, preferred="", known=False):
         return routes[0], socket
 
     monkeypatch.setattr(links, "open_best_socket", opened)

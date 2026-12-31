@@ -9,15 +9,17 @@ from __future__ import annotations
 import asyncio
 import importlib
 import os
+import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from openprogram.host import sandbox
 from openprogram.host._platform.command_shell import msys_path
 from openprogram.state.worktree.context import reset_worktree, set_worktree
-from openprogram.state.worktree.manager import WorktreeManager, _reset_manager_for_tests
+from openprogram.state.worktree.manager import WorktreeError, WorktreeManager, _reset_manager_for_tests
 from openprogram.state.worktree.types import WorktreeStatus
 
 
@@ -264,6 +266,106 @@ def test_discard_removes_the_worktree_and_leaves_the_checkout(bound, repo):
     assert not Path(bound.worktree_path).exists()
     assert _git(repo, "rev-parse", "HEAD") == head
     assert bound.branch_name not in _git(repo, "branch", "--list")
+
+
+def test_unmerged_commits_are_refused_then_kept_for_a_month(bound, repo):
+    from openprogram.state.worktree.results import told
+
+    mgr, tree = WorktreeManager(), Path(bound.worktree_path)
+    for name in ("one", "two"):
+        (tree / name).write_text(name)
+        _git(tree, "add", "-A")
+        _git(tree, "commit", "-qm", name)
+    last = _git(tree, "rev-parse", "HEAD").strip()
+    with pytest.raises(WorktreeError, match="unmerged_commits: .* has 2 commits merged nowhere"):
+        mgr.discard_worktree(bound.id)
+    assert tree.is_dir()
+
+    gone = mgr.discard_worktree(bound.id, force=True)
+    assert gone.discarded_commits == [last] and last[:12] in told(gone)
+    assert bound.branch_name not in _git(repo, "branch", "--list")
+    held = lambda: _git(repo, "for-each-ref", "--contains", last).split()  # noqa: E731
+    assert last in held()
+    mgr.gc_abandoned_worktrees(now=gone.completed_at + 29 * 86_400)
+    assert last in held()
+    mgr.gc_abandoned_worktrees(now=gone.completed_at + 31 * 86_400)
+    assert held() == [] and mgr.get_worktree(bound.id).discarded_commits == []
+
+
+def test_commits_another_branch_holds_are_no_reason_to_refuse(bound, repo):
+    tree = Path(bound.worktree_path)
+    (tree / "one").write_text("one")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "one")
+    _git(repo, "merge", "-q", "--ff-only", bound.branch_name)
+    assert WorktreeManager().discard_worktree(bound.id).discarded_commits == []
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_squash_leaves_out_what_the_person_staged(bound, repo, moved):
+    mgr, tree = WorktreeManager(), Path(bound.worktree_path)
+    (tree / "feature.txt").write_text("from the branch\n")
+    if moved:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "checkout moved on")
+    (repo / "conflict.txt").write_text("not for this commit\n")
+    _git(repo, "add", "conflict.txt")
+    if moved:    # Git merges two lines of work only with nothing staged
+        with pytest.raises(WorktreeError):
+            mgr.merge_worktree(bound.id, strategy="squash", commit_pending=True)
+    else:
+        mgr.merge_worktree(bound.id, strategy="squash", commit_pending=True)
+        assert _git(repo, "show", "--format=%s", "--name-only", "HEAD").split()[-1] == "feature.txt"
+        assert (repo / "feature.txt").read_text() == "from the branch\n"
+        assert _git(repo, "rev-list", "--count", "HEAD").strip() == "2"
+    assert _git(repo, "status", "--porcelain") == "A  conflict.txt\n"
+
+
+def test_a_squash_the_repository_refuses_leaves_the_checkout_clean(bound, repo):
+    mgr, tree = WorktreeManager(), Path(bound.worktree_path)
+    (tree / "feature.txt").write_text("from the branch\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "feature")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "checkout moved on")
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises(WorktreeError, match="merge_failed"):
+        mgr.merge_worktree(bound.id, strategy="squash")
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+# --- it stays while its conversation does -------------------------------------
+
+
+def test_a_conversation_keeps_its_unchanged_worktree(bound, monkeypatch):
+    mgr, known = WorktreeManager(), {"s1": {"id": "s1"}}
+    monkeypatch.setattr("openprogram.state.store.current.current_store", lambda: SimpleNamespace(get_session=known.get))
+    later = bound.created_at + 40 * 86_400
+    assert mgr.gc_abandoned_worktrees(now=later) == []
+    known.clear()    # the conversation was deleted
+    assert mgr.gc_abandoned_worktrees(now=later) == [bound.id]
+
+
+def test_a_turn_makes_the_folder_of_its_worktree_again(bound, repo):
+    from openprogram.runtime.conversation.turn_runtime.turn_context import TurnBindings, worktree_for_turn
+
+    tree = Path(bound.worktree_path)
+    (tree / "done.txt").write_text("committed\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "work")
+    req = SimpleNamespace(session_id="s1", branch_id="b1", sandbox_enabled=False)
+    shutil.rmtree(tree)
+    assert worktree_for_turn(req).id == bound.id
+    assert (tree / "done.txt").read_text() == "committed\n"
+    assert _git(tree, "branch", "--show-current").strip() == bound.branch_name
+
+    # When that is not possible, the turn fails instead of working in the project folder.
+    shutil.rmtree(tree)
+    _git(repo, "worktree", "prune")
+    _git(repo, "checkout", "-q", bound.branch_name)
+    with pytest.raises(WorktreeError, match="is gone and could not be made again"):
+        TurnBindings.bind(req=req, assistant_msg_id="a1", db=None)
 
 
 # --- the worker actions the input box uses -----------------------------------

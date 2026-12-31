@@ -48,7 +48,7 @@
 <tr><th scope="row">Text in pieces</th><td>In highlighted code, the editor and terminal rows a name is followed into the pieces beside it, up to the end of the line. The file tree's shadow root is observed too, and the two halves of a shortened file name are read together. A label in an SVG drawing is left out as a whole (<code translate="no">data-personal-label</code>), because a highlight does not change its colour</td><td>A name wrapped over two rows is found across them</td></tr>
 <tr><th scope="row">Own name and picture</th><td><code translate="no">useUserProfile</code> gives the neutral profile; <code translate="no">data-personal</code> covers a box as a whole</td><td>Text like any other</td></tr>
 <tr><th scope="row">Fields</th><td>Covered while they are not being written in</td><td>Covered</td></tr>
-<tr><th scope="row">Leaves the page</th><td>Notifications of the App go through <code translate="no">withoutPersonal</code></td><td>None</td></tr>
+<tr><th scope="row">Leaves the page</th><td>The Worker covers a notification before it sends it (<code translate="no">interfaces/server/owner_notices.py</code>)</td><td>None</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -57,7 +57,7 @@
 <tr><th scope="row">What is found</th><td>E-mail addresses and the folder after <code translate="no">Users</code> or <code translate="no">home</code> by their form; names from <code translate="no">GET /api/personal-info</code>: computers, paired devices, system user, Git user, the accounts at GitHub (the file of <code translate="no">gh</code>) and GitLab, model and channel accounts. A name must stand alone, so <em>Will</em> does not cover <em>Willow</em></td></tr>
 <tr><th scope="row">The names</th><td>Read when hiding is on, for the owner only, with <code translate="no">no-store</code>. The browser keeps them only while it is on, for the next first frame. A source that cannot be read leaves out its own names. An account that is added while hiding is on is read with the next change of accounts, at most once in ten seconds</td></tr>
 <tr><th scope="row">Cost</th><td>Off, nothing observes. On, one regular expression per new text or per drawn row, never the whole conversation again</td></tr>
-<tr><th scope="row">New component</th><td>Text needs nothing. A picture, a canvas or an attribute that shows a name gets <code translate="no">data-personal</code>; text sent outside the page goes through <code translate="no">withoutPersonal</code></td></tr>
+<tr><th scope="row">New component</th><td>Text needs nothing. A picture, a canvas or an attribute that shows a name gets <code translate="no">data-personal</code></td></tr>
 </tbody>
 </table>
 

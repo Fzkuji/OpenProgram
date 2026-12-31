@@ -179,6 +179,25 @@ test("row actions carry the task's name and a pause PATCHes enabled", async () =
   await view.unmount();
 });
 
+test("Run now starts a task from its row and says what came of it", async () => {
+  let refuse = false;
+  const calls = stubFetch([
+    ["/api/scheduler/tasks/1/run", () => refuse
+      ? json(400, { error: { message: "The previous run has not finished." } }) : json(200, { started_now: 1 })],
+    ["/api/scheduler/tasks", () => json(200, [{ id: "1", title: "Daily brief", type: "recurring", enabled: false, prompt: "p", cron: "0 8 * * 1-5", memory_refs: [] }])],
+    ["/api/memory/refs", () => json(200, [])],
+  ]);
+  const view = await render(h(SchedulerPage));
+  await view.act(settle);
+  await view.act(async () => { button(view.container, "Run now Daily brief").click(); await settle(); });
+  assert.deepEqual(calls.at(-1), ["/api/scheduler/tasks/1/run", "POST"]);
+  assert.match(view.container.querySelector('[role="status"]').textContent, /“Daily brief” is running/);
+  refuse = true;
+  await view.act(async () => { button(view.container, "Run now Daily brief").click(); await settle(); });
+  assert.match(view.container.querySelector('[role="alert"]').textContent, /previous run has not finished/);
+  await view.unmount();
+});
+
 test("a one-time task that has fired shows how it ended, is not counted as active and cannot be paused", async () => {
   const once = { type: "once", enabled: true, run_at: "2026-11-07T15:30:00+08:00", memory_refs: [] };
   stubFetch([

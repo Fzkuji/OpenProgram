@@ -582,7 +582,7 @@ def _native_executor() -> str:
     try:
         from openprogram.host.worker.process import worker_executable
         candidate = Path(worker_executable()).resolve()
-        if candidate.is_file() and candidate.name in {'OpenProgram', 'OpenProgram Dev'}:
+        if candidate.is_file() and candidate.name == 'OpenProgram':
             return str(candidate)
     except (OSError, RuntimeError, ImportError):
         _log.debug('named runtime executor unavailable', exc_info=True)

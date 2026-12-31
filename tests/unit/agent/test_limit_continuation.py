@@ -209,7 +209,6 @@ def test_a_cancel_and_the_setting_keep_it_from_starting_and_asking_starts_it(wor
     ({"background": True, "speaker_id": "runtime/always_on"}, "check_in"),
     ({"source": "cli"}, "one_shot"),
     ({"source": "api"}, "one_shot"),
-    ({"source": "mesh"}, "one_shot"),
 ])
 def test_a_turn_something_else_goes_on_with_says_so(world, request_fields, why):
     reply = _limit(world, **request_fields)
@@ -373,3 +372,13 @@ def test_the_chat_draws_no_message_for_it():
     assert not is_runtime_prompt(request)
     row = _user_row({"content": "x", "display": "runtime", "trigger": "limit_reset"}, "m1", 1, None)
     assert row["trigger"] == "limit_reset"
+
+
+def test_messages_that_wait_go_after_the_continuation_or_at_the_reset(world):
+    assert limits.messages_wait_until(SID, "main") is None
+    reply = _limit(world)
+    seen = limits.view(SID, reply)
+    assert limits.messages_wait_until(SID, "main") == pytest.approx(seen["continues_at"])
+    assert limits.messages_wait_until(SID, "other") is None
+    limits.cancel(SID, reply)
+    assert limits.messages_wait_until(SID, "main") == pytest.approx(seen["resets_at"])

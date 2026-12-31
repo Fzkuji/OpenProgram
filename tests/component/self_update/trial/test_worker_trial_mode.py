@@ -8,7 +8,8 @@ import sys
 import textwrap
 import time
 
-from openprogram.operations.self_update.delivery import launcher
+from openprogram.operations.self_update.control import switch
+from openprogram.operations.self_update.delivery import controller
 from openprogram.operations.self_update.trial import instance, sandbox
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.operations.worker.runner import trial_mode
@@ -21,12 +22,12 @@ def test_trial_mode_follows_the_environment(monkeypatch):
     assert trial_mode() is True
 
 
-def test_a_trial_never_reaches_the_service_manager(monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_TRIAL", "1")
+def test_a_trial_never_starts_a_controller(monkeypatch):
     def forbidden(*_args, **_kwargs):
         raise AssertionError("must not submit")
-    monkeypatch.setattr(launcher, "_submit_supervisor", forbidden)
-    assert launcher.launch_supervisor("su_anything", resume=True).label.endswith("su_anything")
+    monkeypatch.setattr(controller, "launch_controller", forbidden)
+    monkeypatch.setenv("OPENPROGRAM_TRIAL", "1")
+    switch.launch("su_anything")
 
 
 def test_what_a_failed_trial_left_goes_after_seven_days(tmp_path):

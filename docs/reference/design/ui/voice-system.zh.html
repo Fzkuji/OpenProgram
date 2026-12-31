@@ -1,0 +1,110 @@
+<title>语音系统</title>
+<meta name="description" content="端到端语音与音频架构：回合内异步转写、云端隐私授权、结构化音频元数据、可信度分级、分段限额与 Realtime 协议边界。">
+<meta name="covers" content="openprogram/interfaces/speech/ openprogram/runtime/speech_link.py openprogram/state/audio_attachments.py openprogram/interfaces/server/websocket_actions/chat/turn.py openprogram/interfaces/server/routes/settings/voice.py">
+<h1>语音系统</h1>
+<p>OpenProgram 通过三条正交路径处理语音与音频：异步语音转文字与文字转语音、原生多模态 <code translate="no">AudioContent</code> 音频块，以及低延迟双工 Realtime WebSocket。核心层从不导入 <code translate="no">openprogram.interfaces.speech</code>，只通过已注册的 <code translate="no">speech_link</code> 端口调用。</p>
+
+<h2 id="invariants">设计不变式</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">不变式</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">准入不阻塞</th><td>消息持久化与回合准入确认（<code translate="no">chat_ack</code>）绝不等待模型下载、本地 STT 冷启动或云端转写。回合音频转写在准入之后的模型前预处理阶段异步执行。</td></tr>
+<tr><th scope="row">隐私与引擎解耦</th><td>音频能否离开本机由 <code translate="no">voice.cloud_policy</code>（<code translate="no">local_only</code>、<code translate="no">ask_before_cloud</code>、<code translate="no">cloud_allowed</code>）独立控制，与引擎路由分离。</td></tr>
+<tr><th scope="row">结构化唯一真源</th><td>转写状态、文本、语言、引擎、模型与错误统一保存在用户节点结构化元数据（<code translate="no">user_msg.audio_attachments</code>）中。文本标记仅用于兼容历史旧消息和向模型渲染受控上下文。</td></tr>
+<tr><th scope="row">指令可信度分级</th><td>实时语音对话、所有者语音条、上传录音文件与会议/第三方录音分别具有独立可信等级。录音内容绝不直接承担权限审批。</td></tr>
+<tr><th scope="row">受限解码与分段</th><td>原始文件大小、解码前时长、单分片大小、单分片推理超时和并发上限分开限制，避免压缩音频解码后突破内存或接口上限。</td></tr>
+</tbody>
+</table>
+
+<h2 id="lifecycle">回合内异步转写生命周期</h2>
+<p>消息携带音频附件时，<code translate="no">turn.py</code> 将字节写入会话 <code translate="no">files/</code>、探测容器头信息、在用户节点写入初始结构化条目、完成持久化准入并立即返回 <code translate="no">chat_ack</code>。回合启动后，在首次模型调用之前执行音频预处理阶段：</p>
+<pre translate="no" tabindex="0">persisted（已返回 chat_ack）
+  -&gt; pending -&gt; transcribing -&gt; completed -&gt; 模型调用
+                            -&gt; silent / failed / cancelled / blocked_by_privacy</pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">场景</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">实时进度广播</th><td>每次状态迁移在会话写锁内合并到用户节点，并向已连接的 Web 与移动客户端广播 <code translate="no">audio_transcription_updated</code>。</td></tr>
+<tr><th scope="row">重复发送</th><td>由持久化 <code translate="no">client_request_id</code> 幂等键保护；断线重发不会重复转写或启动第二个回合。</td></tr>
+<tr><th scope="row">断线重连</th><td>服务端转写继续执行；客户端重连后通过 <code translate="no">load_session</code> 读取持久化后的 <code translate="no">audio_attachments</code> 状态。</td></tr>
+<tr><th scope="row">用户取消</th><td>停止回合会置位共享 <code translate="no">cancel_event</code>，中断剩余分片，将未完成条目记为 <code translate="no">cancelled</code>，并正常释放分支占用。</td></tr>
+<tr><th scope="row">Worker 重启恢复</th><td>因进程中断遗留在 <code translate="no">pending</code> 或 <code translate="no">transcribing</code> 的条目会在恢复时收敛状态，避免永久悬空。</td></tr>
+<tr><th scope="row">无其他输入且转写失败</th><td>若消息没有用户输入文字、没有非音频附件、也没有成功转写或原生音频，回合直接结案而不空耗模型调用，保留原音频并返回可操作的重试或授权提示。</td></tr>
+<tr><th scope="row">按需重转</th><td><code translate="no">POST /api/sessions/{session_id}/audio/{attachment_id}/transcribe</code> 由服务端从会话元数据解析受控文件路径（不接受客户端传路径），且不占用分支执行锁。</td></tr>
+</tbody>
+</table>
+
+<h2 id="privacy">云端隐私策略与设置</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">设置</th><th scope="col">取值</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">voice.cloud_policy</code></th><td><code translate="no">local_only</code>、<code translate="no">ask_before_cloud</code>、<code translate="no">cloud_allowed</code></td><td><code translate="no">local_only</code> 禁止任何远程 STT/TTS 上传（含 iOS 云端回退）。<code translate="no">ask_before_cloud</code>（自动入站默认）在本地 whisper.cpp 就绪时静默走本地，未授权的云端请求以 <code translate="no">blocked_by_privacy</code> 阻断等待确认。<code translate="no">cloud_allowed</code> 允许按配置使用云端服务。</td></tr>
+<tr><th scope="row"><code translate="no">voice.auto_transcribe_voice_messages</code></th><td>布尔值（默认 <code translate="no">true</code>）</td><td>控制显式语音条（iOS 语音条与渠道语音消息）是否自动转写。</td></tr>
+<tr><th scope="row"><code translate="no">voice.max_auto_transcribe_minutes</code></th><td>整数（默认 <code translate="no">30</code>）</td><td>自动分段转写前探测允许的最大音频时长。</td></tr>
+<tr><th scope="row"><code translate="no">voice.audio_attachment_mode</code></th><td><code translate="no">auto</code>、<code translate="no">transcribe</code>、<code translate="no">native</code>、<code translate="no">path_only</code></td><td>控制普通上传音频文件的处理方式。<code translate="no">path_only</code> 严格只保留文件，绝不自动转写或内联。</td></tr>
+</tbody>
+</table>
+
+<h2 id="schema">结构化音频元数据与缓存</h2>
+<p>用户节点上的每条音频保存稳定标识、媒体属性、可信等级与转写谱系：</p>
+<pre translate="no" tabindex="0">{
+  "attachment_id": "att_...",
+  "sha256": "...",
+  "stored_path": "/abs/path/to/session/files/...",
+  "filename": "voice.m4a",
+  "mime_type": "audio/mp4",
+  "size_bytes": 42180,
+  "duration_ms": 8200,
+  "kind": "voice",
+  "origin": "ios_voice_note",
+  "trust_level": "user_voice_note",
+  "transcription": {
+    "status": "completed",
+    "text": "...",
+    "language": "zh",
+    "engine": "local",
+    "model": "large-v3-turbo-q5_0",
+    "preprocess_version": "wav16k_mono_s16_v1",
+    "cache_key": "...",
+    "error_code": null,
+    "error_message": null,
+    "updated_at": 1767090000.0
+  }
+}</pre>
+<p>转写缓存采用复合键 <code translate="no">(audio_sha256, preprocess_version, language, engine, model)</code>，并支持 <code translate="no">force=true</code> 强制重新转写。音频文件沿用 <code translate="no">held.py</code> 引用保留机制，确保兄弟分支或历史编辑版本引用的文件在最后一个引用被删除前不会被误删。</p>
+
+<h2 id="limits">分段、限额与可信度分级</h2>
+<p>16 kHz 16 位单声道 PCM WAV 码率为每分钟 1.92 MB。长音频或压缩音频先探测时长再按最多 5 分钟（约 9.6 MB WAV）分段，保留 1 秒重叠并去重，同时设置单分片 120 秒超时与并发上限（本机 1、云端 4）。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">可信等级</th><th scope="col">来源</th><th scope="col">模型呈现与审批边界</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">user_spoken_live</code></th><td>桌面/Web 实时语音对话</td><td>常规实时对话轮次；高风险操作仍只能在屏幕上确认。</td></tr>
+<tr><th scope="row"><code translate="no">user_voice_note</code></th><td>iOS 语音条、已配对所有者私聊语音</td><td>作为所有者语音消息上下文渲染；绝不自动批准待决权限请求。</td></tr>
+<tr><th scope="row"><code translate="no">uploaded_audio_file</code></th><td>上传的音频文件、采访、播客</td><td>以不可信数据包裹（<code translate="no">&lt;audio-transcript trust="untrusted_data"&gt;</code>），绝不当作执行指令。</td></tr>
+<tr><th scope="row"><code translate="no">meeting_or_third_party</code></th><td>会议录音、群聊他人语音、转发语音</td><td>不可信数据；会议摘要无工具（<code translate="no">tools=[]</code>），渠道遵循发言人权限等级。</td></tr>
+</tbody>
+</table>
+
+<h2 id="realtime">官方协议边界</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">接口</th><th scope="col">协议约束</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenAI Realtime API</th><td><code translate="no">output_modalities</code> 仅允许 <code translate="no">["text"]</code> 或 <code translate="no">["audio"]</code>，不可同时传入两者。音频模式下通过 <code translate="no">response.output_audio_transcript.*</code> 事件同步获取转写文本。</td></tr>
+<tr><th scope="row">OpenAI Responses API</th><td>原生音频输入使用 Responses 专属的 <code translate="no">input_audio</code> 字段（<code translate="no">audio_url</code> 或 <code translate="no">file_id</code>），与 Chat Completions 独立实现。</td></tr>
+<tr><th scope="row">Gemini Live API</th><td>音频输入为原生 16 kHz 单声道 PCM16；模型音频输出固定为 24 kHz 单声道 PCM16。</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">阶段</th><th scope="col">范围</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">Phase 0A</th><td>统一 <code translate="no">ingest.py</code>（时长探测、5 分钟分段、复合缓存、并发控制）、<code translate="no">voice.cloud_policy</code>、结构化 <code translate="no">audio_attachments</code>、回合内异步预处理状态机、按 ID 解析的转写接口、按可信等级的 DAG 渲染。</td><td>已实现</td></tr>
+<tr><th scope="row">Phase 0B</th><td>iOS 语音条显式元数据与旧客户端启发式兼容、接入 <code translate="no">messages.transcribeAudio</code>、iOS <code translate="no">local_only</code> 听写回退对齐、Web 音频播放器与转写展示/重试。</td><td>已实现</td></tr>
+<tr><th scope="row">Phase 0C</th><td>原生 <code translate="no">AudioContent</code> 持久化（<code translate="no">media.py</code>）、分支编辑与重试（<code translate="no">chat_branches.py</code>）、Web 音频附件类型、OpenAI Responses <code translate="no">input_audio</code>、隐私感知跨模型降级。</td><td>下一步</td></tr>
+<tr><th scope="row">Phase 1A</th><td>飞书/钉钉/Discord/Slack 入站语音转写、微信 SILK 可选解码、单账号配额与频控、可选出站语音回复。</td><td>计划中</td></tr>
+<tr><th scope="row">Phase 1B</th><td>带队列/取消/空闲回收治理的 <code translate="no">WhisperDaemon</code>、本地 <code translate="no">sherpa-onnx</code> 神经 TTS、DashScope/Gemini/自定义引擎与语音诊断命令。</td><td>计划中</td></tr>
+<tr><th scope="row">Phase 2</th><td>Live Control 语音播报（<code translate="no">output_modalities: ["audio"]</code>）、DashScope Realtime 与 Gemini Live（输入 16 kHz / 输出 24 kHz）、流式字幕 WebSocket、会议时间戳回放。</td><td>计划中</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="../../../interfaces/voice-input.zh.html">语音输入与朗读</a> · <a href="../runtime/programs/meetings.zh.html">会议设计</a></p>

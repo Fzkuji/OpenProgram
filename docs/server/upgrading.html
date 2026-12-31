@@ -51,6 +51,11 @@
 </tbody>
 </table>
 
+<h2 id="into-the-app">Install a commit into the App</h2>
+<p>With the App installed from sealed versions (<code translate="no">~/.openprogram/runtime/versions</code>), a checkout on macOS or Linux can install one of its commits there. This uses the App's own data; the App restarts its Worker, and takes a version back that does not serve.</p>
+<pre translate="no"><code>scripts/local-instances/update-stable.py [ref]</code></pre>
+<p>The next release replaces the commit or carries it over. Details: <a href="../reference/design/repository/integration.html#delivery">Delivery</a>.</p>
+
 <details>
 <summary>Sample output</summary>
 <pre translate="no"><code>$ openprogram upgrade status

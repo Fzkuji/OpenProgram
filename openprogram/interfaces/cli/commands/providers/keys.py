@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from typing import Optional
 
 from openprogram.host._platform.language import chinese_of, read, said, tr
@@ -77,7 +78,6 @@ def _one(provider: str, name: str) -> Optional[Credential]:
 def _used(at: Optional[float]) -> str:
     if not at:
         return tr("used never", "从未使用")
-    import time
     from openprogram.models.auth.summary import format_duration
     age = format_duration(int(max(0.0, time.time() - at) * 1000))
     return tr(f"used {age} ago", f"{age}前使用过")
@@ -113,6 +113,9 @@ def _print_list(provider: str) -> None:
               f"{_column(origin, 10)}  {_column(state, 19)}  {_used(row['last_used_at'])}")
         if row["last_error"] and row["status"] != "ready":
             print(f"       {read(row['last_error'], 'message') or ''}")
+        for model, until in row["blocked_models"].items():
+            at = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+            print("       " + tr(f"{model} paused until {at}", f"{model} 暂停使用，{at} 恢复"))
     print(tr("\n * is the one a new conversation uses now.", "\n带 * 的是新对话现在使用的。"))
 
 

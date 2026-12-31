@@ -76,15 +76,4 @@ def iter_blocking(loop: _Loop, async_iterable: Any) -> Iterator[Any]:
                 pass
 
 
-class Blocking:
-    """The blocking face of one asynchronous resource namespace."""
-
-    def __init__(self, loop: _Loop, inner: Any) -> None:
-        self._loop = loop
-        self._inner = inner
-
-    def __repr__(self) -> str:
-        return f"<{type(self).__name__}>"
-
-
-__all__ = ["Blocking", "_Loop", "iter_blocking"]
+__all__ = ["_Loop", "iter_blocking"]

@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 
 from openprogram.models.providers.failures.errors import CAUSE_QUOTA, ErrorReason, LLMError, failure_cause
-from openprogram.models.providers.failures.limit_reset import is_plan_limit, limit_name, reset_from_text
+from openprogram.models.providers.failures.limit_reset import is_for_the_person, is_plan_limit, limit_name, reset_from_text, reset_time
 
 NOON = datetime(2026, 10, 8, 12, 0)  # a Thursday, this computer's time
 NOW = NOON.timestamp()
@@ -63,3 +63,17 @@ def test_a_limit_that_clears_in_seconds_stays_a_request_rate():
     exc = LLMError(message="You have exhausted your capacity on this model. Your quota will reset after 12s.",
                    reason=ErrorReason.RATE_LIMIT, provider="gemini-cli-harness")
     assert failure_cause(exc, now=NOW) is None
+
+
+@pytest.mark.parametrize("cause, reset", [
+    ({"cause": "credentials_unavailable", "credentials": [
+        {"id": "a", "state": "quota", "back_at": 500.0}, {"id": "b", "state": "cooling", "back_at": 300.0}]}, 300.0),
+    ({"cause": "credentials_unavailable", "pinned": "a", "credentials": [
+        {"id": "a", "state": "quota", "back_at": 500.0}, {"id": "b", "state": "cooling", "back_at": 300.0}]}, 500.0),
+    ({"cause": "credentials_unavailable", "credentials": [{"id": "a", "state": "no_credit", "back_at": None}]}, None),
+    ({"cause": "quota_exhausted", "resets_at": None}, None),
+])
+def test_a_reply_without_a_reset_is_for_the_person(cause, reset):
+    row = {"status": "error", "error_cause": cause}
+    assert (reset_time(row, 0.0) or (None,))[0] == reset
+    assert is_for_the_person(row) is (reset is None)

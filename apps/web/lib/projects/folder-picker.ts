@@ -1,3 +1,6 @@
+import type { DesktopBridge } from "../desktop/bridge/bridge-api";
+import { canBrowseLocalFiles } from "../files/local-file-url";
+
 export interface FolderPickerResponse {
   path?: string | null;
   unsupported?: boolean;
@@ -44,15 +47,33 @@ async function postFolderPicker(
   return { ok: response.ok, status: response.status, data };
 }
 
-/** Ask the worker to open its native folder picker.
-
-``unsupported`` is intentionally distinct from cancellation: headless Linux
-must open the manual server-path dialog, while an ordinary Cancel is a no-op.
-*/
+/** Ask for an OS-native folder chooser.
+ *
+ * Inside the desktop shell connected to a local worker, invokes Electron's
+ * in-process `dialog.showOpenDialog` directly (zero subprocess overhead, native
+ * window-attached sheet). Outside the desktop shell (or in older shells), posts
+ * to the worker's `/api/pick-folder` endpoint.
+ *
+ * ``unsupported`` is intentionally distinct from cancellation: headless Linux
+ * must open the manual server-path dialog, while an ordinary Cancel is a no-op.
+ */
 export async function requestNativeFolder(
   start = "",
   fetcher: FolderPickerFetch = fetch,
 ): Promise<FolderPickerResponse> {
+  if (fetcher === fetch && canBrowseLocalFiles()) {
+    const pick = (window as { openprogramDesktop?: DesktopBridge }).openprogramDesktop?.pickFolder;
+    if (typeof pick === "function") {
+      try {
+        const picked = await pick(start || undefined);
+        if (picked && !picked.unsupported) {
+          return { path: picked.path ?? null, unsupported: false };
+        }
+      } catch {
+        // Older or mismatched shell: fall back to the worker endpoint.
+      }
+    }
+  }
   const result = await postFolderPicker(start ? { start } : {}, fetcher);
   if (!result.ok || !result.data) {
     throw new FolderPickerRequestError(

@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,13 @@ from ..management.transaction import TransactionError, workspace_revision
 from ..workspace_layout import is_internal_path
 from ..markdown import read_topic_tree
 from ..markdown.parser import read_topic_text
-from .fusion import CANDIDATE_MULTIPLIER, embedding_weight, fuse
+from .fusion import (
+    CANDIDATE_MULTIPLIER,
+    CJK_BYPASS_RATIO,
+    cjk_ratio,
+    embedding_weight,
+    fuse,
+)
 
 DERIVED_DIRS = ("timeline",)
 DERIVED_FILES = ("recent_events.jsonl", "relations.json")
@@ -103,6 +110,7 @@ def status(
     *,
     embedding_available: bool | None = None,
     include_path: bool = False,
+    wait_s: float | None = None,
 ) -> dict[str, Any]:
     """Committed workspace counts. Never rebuilds and never calls a model.
 
@@ -154,7 +162,11 @@ def status(
             if embedding_available is None
             else embedding_available
         ),
-        "writer": writer_status(root, topics=tree),
+        "writer": (
+            writer_status(root, topics=tree)
+            if wait_s is None
+            else writer_status(root, topics=tree, wait_s=wait_s)
+        ),
         "verification": verification_status(root),
     }
 
@@ -407,6 +419,68 @@ def grep(
     return {"matches": matches, "total": total, "truncated": total > len(matches)}
 
 
+def _annotate_explain_hit(
+    hit: dict[str, Any],
+    *,
+    passed: bool,
+    reason: str | None,
+    resolved_method: str = "",
+) -> dict[str, Any]:
+    matched_by = list(hit.get("matched_by") or [])
+    if not matched_by and resolved_method in ("bm25", "embedding"):
+        matched_by = [resolved_method]
+    return {
+        **hit,
+        "matched_by": matched_by,
+        "lexical_score": hit.get("lexical_score"),
+        "bm25_score": hit.get("bm25_score"),
+        "coverage": hit.get("coverage"),
+        "similarity": hit.get("similarity"),
+        "final_score": hit.get("final_score", hit.get("similarity", hit.get("score"))),
+        "passed_recall": passed,
+        "filter_reason": reason,
+    }
+
+
+def _explain_response(
+    *,
+    method: str,
+    resolved_method: str,
+    spec: Any,
+    cjk_bypassed: bool,
+    raw_results: list[dict[str, Any]],
+) -> dict[str, Any]:
+    from ..local_backend import partition_relevant
+
+    kept, dropped = partition_relevant(
+        raw_results,
+        min_similarity=getattr(spec, "min_similarity", None),
+        score_margin=getattr(spec, "score_margin", None),
+    )
+    return {
+        "method": method,
+        "resolved_method": resolved_method,
+        "embedding_model": getattr(spec, "model_id", ""),
+        "multilingual": bool(getattr(spec, "multilingual", False)),
+        "cjk_bypassed": cjk_bypassed,
+        "results": [
+            _annotate_explain_hit(
+                hit, passed=True, reason=None, resolved_method=resolved_method,
+            )
+            for hit in kept
+        ],
+        "filtered_out": [
+            _annotate_explain_hit(
+                hit,
+                passed=False,
+                reason=str(hit.get("filter_reason") or "filtered"),
+                resolved_method=resolved_method,
+            )
+            for hit in dropped
+        ],
+    }
+
+
 def search(
     memory_dir: Path,
     query: str,
@@ -419,6 +493,8 @@ def search(
     hybrid_weighting: str | None = None,
     file_boost: bool | None = None,
     wait: float | None = None,
+    context_terms: Sequence[str] | None = None,
+    explain: bool = False,
 ) -> dict[str, Any]:
     """Rank Topic blocks for ``query``.
 
@@ -427,9 +503,15 @@ def search(
     when offline or unavailable. Explicit ``embedding`` or ``hybrid`` still
     surfaces ``EMBEDDING_UNAVAILABLE`` if local embeddings cannot run.
 
+    When an English-only encoder (``multilingual=False``) handles a CJK query
+    (CJK character share >= ``CJK_BYPASS_RATIO``), hybrid mode bypasses the
+    embedding channel and falls back to BM25+CJK to avoid ``[UNK]`` collisions.
+
     ``hybrid_weighting`` and ``file_boost`` tune ``method="hybrid"``; left
     unset they come from the Memory settings. ``wait`` is how many seconds
     changed files are read for before the search answers from what is indexed.
+    When ``explain=True``, returns per-channel scores, resolved method metadata,
+    and ``filtered_out`` items with rejection reasons.
     """
     if method not in ("auto", "bm25", "embedding", "hybrid"):
         raise TransactionError(
@@ -441,36 +523,84 @@ def search(
     root = Path(memory_dir).resolve()
     until = None if wait is None else time.monotonic() + wait
     effective_prefix = path_prefix
+    try:
+        from . import embedding_model
+
+        spec = embedding_model.resolve_model_spec()
+    except Exception:  # noqa: BLE001
+        spec = None
+    multilingual = bool(getattr(spec, "multilingual", True))
     resolved_method = (
         ("hybrid" if embedding_is_available() else "bm25")
         if method == "auto" else method
     )
+    semantic_query = (
+        f"{query} {' '.join(str(t) for t in context_terms)}".strip()
+        if context_terms else query
+    )
+    cjk_bypassed = False
+    if (
+        resolved_method == "hybrid"
+        and not multilingual
+        and max(cjk_ratio(query), cjk_ratio(semantic_query)) >= CJK_BYPASS_RATIO
+    ):
+        resolved_method = "bm25"
+        cjk_bypassed = True
     if resolved_method == "embedding":
-        return {"method": "embedding", "results": _embedding_search(
-            root, query, capped, effective_prefix, date_from, date_to, wait,
-        )}
+        emb_results = _embedding_search(
+            root, semantic_query, capped, effective_prefix, date_from, date_to, wait,
+        )
+        if explain:
+            return _explain_response(
+                method=method,
+                resolved_method="embedding",
+                spec=spec,
+                cjk_bypassed=False,
+                raw_results=emb_results,
+            )
+        return {"method": "embedding", "results": emb_results}
     index = _bm25_index(root)
     # Hybrid ranks a wider pool than it returns, so fusion can reorder it.
     pool = capped * CANDIDATE_MULTIPLIER if resolved_method == "hybrid" else capped
-    hits = index.search(
-        query,
-        top_k=pool,
-        path_prefix=effective_prefix,
-        date_from=date_from,
-        date_to=date_to,
-        wait=wait,
-    )
+    bm25_kwargs: dict[str, Any] = {
+        "top_k": pool,
+        "path_prefix": effective_prefix,
+        "date_from": date_from,
+        "date_to": date_to,
+        "wait": wait,
+    }
+    if context_terms:
+        bm25_kwargs["context_terms"] = context_terms
+    hits = index.search(query, **bm25_kwargs)
     lexical = [_present(hit) for hit in hits]
     if resolved_method == "bm25":
-        return {"method": "bm25", "results": lexical[:capped]}
+        bm25_results = lexical[:capped]
+        if explain:
+            return _explain_response(
+                method=method,
+                resolved_method="bm25",
+                spec=spec,
+                cjk_bypassed=cjk_bypassed,
+                raw_results=bm25_results,
+            )
+        return {"method": "bm25", "results": bm25_results}
     try:
         semantic = _embedding_search(
-            root, query, pool, effective_prefix, date_from, date_to,
+            root, semantic_query, pool, effective_prefix, date_from, date_to,
             None if until is None else max(0.0, until - time.monotonic()),
         )
     except TransactionError as exc:
         if method == "auto" and exc.code == "EMBEDDING_UNAVAILABLE":
-            return {"method": "bm25", "results": lexical[:capped]}
+            bm25_results = lexical[:capped]
+            if explain:
+                return _explain_response(
+                    method=method,
+                    resolved_method="bm25",
+                    spec=spec,
+                    cjk_bypassed=False,
+                    raw_results=bm25_results,
+                )
+            return {"method": "bm25", "results": bm25_results}
         raise
     if hybrid_weighting is None or file_boost is None:
         from ..management.config import load_memory_config
@@ -480,24 +610,24 @@ def search(
             hybrid_weighting = config.hybrid_weighting
         if file_boost is None:
             file_boost = config.hybrid_file_boost
-    try:
-        from . import embedding_model
-
-        multilingual = embedding_model.active_model_is_multilingual()
-    except Exception:  # noqa: BLE001
-        multilingual = True
-    return {
-        "method": "hybrid",
-        "results": fuse(
-            lexical,
-            semantic,
-            embedding_share=embedding_weight(
-                query, hybrid_weighting, multilingual_encoder=multilingual,
-            ),
-            file_boost=file_boost,
-            top_k=capped,
+    fused = fuse(
+        lexical,
+        semantic,
+        embedding_share=embedding_weight(
+            query, hybrid_weighting, multilingual_encoder=multilingual,
         ),
-    }
+        file_boost=file_boost,
+        top_k=capped,
+    )
+    if explain:
+        return _explain_response(
+            method=method,
+            resolved_method="hybrid",
+            spec=spec,
+            cjk_bypassed=False,
+            raw_results=fused,
+        )
+    return {"method": "hybrid", "results": fused}
 
 
 def _embedding_search(
@@ -560,7 +690,7 @@ def _present(hit: dict[str, Any]) -> dict[str, Any]:
     keep = (
         "event_id", "path", "line", "headings", "date", "dates",
         "content", "refs", "origin", "final_score", "score", "similarity",
-        "coverage",
+        "coverage", "lexical_score", "bm25_score",
     )
     result = {key: hit[key] for key in keep if key in hit}
     if "event_id" not in result and hit.get("event"):

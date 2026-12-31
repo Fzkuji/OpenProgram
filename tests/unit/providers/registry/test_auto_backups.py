@@ -14,10 +14,13 @@ from openprogram.models.providers.failures.errors import LLMError
 from openprogram.models.providers.streaming.routing import AdaptiveModelRouter
 from openprogram.models.providers.streams.stream_retry import ProviderStreamError
 from openprogram.models.providers.structured_output import StructuredOutputCapabilities
-from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, TextContent
+from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, ModelCost, TextContent
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
 from openprogram.runtime.conversation.session_settings import session_model
 from tests.unit.providers.registry.test_auto_model import BIG, HARD, MID, MINI, enabled  # noqa: F401
+
+#: Of the class of ``MID``, for less.
+CHEAPER = MID.model_copy(update={"id": "acme-two", "cost": ModelCost(input=1.5, output=7.5)})
 
 
 @pytest.fixture
@@ -76,43 +79,30 @@ def _ended(req, status="completed", switch=None):
 
 def test_a_long_conversation_stays_on_a_stronger_model_that_has_it_cached(enabled, left_out, monkeypatch):  # noqa: F811
     assert _said(HARD, monkeypatch=monkeypatch).model_override == "other/other-opus"
-    # The balanced model has done well: its score for an easy message is far above the strong one's.
-    arm = enabled.store.get_or_init_arm("default", "auto:acme/acme-one", model="acme/acme-one", tier="balanced", dim=8)
-    for _ in range(200):
-        enabled.store.update_arm_posterior("default", arm.arm_id, model=arm.model, tier=arm.tier,
-                                           features=[0.0] * arm.dim, reward=1.0, success=True)
+    assert auto_model.choose("yes, do it", record=False) is MID
     follow_up = _said("yes, do it", context=150_000, monkeypatch=monkeypatch)
     assert follow_up.model_override == "other/other-opus" and follow_up.auto_choice["why"] == "kept"
-    # With nothing worth keeping in the cache, the message alone decides.
-    assert _said("yes, do it", monkeypatch=monkeypatch).model_override == "acme/acme-one"
+    # With little worth keeping in the cache, the message alone decides.
+    assert _said("yes, do it", context=2_000, monkeypatch=monkeypatch).model_override == "acme/acme-one"
 
 
 def test_a_conversation_does_not_move_between_two_models_of_a_class(enabled, left_out, monkeypatch):  # noqa: F811
-    twin = MID.model_copy(update={"id": "acme-two"})
-    enabled.models = [MID, twin]
+    enabled.models = [MID]
     first = _said("Rename this function", monkeypatch=monkeypatch).model_override
-    other = next(m for m in enabled.models if f"{m.provider}/{m.id}" != first)
-    # The other one has done better since.
-    for _ in range(20):
-        arm = next(a for a in enabled.store.list_arms("default") if a.model == first)
-        enabled.store.update_arm_posterior("default", arm.arm_id, model=arm.model, tier=arm.tier,
-                                           features=[0.0] * arm.dim, reward=0.0, success=False)
-    assert auto_model.choose("Rename that function too", record=False) is other
+    enabled.models = [MID, CHEAPER]
+    assert auto_model.choose("Rename that function too", record=False) is CHEAPER
     assert _said("Rename that function too", monkeypatch=monkeypatch).model_override == first
 
 
 @pytest.mark.parametrize("status, kept", [("completed", True), ("error", False)])
 def test_a_model_that_wrote_no_reply_is_not_kept(enabled, left_out, monkeypatch, status, kept):  # noqa: F811
-    enabled.models = [MID, MID.model_copy(update={"id": "acme-two"})]
+    enabled.models = [MID]
     announced = []
     monkeypatch.setattr("openprogram.models.usage.prefix_fingerprint.expect_break",
                         lambda session, cause: announced.append((session, cause)))
     turn = _said("Rename this function", monkeypatch=monkeypatch)
     first = turn.model_override
-    arm = next(a for a in enabled.store.list_arms("default") if a.model == first)
-    for _ in range(40):
-        enabled.store.update_arm_posterior("default", arm.arm_id, model=arm.model, tier=arm.tier,
-                                           features=[0.0] * arm.dim, reward=0.0, success=False)
+    enabled.models = [MID, CHEAPER]
     _ended(turn, status)
     # The turn's end reaches the next message at once, not when the cache would have expired.
     assert (auto_model._last_model("s", "main") == first) is kept
@@ -134,17 +124,9 @@ def test_a_failed_turn_leaves_the_model_of_another_branch(enabled, left_out, mon
 @pytest.mark.parametrize("context, stays", [(2_000, False), (150_000, True)])
 def test_an_easy_message_leaves_a_stronger_model_when_that_costs_less(enabled, left_out, monkeypatch, context, stays):  # noqa: F811
     """At 2,000 tokens the reply decides the cost, at 150,000 the conversation."""
-    from openprogram.models.providers.types import ModelCost
-    strong = BIG.model_copy(update={"cost": ModelCost(input=5.0, output=25.0, cache_read=0.5)})
-    quick = MINI.model_copy(update={"cost": ModelCost(input=1.0, output=5.0, cache_read=0.1)})
-    enabled.models = [quick, strong]
+    enabled.models = [MID, BIG]
     assert _said(HARD, monkeypatch=monkeypatch).model_override == "other/other-opus"
-    for ref, tier in (("acme/acme-mini", "fast"), ("other/other-opus", "frontier")):
-        arm = enabled.store.get_or_init_arm("default", f"auto:{ref}", model=ref, tier=tier, dim=8)
-        for _ in range(200):
-            enabled.store.update_arm_posterior("default", arm.arm_id, model=ref, tier=tier,
-                                               features=[0.0] * arm.dim, reward=1.0, success=True)
-    assert auto_model.choose("yes, do it", record=False) is quick
+    assert auto_model.choose("yes, do it", record=False) is MID
     follow_up = _said("yes, do it", context=context, monkeypatch=monkeypatch)
     assert (follow_up.model_override == "other/other-opus") is stays
 
@@ -185,28 +167,20 @@ def test_a_refreshed_cache_keeps_the_model(enabled, left_out, monkeypatch):  # n
 
 
 def test_two_branches_answer_for_their_own_model(enabled, left_out, monkeypatch):  # noqa: F811
-    told = []
-    from openprogram.models.providers.streaming import bandit_router
-    router = bandit_router.get_bandit_model_router()
-    monkeypatch.setattr(router, "record_outcome", lambda decision, **outcome: told.append(
-        (decision.selected_arm.model, outcome["quality_score"])))
     main = _said("Rename this function", monkeypatch=monkeypatch)
     side = _said(HARD, branch="side", monkeypatch=monkeypatch)
     assert main.model_override != side.model_override
     assert auto_model._last_model("s", "main") == main.model_override
     _ended(main, "error")
     _ended(side)
-    assert told == [(main.model_override, 0.1), (side.model_override, 0.9)]
     assert auto_model._last_model("s", "side") == side.model_override
     # A new branch reads the cache of the conversation it leaves.
     assert auto_model._last_model("s", "new") == side.model_override
 
 
-def test_a_model_at_its_limit_is_not_chosen_again(enabled, left_out, monkeypatch):  # noqa: F811
-    from openprogram.models.providers.streaming import bandit_router
-    limits = AdaptiveModelRouter()
-    monkeypatch.setattr(bandit_router, "get_adaptive_model_router", lambda: limits)
-    limits.record_rate_limit(BIG.provider, BIG.id, 60)  # as ``failover`` records it
+def test_a_model_at_its_limit_is_not_chosen_again(enabled, left_out):  # noqa: F811
+    from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+    get_adaptive_model_router().record_rate_limit(BIG.provider, BIG.id, 60)  # as ``failover`` records it
     assert auto_model.choose(HARD, record=False) is not BIG
 
 
@@ -317,15 +291,10 @@ def test_a_reply_that_failed_on_every_model_names_each(monkeypatch):
     assert _models_tried(SimpleNamespace(model_override="acme/acme-one"), alone) == {}
 
 
-def test_a_failed_choice_is_no_success_and_the_next_message_stays_with_the_one_that_answered(enabled, left_out, monkeypatch):  # noqa: F811
-    told = []
-    from openprogram.models.providers.streaming import bandit_router
-    router = bandit_router.get_bandit_model_router()
-    monkeypatch.setattr(router, "record_outcome", lambda _decision, **outcome: told.append(outcome["quality_score"]))
-    monkeypatch.setattr(bandit_router, "get_bandit_model_router", lambda: router)
+def test_after_a_failed_choice_the_next_message_stays_with_the_one_that_answered(enabled, left_out):  # noqa: F811
     auto_model.choice_for("Rename this function", session_id="moved")
-    auto_model.learn("moved", answered=True, by="other/other-opus")
-    assert told == [0.1] and auto_model._last_model("moved") == "other/other-opus"
+    auto_model.turn_ended("moved", answered=True, by="other/other-opus")
+    assert auto_model._last_model("moved") == "other/other-opus"
     assert auto_model.answered_choice({"tier": "fast", "why": "easy"}, "other/other-opus")["why"] == "backup"
     assert auto_model.answered_choice({"tier": "fast", "why": "easy"}, None) == {"tier": "fast", "why": "easy"}
 

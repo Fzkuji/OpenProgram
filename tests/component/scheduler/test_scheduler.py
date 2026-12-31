@@ -517,14 +517,14 @@ def test_scheduler_tool_names_and_authority_compatibility():
     from openprogram.programs import agent_tools
 
     default_names = {tool.name for tool in agent_tools()}
-    explicit_names = {tool.name for tool in agent_tools(names=["scheduler", "cron"])}
     assert "scheduler" in default_names
-    assert explicit_names == {"scheduler", "cron"}
-    for name in ("scheduler", "cron"):
-        assert capability_for_tool(name, {"action": "create"}) == "schedule.create"
-        assert capability_for_tool(name, {"action": "update"}) == "schedule.manage"
-        assert capability_for_tool(name, {"action": "delete"}) == "schedule.manage"
-        assert capability_for_tool(name, {"action": "list"}) == "fs.read"
+    # An Agent whose tool list has the former name keeps the tool, once.
+    for names in (["cron"], ["scheduler", "cron"]):
+        assert [tool.name for tool in agent_tools(names=names)] == ["scheduler"]
+    assert capability_for_tool("scheduler", {"action": "create"}) == "schedule.create"
+    assert capability_for_tool("scheduler", {"action": "update"}) == "schedule.manage"
+    assert capability_for_tool("scheduler", {"action": "delete"}) == "schedule.manage"
+    assert capability_for_tool("scheduler", {"action": "list"}) == "fs.read"
 
 
 def test_memory_status_contract_has_no_commitments(scheduler_env):
@@ -731,90 +731,6 @@ def test_a_webhook_call_and_a_tick_start_one_command(waiting_command):
         started = list(pool.map(call, range(4)))
     assert len(waiting_command.processes) == 1
     assert started.count(worker.PREVIOUS_RUN_ACTIVE) == 3
-
-
-@pytest.fixture
-def workflow_task(scheduler_env, monkeypatch):
-    """An every-minute task of a real workflow that waits for ``release``."""
-    import asyncio
-
-    from openprogram.runtime.execution import ExecutionStore
-    from openprogram.runtime.execution.workflow_engine import (
-        WorkflowDefinition, WorkflowEngine, WorkflowRegistry, WorkflowStateStore,
-    )
-    from openprogram.runtime.execution.workflows import StepDefinition
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.runtime.scheduler import service, worker
-
-    tmp_path, _schedule = scheduler_env
-    release, outcome = threading.Event(), SimpleNamespace(error=None, started=0)
-
-    async def wait(_payload):
-        outcome.started += 1
-        # Bounded, so that a tick that waits for the workflow fails the test.
-        give_up = time.monotonic() + 5
-        while not release.is_set() and time.monotonic() < give_up:
-            await asyncio.sleep(0.01)
-        if outcome.error:
-            raise RuntimeError(outcome.error)
-        return {"done": True}
-
-    registry = WorkflowRegistry()
-    registry.register(WorkflowDefinition(
-        name="nightly", max_retries=0, steps_factory=lambda _data: [StepDefinition("wait", wait)]))
-    engine = WorkflowEngine(registry=registry, state_store=WorkflowStateStore(tmp_path / "workflows.sqlite"),
-                            execution_store=ExecutionStore(tmp_path / "executions.sqlite3"))
-    monkeypatch.setattr("openprogram.runtime.execution.workflow_engine.get_workflow_engine", lambda: engine)
-    monkeypatch.setattr(worker, "_RUNNING", {})
-    task = service.create_task(
-        title="Evaluation", task_type="recurring", workflow="nightly", cron="* * * * *", cwd=str(tmp_path),
-        authority=local_owner_authority())
-
-    def finish():
-        release.set()
-        for thread in list(worker._RUNNING.values()):
-            thread.join(20)
-
-    yield SimpleNamespace(task=task, engine=engine, finish=finish, outcome=outcome)
-    finish()
-    engine.close()
-
-
-@pytest.mark.parametrize("error", [None, "no data"])
-def test_a_scheduled_workflow_does_not_hold_up_the_other_tasks(workflow_task, scheduler_env, error):
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.runtime.scheduler import service, task_runs, worker
-
-    tmp_path, _schedule = scheduler_env
-    service.create_task(title="Beside it", task_type="recurring", command="echo hi > beside", cron="* * * * *",
-                        cwd=str(tmp_path), authority=local_owner_authority())
-    state = {}
-    task_id = workflow_task.task["id"]
-    ticks = [worker._tick(state, now=datetime(2026, 8, 14, 10, n)) for n in (0, 1)]
-    assert ticks[0] == 2
-    assert task_runs.recent(task_id)[0]["status"] == task_runs.SKIPPED
-
-    workflow_task.outcome.error = error
-    workflow_task.finish()
-    assert workflow_task.outcome.started == 1
-    row = task_runs.recent(task_id)[0]
-    assert row["status"] == (task_runs.FAILED if error else task_runs.RESULT)
-    if error:
-        assert error in row["text"]
-    worker._tick(state, now=datetime(2026, 8, 14, 10, 2))
-    workflow_task.finish()
-    assert workflow_task.outcome.started == 2
-
-
-def test_a_scheduled_workflow_stops_at_its_time_limit(workflow_task, monkeypatch):
-    from openprogram.runtime.scheduler import task_runs, time_limits, worker
-
-    monkeypatch.setattr(time_limits, "SCHEDULED_RUN_LIMIT_S", 1.5)  # Past the run's own record, on a busy machine too.
-    assert worker.run_once() == 1  # Waits for it: the process ends after the tick.
-    [row] = task_runs.recent(workflow_task.task["id"])
-    assert (row["status"], row["text"]) == (task_runs.FAILED, time_limits.SCHEDULED_RUN_STOPPED)
-    [run] = workflow_task.engine.list_runs()
-    assert run.status == "cancelled"
 
 
 def test_a_run_whose_process_is_killed_is_taken_up_without_waiting_for_a_look() -> None:

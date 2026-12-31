@@ -69,6 +69,7 @@ import contextvars
 import hashlib
 import inspect
 from dataclasses import dataclass, field
+from pathlib import Path
 import itertools
 import logging
 import os
@@ -85,7 +86,20 @@ from . import secure_fields, video
 _log = logging.getLogger(__name__)
 
 SNAPSHOT_LIMIT = 40_000
-ACTION_TIMEOUT_MS = 10_000
+# How long an element is waited for that cannot take an action yet, in tries this short: the owner thread is
+# free between them.
+ACTION_TIMEOUT_MS = 3_000
+TRY_MS = 300
+# One look at a page that may not answer, and the start of a navigation: what follows is waited for in turns.
+LOOK_MS = 250
+# How long an action's page is watched, in seconds: until nothing changed in it for QUIET, at most REST;
+# longer for requests the action started, for a document it goes to, and for one the call asked for.
+QUIET, REST, REQUESTS, DOCUMENT, LOAD = 0.1, 0.5, 2.0, 3.0, 10.0
+# How soon what a click or a key does shows its first change, and what a scroll or a paste does; typing
+# changes only its field.
+FIRST_CHANGE = 0.3
+_FIRST_CHANGE = {"scroll": 0.1, "hover": 0.1, "paste": 0.1, "type_text": 0.0}
+_QUIET_SCRIPT = Path(__file__).with_name("page_quiet.js").read_text(encoding="utf-8")
 _TRACK = "openprogram"
 # The agent a call acts for: "<session>/<execution>", or the session outside an execution.
 _VIEWER: contextvars.ContextVar[str] = contextvars.ContextVar("browser_tab_viewer", default="")
@@ -138,6 +152,9 @@ _VIEWPORT_SIZE = "() => ({width: window.innerWidth, height: window.innerHeight})
 _READS = {"get_state", "find", "read_console_messages", "read_network_requests"}
 # What the conversation's preview follows as a read: it never marks the page as operated.
 _LOOKS = _READS | {"wait"}
+# The actions that open a document, whatever the one before is doing, and with them those that read no page.
+_OPENS = {"navigate", "back", "forward", "reload"}
+_NEEDS_NO_PAGE = _OPENS | {"read_console_messages", "read_network_requests"}
 # The longest a step may hold a button or key, or rest the pointer.
 # The file input an element is, or labels. Anything else (an upload button, a drop zone) is
 # clicked, and answered through the file chooser it opens: guessing a nearby input could put
@@ -319,6 +336,10 @@ class Tab:
     file_fields: dict[int, Any] = field(default_factory=dict, repr=False, compare=False)
     # Where the current action's click lands, in viewport CSS pixels: {"point": {x, y}, "viewport": {width, height}}.
     aim: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    # How often the current action was tried on an element that did not take it yet, and whether it changed
+    # nothing but a field.
+    tries: int = 0
+    still: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def last_write(self) -> int:
@@ -342,6 +363,10 @@ class _Watch:
     console: list[str] = field(default_factory=list)
     network: list[dict[str, Any]] = field(default_factory=list)
     pending: set = field(default_factory=set)
+    # The request for the document the page is going to: until it arrives, Chrome holds every script sent to the page.
+    going: Any = None
+    # Why the last document did not arrive.
+    failure: str = ""
     documents: int = 0
     # The document number this connection began with: refs of lower ones are of the connection before.
     first: int = 0
@@ -360,6 +385,27 @@ class _Acted:
     created: int
     # Seconds the pointer rests where the action left it, before the page is read.
     rest: float = 0.0
+    # Seconds in which what it did shows its first change; 0 waits for nothing.
+    first: float = FIRST_CHANGE
+    # How many changes the page had counted before it.
+    changes: int | None = None
+    # The call itself opens a document, waited for LOAD seconds.
+    opens: bool = False
+
+
+@dataclass
+class _Look:
+    """What a page was doing when asked, on the owner thread."""
+    documents: int
+    busy: bool
+    # Why the page cannot be asked ("" when it answered).
+    held: str
+    quiet: float | None = None  # seconds since its last change; None while its document is being read
+    changes: int = 0
+
+
+class _NotYet(Exception):
+    """An element does not take the action yet, and nothing was sent: the owner thread serves others meanwhile."""
 
 
 _writes = itertools.count(1)
@@ -642,10 +688,20 @@ def _aria_tree(page, **track: str) -> str:
     """The page's outline for an agent, which Playwright's public call does not offer. ``track``: only
     what changed since the last call with that name, where :func:`_aria_tracks`."""
     frame = page._impl_obj._main_frame
-    if _aria_tracks(page):
-        return str(page._sync(frame._channel.send("ariaSnapshot", frame._timeout, {"mode": "ai", **track})) or "")
-    answer = page._sync(frame._channel.ariaSnapshot("ai", None, None, None, frame._timeout(None)))
-    return str((answer or {}).get("snapshot") or "")
+
+    def tree(limit: float | None) -> str:
+        if _aria_tracks(page):
+            return str(page._sync(frame._channel.send("ariaSnapshot", lambda _=None: frame._timeout(limit),
+                                                      {"mode": "ai", **track})) or "")
+        answer = page._sync(frame._channel.ariaSnapshot("ai", None, None, None, frame._timeout(limit)))
+        return str((answer or {}).get("snapshot") or "")
+    if any(not inner.url for inner in getattr(page, "frames", [])[1:]):
+        # A frame whose document never came is left out only when the time is up.
+        try:
+            return tree(4 * LOOK_MS)
+        except Exception:
+            _log.debug("the outline of a page with an unanswered frame took longer", exc_info=True)
+    return tree(1000 * LOAD)
 
 
 def _aria_tracks(page) -> bool:
@@ -969,12 +1025,12 @@ class Driver:
         if action in _LOOKS:
             include = str(args.get("include") or "tree") if action == "get_state" else ""
             if include == "screenshot":
-                if tab.asleep:
-                    self._wake(tab)
+                self._ready(tab, action)
                 result = self._screenshot(tab)
             elif action == "wait":
                 result = self._wait(tab, args)
             else:
+                self._ready(tab, action)
                 result = self._on_owner(self._operate, tab, action, args)
                 if include == "all" and result.get("ok") is not False:
                     result = {**result, "_images": self._screenshot(tab)["_images"]}
@@ -983,6 +1039,7 @@ class Driver:
             self._publish(tab, result)
             self._report_look(tab, action, result)
             return result
+        self._ready(tab, action)
         # The preview follows the write, and shows the page as operated, before its input is sent.
         tab.aim = {}
         self._publish(tab, {"ok": True})
@@ -993,7 +1050,7 @@ class Driver:
             # opening a window on the user's screen; the user's own clicks still open it.
             caught = self._on_owner(self._catch_choosers, tab)
             try:
-                result = self._on_owner(self._operate, tab, action, args)
+                result = self._operated(tab, action, args)
                 if isinstance(result, _Acted):
                     result = self._after(tab, result)
             finally:
@@ -1032,6 +1089,41 @@ class Driver:
             self._report_operation(tab, action, args, "failed" if failed else "acknowledged",
                                    operation_id=operation, result=outcome)
 
+    def _operated(self, tab: Tab, action: str, args: dict[str, Any]) -> dict[str, Any] | _Acted:
+        """The action done on the owner thread, tried again for ACTION_TIMEOUT_MS while its element does not
+        take it: covered, disabled, moving. Between tries other agents' calls go on."""
+        tab.tries, deadline = 0, time.monotonic() + ACTION_TIMEOUT_MS / 1000
+        while True:
+            try:
+                return self._on_owner(self._operate, tab, action, args)
+            except _NotYet as exc:
+                if time.monotonic() >= deadline:
+                    raise BrowserError("not_actionable", f"{action} failed: {pa.failure_text(str(exc))}",
+                                       **self._on_owner(self._as_it_is, tab)) from None
+            _check_cancelled()
+            time.sleep(0.02)
+
+    def _ready(self, tab: Tab, action: str, opening: str = "") -> str:
+        """Wait, off the owner thread, until the page answers; refuse the action when it does not. A page that
+        was asleep, or that is ``opening``, is waited for until its document is read, and is then taken as it
+        is; for one that is opening, why it does not answer is returned."""
+        if action in _NEEDS_NO_PAGE:
+            return ""
+        loading = tab.asleep or bool(opening)
+        deadline = time.monotonic() + (LOAD if loading else DOCUMENT)
+        while True:
+            look = self._on_owner(self._look, tab, None)
+            blank = bool(opening) and not look.held and self._on_owner(self._blank, tab, opening)
+            if not look.held and not blank and (look.quiet is not None or not loading):
+                return ""
+            if time.monotonic() >= deadline:
+                break
+            _check_cancelled()
+            time.sleep(0.02)
+        if opening or not look.held:
+            return look.held
+        raise BrowserError("page_not_ready", f"{look.held}. Nothing was sent; wait, or navigate elsewhere", tab=tab.id)
+
     def _catch_choosers(self, tab: Tab) -> dict[str, Any]:
         caught: dict[str, Any] = {}
         try:
@@ -1065,7 +1157,13 @@ class Driver:
             if acted.rest:
                 # The pointer rests where it moved: on this thread, so other agents' page calls go on.
                 time.sleep(acted.rest)
-            self._settle(tab, acted)
+            held = self._settle(tab, acted)
+            failure = self._watches[tab.target_id].failure if acted.opens else ""
+            if failure:
+                return {"ok": False, "reason_code": "action_failed", "tab": tab.id, "error": f"the page did not open: {failure}"}
+            if held:
+                return {"ok": True, "tab": tab.id, "title": tab.title, "done": acted.done,
+                        "note": f"{held}, so its content is not in this result; get_state reads it"}
             result = {**self._on_owner(self._report, tab, acted.before_url), "done": acted.done}
         except BrowserError as exc:
             if exc.reason_code != "tab_gone":
@@ -1111,28 +1209,35 @@ class Driver:
                 break
             _check_cancelled()
             time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
-        state = self._on_owner(self._report, tab, None)
+        held = self._on_owner(self._look, tab, None).held
+        state = {"ok": True, "tab": tab.id, "note": held} if held else self._on_owner(self._report, tab, None)
         if text and not found:
             raise BrowserError("text_not_found", f"{text!r} did not appear within {seconds:g}s", **state)
         return {**state, "done": f"{text!r} is on the page" if text else f"waited {seconds:g}s"}
 
-    def _settle(self, tab: Tab, acted: "_Acted") -> None:
-        """Wait for what an action started: a new document, then its requests (2 s at most)."""
-        deadline = time.monotonic() + 0.3
-        documents, busy = self._on_owner(self._activity, tab, acted.pending)
-        while documents == acted.documents and time.monotonic() < deadline:
-            time.sleep(0.05)
-            documents, busy = self._on_owner(self._activity, tab, acted.pending)
-        if documents != acted.documents:
-            deadline = time.monotonic() + ACTION_TIMEOUT_MS / 1000
-            while not self._on_owner(self._loaded, tab) and time.monotonic() < deadline:
-                _check_cancelled()
-                time.sleep(0.1)
-        deadline = time.monotonic() + 2
-        while busy and time.monotonic() < deadline:
+    def _settle(self, tab: Tab, acted: "_Acted") -> str:
+        """Wait for what an action started: a document, requests, changes to the page. Returns why the page
+        still does not answer, "" when it can be read."""
+        if not acted.first:
+            return ""
+        began, read = time.monotonic(), 0.0
+        while True:
+            look = self._on_owner(self._look, tab, acted.pending)
+            now = time.monotonic()
+            moved = acted.opens or look.documents != acted.documents
+            unread = look.held or (moved and look.quiet is None)
+            read = 0.0 if unread else read or now
+            changed = moved or look.changes != acted.changes or now - began >= acted.first
+            if not unread and changed and not look.busy and (look.quiet or 0.0) >= QUIET:
+                return ""
+            if unread:
+                over = now - began >= (LOAD if acted.opens else DOCUMENT)
+            else:
+                over = now - read >= (REQUESTS if look.busy else REST)
+            if over:
+                return look.held
             _check_cancelled()
-            time.sleep(0.05)
-            _, busy = self._on_owner(self._activity, tab, acted.pending)
+            time.sleep(0.02)
 
     def _inventory_scope(self, session: str = "") -> str:
         return _conversation(session) or (_VIEWER.get() or "").split("/", 1)[0]
@@ -1469,9 +1574,15 @@ class Driver:
         if own or surfaces[0].get("agent_owned") is True:
             _note_opened(tab, session)
             made_room = self._keep_within_limit(tab, session)
-        result = self._on_owner(self._operate, tab, "get_state", {"wait_for_load": True, "full": True})
+        held = self._ready(tab, "get_state", opening=url)
+        failure = self._watches[tab.target_id].failure if tab.target_id in self._watches else ""
+        if failure and own:
+            self._close(tab)
+            raise BrowserError("open_failed", f"could not open {url}: {failure}")
+        result = ({**tab.row(url), "ok": True, "done": f"opened {url}", "note": f"{held}; get_state reads it"} if held
+                  else self._on_owner(self._operate, tab, "get_state", {"full": True}))
         if own and result.get("ok") is not False:
-            result["note"] = _OWN_NOTE
+            result["note"] = " ".join(filter(None, [result.get("note"), _OWN_NOTE]))
         if made_room and result.get("ok") is not False:
             result["note"] = " ".join(filter(None, [result.get("note"), _ROOM_NOTE.format(count=made_room)]))
         self._publish(tab, result)
@@ -1761,8 +1872,9 @@ class Driver:
         self._own_start()
         page = self._own_context.new_page()
         tab_id = self._own_adopt(page)
+        self._watch(page, f"own:{tab_id}")
         try:
-            page.goto(url, wait_until="commit", timeout=3 * ACTION_TIMEOUT_MS)
+            self._start(lambda: page.goto(url, wait_until="commit", timeout=LOOK_MS))
         except Exception as exc:
             self._own_close(tab_id)
             raise BrowserError("open_failed", f"could not open {url}: {_script_failure(exc)}") from None
@@ -1774,7 +1886,7 @@ class Driver:
         try:
             parent = page.opener()
             opener = next((key for key, known in self._own_pages.items() if known is parent), "")
-            title = page.title()
+            title = page.title() if self._answers(page) else ""
         except Exception:
             title = ""
         parsed = urlparse(page.url)
@@ -1917,19 +2029,27 @@ class Driver:
         def request(item) -> None:
             if item.is_navigation_request() and item.frame == page.main_frame:
                 watch.documents += 1
+                watch.going, watch.failure = item, ""
             elif item.resource_type in {"fetch", "xhr", "document"}:
                 watch.pending.add(item)
 
         def settled(item, error: str = "") -> None:
             watch.pending.discard(item)
+            if item is watch.going and (error or item.redirected_to is None):
+                watch.going, watch.failure = None, error
             status = 0 if error else _response_status(item)
             keep(watch.network, {"method": item.method, "url": item.url, "type": item.resource_type,
                                  "status": status, **({"error": error} if error else {})})
+
+        def arrived(frame) -> None:
+            if frame == page.main_frame:
+                watch.going = None
 
         page.on("console", lambda message: keep(watch.console, f"[{message.type}] {message.text}"))
         page.on("pageerror", lambda error: keep(watch.console, f"[error] {error}"))
         page.on("request", request)
         page.on("requestfinished", settled)
+        page.on("framenavigated", arrived)
         page.on("requestfailed", lambda item: settled(item, item.failure or "failed"))
 
     def _urls(self, tabs: list[Tab]) -> dict[str, str]:
@@ -1961,7 +2081,7 @@ class Driver:
                               else ((_aria_tree(page) if full else None), tracked))
         else:
             raw = page._sync(impl._channel.send_return_as_dict(
-                "snapshotForAI", impl._timeout_settings.timeout, {"track": track}))
+                "snapshotForAI", lambda _=None: 1000 * LOAD, {"track": track}))
             whole, changes = str(raw.get("full") or ""), raw.get("incremental")
             changes = None if new_document or changes is None else str(changes)
         tab.documents[viewer] = documents
@@ -2030,23 +2150,53 @@ class Driver:
         raise BrowserError("element_gone", f"{ref or role} is not on the page any more; the page as it is now follows",
                            **self._state(page, tab, full=True))
 
-    def _activity(self, tab: Tab, pending: set) -> tuple[int, bool]:
-        """The tab's document count, and whether requests started after ``pending`` are still running."""
+    def _look(self, tab: Tab, pending: set | None) -> _Look:
+        """What the page is doing, asked for LOOK_MS at most; ``busy`` when requests that are not in
+        ``pending`` are running."""
         page = self._page(tab)
-        page.wait_for_timeout(1)  # lets Playwright deliver the page's events
         watch = self._watches[tab.target_id]
-        return watch.documents, bool(watch.pending - pending)
+        page.wait_for_timeout(1)  # lets Playwright deliver the page's events
 
-    def _loaded(self, tab: Tab) -> bool:
+        def look(held: str, seen: dict[str, Any] | None = None) -> _Look:
+            quiet = (seen or {}).get("quiet")
+            return _Look(watch.documents, pending is not None and bool(watch.pending - pending), held,
+                         None if quiet is None else quiet / 1000, (seen or {}).get("changes") or 0)
+        if watch.going is not None:
+            return look(_still_loading(watch))
+        if not self._answers(page):
+            return look(_still_loading(watch) if watch.going is not None else
+                        "the page does not answer: it is loading, or a script of its own keeps it busy")
         try:
-            self._page(tab).wait_for_load_state("domcontentloaded", timeout=100)
+            return look("", page.evaluate(_QUIET_SCRIPT))
+        except Exception as exc:
+            if not _left_by_navigation(exc):
+                raise
+            return look("the page is going to another document")
+
+    @staticmethod
+    def _answers(page) -> bool:
+        """Whether the page runs a script now. One that is going to another document, or whose own script never
+        yields, does not, and ``evaluate`` and ``title`` would wait for it without a limit."""
+        try:
+            page.wait_for_selector(":root", state="attached", timeout=LOOK_MS)
             return True
         except Exception:
             return False
 
+    def _blank(self, tab: Tab, url: str) -> bool:
+        """Whether the page still shows the empty document it had before ``url``, and may yet leave it."""
+        return (self._page(tab).url in ("", ":", "about:blank") and url != "about:blank"
+                and not self._watches[tab.target_id].failure)
+
+    def _as_it_is(self, tab: Tab, before_url: str | None = None) -> dict[str, Any]:
+        """The page for an action that failed, when it answers."""
+        page = self._page(tab)
+        return self._state(page, tab, full=False, before_url=before_url) if self._answers(page) else {"tab": tab.id}
+
     def _shows(self, tab: Tab, text: str) -> bool:
         try:
-            return self._page(tab).get_by_text(text).count() > 0
+            page = self._page(tab)
+            return self._answers(page) and page.get_by_text(text).count() > 0
         except Exception:
             return False
 
@@ -2058,7 +2208,7 @@ class Driver:
             text = _aria_tree(page)
         else:
             raw = page._sync(impl._channel.send_return_as_dict(
-                "snapshotForAI", impl._timeout_settings.timeout, {"track": f"{_TRACK}:find"}))
+                "snapshotForAI", lambda _=None: 1000 * LOAD, {"track": f"{_TRACK}:find"}))
             text = str(raw.get("full") or "")
         tab.roles.update({ref: (role, name.replace('\\"', '"')) for role, name, ref in _REF_LINE.findall(text)})
         return redact_password_values(text, password_values(page))
@@ -2073,21 +2223,10 @@ class Driver:
         woken = _WOKEN.get()
         just_woke = was_asleep or (woken is not None and tab.id in woken)
         if just_woke:
-            if action not in ("navigate", "reload"):
-                try:
-                    page.wait_for_load_state("domcontentloaded", timeout=ACTION_TIMEOUT_MS)
-                except Exception:
-                    _log.debug("load wait ended after waking sleeping tab=%s", tab.id, exc_info=True)
             if _depends_on_old_page(action, args):
                 raise BrowserError("element_gone", _WAKE_STALE_ERROR, **self._state(page, tab, full=True))
         watch = self._watches[tab.target_id]
         if action == "get_state":
-            if args.get("wait_for_load"):
-                try:
-                    page.wait_for_load_state("domcontentloaded", timeout=ACTION_TIMEOUT_MS)
-                except Exception:
-                    # A slow load is still read; the state shows what has rendered.
-                    _log.debug("load wait ended before get_state tab=%s", tab.id, exc_info=True)
             return self._state(page, tab, full=bool(args.get("full")))
         if action == "find":
             text, role = str(args.get("text") or ""), str(args.get("role") or "")
@@ -2106,6 +2245,8 @@ class Driver:
                                    "taken it: press the page's own button; get_state, find, click and press_key work")
             # Naming an element hands it to a function script as its argument.
             on = self._locate(page, tab, args)[0] if args.get("element") or args.get("role") else page
+            # Read before it too: a script that leaves the page cannot be followed by another.
+            secrets = password_values(page)
             try:
                 # Marked before it runs: what it leaves in the page stays until the next document.
                 watch.scripted = page.evaluate_handle("() => document")
@@ -2124,7 +2265,7 @@ class Driver:
                     _log.debug("load wait ended after a navigation under evaluate tab=%s", tab.id, exc_info=True)
                 again = None if args.get("element") or args.get("role") or _may_navigate(str(args.get("script") or args.get("expression") or source)) else page
                 try:
-                    if again is None:
+                    if again is None or not self._answers(page):
                         raise RuntimeError("not run again")
                     watch.scripted = page.evaluate_handle("() => document")
                     value = again.evaluate(source)
@@ -2137,31 +2278,37 @@ class Driver:
             # A script may change the page like any action.
             tab.writes.append((next(_writes), _VIEWER.get()))
             return {"ok": True, "tab": tab.id,
-                    "result": redact_password_values(pa.evaluation_text(value), password_values(page))}
+                    "result": redact_password_values(pa.evaluation_text(value), (
+                        *secrets, *(password_values(page) if self._answers(page) else ())))}
         if action != "upload_file":
             # The page has moved on from a file chooser the agent did not answer, and from the
             # file fields listed when a button opened none.
             tab.chooser, tab.file_fields = None, {}
         before_url, documents, pending, created = page.url, watch.documents, set(watch.pending), self._created
+        opens, tab.still = action in _OPENS, False
+        watch.failure = ""
+        changes = None if opens else page.evaluate(_QUIET_SCRIPT)["changes"]
         try:
             done = self._act(page, tab, action, args)
-        except (BrowserError, pa.ActionError):
+        except (BrowserError, pa.ActionError, _NotYet):
             raise
         except Exception as exc:
             # Playwright may have sent the input before failing: count it as a write, and never send it again.
             tab.writes.append((next(_writes), _VIEWER.get()))
             if page.is_closed():
                 raise BrowserError("action_failed", f"the tab closed during {action}; it may have taken effect") from None
-            message = str(exc).split("\n", 1)[0]
+            message = pa.failure_text(str(exc))
             if "Timeout" in type(exc).__name__ or "Timeout" in message:
-                message += "; it may have taken effect, so check the page below before trying again"
-            raise BrowserError("action_failed", f"{action} failed: {message}",
-                               **self._state(page, tab, full=False, before_url=before_url)) from None
+                message += "\nIt may have taken effect, so check the page below before trying again"
+            raise BrowserError("action_failed", f"{action} failed: {message}", **self._as_it_is(tab, before_url)) from None
         tab.writes.append((next(_writes), _VIEWER.get()))
         del tab.writes[:-50]
         rest = pa.hold_seconds(args.get("seconds"), 0.8) if action == "hover" else 0.0
+        first = 0.0 if tab.still else _FIRST_CHANGE.get(action, FIRST_CHANGE)
+        if action == "type_text" and args.get("submit"):
+            first = FIRST_CHANGE
         return _Acted(done=done, before_url=before_url, documents=documents, pending=pending, created=created,
-                      rest=rest)
+                      rest=rest, first=first, changes=changes, opens=opens)
 
     def _act(self, page, tab: Tab, action: str, args: dict[str, Any]) -> str:
         if args.get("clear_logs") and action in ("navigate", "reload"):
@@ -2171,12 +2318,13 @@ class Driver:
             watch.network.clear()
         if action == "navigate":
             url = _http_url(args.get("url"))
-            page.goto(url, wait_until="domcontentloaded")
+            self._start(lambda: page.goto(url, wait_until="commit", timeout=LOOK_MS))
             return f"opened {url}"
         if action in ("back", "forward", "reload"):
             go = {"back": page.go_back, "forward": page.go_forward, "reload": page.reload}[action]
-            response = go(wait_until="domcontentloaded")
-            if response is None and action != "reload":
+            before = page.url
+            response = self._start(lambda: go(wait_until="commit", timeout=LOOK_MS))
+            if response is None and action != "reload" and page.url == before:
                 return f"there is no page to go {action} to"
             return {"back": "went back", "forward": "went forward", "reload": "reloaded"}[action]
         named = bool(args.get("element") or args.get("role"))
@@ -2202,7 +2350,7 @@ class Driver:
         if action == "hover":
             if named:
                 locator, label = self._locate(page, tab, args)
-                locator.hover()
+                locator.hover(force=self._takes(tab, locator.hover))
                 return f"hovered {label}"
             x, y = self._screen_point(page, tab, args)
             page.mouse.move(x, y)
@@ -2217,7 +2365,7 @@ class Driver:
             return self._type_into(page, None, "the focused element", action, args)
         locator, label = self._locate(page, tab, args)
         if action == "set_value":
-            return self._set_value(locator, label, args)
+            return self._set_value(tab, locator, label, args)
         if action in ("type_text", "paste"):
             return self._type_into(page, locator, label, action, args)
         if action == "upload_file":
@@ -2227,7 +2375,7 @@ class Driver:
                 raise BrowserError(problem["reason_code"], problem["message"])
             field = locator.evaluate_handle(FILE_INPUT_SCRIPT).as_element()
             if field is not None:
-                field.set_input_files(payload)
+                field.set_input_files(payload, timeout=1000 * LOAD)
                 return f"chose {payload['name']} in {label}"
             # Pages hide the real input behind a styled button: click it as a person would.
             try:
@@ -2238,9 +2386,35 @@ class Driver:
                 if "Timeout" not in type(exc).__name__ and "Timeout" not in str(exc):
                     raise
                 raise BrowserError("no_file_chooser", self._no_chooser_message(page, tab, locator, label)) from None
-            chosen.value.set_files(payload)
+            chosen.value.set_files(payload, timeout=1000 * LOAD)
             return f"clicked {label} and chose {payload['name']} in the file chooser it opened"
         raise BrowserError("unknown_action", f"the browser has no action {action!r}")
+
+    @staticmethod
+    def _start(go) -> Any:
+        """Start a navigation; what it returned, or True while it still goes on, which is waited for in turns."""
+        try:
+            return go()
+        except Exception as exc:
+            if "Timeout" not in type(exc).__name__:
+                raise
+            return True
+
+    @staticmethod
+    def _takes(tab: Tab, act) -> bool:
+        """Try the element without acting on it; :class:`_NotYet` while it does not take the pointer. True
+        for one that never stops moving, which is then pointed at where it is."""
+        tab.tries += 1
+        try:
+            act(trial=True, timeout=TRY_MS * min(tab.tries, 2))
+            return False
+        except Exception as exc:
+            said = str(exc)
+            if "Timeout" not in type(exc).__name__:
+                raise
+            if tab.tries > 2 and "not stable" in said and not re.search("not enabled|not visible|intercepts", said):
+                return True
+            raise _NotYet(said) from None
 
     def _click(self, page, tab: Tab, args: dict[str, Any], named: bool) -> str:
         click = pa.click_options(args)
@@ -2249,10 +2423,18 @@ class Driver:
         button = f" with the {click['button']} button" if click["button"] != "left" else ""
         if named:
             locator, label = self._locate(page, tab, args)
+            force = not hold and self._takes(tab, locator.click)
             self._aim(page, tab, locator)
             self._show_cursor(page, locator)
             if not hold:
-                locator.click(**pa.mouse_options(click), **({"modifiers": click["modifiers"]} if click["modifiers"] else {}))
+                try:
+                    # Done once the input is delivered: what it starts is waited for afterwards.
+                    locator.click(**pa.mouse_options(click), force=force, no_wait_after=True,
+                                  **({"modifiers": click["modifiers"]} if click["modifiers"] else {}))
+                except Exception as exc:
+                    if "Timeout" not in type(exc).__name__ or "performing click action" not in str(exc):
+                        raise
+                    return f"{words} {label}{button}; the page was still busy with it after {ACTION_TIMEOUT_MS / 1000:g}s"
                 return f"{words} {label}{button}"
             point = (tab.aim.get("point") or {})
             if not point:
@@ -2339,7 +2521,7 @@ class Driver:
         if named:
             locator, label = self._locate(page, tab, args)
             if not hold:
-                locator.press(key)
+                locator.press(key, no_wait_after=True)
                 return f"pressed {written} on {label}"
             locator.focus()
         if hold:
@@ -2358,20 +2540,21 @@ class Driver:
         page.keyboard.press(key)
         return f"pressed {written}"
 
-    def _set_value(self, locator, label: str, args: dict[str, Any]) -> str:
+    def _set_value(self, tab: Tab, locator, label: str, args: dict[str, Any]) -> str:
         kind = locator.evaluate(pa.FIELD_KIND_SCRIPT)
         if kind == "select":
             chosen = locator.select_option(pa.option_values(args))
             return f"selected {', '.join(chosen) or 'nothing'} in {label}"
         if kind == "check":
             on = pa.checked(args)
-            locator.set_checked(on)
+            locator.set_checked(on, force=self._takes(tab, lambda **how: locator.set_checked(on, **how)))
             return f"{'checked' if on else 'unchecked'} {label}"
         value = args.get("value")
         if isinstance(value, (list, dict)):
             raise pa.ActionError("invalid_value", f"{label} takes text as value")
         text = "" if value is None else str(value)
         locator.fill(text)
+        tab.still = True
         return f"set {label} to {len(text)} character(s)"
 
     @staticmethod
@@ -2420,7 +2603,7 @@ class Driver:
         payload, problem = file_payload(args.get("path"))
         if problem:
             raise BrowserError(problem["reason_code"], problem["message"])
-        field.set_input_files(payload)
+        field.set_input_files(payload, timeout=1000 * LOAD)
         return f"chose {payload['name']} in file field {number}"
 
     def _answer_chooser(self, tab: Tab, args: dict[str, Any]) -> str:
@@ -2433,7 +2616,7 @@ class Driver:
         if problem:
             tab.chooser = chooser
             raise BrowserError(problem["reason_code"], problem["message"])
-        chooser.set_files(payload)
+        chooser.set_files(payload, timeout=1000 * LOAD)
         return f"chose {payload['name']} in the file chooser"
 
     def _type_into(self, page, locator, label: str, action: str, args: dict[str, Any]) -> str:
@@ -2458,7 +2641,7 @@ class Driver:
             page.keyboard.insert_text(text)
         done = f"typed {len(text)} character(s) into {label}"
         if args.get("submit"):
-            (locator.press if locator is not None else page.keyboard.press)("Enter")
+            page.keyboard.press("Enter")
             done += " and pressed Enter"
         return done
 
@@ -2503,8 +2686,13 @@ class Driver:
         """Note where a click lands (the element's centre once in view) for the preview's marker."""
         try:
             if locator is not None:
-                locator.scroll_into_view_if_needed(timeout=2000)
-                box = locator.bounding_box(timeout=2000)
+                try:
+                    locator.scroll_into_view_if_needed(timeout=TRY_MS)
+                except Exception:
+                    # It waits for the element to hold still, which a moving one, or a page short of time, does not.
+                    locator.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})",
+                                     timeout=ACTION_TIMEOUT_MS)
+                box = locator.bounding_box(timeout=ACTION_TIMEOUT_MS)
                 if not box:
                     return
                 point = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -2533,6 +2721,10 @@ class Driver:
         rows = [row for row in watch.network if pattern in row["url"]
                 and (not args.get("only_errors") or row.get("error") or row["status"] >= 400)]
         return {"ok": True, "tab": tab.id, "network": rows[-limit:]}
+
+
+def _still_loading(watch: _Watch) -> str:
+    return f"the page is still loading {watch.going.url} and shows nothing until that answers"
 
 
 def _conversation(session: str = "") -> str:

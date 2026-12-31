@@ -18,7 +18,7 @@ from openprogram.programs.applications.live_control.gemini_live import (
     DEFAULT_MODEL_ID,
     GeminiLiveBackend,
 )
-from openprogram.programs.applications.live_control.realtime import TOOLS
+from openprogram.programs.applications.live_control.realtime import realtime_tools_for_mode
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
@@ -61,7 +61,7 @@ def test_gemini_live_connect_and_disconnect(monkeypatch: pytest.MonkeyPatch) -> 
             idle_disconnect_s=0.0,
         )
         try:
-            await backend.connect(voice_prompt("background"), TOOLS)
+            await backend.connect(voice_prompt("background"), realtime_tools_for_mode("background"))
             assert backend._session is not None
         finally:
             await backend.close()

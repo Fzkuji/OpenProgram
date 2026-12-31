@@ -48,20 +48,21 @@ export function locationLine(path: string): number | undefined {
   return Number(match?.[1]) || undefined;
 }
 
-/** Whether a string has a path's shape: a folder separator, or a name
- *  with an extension. Spaces are allowed (folder names have them); line
- *  breaks, shell and markup characters are not. An absolute path that a
- *  link holds (`written`) may name any file: `cost=5;  {a}.txt`. */
+/** Whether a string has a path's shape: a folder separator (including a
+ *  trailing slash for a folder), or a name with an extension. Spaces are
+ *  allowed (folder names have them); line breaks, shell and markup
+ *  characters, and bare roots are not. An absolute path that a link holds
+ *  (`written`) may name any file or folder: `cost=5;  {a}.txt`. */
 function pathShaped(path: string, written = false): boolean {
   if (!path || path.length > MAX_PATH) return false;
   if ((written ? /[\x00-\x1f\x7f<>|"*?]/ : /[\x00-\x1f\x7f<>|"`*?$={};]/).test(path)) return false;
   const hasDrive = DRIVE.test(path);
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !hasDrive) return false;
   const sep = hasDrive ? /[\\/]/ : /\//;
-  const name = path.replace(/[\\/]+$/, "").split(sep).pop() ?? "";
+  const trimmed = path.replace(/[\\/]+$/, "");
+  if (!trimmed || (hasDrive && /^[A-Za-z]:$/.test(trimmed))) return false;
+  const name = trimmed.split(sep).pop() ?? "";
   if (!name || name === "." || name === "..") return false;
-  // A trailing slash names a folder, which nothing here opens.
-  if (path.endsWith("/") || (hasDrive && path.endsWith("\\"))) return false;
   if (written) return true;
   if (sep.test(path)) return !/\s{2,}/.test(path) && !/^\s|\s$/.test(path);
   return /^[^\s/][^/]*\.[A-Za-z0-9]{1,8}$/.test(name) && !/\s/.test(name.slice(name.lastIndexOf(".")));
@@ -135,7 +136,9 @@ export function imageSrcPath(src: string): string | null {
   const raw = src.trim();
   if (!raw || /^(?:https?:|data:|blob:|\/\/|#)/i.test(raw)) return null;
   if (/^\/(?:api|files|images|document-assets)\//i.test(raw)) return null;
-  return linkHrefPath(raw);
+  const path = linkHrefPath(raw);
+  if (!path || /[\\/]$/.test(path)) return null;
+  return path;
 }
 
 /** A root-relative href whose first segment is one of the app's routes. */

@@ -1,6 +1,6 @@
 /** One short-lived acknowledgement wait per conversation. Only an explicit
  * request_pending permits repeating the same command on the same connection.
- * The frame never goes into the queue, a diagnostic log or browser storage. */
+ * The frame never goes into a diagnostic log or browser storage. */
 interface AdmissionTarget {
   id: string;
   executionId?: string;
@@ -23,6 +23,12 @@ interface Admission extends AdmissionTarget {
 }
 
 const admissions = new Map<string, Admission>();
+let onFinished: ((sid: string) => void) | undefined;
+
+/** Called when a conversation no longer waits for a send's answer. */
+export function whenAdmissionFinished(listener: (sid: string) => void): void {
+  onFinished = listener;
+}
 const ACK_DEADLINE_MS = 20_000;
 const MAX_UNBOUND_EXECUTIONS = 16;
 
@@ -114,6 +120,7 @@ export function finishAdmission(sid: string): void {
   admissions.delete(sid);
   clearTimeout(record.deadline);
   if (record.retry !== undefined) clearTimeout(record.retry);
+  onFinished?.(sid);
 }
 
 export function currentTransmission(sid: string): { requestId: string; repeated: boolean } | undefined {

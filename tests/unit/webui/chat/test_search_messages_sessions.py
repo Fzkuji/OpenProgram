@@ -164,7 +164,7 @@ def test_parse_session_reference_formats():
         "http://127.0.0.1:18100/chat?open_session=s2#token=SECRET_TOKEN_XYZ"
     ) == SessionLinkRef("s2", None, True)
     assert parse_session_reference("openprogram://session/s2") == SessionLinkRef("s2", None, True)
-    assert parse_session_reference("openprogram-dev://s/s2#m9") == SessionLinkRef("s2", "m9", True)
+    assert parse_session_reference("openprogram://s/s2#m9") == SessionLinkRef("s2", "m9", True)
     assert parse_session_reference("conversation://ext-uuid") == SessionLinkRef("ext-uuid", None, True)
     assert parse_session_reference("openprogram/s2/m4") == SessionLinkRef("s2", "m4", True)
     assert parse_session_reference("sess_abc123") == SessionLinkRef("sess_abc123", None, False)

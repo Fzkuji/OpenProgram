@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import time
+from typing import Iterator
 
 from . import audio
 from .tree import Node
@@ -21,6 +22,7 @@ OCR_SPARSE_NODES = 12
 KEEP_RECORDINGS = 20
 
 INCLUDE = ("all", "tree", "screenshot")
+TREE_NOT_READ = "Tree not read (include=screenshot); element indices are those of the last tree."
 
 
 class ComputerUseError(RuntimeError):
@@ -63,6 +65,31 @@ class NotAnswering(NotDispatched):
             "responding). Nothing was sent, and its windows are still open. Wait (action wait), then try again.")
 
 
+class ReadOutOfTime(Exception):
+    """The time set by ``read_limit`` is up."""
+
+
+# When the read under way must be over (``time.monotonic``), or None outside ``read_limit``.
+_read_until: ContextVar[float | None] = ContextVar("window_read_until", default=None)
+
+
+@contextmanager
+def read_limit(seconds: float):
+    """The reads made here take at most ``seconds`` together, less when a limit around this one ends sooner."""
+    until, outer = time.monotonic() + seconds, _read_until.get()
+    token = _read_until.set(until if outer is None else min(until, outer))
+    try:
+        yield
+    finally:
+        _read_until.reset(token)
+
+
+def read_time_left() -> float | None:
+    """Seconds left to the read under way, or None when nothing limits it."""
+    until = _read_until.get()
+    return None if until is None else until - time.monotonic()
+
+
 class Report(str):
     """An action result that read something and changed nothing, so no new state follows it."""
 
@@ -92,6 +119,13 @@ class Observation:
         """Copy the identity while the backend still holds its window lock."""
         return cls(text=text, image=image, app=app, window_id=state.window_id,
                    pid=state.pid, window_title=state.window_title)
+
+    def with_tree(self, seen: Observation) -> Observation:
+        """This screenshot with the tree of ``seen``, a read of the same window just before it."""
+        head, mark, tree = seen.text.partition("Accessibility tree:")
+        cut = [line for line in head.splitlines() if line.startswith("The tree was cut")]
+        body = "\n".join([*cut, "", mark + tree] if cut else [mark + tree]) if mark else seen.text
+        return replace(self, text=self.text.replace(TREE_NOT_READ, body))
 
 
 @dataclass
@@ -244,6 +278,26 @@ def seconds_arg(value, name: str = "seconds") -> float:
     if not 0 <= seconds <= MAX_HOLD_SECONDS:
         raise BadArgument(f"{name} must be between 0 and {MAX_HOLD_SECONDS:g} seconds")
     return seconds
+
+
+def waited(args: dict) -> str:
+    """Let time pass, then report what changed (a download, an animation, a reply). Called outside the driver's
+    lock, which every session shares, whatever app it works in."""
+    rest = seconds_arg(args.get("seconds")) or 1.0
+    deadline = time.monotonic() + rest
+    while time.monotonic() < deadline:
+        check_cancelled()
+        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+    return f"waited {rest:g}s"
+
+
+def glide(start: tuple[float, float], end: tuple[float, float], seconds: float) -> Iterator[tuple[float, float]]:
+    """Points on the way, placed by the time that has passed: a slow step makes the next one longer, not the way."""
+    began = time.monotonic()
+    while (done := (time.monotonic() - began) / seconds if seconds > 0 else 1.0) < 1.0:
+        yield start[0] + (end[0] - start[0]) * done, start[1] + (end[1] - start[1]) * done
+        time.sleep(0.008)
+    yield end
 
 
 def menu_key(title: str) -> str:

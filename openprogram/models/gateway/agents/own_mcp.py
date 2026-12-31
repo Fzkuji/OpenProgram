@@ -2,7 +2,7 @@
 
 After yetone/magpie ``internal/library/market.go`` (``selfServer``,
 ``browserServer``, ``searchServer``, ``visionServer``, ``memoryServer``,
-``sessionsServer``, ``settingsServer``, ``artifactsServer``: ``OptIn``;
+``sessionsServer``, ``settingsServer``: ``OptIn``;
 ``internal/library/mcp_hub.go``, ``HubLink``, for the hub),
 ``internal/library/mcp_on.go`` (a Library server given to the agents
 ticked for it) and ``internal/library/desktop_managed.go``
@@ -11,7 +11,7 @@ ticked for it) and ``internal/library/desktop_managed.go``
 The gateway serves MCP servers of its own (``mcp_serve``): web search,
 image recognition, image and video generation, the user's browser,
 OpenProgram's tools, and the ones the shared-memory worker adds (memory,
-sessions, settings, artifacts). magpie offers each in its Library and
+sessions, settings). magpie offers each in its Library and
 writes it into the agents ticked for it; one that costs what a model
 charges, acts as the user in their browser or reads their other
 conversations is given only to the agents picked for it (``OptIn``), and
@@ -79,7 +79,6 @@ OFFERS: tuple[Offer, ...] = (
           "(OpenProgram, Codex, Claude Code, Antigravity, Cursor, Gemini CLI, DeepSeek Harness, Hermes)."),
     Offer("settings", "OpenProgram Settings",
           "Read how OpenProgram is set up and change an agent's model or a model setting when you ask."),
-    Offer("artifacts", "OpenProgram Artifacts", "Publish pages and files the agent made, and read them back."),
     Offer("tools", "OpenProgram Tools",
           "The tools OpenProgram exposes to MCP clients (mcp_server.exposed_tools)."),
     Offer("hub", "OpenProgram MCP Hub",

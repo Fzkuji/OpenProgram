@@ -37,12 +37,18 @@ def write_stdin(session_id: str, chars: str = "", yield_time_ms: int | None = No
 
     from openprogram.state.store.snapshot.checkpoint.helpers import record_left_running
 
+    from openprogram.operations.own_computers.computer import Away
+    from openprogram.programs.tools import paired_computer
+
     from .bash import session
     from .bash.bash import session_result
 
+    wanted = str(session_id).strip()
+    # "<computer>/<id>": started with bash's ``device``.
+    write = paired_computer.write if "/" in wanted else session.write
     try:
-        reply = session.write(str(session_id).strip(), chars or "", yield_time_ms)
-    except (LookupError, ValueError, RuntimeError) as exc:
+        reply = write(wanted, chars or "", yield_time_ms)
+    except (Away, LookupError, ValueError, RuntimeError) as exc:
         return AgentToolResult(content=[TextContent(text=f"Error: {exc}")],
                                details={"session_id": session_id, "error": type(exc).__name__},
                                is_error=True)

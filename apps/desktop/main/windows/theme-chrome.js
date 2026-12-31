@@ -433,11 +433,8 @@ function portPageBody(c, detail = {}) {
   const how = detail.setting === "env"
     ? sentence("Or start OpenProgram without OPENPROGRAM_WEB_PORT, or with a free port in it.",
       "也可以去掉 OPENPROGRAM_WEB_PORT，或在其中填一个空闲端口后再启动 OpenProgram。")
-    : detail.setting === "instance"
-      ? sentence("Or stop the program on that port; this instance's port is fixed in its instance.json.",
-        "也可以停掉占用该端口的程序；这个实例的端口写死在它的 instance.json 里。")
-      : sentence("Or choose another port for OpenProgram:", "也可以给 OpenProgram 换一个端口：");
-  const command = detail.setting === "env" || detail.setting === "instance" ? "" : `
+    : sentence("Or choose another port for OpenProgram:", "也可以给 OpenProgram 换一个端口：");
+  const command = detail.setting === "env" ? "" : `
         <pre style="background:${c.surface};padding:0.8em;border-radius:6px">openprogram config set ui.web_port &lt;port&gt;</pre>`;
   return `<h2>${sentence(`Port ${port} is in use`, `端口 ${port} 已被占用`)}</h2>
         <p>${sentence(`OpenProgram is set to use port ${port}, but {holder} is using it.`,

@@ -35,7 +35,7 @@ from .actions import Actions
 class LinuxComputer(Accessibility, Apps, AppWindows, WindowReading, Recording, ForegroundInput, Actions):
     """One backend per worker; state is kept per (session, pid)."""
 
-    STATELESS = frozenset({"menu", "show_window", "wait"})
+    STATELESS = frozenset({"menu", "show_window"})
 
     AT_FOCUS = frozenset({"copy", "press_key", "type_text", "paste"})
 

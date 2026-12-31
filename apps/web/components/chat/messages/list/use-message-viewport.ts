@@ -8,6 +8,7 @@ import { AT_LATEST_PX } from "@/lib/chat/history/chat-scroll";
 import { rowsInUse, watchRowsInUse } from "@/lib/chat/history/rows-in-use";
 import { measurePartsAgain } from "@/lib/chat/markdown/written-parts";
 import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const WIDTH_SETTLE_MS = 120;
 /** How far the view moves before the rows follow it. The overscan covers
@@ -78,8 +79,10 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     let repaintRaf = 0;
     let size = known.current?.area === area ? known.current : null;
     let lastWidth = size?.width ?? area.clientWidth;
+    let widthChanged = false;
     let idle: ReturnType<typeof setTimeout> | undefined;
     let widthSettle: ReturnType<typeof setTimeout> | undefined;
+    const panesMoving = () => canvasPanesMoving() || railsMoving();
     // Chromium can keep a stale raster for one very tall text block (a
     // multi-thousand-line reply) after a width change, leaving the view
     // blank until the next scroll. Re-layering the list for one frame
@@ -123,8 +126,11 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     // holds still instead of re-rendering the list each frame.
     const settleWidth = () => {
       widthSettle = undefined;
-      if (canvasPanesMoving()) return;
+      if (panesMoving()) return;
+      const changed = widthChanged;
+      widthChanged = false;
       endSettling();
+      if (!changed) return;
       syncView();
       repaint();
       if (chatKey && area.clientWidth > 0 && noteChatWidth(chatKey, area.clientWidth)) setMeasureGen((n) => n + 1);
@@ -162,10 +168,11 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     const noteWidth = (width: number) => {
       if (width > 0 && width !== lastWidth) {
         lastWidth = width;
+        widthChanged = true;
         beginSettling();
         clearTimeout(widthSettle);
-        widthSettle = setTimeout(settleWidth, WIDTH_SETTLE_MS);
-      } else if (!widthSettle && chatKey && width > 0 && noteChatWidth(chatKey, width)) {
+        widthSettle = panesMoving() ? undefined : setTimeout(settleWidth, WIDTH_SETTLE_MS);
+      } else if (!widthSettle && !panesMoving() && chatKey && width > 0 && noteChatWidth(chatKey, width)) {
         setMeasureGen((n) => n + 1);
       }
     };
@@ -207,14 +214,24 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     ro.observe(area);
     const column = area.querySelector<HTMLElement>(".chat-messages");
     if (column) ro.observe(column);
-    // A canvas drag may resize this pane from its first frame on. Start
-    // settling with it rather than one frame late; it ends at rest.
-    const offCanvasMotion = onCanvasMotionChange(() => {
-      if (canvasPanesMoving()) beginSettling();
-      else if (!widthSettle) widthSettle = setTimeout(settleWidth, WIDTH_SETTLE_MS);
-    });
+    // A canvas drag or rail resize/transition may resize this pane from its
+    // first frame on. Start settling with it rather than one frame late, and
+    // keep off-screen rows skipped until the move finishes.
+    const onMotion = () => {
+      if (panesMoving()) {
+        clearTimeout(widthSettle);
+        widthSettle = undefined;
+        beginSettling();
+      } else if (!widthSettle && area.hasAttribute(WIDTH_SETTLING_ATTR)) {
+        widthSettle = setTimeout(settleWidth, WIDTH_SETTLE_MS);
+      }
+    };
+    if (panesMoving()) beginSettling();
+    const offCanvasMotion = onCanvasMotionChange(onMotion);
+    const offRailMotion = onRailMotionChange(onMotion);
     return () => {
       offCanvasMotion();
+      offRailMotion();
       offRowsInUse();
       area.removeAttribute(WIDTH_SETTLING_ATTR);
       area.removeEventListener("scroll", onScroll);

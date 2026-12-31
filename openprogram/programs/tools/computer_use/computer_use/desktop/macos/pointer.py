@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator
 
 from ..cross_platform import keys as keymap
 from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, StaleElement, check_cancelled as _check_cancelled
@@ -16,16 +16,6 @@ from . import skylight
 
 
 Point = tuple[float, float]
-
-
-class DragMotion(Protocol):
-    """Optional live trajectory for one window. The native driver owns the button."""
-
-    def ready(self) -> None: ...
-    def pressed(self) -> None: ...
-    def points(self, check: Callable[[], None]) -> Iterator[Point]: ...
-    def moved(self, point: Point) -> None: ...
-    def released(self) -> None: ...
 
 
 def _trajectory(start: Point, end: Point, seconds: float) -> Iterator[Point]:
@@ -286,7 +276,7 @@ class Pointer:
             self._restore_order(covering)
 
     def _background_drag(self, state: WindowState, pid: int, start, end, seconds: float = 0.0,
-                         *, check: Callable[[], None] = _check_cancelled, motion: DragMotion | None = None) -> None:
+                         *, check: Callable[[], None] = _check_cancelled) -> None:
         """One PID, window and event group from down through up. No focus or window-order operations."""
         sky = self._route(state)
         _, _, cg, _ = frameworks._frameworks()
@@ -300,28 +290,17 @@ class Pointer:
         check()
         self._primer(sky, cg, state, pid, start, group)
         check()
-        if motion:
-            motion.ready()
-            check()
-            # Commit the group only after every window passed its final geometry check.
-            motion.ready()
         last = start
         send(cg.kCGEventLeftMouseDown, start)
         try:
-            if motion:
-                motion.pressed()
-            for point in motion.points(check) if motion else _trajectory(start, end, seconds):
+            for point in _trajectory(start, end, seconds):
                 check()
                 send(cg.kCGEventLeftMouseDragged, point)
                 last = point
-                if motion:
-                    motion.moved(point)
             check()
         finally:
             # Never jump to a cancelled destination or retry a partially delivered gesture.
             send(cg.kCGEventLeftMouseUp, last)
-            if motion:
-                motion.released()
 
     def _background_scroll(self, state: WindowState, pid: int, point, direction: str, pages: float,
                            pixels: float = 0.0) -> None:

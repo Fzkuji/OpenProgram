@@ -34,6 +34,7 @@ import {
   AttachIcon,
   LiveControlIcon,
   OptionsIcon,
+  PrivateChatIcon,
   RecordIcon,
   SandboxIcon,
   ScreenshotIcon,
@@ -42,6 +43,8 @@ import {
 } from "../icons";
 import { PlusMenuRow, ToolChip } from "./menu-pieces";
 import { shellPart } from "@/components/shell-part";
+import { deleteSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
+import { usePrivateChat, usePrivateChatHint } from "../state/use-private-chat";
 import { useKnowledgeChoice } from "./toggles/use-knowledge-choice";
 import { ThinkingEffortPill } from "./effort/thinking-effort-pill";
 import type { ThinkingOption } from "./effort/use-thinking-effort";
@@ -57,6 +60,47 @@ const KnowledgeMenu = shellPart(() => import("./knowledge-menu").then((m) => m.K
 /** An action's key as the person set it (the screenshot key, apps/desktop/main/windows/screenshot.js). */
 function ActionKeyText({ action }: { action: string }) {
   return <>{useShortcutLabel(action) ?? ""}</>;
+}
+
+/** Private chat row inside the options menu: toggles on/off before the first
+ *  message, or ends and deletes an already written private chat. Mounted only
+ *  while the menu is open so `usePrivateChatHint` subscribes on demand. */
+function PrivateChatMenuRow({
+  chatKey,
+  on,
+  written,
+  toggle,
+}: {
+  chatKey: string;
+  on: boolean;
+  written: boolean;
+  toggle: () => void;
+}) {
+  const { text } = useTranslation();
+  const hint = usePrivateChatHint();
+  if (written) {
+    return (
+      <PlusMenuRow
+        active
+        icon={<PrivateChatIcon size={16} />}
+        label={text("Private chat", "私密对话")}
+        trailing={<span className="text-fs-xs text-text-muted">{text("End", "结束")}</span>}
+        title={text(`End this private chat and delete it. ${hint}`, `结束并删除这个私密对话。${hint}`)}
+        aria-label={text("Private chat. End and delete it", "私密对话。结束并删除")}
+        onSelect={() => { void deleteSessionAndRefocus(chatKey); }}
+      />
+    );
+  }
+  return (
+    <PlusMenuRow
+      active={on}
+      keepOpen
+      icon={<PrivateChatIcon size={16} />}
+      label={text("Private chat", "私密对话")}
+      title={hint}
+      onSelect={toggle}
+    />
+  );
 }
 
 
@@ -157,10 +201,11 @@ export const ControlsCluster = memo(function ControlsCluster({
   const outside = !!activeHarness;
   const sandboxBlocks = outside && sandboxEnabled && sandboxAvailable;
   const knowledge = useKnowledgeChoice(plusMenuOpen);
+  const privateChat = usePrivateChat();
   const searches = knowledge.available(chat?.harness ?? harnessOf(chat?.provider));
   const chosenCollections = searches ? knowledge.choice?.length ?? 0 : 0;
   const anyToolActive =
-    (!outside && webSearchEnabled) || chosenCollections > 0 || unattended || liveControl.open || sandboxBlocks || (!outside && sandboxEnabled && sandboxAvailable);
+    (!outside && webSearchEnabled) || chosenCollections > 0 || unattended || privateChat.on || liveControl.open || sandboxBlocks || (!outside && sandboxEnabled && sandboxAvailable);
   const effortColor = effortLevelColor(thinkingOptions, thinking);
 
   return (
@@ -309,6 +354,14 @@ export const ControlsCluster = memo(function ControlsCluster({
                   label={text("Unattended", "无人值守")}
                   onSelect={() => toggleUnattended()}
                 />
+                {privateChat.chatKey && (!privateChat.written || privateChat.on) ? (
+                  <PrivateChatMenuRow
+                    chatKey={privateChat.chatKey}
+                    on={privateChat.on}
+                    written={privateChat.written}
+                    toggle={privateChat.toggle}
+                  />
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
 

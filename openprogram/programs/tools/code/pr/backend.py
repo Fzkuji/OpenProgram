@@ -4,8 +4,7 @@ Imported lazily on first tool invocation so loading ``openprogram.programs.tools
 incurs zero extra startup modules. Reuses OpenProgram's existing GitHub and
 GitLab backend (:mod:`openprogram.state.worktree.pull_requests`,
 :mod:`openprogram.state.worktree.merge_requests`, :mod:`openprogram.state.worktree.git_hosts`,
-:mod:`openprogram.state.worktree.folder_git`) and secret scrubbing
-(:func:`openprogram.operations.forge.common.scrub_forge_text`) with zero
+:mod:`openprogram.state.worktree.folder_git`) and secret scrubbing (:func:`_scrubbed`) with zero
 unclassified raw HTTP calls.
 """
 from __future__ import annotations
@@ -18,7 +17,7 @@ from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
 
 from openprogram.host._platform.filesystem import drive_path
-from openprogram.operations.forge.common import scrub_forge_text
+from openprogram.runtime.execution.trajectory import redact_secrets
 from openprogram.runtime.permissions import refusal
 from openprogram.state.worktree import folder_git, git_hosts, pull_requests
 from openprogram.state.worktree.folder_git import FolderGitError
@@ -711,11 +710,29 @@ def _forge_meta(payload: Mapping[str, Any], target: _Target) -> tuple[str, str, 
     return "GitHub", "PR", "#"
 
 
+def _scrubbed(text: str, *, max_chars: int) -> str:
+    """Scrub tokens/credentials from CI logs and forge comments via regex + DLP."""
+    cleaned = str(redact_secrets(text))
+    try:
+        from openprogram.state.safeguards import dlp as _dlp_mod
+
+        if getattr(_dlp_mod, "_DEFAULT_DLP_ENGINE", None) is not None:
+            dec = _dlp_mod.get_dlp_engine().inspect_text(
+                cleaned, direction="tool_output", tool_name="forge", workspace_id="default")
+            if dec.sanitized_text:
+                cleaned = dec.sanitized_text
+    except Exception:
+        _log.debug("optional DLP forge scrub skipped", exc_info=True)
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars] + "\n...[truncated]"
+    return cleaned
+
+
 def _clean_text(text: Any, *, max_chars: int) -> str:
     raw = str(text or "").strip()
     if not raw:
         return ""
-    return scrub_forge_text(raw, max_chars=max_chars)
+    return _scrubbed(raw, max_chars=max_chars)
 
 
 def _format_error(exc: Exception) -> str:
@@ -990,7 +1007,7 @@ def pr_diff_impl(
         if raw_diff is None:
             block = f"\n--- {fpath} [{op}] ---\n(no textual diff available: binary, rename-only, or too large)"
         else:
-            scrubbed = scrub_forge_text(str(raw_diff), max_chars=budget)
+            scrubbed = _scrubbed(str(raw_diff), max_chars=budget)
             block = f"\n--- {fpath} [{op}] (+{f.get('added', 0)}/-{f.get('removed', 0)}) ---\n{scrubbed}"
 
         if used + len(block) > budget:

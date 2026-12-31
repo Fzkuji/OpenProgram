@@ -48,7 +48,7 @@
 <tr><th scope="row">分段的文字</th><td>在高亮代码、编辑器和终端行里，会连同同一行里相邻的分段一起查找名字。文件树的 shadow root 也在观察范围内，缩短显示的文件名的两半会合在一起检查。SVG 图形里的标签整体不显示（<code translate="no">data-personal-label</code>），因为高亮不能改变它的颜色</td><td>跨两行换行的名字也能找到</td></tr>
 <tr><th scope="row">自己的姓名和头像</th><td><code translate="no">useUserProfile</code> 返回中性资料；<code translate="no">data-personal</code> 遮住整个区域</td><td>与其他文字相同</td></tr>
 <tr><th scope="row">输入框</th><td>没有在其中输入时遮住</td><td>遮住</td></tr>
-<tr><th scope="row">离开页面的文字</th><td>App 的通知经过 <code translate="no">withoutPersonal</code></td><td>没有</td></tr>
+<tr><th scope="row">离开页面的文字</th><td>Worker 在发出通知之前遮盖其中的个人信息（<code translate="no">interfaces/server/owner_notices.py</code>）</td><td>没有</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -57,7 +57,7 @@
 <tr><th scope="row">查找什么</th><td>按形式查找邮箱地址，以及 <code translate="no">Users</code> 或 <code translate="no">home</code> 后面的文件夹名；名字来自 <code translate="no">GET /api/personal-info</code>：电脑、已配对设备、系统用户、Git 用户、GitHub 账号（<code translate="no">gh</code> 的文件）和 GitLab 账号、模型和频道账号。名字必须独立出现，所以 <em>Will</em> 不会遮住 <em>Willow</em></td></tr>
 <tr><th scope="row">名字</th><td>打开隐藏时才读取，只提供给所有者，并带 <code translate="no">no-store</code>。浏览器只在隐藏期间保留它们，供下一次第一帧使用。读取失败的来源只缺少自己的名字。隐藏期间新增的账号会在账号变化时读取，十秒内最多一次</td></tr>
 <tr><th scope="row">开销</th><td>关闭时没有观察器。打开时，每段新文字或每个绘制的行执行一次正则表达式，不会重新检查整个对话</td></tr>
-<tr><th scope="row">新组件</th><td>文字不需要处理。显示名字的图片、画布或属性加上 <code translate="no">data-personal</code>；发送到页面之外的文字经过 <code translate="no">withoutPersonal</code></td></tr>
+<tr><th scope="row">新组件</th><td>文字不需要处理。显示名字的图片、画布或属性加上 <code translate="no">data-personal</code></td></tr>
 </tbody>
 </table>
 

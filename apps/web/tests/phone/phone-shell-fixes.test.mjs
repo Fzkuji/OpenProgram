@@ -55,12 +55,8 @@ test("SHELL-01: PhoneConversation uses ensurePhoneSessionTab and DelayedLoading 
   assert.match(src, /<DelayedLoading/);
 });
 
-test("SHELL-02: PhoneApp only hides TAB_ROOT back button inside native mobileBridge, and PhoneHome exposes Settings on phone Web", () => {
-  const app = read("components/phone/phone-app.tsx");
-  assert.match(app, /Boolean\(mobileBridge\(\)\)\s*&&\s*TAB_ROOT\.test/);
-
-  const home = read("components/phone/phone-home.tsx");
-  assert.match(home, /!mobileBridge\(\)[\s\S]*?\/settings\/general/);
+test("SHELL-02: PhoneHome leads to Settings", () => {
+  assert.match(read("components/phone/phone-home.tsx"), /\/settings\/general/);
 });
 
 test("SHELL-13 & CHAT-05: PhoneDetails tiles, centered Navbar title, disambiguation, unified labels, and visible bypass shield", () => {

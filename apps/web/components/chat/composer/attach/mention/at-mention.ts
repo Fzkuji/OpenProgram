@@ -10,7 +10,7 @@
  *     ``@path/to/file`` token with a ``[attachment: name (type, KB) @
  *     <abs path>]`` mention. The file already lives on disk, so it is
  *     referenced by an ABSOLUTE PATH (resolved via the worker) and the
- *     agent reads it on demand with its ``read`` / ``pdf`` tools — the
+ *     agent reads it on demand with its ``read`` tool — the
  *     content is NOT inlined into the prompt. This matches how uploaded
  *     files are handled (saved to the session workdir, then referenced
  *     by path) so every attachment, whatever its source, reaches the

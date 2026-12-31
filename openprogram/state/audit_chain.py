@@ -8,7 +8,6 @@ import hmac
 import io
 import json
 import logging
-import math
 from pathlib import Path
 import threading
 import time
@@ -26,11 +25,6 @@ def register_audit_entry_hook(hook: Callable[["AuditChainEntry"], None]) -> None
         if all(existing is not hook for existing in _AUDIT_ENTRY_HOOKS):
             _AUDIT_ENTRY_HOOKS.append(hook)
 
-
-def unregister_audit_entry_hook(hook: Callable[["AuditChainEntry"], None]) -> None:
-    """Remove a previously registered audit entry callback."""
-    with _AUDIT_HOOK_LOCK:
-        _AUDIT_ENTRY_HOOKS[:] = [existing for existing in _AUDIT_ENTRY_HOOKS if existing is not hook]
 
 from openprogram.state.secrets.envelope import resolve_keyring, resolve_master_key
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
@@ -71,7 +65,6 @@ _AUDIT_MIGRATIONS = (
         version=2,
         description="add key_id column to audit_chain for multi-key verification",
         sql_sqlite="ALTER TABLE audit_chain ADD COLUMN key_id TEXT NOT NULL DEFAULT '';",
-        sql_postgres="ALTER TABLE audit_chain ADD COLUMN IF NOT EXISTS key_id TEXT NOT NULL DEFAULT '';",
     ),
 )
 
@@ -156,7 +149,7 @@ def _compute_entry_hash(
 
 
 class AuditChainStore:
-    """Append-only WAL SQLite / PostgreSQL audit chain with cryptographic tamper detection."""
+    """Append-only WAL SQLite audit chain with cryptographic tamper detection."""
 
     def __init__(
         self,
@@ -259,8 +252,6 @@ class AuditChainStore:
         sig_kid, sig_key = self._signing_key_with_id()
         with self._lock:
             with self._store.transaction():
-                if self._store.dialect == "postgres":
-                    self._store.execute("SELECT pg_advisory_xact_lock(hashtext('openprogram_audit_chain'))")
                 last = self._store.fetchone(
                     "SELECT entry_hash FROM audit_chain ORDER BY seq DESC LIMIT 1"
                 )
@@ -460,191 +451,6 @@ class AuditChainStore:
             ])
         return buf.getvalue()
 
-    # -- WORM retention locks & legal hold -----------------------------------
-
-    @staticmethod
-    def _retention_row_to_dict(row: Any | None) -> dict[str, Any] | None:
-        if row is None:
-            return None
-        return {
-            "workspace_id": str(row["workspace_id"]),
-            "retain_until": float(row["retain_until"]),
-            "legal_hold": bool(int(row["legal_hold"])),
-            "reason": str(row["reason"] or ""),
-            "set_by": row["set_by"],
-            "created_at": float(row["created_at"]),
-            "updated_at": float(row["updated_at"]),
-        }
-
-    def set_retention_lock(
-        self,
-        workspace_id: str,
-        *,
-        retain_until: float,
-        legal_hold: bool = False,
-        reason: str = "",
-        set_by: str | None = None,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        """Set or extend a WORM retention lock and optional legal hold on a workspace."""
-        ws = str(workspace_id or "").strip()
-        if not ws:
-            raise ValueError("workspace_id is required")
-        if isinstance(retain_until, bool) or not isinstance(retain_until, (int, float)):
-            raise ValueError("retain_until must be a finite number")
-        until = float(retain_until)
-        if not math.isfinite(until):
-            raise ValueError("retain_until must be a finite number")
-        ts = time.time() if now is None else float(now)
-        hold_int = 1 if legal_hold else 0
-        with self._lock:
-            with self._store.transaction():
-                existing = self._store.fetchone(
-                    "SELECT * FROM audit_retention_locks WHERE workspace_id = ?", (ws,)
-                )
-                if existing is not None:
-                    cur_until = float(existing["retain_until"])
-                    cur_hold = bool(int(existing["legal_hold"]))
-                    if cur_until > ts and until < cur_until:
-                        raise ValueError("cannot shorten active WORM retention lock")
-                    if cur_hold and not legal_hold:
-                        raise ValueError("cannot clear active legal hold via set_retention_lock")
-                    created_at = float(existing["created_at"])
-                else:
-                    created_at = ts
-                self._store.execute(
-                    """
-                    INSERT INTO audit_retention_locks (
-                        workspace_id, retain_until, legal_hold, reason, set_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(workspace_id) DO UPDATE SET
-                        retain_until = excluded.retain_until,
-                        legal_hold = excluded.legal_hold,
-                        reason = excluded.reason,
-                        set_by = excluded.set_by,
-                        updated_at = excluded.updated_at
-                    """,
-                    (ws, until, hold_int, str(reason or ""), set_by, created_at, ts),
-                )
-            row = self._store.fetchone(
-                "SELECT * FROM audit_retention_locks WHERE workspace_id = ?", (ws,)
-            )
-        self.append(
-            category="compliance",
-            action="retention_lock.set",
-            outcome="success",
-            actor_principal=set_by,
-            workspace_id=ws,
-            resource=f"retention:{ws}",
-            metadata={"retain_until": until, "legal_hold": legal_hold, "reason": str(reason or "")},
-            ts=ts,
-        )
-        return self._retention_row_to_dict(row)  # type: ignore[return-value]
-
-    def release_legal_hold(
-        self,
-        workspace_id: str,
-        *,
-        set_by: str,
-        reason: str = "",
-        now: float | None = None,
-    ) -> dict[str, Any] | None:
-        """Release an active legal hold while preserving any configured WORM retain_until date."""
-        ws = str(workspace_id or "").strip()
-        if not ws:
-            raise ValueError("workspace_id is required")
-        ts = time.time() if now is None else float(now)
-        with self._lock:
-            with self._store.transaction():
-                row = self._store.fetchone(
-                    "SELECT * FROM audit_retention_locks WHERE workspace_id = ?", (ws,)
-                )
-                if row is None:
-                    return None
-                self._store.execute(
-                    """
-                    UPDATE audit_retention_locks
-                    SET legal_hold = 0, reason = ?, set_by = ?, updated_at = ?
-                    WHERE workspace_id = ?
-                    """,
-                    (str(reason or row["reason"] or ""), set_by, ts, ws),
-                )
-                updated = self._store.fetchone(
-                    "SELECT * FROM audit_retention_locks WHERE workspace_id = ?", (ws,)
-                )
-        self.append(
-            category="compliance",
-            action="legal_hold.released",
-            outcome="success",
-            actor_principal=set_by,
-            workspace_id=ws,
-            resource=f"retention:{ws}",
-            metadata={"reason": str(reason or "")},
-            ts=ts,
-        )
-        return self._retention_row_to_dict(updated)
-
-    def get_retention_lock(self, workspace_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._store.fetchone(
-                "SELECT * FROM audit_retention_locks WHERE workspace_id = ?", (str(workspace_id),)
-            )
-            return self._retention_row_to_dict(row)
-
-    def list_retention_locks(self) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._store.fetchall(
-                "SELECT * FROM audit_retention_locks ORDER BY workspace_id ASC"
-            )
-            return [self._retention_row_to_dict(r) for r in rows if r is not None]  # type: ignore[misc]
-
-    def is_purge_blocked(
-        self,
-        workspace_id: str,
-        *,
-        now: float | None = None,
-    ) -> tuple[bool, str | None]:
-        ts = time.time() if now is None else float(now)
-        lock = self.get_retention_lock(workspace_id)
-        if lock is not None:
-            if lock["legal_hold"]:
-                return True, "legal_hold"
-            if lock["retain_until"] > ts:
-                return True, "worm_retention_active"
-        ws = str(workspace_id or "").strip()
-        if ws:
-            state_dir = self._resolve_key_state_dir()
-            org_db = state_dir / "identity" / "org_hierarchy.db"
-            try:
-                from openprogram.state import org_hierarchy
-                from openprogram.state.relational import configured_relational_dialect
-
-                db_exists = (
-                    self._state_dir_override is None and org_hierarchy._DEFAULT_HIERARCHY is not None
-                ) or configured_relational_dialect() == "postgres" or org_db.exists()
-                if db_exists:
-                    store = (
-                        org_hierarchy.OrgHierarchyStore(org_db)
-                        if (self._state_dir_override is not None and org_db.exists())
-                        else org_hierarchy.get_org_hierarchy_store()
-                    )
-                    eff = store.resolve_policy(workspace_id=ws)
-                    lock_days = getattr(eff, "audit_retention_lock_days", None)
-                    if isinstance(lock_days, int) and lock_days > 0:
-                        with self._lock:
-                            row = self._store.fetchone(
-                                "SELECT MAX(ts) AS max_ts FROM audit_chain WHERE workspace_id = ?",
-                                (ws,),
-                            )
-                        max_ts = row["max_ts"] if row is not None else None
-                        if max_ts is not None and (float(max_ts) + float(lock_days) * 86400.0) > ts:
-                            return True, "policy_retention_lock_active"
-            except Exception:
-                _log.warning("policy audit retention lock check failed for %s", ws, exc_info=True)
-                if org_db.exists():
-                    return True, "policy_retention_check_error"
-        return False, None
-
 
 _AUDIT_LOCK = threading.Lock()
 _DEFAULT_AUDIT_STORE: AuditChainStore | None = None
@@ -677,5 +483,4 @@ __all__ = [
     "get_audit_chain_store",
     "register_audit_entry_hook",
     "reset_audit_chain_store",
-    "unregister_audit_entry_hook",
 ]

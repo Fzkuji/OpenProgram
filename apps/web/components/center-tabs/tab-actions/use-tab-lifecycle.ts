@@ -43,7 +43,6 @@ import { openNewChat, openNewPrivateChat } from "@/lib/tabs/navigation/open-sess
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { TAB_SHORTCUT_ACTIONS, tabForShortcut, type TabShortcut } from "@/lib/tabs/navigation/tab-shortcuts";
 import { useTranslation } from "@/lib/i18n";
-import { selectTabsReadyForHumanClose } from "@/lib/browser/control/browser-control";
 import { documentControllers } from "@/lib/files/document/document-controller";
 import { applicationRequest } from "@/lib/net/applications";
 import { showToast } from "@/lib/format-utils/toast";
@@ -345,9 +344,8 @@ export function useTabLifecycle({
     let choice: "confirm" | "alternate" | "cancel" = "confirm";
     const unsaved: CenterTab[] = [];
     {
-      const ready = selectTabsReadyForHumanClose(tabsToClose, useCenterTabs.getState().tabs);
-      const closing = new Set([...ready.map(tab => tab.id), ...closingInstances.current.keys()]);
-      const candidates = ready.filter((tab) => {
+      const closing = new Set([...tabsToClose.map(tab => tab.id), ...closingInstances.current.keys()]);
+      const candidates = tabsToClose.filter((tab) => {
         const key = fileKey(tab);
         return key && !tab.readOnly && tab.projectId && tab.path && !ownedOutside(key, closing);
       });
@@ -376,9 +374,8 @@ export function useTabLifecycle({
       }
     }
     // The tabs may have changed while the question was open.
-    const ready = selectTabsReadyForHumanClose(
-      tabsToClose.filter(tab => useCenterTabs.getState().tabs.some(current => current.id === tab.id) && !closingInstances.current.has(tab.id)),
-      useCenterTabs.getState().tabs);
+    const ready = tabsToClose.filter(tab =>
+      useCenterTabs.getState().tabs.some(current => current.id === tab.id) && !closingInstances.current.has(tab.id));
     if (ready.length === 0) return;
     const fileTabs = ready.filter((tab) => tab.kind === "file");
     const closing = new Set([...ready.map(tab => tab.id), ...closingInstances.current.keys()]);

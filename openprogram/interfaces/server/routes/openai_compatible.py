@@ -30,11 +30,8 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-import difflib
-import hashlib
 import json
 import logging
-import math
 import re
 import threading
 import time
@@ -191,57 +188,6 @@ def _authorize_v1(request: Request, scope: str) -> JSONResponse | None:
                 code="insufficient_scope",
             ).response()
     return None
-
-
-def _resolve_policy_model_for_target(requested_model: str) -> str:
-    """Resolve an Agent ID to its configured provider/model ID when available."""
-    try:
-        from openprogram.runtime.agent_registry import manager
-
-        spec = manager.get(requested_model)
-    except Exception:
-        spec = None
-    if spec is not None:
-        ref = getattr(spec, "model", None)
-        model_name = str(getattr(ref, "id", "") or getattr(ref, "model", "") or "").strip()
-        provider_name = str(getattr(ref, "provider", "") or "").strip()
-        if model_name:
-            if provider_name and "/" not in model_name:
-                return f"{provider_name}/{model_name}"
-            return model_name
-    return requested_model
-
-
-def _enforce_v1_model_policy(requested_model: Any, authority: Any) -> None:
-    """Enforce Org->Workspace model allowlist for API gateway requests."""
-    if not isinstance(requested_model, str) or not requested_model.strip():
-        return
-    if not isinstance(authority, dict):
-        return
-    from openprogram.models.providers.streaming.budget import (
-        QuotaExceeded,
-        enforce_org_model_policy,
-    )
-
-    effective_model = _resolve_policy_model_for_target(requested_model.strip())
-    try:
-        enforce_org_model_policy(
-            effective_model,
-            org_id=authority.get("org_id") if isinstance(authority.get("org_id"), str) else None,
-            workspace_id=(
-                authority.get("workspace_id")
-                if isinstance(authority.get("workspace_id"), str)
-                else None
-            ),
-        )
-    except QuotaExceeded as exc:
-        raise OpenAIError(
-            403,
-            str(exc),
-            type_="policy_error",
-            param="model",
-            code=exc.reason_code,
-        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -680,6 +626,11 @@ def _agent_ids() -> list[str]:
     return ids
 
 
+def _is_auto(model: str) -> bool:
+    """``auto`` names no Agent: the default one answers."""
+    return model.lower() == "auto"
+
+
 def resolve_target(
     model: Any,
     conversation_id: Any,
@@ -709,16 +660,17 @@ def resolve_target(
                 code="conversation_forbidden",
             )
         agent_id = str(row.get("agent_id") or "")
-        from openprogram.models.providers.streaming.bandit_router import is_auto_routing_alias
-
-        if model and not is_auto_routing_alias(model) and model != agent_id:
+        if model and not _is_auto(model) and model != agent_id:
             raise OpenAIError(400, f"conversation {conversation_id!r} belongs to the "
                                    f"Agent {agent_id!r}, not {model!r}", param="model")
         return agent_id, conversation_id
     if not model:
         raise OpenAIError(400, "model is required: name an Agent from GET /v1/models",
                           param="model")
-    if model not in _agent_ids():
+    ids = _agent_ids()
+    if _is_auto(model) and ids:
+        return ids[0], None
+    if model not in ids:
         raise OpenAIError(404, f"the model {model!r} does not exist; the models are "
                                "this server's Agents (GET /v1/models)",
                           param="model", code="model_not_found")
@@ -898,9 +850,6 @@ class TurnRun:
         self.done = False
         # The request has its answer or its client went: nothing reads on.
         self.left = False
-        self.last_usage: dict[str, Any] = {}
-        self.last_final_text: str = ""
-        self.last_error: str | None = None
         from openprogram.state.messages.reply_text import StreamText
         self._stream_text = StreamText()
 
@@ -925,15 +874,6 @@ class TurnRun:
     def on_done(self, result: Any) -> None:
         if tail := self._stream_text.flush():
             self._put(("text", tail))
-        raw_usage = getattr(result, "usage", None)
-        if isinstance(raw_usage, dict):
-            self.last_usage = dict(raw_usage)
-        raw_text = getattr(result, "final_text", None)
-        if isinstance(raw_text, str):
-            self.last_final_text = raw_text
-        raw_err = getattr(result, "error_message", None)
-        if isinstance(raw_err, str) and raw_err:
-            self.last_error = raw_err
         self._put(("done", result))
 
     async def events(self) -> AsyncIterator[tuple[str, Any]]:
@@ -1223,1082 +1163,41 @@ async def apply_v1_dlp_async(
     )
 
 
-async def apply_v1_guardrails_async(
-    text: str,
-    *,
-    authority: dict[str, Any] | None,
-    direction: str = "response_egress",
-    trace_id: str | None = None,
-) -> tuple[str, OpenAIError | None]:
-    """Evaluate active workspace online guardrails on ``/v1/*`` outputs."""
-    if not text:
-        return text, None
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    from openprogram.runtime.evals.live_hook import get_live_guardrail_registry
+def _check_v1_budget(authority: dict[str, Any], agent_id: str) -> tuple[str, dict[str, str]]:
+    """The Agent that may answer under the spend limits, and the headers that say so.
 
-    report = await get_live_guardrail_registry().aevaluate_live(
-        text,
-        workspace_id=ws,
-        direction=direction,
-        trace_id=trace_id,
-    )
-    if report is None:
-        return text, None
-    if report.blocked:
-        return "", OpenAIError(
-            422,
-            "response blocked by online guardrail policy",
-            type_="policy_error",
-            code="guardrail_blocked",
-        )
-    return report.sanitized_text or text, None
-
-
-def new_v1_guardrail_stream_filter(
-    *,
-    direction: str = "response_egress",
-    authority: dict[str, Any] | None = None,
-    trace_id: str | None = None,
-):
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    from openprogram.runtime.evals.live_hook import (
-        StreamingGuardrailFilter,
-        get_live_guardrail_registry,
-    )
-
-    return StreamingGuardrailFilter(
-        get_live_guardrail_registry(),
-        workspace_id=ws,
-        direction=direction,
-        trace_id=trace_id,
-    )
-
-
-async def push_v1_guardrail_stream_async(
-    gr_filter: Any,
-    chunk: str,
-) -> tuple[str, OpenAIError | None]:
-    emit, report = await gr_filter.apush(chunk)
-    if report is not None and report.blocked:
-        return "", OpenAIError(
-            422,
-            "response blocked by online guardrail policy",
-            type_="policy_error",
-            code="guardrail_blocked",
-        )
-    return emit, None
-
-
-async def finish_v1_guardrail_stream_async(
-    gr_filter: Any,
-) -> tuple[str, OpenAIError | None]:
-    emit, report = await gr_filter.afinish()
-    if report is not None and report.blocked:
-        return "", OpenAIError(
-            422,
-            "response blocked by online guardrail policy",
-            type_="policy_error",
-            code="guardrail_blocked",
-        )
-    return emit, None
-
-
-def _principal_scope_digest(authority: dict[str, Any] | None) -> str:
-    auth = authority if isinstance(authority, dict) else {}
-    scopes = sorted(str(s) for s in (auth.get("scopes") or ()) if isinstance(s, str))
-    spec = {
-        "principal_id": str(auth.get("principal_id") or ""),
-        "role": str(auth.get("role") or ""),
-        "project_id": str(auth.get("project_id") or ""),
-        "tier": str(auth.get("authority_tier") or ""),
-        "scopes": scopes,
-    }
-    return hashlib.sha256(
-        json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
-
-
-def _v1_policy_epoch(workspace_id: str, org_id: str | None) -> str:
-    parts: list[str] = []
-    try:
-        from openprogram.state.safeguards.dlp import get_dlp_engine
-
-        dp = get_dlp_engine().get_policy(org_id=org_id, workspace_id=workspace_id)
-        raw_pats = json.dumps(list(dp.custom_patterns or ()), ensure_ascii=False, sort_keys=True, default=str)
-        pats_sig = hashlib.sha256(raw_pats.encode("utf-8")).hexdigest()[:12]
-        parts.append(f"dlp:{int(bool(dp.enabled))}:{dp.mode}:{pats_sig}")
-    except Exception:
-        parts.append("dlp:0")
-    try:
-        from openprogram.runtime.evals.live_hook import get_live_guardrail_registry
-
-        gp = get_live_guardrail_registry()._resolve_entry(workspace_id)
-        if gp is not None:
-            _pipe, gmode, grules = gp
-            parts.append(f"gr:1:{gmode}:{sorted((grules or {}).items())}")
-        else:
-            parts.append("gr:0")
-    except Exception:
-        parts.append("gr:0")
-    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
-
-
-def v1_extract_cache_context(
-    body: dict[str, Any],
-    *,
-    attachments: Any = None,
-    model: str = "",
-    authority: dict[str, Any] | None = None,
-) -> tuple[bool, float | None, dict[str, Any]]:
-    """Compute cache bypass flag, safe temperature, and canonical extra_key fields."""
-    if attachments:
-        return True, None, {}
-    if any(body.get(k) for k in ("tools", "tool_choice", "functions", "function_call")):
-        return True, None, {}
-
-    raw_temp = body.get("temperature")
-    if isinstance(raw_temp, bool):
-        return True, None, {}
-    temp_val: float | None = None
-    if isinstance(raw_temp, (int, float)):
-        fval = float(raw_temp)
-        if not math.isfinite(fval):
-            return True, None, {}
-        temp_val = fval
-
-    extra: dict[str, Any] = {}
-    for k in (
-        "max_tokens",
-        "max_output_tokens",
-        "max_completion_tokens",
-        "top_p",
-        "top_k",
-        "presence_penalty",
-        "frequency_penalty",
-        "logit_bias",
-        "stop",
-        "stop_sequences",
-        "seed",
-        "response_format",
-        "text",
-        "reasoning",
-        "thinking",
-    ):
-        if k in body and body[k] is not None:
-            extra[k] = body[k]
-    if temp_val is not None:
-        extra["temperature"] = temp_val
-
-    try:
-        from openprogram.runtime.context.prompt_assembly.rollout_port import resolve_active_prompt_variant
-
-        ws = _actor_workspace_id(authority) or "default"
-        sel = resolve_active_prompt_variant(model or "main", workspace_id=ws)
-        if isinstance(sel, dict):
-            extra["prompt_version"] = sel.get("version")
-            extra["prompt_hash"] = sel.get("prompt_hash")
-    except Exception:
-        _log.debug("prompt rollout metadata lookup skipped during cache key build", exc_info=True)
-    return False, temp_val, extra
-
-
-def v1_payload_has_tool_calls(payload: dict[str, Any]) -> bool:
-    for choice in payload.get("choices") or ():
-        if isinstance(choice, dict):
-            msg = choice.get("message")
-            if isinstance(msg, dict) and msg.get("tool_calls"):
-                return True
-    for item in payload.get("output") or ():
-        if isinstance(item, dict) and item.get("type") in {"function_call", "tool_use", "tool_call"}:
-            return True
-    for block in payload.get("content") or ():
-        if isinstance(block, dict) and block.get("type") == "tool_use":
-            return True
-    return False
-
-
-def v1_extract_unit_cost(payload: dict[str, Any]) -> float:
-    u = payload.get("usage")
-    if not isinstance(u, dict):
-        return 0.0
-    raw_cost = u.get("cost_usd")
-    if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) and raw_cost > 0:
-        return float(raw_cost)
-    inp = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
-    out = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
-    if inp <= 0 and out <= 0:
-        return 0.0
-    return round((inp * 1e-6) + (out * 3e-6), 6)
-
-
-async def v1_sanitize_cached_payload_async(
-    endpoint: str,
-    payload: dict[str, Any],
-    *,
-    authority: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], OpenAIError | None]:
-    """Strip cross-user session/id fields, regenerate fresh IDs, and re-run egress DLP & guardrails."""
-    out = json.loads(json.dumps(payload))
-    out.pop("openprogram_conversation_id", None)
-    out.pop(CONVERSATION_FIELD, None)
-    now_ts = int(time.time())
-    if endpoint == "/v1/chat/completions":
-        out["id"] = f"chatcmpl-{uuid.uuid4().hex}"
-        out["created"] = now_ts
-        for choice in out.get("choices") or ():
-            if isinstance(choice, dict) and isinstance(choice.get("message"), dict):
-                msg = choice["message"]
-                if isinstance(msg.get("content"), str) and msg["content"]:
-                    clean, err = await apply_v1_dlp_async(
-                        msg["content"], direction="response_egress", authority=authority
-                    )
-                    if err is not None:
-                        return out, err
-                    clean, gerr = await apply_v1_guardrails_async(
-                        clean, authority=authority
-                    )
-                    if gerr is not None:
-                        return out, gerr
-                    msg["content"] = clean
-    elif endpoint == "/v1/responses":
-        out["id"] = f"resp_{uuid.uuid4().hex}"
-        out["created_at"] = now_ts
-        rebuilt_parts: list[str] = []
-        for item in out.get("output") or ():
-            if isinstance(item, dict) and isinstance(item.get("content"), list):
-                for part in item["content"]:
-                    if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]:
-                        clean, err = await apply_v1_dlp_async(
-                            part["text"], direction="response_egress", authority=authority
-                        )
-                        if err is not None:
-                            return out, err
-                        clean, gerr = await apply_v1_guardrails_async(
-                            clean, authority=authority
-                        )
-                        if gerr is not None:
-                            return out, gerr
-                        part["text"] = clean
-                        rebuilt_parts.append(clean)
-        if rebuilt_parts:
-            out["output_text"] = "".join(rebuilt_parts)
-        elif isinstance(out.get("output_text"), str) and out["output_text"]:
-            clean_ot, err = await apply_v1_dlp_async(
-                out["output_text"], direction="response_egress", authority=authority
-            )
-            if err is not None:
-                return out, err
-            clean_ot, gerr = await apply_v1_guardrails_async(
-                clean_ot, authority=authority
-            )
-            if gerr is not None:
-                return out, gerr
-            out["output_text"] = clean_ot
-    elif endpoint == "/v1/messages":
-        out["id"] = f"msg_{uuid.uuid4().hex}"
-        for block in out.get("content") or ():
-            if not isinstance(block, dict):
-                continue
-            btype = block.get("type")
-            if btype == "text" and isinstance(block.get("text"), str) and block["text"]:
-                clean, err = await apply_v1_dlp_async(
-                    block["text"], direction="response_egress", authority=authority
-                )
-                if err is not None:
-                    return out, err
-                clean, gerr = await apply_v1_guardrails_async(
-                    clean, authority=authority
-                )
-                if gerr is not None:
-                    return out, gerr
-                block["text"] = clean
-            elif btype == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"]:
-                clean_th, err = await apply_v1_dlp_async(
-                    block["thinking"], direction="response_egress", authority=authority
-                )
-                if err is not None:
-                    return out, err
-                clean_th, gerr = await apply_v1_guardrails_async(
-                    clean_th, authority=authority
-                )
-                if gerr is not None:
-                    return out, gerr
-                block["thinking"] = clean_th
-    return out, None
-
-
-def v1_evaluate_budget_action(
-    authority: dict[str, Any] | None,
-    model: str | None,
-) -> tuple[dict[str, str], OpenAIError | None]:
-    """Evaluate tenant soft/hard budget via SpendCircuitBreaker and emit gateway headers."""
+    Near a limit the Agent set as the cheaper one answers instead; at the limit the request is refused."""
     from openprogram.models.providers.streaming.budget import get_spend_circuit_breaker
 
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    org = auth.get("org_id") if isinstance(auth.get("org_id"), str) and auth.get("org_id") else None
-    proj = auth.get("project_id") if isinstance(auth.get("project_id"), str) and auth.get("project_id") else None
+    ws = authority.get("workspace_id")
     decision = get_spend_circuit_breaker().evaluate_budget_action(
-        tenant_id=ws,
-        org_id=org,
-        project_id=proj,
-        model=model,
+        tenant_id=ws if isinstance(ws, str) and ws else "default",
+        model=agent_id,
     )
-    act = str(decision.get("action") or "allow")
-    if act == "block":
-        return {}, OpenAIError(
+    action = str(decision.get("action") or "allow")
+    if action == "block":
+        raise OpenAIError(
             429,
             f"Budget cap reached ({decision.get('reason') or 'hard_budget_exceeded'})",
             type_="rate_limit_error",
             code="budget_exhausted",
         )
-    headers: dict[str, str] = {"X-OpenProgram-Budget-Action": act}
+    headers: dict[str, str] = {}
     if decision.get("remaining_usd") is not None:
         headers["X-OpenProgram-Budget-Remaining-USD"] = f"{float(decision['remaining_usd']):.6f}"
-    if act == "downgrade" and decision.get("target_model"):
-        headers["X-OpenProgram-Target-Model"] = str(decision["target_model"])
-    return headers, None
-
-
-_SHADOW_LOCK = threading.Lock()
-_SHADOW_TASKS: set[asyncio.Task[Any]] = set()
-_MAX_SHADOW_TASKS = 64
-
-
-def v1_resolve_routing_plan(
-    authority: dict[str, Any] | None,
-    requested_model: str,
-    *,
-    is_shadow: bool = False,
-    sticky_key: str | None = None,
-) -> tuple[str, dict[str, Any], dict[str, str], OpenAIError | None]:
-    """Resolve effective model (soft-budget downgrade), routing policy & shadow mirror target."""
-    budget_headers, budget_err = v1_evaluate_budget_action(authority, requested_model)
-    if budget_err is not None:
-        return requested_model, {}, {}, budget_err
-
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    b_act = budget_headers.get("X-OpenProgram-Budget-Action", "allow")
-    b_target = budget_headers.get("X-OpenProgram-Target-Model")
-    try:
-        from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
-
-        plan = get_gateway_routing_policy_store().resolve_effective_route(
-            ws,
-            requested_model,
-            budget_decision={"action": b_act, "target_model": b_target},
-            allow_shadow=not is_shadow,
-            sticky_key=sticky_key,
-        )
-    except Exception:
-        plan = {
-            "workspace_id": ws,
-            "requested_model": requested_model,
-            "effective_model": b_target if (b_act == "downgrade" and b_target) else requested_model,
-            "downgraded": bool(b_act == "downgrade" and b_target and b_target != requested_model),
-            "fallback_chain": [],
-            "hedge_spec": None,
-            "shadow_target": None,
-        }
-
-    eff_model = requested_model
-    cand = str(plan.get("effective_model") or "").strip()
-    if cand and cand != requested_model:
+    if action == "downgrade":
         try:
-            resolved_id, _ = resolve_target(cand, None, actor=auth)
-            _enforce_v1_model_policy(resolved_id, auth)
-            eff_model = resolved_id
-            budget_headers["X-OpenProgram-Budget-Action"] = "downgrade"
-            budget_headers["X-OpenProgram-Target-Model"] = eff_model
-            budget_headers["X-OpenProgram-Effective-Model"] = eff_model
-            plan["effective_model"] = eff_model
-            plan["downgraded"] = True
-        except Exception:
-            plan["effective_model"] = requested_model
-            plan["downgraded"] = False
-            budget_headers.pop("X-OpenProgram-Target-Model", None)
-            budget_headers.pop("X-OpenProgram-Effective-Model", None)
-            if budget_headers.get("X-OpenProgram-Budget-Action") == "downgrade":
-                budget_headers["X-OpenProgram-Budget-Action"] = "warn"
-    elif b_act == "downgrade" and b_target:
-        budget_headers["X-OpenProgram-Effective-Model"] = eff_model
-
-    return eff_model, plan, budget_headers, None
-
-
-async def v1_resolve_routing_plan_async(
-    authority: dict[str, Any] | None,
-    requested_model: str,
-    *,
-    is_shadow: bool = False,
-    sticky_key: str | None = None,
-) -> tuple[str, dict[str, Any], dict[str, str], OpenAIError | None]:
-    return await asyncio.to_thread(
-        v1_resolve_routing_plan,
-        authority,
-        requested_model,
-        is_shadow=is_shadow,
-        sticky_key=sticky_key,
-    )
-
-
-def _v1_rate_limit_tenant(authority: dict[str, Any] | None) -> str:
-    auth = authority if isinstance(authority, dict) else {}
-    for key in ("org_id", "workspace_id", "principal_id"):
-        val = auth.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return "default"
-
-
-def _v1_extract_total_tokens(usage_obj: Any) -> int:
-    if not isinstance(usage_obj, dict):
-        return 0
-    explicit = usage_obj.get("total_tokens")
-    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
-        return explicit
-    return max(
-        0,
-        sum(
-            int(usage_obj.get(k) or 0)
-            for k in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens")
-            if isinstance(usage_obj.get(k), int) and not isinstance(usage_obj.get(k), bool)
-        ),
-    )
-
-
-async def v1_reserve_tpm_budget_async(
-    authority: dict[str, Any] | None,
-    prompt_text: str,
-    *,
-    max_tokens_hint: Any = 512,
-) -> tuple[int, OpenAIError | None]:
-    """Pre-flight cluster TPM budget reservation before starting an upstream LLM turn."""
-    from openprogram.interfaces.server.rate_limit import get_default_rate_limiter
-
-    limiter = get_default_rate_limiter()
-    tenant = _v1_rate_limit_tenant(authority)
-    hint = 512
-    if isinstance(max_tokens_hint, int) and not isinstance(max_tokens_hint, bool) and max_tokens_hint > 0:
-        hint = min(16_384, max_tokens_hint)
-    est = max(1, (len(prompt_text) // 4) + hint)
-    verdict = await asyncio.to_thread(limiter.reserve_tpm_budget, tenant, est)
-    if verdict.limit <= 0:
-        return 0, None
-    if not verdict.allowed:
-        return 0, OpenAIError(
-            429,
-            f"TPM quota exceeded ({verdict.reason or 'tpm_exceeded'})",
-            type_="rate_limit_error",
-            code="rate_limit_exceeded",
-        )
-    return est, None
-
-
-async def v1_settle_tpm_budget_async(
-    authority: dict[str, Any] | None,
-    reserved_tokens: int,
-    actual_tokens: int = 0,
-) -> None:
-    """Reconcile a prior ``v1_reserve_tpm_budget_async`` reservation cleanly."""
-    if reserved_tokens <= 0:
-        return
-    from openprogram.interfaces.server.rate_limit import (
-        forward_usage_to_default_limiter,
-        get_default_rate_limiter,
-    )
-
-    eff_actual = max(0, int(actual_tokens))
-    if eff_actual > 0:
-        try:
-            from openprogram.operations.telemetry.metrics_export import _usage_observers
-
-            if forward_usage_to_default_limiter in _usage_observers:
-                # Usage observer already recorded actual tokens; cancel only temporary hold.
-                eff_actual = 0
-        except Exception:
-            _log.debug("usage observer inspection skipped during TPM settle", exc_info=True)
-    limiter = get_default_rate_limiter()
-    tenant = _v1_rate_limit_tenant(authority)
-    await asyncio.to_thread(limiter.settle_tpm_budget, tenant, reserved_tokens, eff_actual)
-
-
-def _extract_chunk_total_tokens(item: Any) -> int:
-    if isinstance(item, (bytes, str)):
-        raw_s = item.decode("utf-8", errors="ignore") if isinstance(item, bytes) else item
-        for line in raw_s.splitlines():
-            clean = line.strip()
-            if clean.startswith("data:"):
-                clean = clean[5:].strip()
-            if not clean or clean == "[DONE]" or "usage" not in clean:
-                continue
-            try:
-                doc = json.loads(clean)
-            except ValueError:
-                continue
-            if isinstance(doc, dict) and isinstance(doc.get("usage"), dict):
-                u = doc["usage"]
-                tot = u.get("total_tokens")
-                if isinstance(tot, int) and tot > 0:
-                    return tot
-                in_t = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
-                out_t = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
-                if (in_t + out_t) > 0:
-                    return in_t + out_t
-    return 0
-
-
-async def v1_with_tpm_settlement_stream(
-    chunk_iter: AsyncIterator[Any],
-    *,
-    authority: dict[str, Any] | None,
-    reserved_tokens: int,
-) -> AsyncIterator[Any]:
-    """Ensure streaming SSE routes always settle pre-flight TPM reservations on finish or cancel."""
-    settled = False
-    observed_tokens = 0
-    try:
-        async for item in chunk_iter:
-            tok = _extract_chunk_total_tokens(item)
-            if tok > observed_tokens:
-                observed_tokens = tok
-            yield item
-    finally:
-        if reserved_tokens > 0 and not settled:
-            settled = True
-            await asyncio.shield(
-                v1_settle_tpm_budget_async(authority, reserved_tokens, observed_tokens)
-            )
-
-
-def is_auto_routing_model(model: Any) -> bool:
-    from openprogram.models.providers.streaming.bandit_router import is_auto_routing_alias
-
-    return is_auto_routing_alias(model)
-
-
-def _extract_v1_response_text(payload: Any) -> str:
-    if not isinstance(payload, dict):
-        return ""
-    choices = payload.get("choices")
-    if isinstance(choices, list) and choices:
-        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
-        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
-            return msg["content"]
-    if isinstance(payload.get("output_text"), str) and payload["output_text"]:
-        return payload["output_text"]
-    content = payload.get("content")
-    if isinstance(content, list):
-        parts = [str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
-        if parts:
-            return "\n".join(p for p in parts if p)
-    return ""
-
-
-async def v1_resolve_auto_cascade_async(
-    *,
-    authority: dict[str, Any] | None,
-    requested_model: str,
-    endpoint: str,
-    prompt_text: str,
-    tools_count: int = 0,
-    has_structured_output: bool = False,
-    attachments_count: int = 0,
-    conversation_turns: int = 1,
-) -> tuple[str, Any, dict[str, str]]:
-    """Select an eligible model & escalation chain using BanditModelRouter."""
-    from openprogram.models.providers.streaming.bandit_router import get_bandit_model_router
-
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    org = auth.get("org_id") if isinstance(auth.get("org_id"), str) and auth.get("org_id") else None
-
-    def _resolve() -> tuple[str, Any, dict[str, str]]:
-        avail = sorted(_agent_ids())
-
-        def _allow(cand: str) -> bool:
-            try:
-                resolved, _ = resolve_target(cand, None, actor=auth)
-                _enforce_v1_model_policy(resolved, auth)
-                return True
-            except Exception:
-                return False
-
-        dec = get_bandit_model_router().select_route(
-            workspace_id=ws,
-            prompt_text=prompt_text,
-            requested_model=requested_model,
-            endpoint=endpoint,
-            org_id=org,
-            tools_count=tools_count,
-            has_structured_output=has_structured_output,
-            attachments_count=attachments_count,
-            conversation_turns=conversation_turns,
-            available_models=avail,
-            allow_model_fn=_allow,
-        )
-        if dec is None:
-            raise OpenAIError(
-                400,
-                f"no eligible model available for auto-routing ({requested_model!r})",
-                param="model",
-                code="auto_routing_unavailable",
-            )
-        resolved_agent, _ = resolve_target(dec.selected_arm.model, None, actor=auth)
-        _enforce_v1_model_policy(resolved_agent, auth)
-        return resolved_agent, dec, dec.routing_headers()
-
-    return await asyncio.to_thread(_resolve)
-
-
-async def v1_record_cascade_outcome_async(
-    decision: Any,
-    *,
-    final_arm: Any = None,
-    escalated: bool = False,
-    escalation_reason: str = "",
-    draft_confidence: float | None = None,
-    actual_cost_usd: float = 0.0,
-    latency_ms: float = 0.0,
-    quality_score: float = 1.0,
-) -> None:
-    if decision is None:
-        return
-    from openprogram.models.providers.streaming.bandit_router import get_bandit_model_router
-
-    try:
-        await asyncio.to_thread(
-            get_bandit_model_router().record_outcome,
-            decision,
-            final_arm=final_arm,
-            escalated=escalated,
-            escalation_reason=escalation_reason,
-            draft_confidence=draft_confidence,
-            actual_cost_usd=actual_cost_usd,
-            latency_ms=latency_ms,
-            quality_score=quality_score,
-        )
-    except Exception:
-        _log.debug("cascade outcome record failed", exc_info=True)
-
-
-def v1_sync_cascade_budget_downgrade(
-    cascade_decision: Any,
-    cascade_headers: dict[str, str],
-    agent_id: str,
-    route_plan: dict[str, Any],
-    budget_headers: dict[str, str],
-) -> bool:
-    """Sync soft-budget downgrade into cascade headers and forbid re-escalation above cap."""
-    if cascade_decision is None:
-        return True
-    if route_plan.get("downgraded") or budget_headers.get("X-OpenProgram-Budget-Action") == "downgrade":
-        if agent_id != cascade_decision.selected_arm.model:
-            cascade_headers["X-OpenProgram-Routing-Model"] = agent_id
-        cascade_headers["X-OpenProgram-Routing-Budget-Downgraded"] = "1"
-        return False
-    return True
-
-
-async def v1_with_cascade_outcome_stream(
-    inner: Any,
-    *,
-    decision: Any,
-    run: TurnRun,
-    t0: float,
-) -> Any:
-    stream_aborted = False
-    try:
-        async for chunk in inner:
-            if isinstance(chunk, (bytes, bytearray)):
-                text_chunk = chunk.decode("utf-8", errors="ignore")
-            else:
-                text_chunk = str(chunk or "")
-            if (
-                "dlp_blocked" in text_chunk
-                or "guardrail_blocked" in text_chunk
-                or "response.failed" in text_chunk
-                or "event: error" in text_chunk
-            ):
-                stream_aborted = True
-            yield chunk
-    finally:
-        if decision is not None:
-            lat_ms = max(0.0, (time.monotonic() - t0) * 1000.0)
-            ucost = v1_extract_unit_cost({"usage": run.last_usage})
-            if ucost == 0.0 and decision.selected_arm.unit_cost_per_1k > 0.0:
-                ucost = (max(1, decision.est_tokens) / 1000.0) * decision.selected_arm.unit_cost_per_1k
-            ok = (not bool(run.last_error)) and (not stream_aborted)
-            await v1_record_cascade_outcome_async(
-                decision,
-                final_arm=decision.selected_arm,
-                escalated=False,
-                escalation_reason="",
-                draft_confidence=1.0 if ok else 0.0,
-                actual_cost_usd=ucost,
-                latency_ms=lat_ms,
-                quality_score=0.90 if ok else 0.0,
-            )
-
-
-async def v1_execute_non_streaming_with_cascade(
-    *,
-    cascade_decision: Any,
-    initial_agent_id: str,
-    initial_run: TurnRun,
-    authority: dict[str, Any],
-    prompt_text: str,
-    attachments: Any,
-    expect_json: bool,
-    make_response: Any,
-    allow_escalation: bool = True,
-) -> tuple[JSONResponse, str, dict[str, Any] | None, str, dict[str, str]]:
-    """Run draft turn and escalate sequentially through stronger arms when draft fails verification."""
-    if cascade_decision is None:
-        try:
-            resp = await make_response(initial_run, initial_agent_id)
-            return resp, initial_agent_id, initial_run.last_usage, initial_run.last_final_text, {}
-        finally:
-            initial_run.leave()
-
-    from openprogram.models.providers.streaming.cascade_executor import verify_draft_response
-    from openprogram.state.store.session.conversation_work import run_for_conversation
-
-    t0 = time.monotonic()
-    cur_run = initial_run
-    cur_agent = initial_agent_id
-    cur_arm = cascade_decision.selected_arm
-    total_cost = 0.0
-    escalated = False
-    esc_reason = ""
-    draft_conf: float | None = None
-
-    async def _run_once(run_obj: TurnRun, ag: str, arm_obj: Any) -> tuple[JSONResponse, str, Any, str, float]:
-        nonlocal total_cost
-        try:
-            r = await make_response(run_obj, ag)
-            l_text = str(run_obj.last_final_text or "")
-            l_usage = run_obj.last_usage
-            if not l_text and r.status_code == 200:
-                try:
-                    l_text = _extract_v1_response_text(json.loads(r.body.decode("utf-8")))
-                except (ValueError, UnicodeDecodeError):
-                    pass
-            uc = v1_extract_unit_cost({"usage": l_usage})
-            if uc == 0.0 and getattr(arm_obj, "unit_cost_per_1k", 0.0) > 0.0:
-                uc = (max(1, cascade_decision.est_tokens) / 1000.0) * arm_obj.unit_cost_per_1k
-            total_cost += uc
-            return r, l_text, l_usage, l_text, uc
-        finally:
-            run_obj.leave()
-
-    cur_resp, cur_text, cur_usage, _, _ = await _run_once(cur_run, cur_agent, cur_arm)
-    ver = verify_draft_response(
-        cur_text,
-        complexity=cascade_decision.complexity,
-        ok=(cur_resp.status_code == 200),
-        expect_json=expect_json,
-        threshold=cascade_decision.confidence_threshold,
-    )
-    draft_conf = ver.confidence
-
-    esc_candidates = (
-        list(cascade_decision.escalation_chain[: max(0, cascade_decision.max_cascades - 1)])
-        if allow_escalation
-        else []
-    )
-    for idx, esc_arm in enumerate(esc_candidates):
-        if ver.passed:
-            break
-        try:
-            esc_agent, _ = resolve_target(esc_arm.model, None, actor=authority)
-            _enforce_v1_model_policy(esc_agent, authority)
-            _bh, b_err = await asyncio.to_thread(v1_evaluate_budget_action, authority, esc_agent)
-            if b_err is not None or _bh.get("X-OpenProgram-Budget-Action") == "downgrade":
-                break
-            esc_session = await asyncio.to_thread(lambda ea=esc_agent: _new_conversation(ea, authority=authority))
-            esc_run = TurnRun(esc_session)
-            esc_run.execution_id = await run_for_conversation(
-                esc_session,
-                lambda r, a, t, auth: _start(r, a, t, auth, attachments=attachments or None),
-                esc_run,
-                esc_agent,
-                prompt_text,
-                authority,
-            )
-        except Exception:
-            _log.debug("cascade escalation target %s skipped", esc_arm.model, exc_info=True)
-            continue
-
-        escalated = True
-        esc_reason = esc_reason or ver.reason
-        cur_arm = esc_arm
-        cur_agent = esc_agent
-        cur_resp, cur_text, cur_usage, _, _ = await _run_once(esc_run, esc_agent, esc_arm)
-        ver = verify_draft_response(
-            cur_text,
-            complexity=cascade_decision.complexity,
-            ok=(cur_resp.status_code == 200),
-            expect_json=expect_json,
-            threshold=cascade_decision.confidence_threshold,
-        )
-        if ver.passed or idx == len(esc_candidates) - 1:
-            break
-
-    lat_ms = max(0.0, (time.monotonic() - t0) * 1000.0)
-    baseline_cost = max(
-        0.0,
-        (max(1, cascade_decision.est_tokens) / 1000.0) * cascade_decision.frontier_baseline_cost_per_1k,
-    )
-    cost_saved = max(0.0, baseline_cost - total_cost)
-    final_q = ver.confidence if cur_resp.status_code == 200 else 0.0
-    await v1_record_cascade_outcome_async(
-        cascade_decision,
-        final_arm=cur_arm,
-        escalated=escalated,
-        escalation_reason=esc_reason,
-        draft_confidence=draft_conf,
-        actual_cost_usd=total_cost,
-        latency_ms=lat_ms,
-        quality_score=final_q,
-    )
-    r_headers = cascade_decision.routing_headers(
-        final_model=cur_agent if not allow_escalation else cur_arm.model,
-        escalated=escalated,
-        cost_saved_usd=cost_saved,
-    )
-    if not allow_escalation:
-        r_headers["X-OpenProgram-Routing-Budget-Downgraded"] = "1"
-    for hk, hv in r_headers.items():
-        cur_resp.headers[hk] = hv
-    return cur_resp, cur_agent, cur_usage, cur_text, r_headers
-
-
-def v1_is_shadow_request(request: Request, authority: dict[str, Any] | None) -> bool:
-    if isinstance(authority, dict) and authority.get("shadow_mirror"):
-        return True
-    if not request.headers.get("x-openprogram-shadow-origin"):
-        return False
-    from openprogram.state.authority import authority_has_scope, is_scoped_principal
-
-    if not is_scoped_principal(authority):
-        return True
-    return authority_has_scope(authority, "routing:manage") or authority_has_scope(
-        authority, "analytics:write"
-    )
-
-
-def v1_schedule_shadow_mirror(
-    *,
-    authority: dict[str, Any] | None,
-    primary_model: str,
-    shadow_model: str,
-    prompt_text: str,
-    primary_text: str = "",
-    attachments: Any = None,
-) -> asyncio.Task[Any] | None:
-    """Spawn a bounded fire-and-forget shadow turn and record text-diff & latency comparison."""
-    auth = dict(authority) if isinstance(authority, dict) else {}
-    auth["interaction"] = "non-interactive"
-    auth["shadow_mirror"] = True
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return None
-
-    async def _run_shadow() -> None:
-        from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
-        from openprogram.state.store.session.conversation_work import run_for_conversation
-
-        t0 = time.monotonic()
-        shadow_run: TurnRun | None = None
-        ok = False
-        err_msg: str | None = None
-        shadow_text = ""
-        try:
-            _bh, b_err = await asyncio.to_thread(v1_evaluate_budget_action, auth, shadow_model)
-            if b_err is not None:
-                err_msg = f"shadow_budget_blocked:{b_err.code}"
-                raise RuntimeError(err_msg)
-            target_agent, _ = resolve_target(shadow_model, None, actor=auth)
-            _enforce_v1_model_policy(target_agent, auth)
-            session_id = await asyncio.to_thread(lambda: _new_conversation(target_agent, authority=auth))
-            shadow_run = TurnRun(session_id)
-            shadow_run.execution_id = await run_for_conversation(
-                session_id,
-                lambda r, a, t, a_ctx: _start(r, a, t, a_ctx, attachments=attachments or None),
-                shadow_run,
-                target_agent,
-                prompt_text,
-                auth,
-            )
-
-            async def _drain() -> None:
-                nonlocal shadow_text, err_msg, ok
-                assert shadow_run is not None
-                async for kind, value in shadow_run.events():
-                    if kind == "done":
-                        result = value
-                        shadow_text = str(getattr(result, "final_text", "") or shadow_run.last_final_text or "")
-                        err_msg = getattr(result, "error_message", None) or shadow_run.last_error
-                        ok = not bool(err_msg)
-                        break
-
-            await asyncio.wait_for(_drain(), timeout=30.0)
-        except Exception as exc:
-            ok = False
-            err_msg = f"{type(exc).__name__}: {exc}"
-        finally:
-            if shadow_run is not None:
-                shadow_run.leave()
-        latency_ms = (time.monotonic() - t0) * 1000.0
-        diff_ratio = (
-            difflib.SequenceMatcher(None, (primary_text or "")[:4000], shadow_text[:4000]).ratio()
-            if ok
-            else None
-        )
-        try:
-            await asyncio.to_thread(
-                get_gateway_routing_policy_store().record_shadow_result,
-                workspace_id=ws,
-                primary_model=primary_model,
-                shadow_model=shadow_model,
-                ok=ok,
-                latency_ms=latency_ms,
-                diff_ratio=diff_ratio,
-                error=err_msg,
-            )
-        except Exception:
-            _log.debug("shadow result record failed", exc_info=True)
-
-    def _on_done(t: asyncio.Task[Any]) -> None:
-        with _SHADOW_LOCK:
-            _SHADOW_TASKS.discard(t)
-
-    with _SHADOW_LOCK:
-        if len(_SHADOW_TASKS) >= _MAX_SHADOW_TASKS:
-            return None
-        task = loop.create_task(_run_shadow(), name=f"v1-shadow-{shadow_model}")
-        _SHADOW_TASKS.add(task)
-        task.add_done_callback(_on_done)
-        return task
-
-
-async def lookup_v1_response_cache_async(
-    *,
-    endpoint: str,
-    model: str,
-    prompt_text: str,
-    authority: dict[str, Any] | None,
-    temperature: float | None = None,
-    cache_control: str | None = None,
-    extra_key: dict[str, Any] | None = None,
-):
-    from openprogram.models.providers.streaming.response_cache import get_gateway_response_cache
-
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    org = auth.get("org_id") if isinstance(auth.get("org_id"), str) and auth.get("org_id") else None
-    cache = get_gateway_response_cache()
-    p_scope = _principal_scope_digest(auth)
-    p_epoch = await asyncio.to_thread(_v1_policy_epoch, ws, org)
-    return await asyncio.to_thread(
-        cache.lookup,
-        workspace_id=ws,
-        org_id=org,
-        endpoint=endpoint,
-        model=model,
-        prompt_text=prompt_text,
-        temperature=temperature,
-        cache_control=cache_control,
-        extra_key=extra_key,
-        principal_scope=p_scope,
-        policy_epoch=p_epoch,
-    )
-
-
-async def store_v1_response_cache_async(
-    *,
-    endpoint: str,
-    model: str,
-    prompt_text: str,
-    payload: dict[str, Any],
-    authority: dict[str, Any] | None,
-    temperature: float | None = None,
-    cache_control: str | None = None,
-    extra_key: dict[str, Any] | None = None,
-    unit_cost_usd: float = 0.0,
-) -> str | None:
-    if v1_payload_has_tool_calls(payload):
-        return None
-    from openprogram.models.providers.streaming.response_cache import get_gateway_response_cache
-
-    sanitized_store = json.loads(json.dumps(payload))
-    sanitized_store.pop("openprogram_conversation_id", None)
-    sanitized_store.pop(CONVERSATION_FIELD, None)
-    auth = authority if isinstance(authority, dict) else {}
-    ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
-    org = auth.get("org_id") if isinstance(auth.get("org_id"), str) and auth.get("org_id") else None
-    cache = get_gateway_response_cache()
-    p_scope = _principal_scope_digest(auth)
-    p_epoch = await asyncio.to_thread(_v1_policy_epoch, ws, org)
-    eff_cost = float(unit_cost_usd) if unit_cost_usd > 0 else v1_extract_unit_cost(sanitized_store)
-    return await asyncio.to_thread(
-        cache.put,
-        workspace_id=ws,
-        org_id=org,
-        endpoint=endpoint,
-        model=model,
-        prompt_text=prompt_text,
-        payload=sanitized_store,
-        temperature=temperature,
-        cache_control=cache_control,
-        extra_key=extra_key,
-        principal_scope=p_scope,
-        policy_epoch=p_epoch,
-        unit_cost_usd=eff_cost,
-    )
-
-
-async def v1_stream_cache_replay_response(
-    endpoint: str,
-    cache_lookup: Any,
-    *,
-    authority: dict[str, Any] | None,
-    budget_headers: dict[str, str],
-    include_usage: bool = False,
-) -> StreamingResponse | None:
-    """Sanitize a cached payload via DLP/guardrails and return an SSE replay StreamingResponse."""
-    if not (cache_lookup is not None and cache_lookup.hit and isinstance(cache_lookup.payload, dict)):
-        return None
-    hit_payload, hit_err = await v1_sanitize_cached_payload_async(
-        endpoint, cache_lookup.payload, authority=authority
-    )
-    if hit_err is not None:
-        raise hit_err
-    from openprogram.models.providers.streaming.response_cache import stream_replay_chunks
-
-    frames = stream_replay_chunks(endpoint, hit_payload, include_usage=include_usage)
-
-    async def _replay_iter() -> AsyncIterator[bytes]:
-        for frame in frames:
-            yield frame
-
-    return StreamingResponse(
-        _replay_iter(),
-        media_type="text/event-stream",
-        headers={
-            "X-OpenProgram-Cache": cache_lookup.header_value,
-            "X-OpenProgram-Cache-Replay": "stream",
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            **budget_headers,
-        },
-    )
+            agent_id, _ = resolve_target(decision.get("target_model"), None)
+            headers["X-OpenProgram-Target-Model"] = agent_id
+            headers["X-OpenProgram-Effective-Model"] = agent_id
+        except Exception:  # noqa: BLE001 - no such Agent: the one asked for answers
+            action = "warn"
+    headers["X-OpenProgram-Budget-Action"] = action
+    return agent_id, headers
+
+
+async def check_v1_budget_async(authority: dict[str, Any], agent_id: str) -> tuple[str, dict[str, str]]:
+    return await asyncio.to_thread(_check_v1_budget, authority, agent_id)
 
 
 def new_v1_dlp_stream_filter(
@@ -2368,13 +1267,6 @@ async def sanitize_v1_tool_call_async(
     )
     if err is not None:
         return tc, err
-    clean_str, gr_err = await apply_v1_guardrails_async(
-        clean_str,
-        authority=authority,
-        direction="response_egress",
-    )
-    if gr_err is not None:
-        return tc, gr_err
     if clean_str == args_str:
         return tc, None
     updated = dict(tc)
@@ -2438,14 +1330,6 @@ async def _response_completion(
     )
     if dlp_err is not None:
         return dlp_err.response(run.session_id)
-    final_text, gr_err = await apply_v1_guardrails_async(
-        final_text,
-        authority=authority,
-        direction="response_egress",
-        trace_id=getattr(run, "execution_id", None),
-    )
-    if gr_err is not None:
-        return gr_err.response(run.session_id)
     safe_tools: list[dict[str, Any]] = []
     for tc in tool_calls:
         safe_tc, tc_err = await sanitize_v1_tool_call_async(tc, authority=authority)
@@ -2473,7 +1357,6 @@ async def _response_chunks(
     created: int,
     *,
     authority: dict[str, Any] | None = None,
-    on_complete_cache_payload: Any | None = None,
 ) -> AsyncIterator[bytes]:
     item_id = f"msg_{response_id}"
     sent = ""
@@ -2520,10 +1403,6 @@ async def _response_chunks(
         reasoning_parts: list[str] = []
         streamed_items: dict[int, dict[str, Any]] = {}
         dlp_filter = new_v1_dlp_stream_filter(authority=authority)
-        gr_filter = new_v1_guardrail_stream_filter(
-            authority=authority,
-            trace_id=getattr(run, "execution_id", None),
-        )
         emitted_parts: list[str] = []
         async for kind, value in run.events():
             if kind == "text":
@@ -2533,10 +1412,6 @@ async def _response_chunks(
                 )
                 if dlp_err is not None:
                     yield _sse({"type": "response.failed", "error": dlp_err.body()["error"]}, event="response.failed")
-                    return
-                clean_delta, gr_err = await push_v1_guardrail_stream_async(gr_filter, clean_delta)
-                if gr_err is not None:
-                    yield _sse({"type": "response.failed", "error": gr_err.body()["error"]}, event="response.failed")
                     return
                 sent += raw_delta
                 if clean_delta:
@@ -2574,15 +1449,6 @@ async def _response_chunks(
                     )
                     if r_err is not None:
                         yield _sse({"type": "response.failed", "error": r_err.body()["error"]}, event="response.failed")
-                        return
-                    clean_r, r_gr_err = await apply_v1_guardrails_async(
-                        clean_r,
-                        authority=authority,
-                        direction="response_egress",
-                        trace_id=getattr(run, "execution_id", None),
-                    )
-                    if r_gr_err is not None:
-                        yield _sse({"type": "response.failed", "error": r_gr_err.body()["error"]}, event="response.failed")
                         return
                     reasoning_parts.append(clean_r)
                     yield _sse(
@@ -2681,46 +1547,32 @@ async def _response_chunks(
                 yield _sse({"type": "response.failed", "error": dlp_err.body()["error"]}, event="response.failed")
                 return
             if tail_emit:
-                tail_emit, gr_tail_err = await push_v1_guardrail_stream_async(gr_filter, tail_emit)
-                if gr_tail_err is not None:
-                    yield _sse({"type": "response.failed", "error": gr_tail_err.body()["error"]}, event="response.failed")
-                    return
-                if tail_emit:
-                    emitted_parts.append(tail_emit)
-                    yield _sse(
-                        {
-                            "type": "response.output_text.delta",
-                            "item_id": item_id,
-                            "output_index": 0,
-                            "content_index": 0,
-                            "delta": tail_emit,
-                        },
-                        event="response.output_text.delta",
-                    )
+                emitted_parts.append(tail_emit)
+                yield _sse(
+                    {
+                        "type": "response.output_text.delta",
+                        "item_id": item_id,
+                        "output_index": 0,
+                        "content_index": 0,
+                        "delta": tail_emit,
+                    },
+                    event="response.output_text.delta",
+                )
         flushed_tail, dlp_final_err = await finish_v1_dlp_stream_async(
             dlp_filter, authority=authority
         )
         if dlp_final_err is not None:
             yield _sse({"type": "response.failed", "error": dlp_final_err.body()["error"]}, event="response.failed")
             return
-        gr_tail, gr_tail_err = await push_v1_guardrail_stream_async(gr_filter, flushed_tail)
-        if gr_tail_err is not None:
-            yield _sse({"type": "response.failed", "error": gr_tail_err.body()["error"]}, event="response.failed")
-            return
-        gr_flush, gr_flush_err = await finish_v1_guardrail_stream_async(gr_filter)
-        if gr_flush_err is not None:
-            yield _sse({"type": "response.failed", "error": gr_flush_err.body()["error"]}, event="response.failed")
-            return
-        combined_resp_tail = (gr_tail or "") + (gr_flush or "")
-        if combined_resp_tail:
-            emitted_parts.append(combined_resp_tail)
+        if flushed_tail:
+            emitted_parts.append(flushed_tail)
             yield _sse(
                 {
                     "type": "response.output_text.delta",
                     "item_id": item_id,
                     "output_index": 0,
                     "content_index": 0,
-                    "delta": combined_resp_tail,
+                    "delta": flushed_tail,
                 },
                 event="response.output_text.delta",
             )
@@ -2778,14 +1630,6 @@ async def _response_chunks(
             tool_calls=tool_calls,
             extra_output_items=[streamed_items[i] for i in sorted(streamed_items)],
         )
-        if on_complete_cache_payload is not None and not tool_calls:
-            try:
-                await on_complete_cache_payload(
-                    completed_payload,
-                    v1_extract_unit_cost({"usage": getattr(result, "usage", None)}),
-                )
-            except Exception:
-                _log.debug("failed to store streaming /v1/responses cache entry", exc_info=True)
         yield _sse({"type": "response.completed", "response": completed_payload}, event="response.completed")
     finally:
         run.leave()
@@ -2834,14 +1678,6 @@ async def _completion(
     )
     if dlp_err is not None:
         return dlp_err.response(run.session_id)
-    final_text, gr_err = await apply_v1_guardrails_async(
-        final_text,
-        authority=authority,
-        direction="response_egress",
-        trace_id=getattr(run, "execution_id", None),
-    )
-    if gr_err is not None:
-        return gr_err.response(run.session_id)
     safe_tools: list[dict[str, Any]] = []
     for tc in tool_calls:
         safe_tc, tc_err = await sanitize_v1_tool_call_async(tc, authority=authority)
@@ -2883,7 +1719,6 @@ async def _chunks(
     include_usage: bool,
     *,
     authority: dict[str, Any] | None = None,
-    on_complete_cache_payload: Any | None = None,
 ) -> AsyncIterator[bytes]:
     def chunk(delta: dict, finish: str | None = None) -> dict:
         return {"id": completion_id, "object": "chat.completion.chunk", "created": created,
@@ -2891,14 +1726,9 @@ async def _chunks(
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
 
     sent = ""
-    emitted_text_parts: list[str] = []
     tool_call_index = 0
     saw_tool_calls = False
     dlp_filter = new_v1_dlp_stream_filter(authority=authority)
-    gr_filter = new_v1_guardrail_stream_filter(
-        authority=authority,
-        trace_id=getattr(run, "execution_id", None),
-    )
     try:
         yield _sse(chunk({"role": "assistant", "content": ""}))
         result = None
@@ -2911,14 +1741,8 @@ async def _chunks(
                     yield _sse(dlp_err.body())
                     yield _sse("[DONE]")
                     return
-                clean_delta, gr_err = await push_v1_guardrail_stream_async(gr_filter, clean_delta)
-                if gr_err is not None:
-                    yield _sse(gr_err.body())
-                    yield _sse("[DONE]")
-                    return
                 sent += value
                 if clean_delta:
-                    emitted_text_parts.append(clean_delta)
                     yield _sse(chunk({"content": clean_delta}))
             elif kind == "tool_call" and isinstance(value, dict):
                 safe_tc, tc_err = await sanitize_v1_tool_call_async(value, authority=authority)
@@ -2949,67 +1773,25 @@ async def _chunks(
                     yield _sse("[DONE]")
                     return
                 if tail_emit:
-                    tail_emit, gr_tail_err = await push_v1_guardrail_stream_async(gr_filter, tail_emit)
-                    if gr_tail_err is not None:
-                        yield _sse(gr_tail_err.body())
-                        yield _sse("[DONE]")
-                        return
-                    if tail_emit:
-                        emitted_text_parts.append(tail_emit)
-                        yield _sse(chunk({"content": tail_emit}))
+                    yield _sse(chunk({"content": tail_emit}))
             flushed, flush_err = await finish_v1_dlp_stream_async(dlp_filter, authority=authority)
             if flush_err is not None:
                 yield _sse(flush_err.body())
                 yield _sse("[DONE]")
                 return
-            gr_flushed_a, gr_err_a = await push_v1_guardrail_stream_async(gr_filter, flushed)
-            if gr_err_a is not None:
-                yield _sse(gr_err_a.body())
-                yield _sse("[DONE]")
-                return
-            gr_flushed_b, gr_err_b = await finish_v1_guardrail_stream_async(gr_filter)
-            if gr_err_b is not None:
-                yield _sse(gr_err_b.body())
-                yield _sse("[DONE]")
-                return
-            combined_flush = (gr_flushed_a or "") + (gr_flushed_b or "")
-            if combined_flush:
-                emitted_text_parts.append(combined_flush)
-                yield _sse(chunk({"content": combined_flush}))
+            if flushed:
+                yield _sse(chunk({"content": flushed}))
             stop_reason = getattr(result, "stop_reason", None)
             finish_reason = (
                 "tool_calls"
                 if saw_tool_calls and (not final or stop_reason in ("tool_use", "tool_calls"))
                 else "stop"
             )
-            usage_payload = usage(result)
-            if on_complete_cache_payload is not None and not saw_tool_calls:
-                canonical_payload = {
-                    "id": completion_id,
-                    "object": "chat.completion",
-                    "created": created,
-                    "model": model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": "".join(emitted_text_parts)},
-                            "finish_reason": finish_reason,
-                        }
-                    ],
-                    "usage": usage_payload,
-                }
-                try:
-                    await on_complete_cache_payload(
-                        canonical_payload,
-                        v1_extract_unit_cost({"usage": getattr(result, "usage", None)}),
-                    )
-                except Exception:
-                    _log.debug("failed to store streaming /v1/chat/completions cache entry", exc_info=True)
             yield _sse(chunk({}, finish_reason))
             if include_usage:
                 yield _sse({"id": completion_id, "object": "chat.completion.chunk",
                             "created": created, "model": model, "choices": [],
-                            "usage": usage_payload, CONVERSATION_FIELD: run.session_id})
+                            "usage": usage(result), CONVERSATION_FIELD: run.session_id})
         yield _sse("[DONE]")
     finally:
         run.leave()
@@ -3077,22 +1859,14 @@ def register(app) -> None:
             from openprogram.state.store.session.conversation_work import run_for_conversation
 
             req_authority = (request.scope.get("state") or {}).get("authority")
-            raw_model = body.get("model")
-            auto_mode = conversation_id is None and is_auto_routing_model(raw_model)
-            cascade_decision = None
-            cascade_headers: dict[str, str] = {}
-            agent_id = ""
-            if not auto_mode:
-                _enforce_v1_model_policy(raw_model, req_authority)
-                agent_id, conversation_id = await run_for_conversation(
-                    conversation_id if isinstance(conversation_id, str) else None,
-                    lambda m, c: resolve_target(
-                        m, c, actor=req_authority if isinstance(req_authority, dict) else None
-                    ),
-                    raw_model,
-                    conversation_id,
-                )
-                _enforce_v1_model_policy(agent_id, req_authority)
+            agent_id, conversation_id = await run_for_conversation(
+                conversation_id if isinstance(conversation_id, str) else None,
+                lambda m, c: resolve_target(
+                    m, c, actor=req_authority if isinstance(req_authority, dict) else None
+                ),
+                body.get("model"),
+                conversation_id,
+            )
             text, attachments = await asyncio.to_thread(
                 lambda: turn_input_parts(
                     body.get("messages"),
@@ -3118,93 +1892,10 @@ def register(app) -> None:
 
                 authority = local_owner_authority()
             authority["interaction"] = "non-interactive"
-            rf_cfg = body.get("response_format")
-            expect_json = isinstance(rf_cfg, dict) and str(rf_cfg.get("type") or "").lower() in {
-                "json_object",
-                "json_schema",
-            }
-            if auto_mode:
-                agent_id, cascade_decision, cascade_headers = await v1_resolve_auto_cascade_async(
-                    authority=authority,
-                    requested_model=str(raw_model or "auto"),
-                    endpoint="/v1/chat/completions",
-                    prompt_text=text,
-                    tools_count=len(body.get("tools") or []) if isinstance(body.get("tools"), list) else 0,
-                    has_structured_output=expect_json,
-                    attachments_count=len(attachments or ()),
-                    conversation_turns=len(body.get("messages") or []) if isinstance(body.get("messages"), list) else 1,
-                )
-            is_shadow = v1_is_shadow_request(request, authority)
-            agent_id, route_plan, budget_headers, budget_err = await v1_resolve_routing_plan_async(
-                authority,
-                agent_id,
-                is_shadow=is_shadow,
-                sticky_key=conversation_id if isinstance(conversation_id, str) else None,
-            )
-            if budget_err is not None:
-                raise budget_err
-            cascade_allow_escalation = v1_sync_cascade_budget_downgrade(
-                cascade_decision, cascade_headers, agent_id, route_plan, budget_headers
-            )
-            cache_ctrl = request.headers.get("cache-control")
-            cache_bypass, temp_val, cache_extra = v1_extract_cache_context(
-                body, attachments=attachments, model=agent_id, authority=authority
-            )
-            cache_lookup = None
-            if conversation_id is None and not cache_bypass:
-                cache_lookup = await lookup_v1_response_cache_async(
-                    endpoint="/v1/chat/completions",
-                    model=agent_id,
-                    prompt_text=text,
-                    authority=authority,
-                    temperature=temp_val,
-                    cache_control=cache_ctrl,
-                    extra_key=cache_extra,
-                )
-                if cache_lookup.hit and isinstance(cache_lookup.payload, dict):
-                    if cascade_decision is not None:
-                        await v1_record_cascade_outcome_async(
-                            cascade_decision,
-                            final_arm=cascade_decision.selected_arm,
-                            escalated=False,
-                            escalation_reason="cache_hit",
-                            draft_confidence=1.0,
-                            actual_cost_usd=0.0,
-                            latency_ms=0.0,
-                            quality_score=1.0,
-                        )
-                    merged_headers = {**budget_headers, **cascade_headers}
-                    if stream:
-                        replay_resp = await v1_stream_cache_replay_response(
-                            "/v1/chat/completions",
-                            cache_lookup,
-                            authority=authority,
-                            budget_headers=merged_headers,
-                            include_usage=include_usage,
-                        )
-                        if replay_resp is not None:
-                            return replay_resp
-                    else:
-                        hit_payload, hit_err = await v1_sanitize_cached_payload_async(
-                            "/v1/chat/completions", cache_lookup.payload, authority=authority
-                        )
-                        if hit_err is not None:
-                            raise hit_err
-                        return JSONResponse(
-                            hit_payload,
-                            headers={"X-OpenProgram-Cache": cache_lookup.header_value, **merged_headers},
-                        )
-            reserved_tpm = 0
+            agent_id, budget_headers = await check_v1_budget_async(authority, agent_id)
             session_id = conversation_id or await asyncio.to_thread(
                 lambda: _new_conversation(agent_id, authority=authority)
             )
-            reserved_tpm, tpm_err = await v1_reserve_tpm_budget_async(
-                authority,
-                text,
-                max_tokens_hint=body.get("max_completion_tokens") or body.get("max_tokens") or 512,
-            )
-            if tpm_err is not None:
-                raise tpm_err
             run = TurnRun(session_id)
             run.execution_id = await run_for_conversation(
                 session_id,
@@ -3215,17 +1906,14 @@ def register(app) -> None:
                 authority,
             )
         except OpenAIError as error:
-            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return error.response(conversation_id if isinstance(conversation_id, str) else None)
         except SessionLockTimeout:
-            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             # Reading the conversation waited out its lock: nothing started.
             return OpenAIError(503, f"conversation {conversation_id!r} is locked; try again",
                                type_="api_error", param=CONVERSATION_FIELD,
                                code="conversation_locked").response(
                 conversation_id if isinstance(conversation_id, str) else None)
         except Exception:  # noqa: BLE001 - any other failure still answers in OpenAI's shape
-            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             _log.exception("OpenAI-compatible request failed before its turn started")
             return OpenAIError(500, "the request could not be started", type_="api_error",
                                code="internal_error").response(
@@ -3233,106 +1921,21 @@ def register(app) -> None:
         completion_id = f"chatcmpl-{run.execution_id or uuid.uuid4().hex}"
         created = int(time.time())
         if not stream:
-            final_usage: Any = None
             try:
-                resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
-                    cascade_decision=cascade_decision,
-                    initial_agent_id=agent_id,
-                    initial_run=run,
-                    authority=authority,
-                    prompt_text=text,
-                    attachments=attachments or None,
-                    expect_json=expect_json,
-                    make_response=lambda r_obj, ag: _completion(
-                        r_obj, ag, f"chatcmpl-{r_obj.execution_id or uuid.uuid4().hex}", created, authority=authority
-                    ),
-                    allow_escalation=cascade_allow_escalation,
-                )
+                resp = await _completion(run, agent_id, completion_id, created, authority=authority)
             finally:
-                await v1_settle_tpm_budget_async(
-                    authority,
-                    reserved_tpm,
-                    _v1_extract_total_tokens(final_usage),
-                )
-            for hk, hv in budget_headers.items():
-                resp.headers[hk] = hv
-            if cache_bypass and resp.status_code == 200:
-                resp.headers["X-OpenProgram-Cache"] = "BYPASS"
-            if cache_lookup is not None:
-                resp.headers["X-OpenProgram-Cache"] = cache_lookup.header_value
-                if resp.status_code == 200 and conversation_id is None:
-                    try:
-                        cached_body = json.loads(resp.body.decode("utf-8"))
-                        if isinstance(cached_body, dict):
-                            await store_v1_response_cache_async(
-                                endpoint="/v1/chat/completions",
-                                model=final_agent,
-                                prompt_text=text,
-                                payload=cached_body,
-                                authority=authority,
-                                temperature=temp_val,
-                                cache_control=cache_ctrl,
-                                extra_key=cache_extra,
-                                unit_cost_usd=v1_extract_unit_cost({"usage": final_usage}),
-                            )
-                    except (ValueError, UnicodeDecodeError):
-                        pass
-            if resp.status_code == 200 and route_plan.get("shadow_target"):
-                v1_schedule_shadow_mirror(
-                    authority=authority,
-                    primary_model=final_agent,
-                    shadow_model=str(route_plan["shadow_target"]),
-                    prompt_text=text,
-                    primary_text=final_text,
-                    attachments=attachments or None,
-                )
+                run.leave()
+            resp.headers.update(budget_headers)
             return resp
-        async def _store_chat_stream_cache(payload_obj: dict[str, Any], ucost: float) -> None:
-            await store_v1_response_cache_async(
-                endpoint="/v1/chat/completions",
-                model=agent_id,
-                prompt_text=text,
-                payload=payload_obj,
-                authority=authority,
-                temperature=temp_val,
-                cache_control=cache_ctrl,
-                extra_key=cache_extra,
-                unit_cost_usd=ucost,
-            )
-
-        stream_headers = {
-            CONVERSATION_HEADER: session_id,
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            **budget_headers,
-            **cascade_headers,
-        }
-        if cache_bypass:
-            stream_headers["X-OpenProgram-Cache"] = "BYPASS"
-        elif cache_lookup is not None:
-            stream_headers["X-OpenProgram-Cache"] = cache_lookup.header_value
-        chunk_iter = _chunks(
-            run,
-            agent_id,
-            completion_id,
-            created,
-            include_usage,
-            authority=authority,
-            on_complete_cache_payload=(
-                _store_chat_stream_cache if (cache_lookup is not None and conversation_id is None) else None
-            ),
-        )
-        if cascade_decision is not None:
-            chunk_iter = v1_with_cascade_outcome_stream(
-                chunk_iter, decision=cascade_decision, run=run, t0=time.monotonic()
-            )
-        chunk_iter = v1_with_tpm_settlement_stream(
-            chunk_iter, authority=authority, reserved_tokens=reserved_tpm
-        )
         return StreamingResponse(
-            chunk_iter,
+            _chunks(run, agent_id, completion_id, created, include_usage, authority=authority),
             media_type="text/event-stream",
-            headers=stream_headers,
+            headers={
+                CONVERSATION_HEADER: session_id,
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                **budget_headers,
+            },
         )
 
     @app.post("/v1/responses")
@@ -3375,27 +1978,14 @@ def register(app) -> None:
             from openprogram.state.store.session.conversation_work import run_for_conversation
 
             req_authority = (request.scope.get("state") or {}).get("authority")
-            raw_model = body.get("model")
-            auto_mode = (
-                conversation_id is None
-                and previous_response_id is None
-                and is_auto_routing_model(raw_model)
+            agent_id, resolved_conv_id = await run_for_conversation(
+                conversation_id if isinstance(conversation_id, str) else None,
+                lambda m, c: resolve_target(
+                    m, c, actor=req_authority if isinstance(req_authority, dict) else None
+                ),
+                body.get("model"),
+                conversation_id,
             )
-            cascade_decision = None
-            cascade_headers: dict[str, str] = {}
-            agent_id = ""
-            resolved_conv_id = conversation_id if isinstance(conversation_id, str) else None
-            if not auto_mode:
-                _enforce_v1_model_policy(raw_model, req_authority)
-                agent_id, resolved_conv_id = await run_for_conversation(
-                    conversation_id if isinstance(conversation_id, str) else None,
-                    lambda m, c: resolve_target(
-                        m, c, actor=req_authority if isinstance(req_authority, dict) else None
-                    ),
-                    raw_model,
-                    conversation_id,
-                )
-                _enforce_v1_model_policy(agent_id, req_authority)
             text, attachments = await asyncio.to_thread(
                 lambda: responses_input_parts(
                     body.get("input"),
@@ -3423,91 +2013,10 @@ def register(app) -> None:
 
                 authority = local_owner_authority()
             authority["interaction"] = "non-interactive"
-            expect_json = isinstance(text_format, dict) and str(text_format.get("type") or "").lower() in {
-                "json_object",
-                "json_schema",
-            }
-            if auto_mode:
-                agent_id, cascade_decision, cascade_headers = await v1_resolve_auto_cascade_async(
-                    authority=authority,
-                    requested_model=str(raw_model or "auto"),
-                    endpoint="/v1/responses",
-                    prompt_text=text,
-                    tools_count=len(body.get("tools") or []) if isinstance(body.get("tools"), list) else 0,
-                    has_structured_output=expect_json,
-                    attachments_count=len(attachments or ()),
-                    conversation_turns=len(body.get("input") or []) if isinstance(body.get("input"), list) else 1,
-                )
-            is_shadow = v1_is_shadow_request(request, authority)
-            agent_id, route_plan, budget_headers, budget_err = await v1_resolve_routing_plan_async(
-                authority,
-                agent_id,
-                is_shadow=is_shadow,
-                sticky_key=conversation_id if isinstance(conversation_id, str) else None,
-            )
-            if budget_err is not None:
-                raise budget_err
-            cascade_allow_escalation = v1_sync_cascade_budget_downgrade(
-                cascade_decision, cascade_headers, agent_id, route_plan, budget_headers
-            )
-            cache_ctrl = request.headers.get("cache-control")
-            cache_bypass, temp_val, cache_extra = v1_extract_cache_context(
-                body, attachments=attachments, model=agent_id, authority=authority
-            )
-            cache_lookup = None
-            if resolved_conv_id is None and previous_response_id is None and not cache_bypass:
-                cache_lookup = await lookup_v1_response_cache_async(
-                    endpoint="/v1/responses",
-                    model=agent_id,
-                    prompt_text=text,
-                    authority=authority,
-                    temperature=temp_val,
-                    cache_control=cache_ctrl,
-                    extra_key=cache_extra,
-                )
-                if cache_lookup.hit and isinstance(cache_lookup.payload, dict):
-                    if cascade_decision is not None:
-                        await v1_record_cascade_outcome_async(
-                            cascade_decision,
-                            final_arm=cascade_decision.selected_arm,
-                            escalated=False,
-                            escalation_reason="cache_hit",
-                            draft_confidence=1.0,
-                            actual_cost_usd=0.0,
-                            latency_ms=0.0,
-                            quality_score=1.0,
-                        )
-                    merged_headers = {**budget_headers, **cascade_headers}
-                    if stream:
-                        replay_resp = await v1_stream_cache_replay_response(
-                            "/v1/responses",
-                            cache_lookup,
-                            authority=authority,
-                            budget_headers=merged_headers,
-                        )
-                        if replay_resp is not None:
-                            return replay_resp
-                    else:
-                        hit_payload, hit_err = await v1_sanitize_cached_payload_async(
-                            "/v1/responses", cache_lookup.payload, authority=authority
-                        )
-                        if hit_err is not None:
-                            raise hit_err
-                        return JSONResponse(
-                            hit_payload,
-                            headers={"X-OpenProgram-Cache": cache_lookup.header_value, **merged_headers},
-                        )
-            reserved_tpm = 0
+            agent_id, budget_headers = await check_v1_budget_async(authority, agent_id)
             session_id = resolved_conv_id or await asyncio.to_thread(
                 lambda: _new_conversation(agent_id, authority=authority)
             )
-            reserved_tpm, tpm_err = await v1_reserve_tpm_budget_async(
-                authority,
-                text,
-                max_tokens_hint=body.get("max_output_tokens") or 512,
-            )
-            if tpm_err is not None:
-                raise tpm_err
             run = TurnRun(session_id)
             run.execution_id = await run_for_conversation(
                 session_id,
@@ -3518,10 +2027,8 @@ def register(app) -> None:
                 authority,
             )
         except OpenAIError as error:
-            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return error.response(conversation_id if isinstance(conversation_id, str) else None)
         except SessionLockTimeout:
-            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return OpenAIError(
                 503,
                 f"conversation {conversation_id!r} is locked; try again",
@@ -3530,7 +2037,6 @@ def register(app) -> None:
                 code="conversation_locked",
             ).response(conversation_id if isinstance(conversation_id, str) else None)
         except Exception:  # noqa: BLE001
-            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             _log.exception("OpenAI-compatible /v1/responses request failed before its turn started")
             return OpenAIError(
                 500, "the request could not be started", type_="api_error", code="internal_error"
@@ -3540,111 +2046,21 @@ def register(app) -> None:
         await asyncio.to_thread(remember_response_conversation, response_id, session_id)
         created = int(time.time())
         if not stream:
-            async def _make_resp(r_obj: TurnRun, ag: str) -> JSONResponse:
-                rid = response_id if r_obj is run else f"resp_{r_obj.execution_id or uuid.uuid4().hex}"
-                if r_obj is not run:
-                    await asyncio.to_thread(remember_response_conversation, rid, r_obj.session_id)
-                return await _response_completion(r_obj, ag, rid, created, authority=authority)
-
-            final_usage: Any = None
             try:
-                resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
-                    cascade_decision=cascade_decision,
-                    initial_agent_id=agent_id,
-                    initial_run=run,
-                    authority=authority,
-                    prompt_text=text,
-                    attachments=attachments or None,
-                    expect_json=expect_json,
-                    make_response=_make_resp,
-                    allow_escalation=cascade_allow_escalation,
-                )
+                resp = await _response_completion(run, agent_id, response_id, created, authority=authority)
             finally:
-                await v1_settle_tpm_budget_async(
-                    authority,
-                    reserved_tpm,
-                    _v1_extract_total_tokens(final_usage),
-                )
-            for hk, hv in budget_headers.items():
-                resp.headers[hk] = hv
-            if cache_bypass and resp.status_code == 200:
-                resp.headers["X-OpenProgram-Cache"] = "BYPASS"
-            if cache_lookup is not None:
-                resp.headers["X-OpenProgram-Cache"] = cache_lookup.header_value
-                if resp.status_code == 200 and resolved_conv_id is None and previous_response_id is None:
-                    try:
-                        cached_body = json.loads(resp.body.decode("utf-8"))
-                        if isinstance(cached_body, dict):
-                            await store_v1_response_cache_async(
-                                endpoint="/v1/responses",
-                                model=final_agent,
-                                prompt_text=text,
-                                payload=cached_body,
-                                authority=authority,
-                                temperature=temp_val,
-                                cache_control=cache_ctrl,
-                                extra_key=cache_extra,
-                                unit_cost_usd=v1_extract_unit_cost({"usage": final_usage}),
-                            )
-                    except (ValueError, UnicodeDecodeError):
-                        pass
-            if resp.status_code == 200 and route_plan.get("shadow_target"):
-                v1_schedule_shadow_mirror(
-                    authority=authority,
-                    primary_model=final_agent,
-                    shadow_model=str(route_plan["shadow_target"]),
-                    prompt_text=text,
-                    primary_text=final_text,
-                    attachments=attachments or None,
-                )
+                run.leave()
+            resp.headers.update(budget_headers)
             return resp
-        async def _store_resp_stream_cache(payload_obj: dict[str, Any], ucost: float) -> None:
-            await store_v1_response_cache_async(
-                endpoint="/v1/responses",
-                model=agent_id,
-                prompt_text=text,
-                payload=payload_obj,
-                authority=authority,
-                temperature=temp_val,
-                cache_control=cache_ctrl,
-                extra_key=cache_extra,
-                unit_cost_usd=ucost,
-            )
-
-        stream_headers = {
-            CONVERSATION_HEADER: session_id,
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            **budget_headers,
-            **cascade_headers,
-        }
-        if cache_bypass:
-            stream_headers["X-OpenProgram-Cache"] = "BYPASS"
-        elif cache_lookup is not None:
-            stream_headers["X-OpenProgram-Cache"] = cache_lookup.header_value
-        chunk_iter = _response_chunks(
-            run,
-            agent_id,
-            response_id,
-            created,
-            authority=authority,
-            on_complete_cache_payload=(
-                _store_resp_stream_cache
-                if (cache_lookup is not None and resolved_conv_id is None and previous_response_id is None)
-                else None
-            ),
-        )
-        if cascade_decision is not None:
-            chunk_iter = v1_with_cascade_outcome_stream(
-                chunk_iter, decision=cascade_decision, run=run, t0=time.monotonic()
-            )
-        chunk_iter = v1_with_tpm_settlement_stream(
-            chunk_iter, authority=authority, reserved_tokens=reserved_tpm
-        )
         return StreamingResponse(
-            chunk_iter,
+            _response_chunks(run, agent_id, response_id, created, authority=authority),
             media_type="text/event-stream",
-            headers=stream_headers,
+            headers={
+                CONVERSATION_HEADER: session_id,
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                **budget_headers,
+            },
         )
 
     @app.post("/v1/embeddings")
@@ -3677,7 +2093,6 @@ def register(app) -> None:
 
         req_authority = (request.scope.get("state") or {}).get("authority")
         try:
-            _enforce_v1_model_policy(model, req_authority)
             clean_inp, dlp_err = await sanitize_v1_embeddings_input_async(
                 inp,
                 authority=req_authority if isinstance(req_authority, dict) else None,
@@ -3723,14 +2138,11 @@ def register(app) -> None:
 
 __all__ = [
     "CONVERSATION_FIELD", "CONVERSATION_HEADER", "OpenAIError", "SOURCE", "TurnRun",
-    "_actor_workspace_id", "_authorize_v1", "_enforce_v1_model_policy", "_new_conversation", "_start",
-    "apply_v1_dlp", "apply_v1_dlp_async", "apply_v1_guardrails_async", "auth_error_body", "cache_usage", "content_text", "extract_content_parts",
-    "finish_v1_dlp_stream_async", "finish_v1_guardrail_stream_async", "lookup_v1_response_cache_async", "new_v1_dlp_stream_filter", "new_v1_guardrail_stream_filter", "push_v1_dlp_stream_async", "push_v1_guardrail_stream_async",
-    "register", "remember_response_conversation", "resolve_previous_response",
+    "_actor_workspace_id", "_authorize_v1", "_new_conversation", "_start",
+    "apply_v1_dlp", "apply_v1_dlp_async", "auth_error_body", "cache_usage", "check_v1_budget_async",
+    "content_text", "extract_content_parts", "finish_v1_dlp_stream_async", "new_v1_dlp_stream_filter",
+    "push_v1_dlp_stream_async", "register", "remember_response_conversation", "resolve_previous_response",
     "resolve_target", "responses_input_parts", "responses_input_text", "result_error",
     "sanitize_v1_embeddings_input_async", "sanitize_v1_tool_call_async",
-    "set_response_kv_adapter", "store_v1_response_cache_async", "turn_input_parts", "turn_text", "usage",
-    "v1_evaluate_budget_action", "v1_extract_cache_context", "v1_extract_unit_cost",
-    "v1_payload_has_tool_calls", "v1_resolve_routing_plan", "v1_sanitize_cached_payload_async",
-    "v1_schedule_shadow_mirror", "v1_stream_cache_replay_response",
+    "set_response_kv_adapter", "turn_input_parts", "turn_text", "usage",
 ]

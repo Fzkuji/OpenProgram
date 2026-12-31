@@ -37,7 +37,7 @@ const command = { type: "execution.command", action: "execution.steer", command_
 
 test("a window saves its rows under its own entry, never attachment bytes", async () => {
   await adoptOrphanedQueues();
-  saveQueues({ A: [row("q1", "plain", { injecting: true }), row("q2", "file", { docs: [{ dataB64: "secret" }] })] });
+  saveQueues({ A: [row("q1", "plain"), row("q2", "file", { docs: [{ dataB64: "secret" }] })] });
   const saved = JSON.parse(store.get(KEY));
   const [own] = Object.values(saved);
   assert.deepEqual(own.A.map(r => r.id), ["q1", "q2"]);
@@ -55,15 +55,15 @@ test("a window saves its rows under its own entry, never attachment bytes", asyn
 
 test("a starting window adopts the rows of gone windows only, once", async () => {
   store.set(KEY, JSON.stringify({
-    gone: { A: [row("g1", "typed before the restart")], B: [row("g2", "steer", { steerCommand: command, injecting: true })] },
+    gone: { A: [row("g1", "typed before the restart")], B: [row("g2", "steer", { steerCommand: command })] },
     live: { A: [row("l1", "another open window")] },
   }));
   tab.set("openprogram.pending-steers.v1", JSON.stringify({ C: [row("t1", "held", { steerError: "cancelled" })] }));
   const adopted = await adoptOrphanedQueues();
   assert.deepEqual(adopted.A.map(r => r.text), ["typed before the restart"]);
-  assert.equal(adopted.B[0].steerError, "unconfirmed");
-  assert.equal(adopted.B[0].injecting, false);
-  assert.equal(adopted.C[0].steerError, "cancelled");
+  assert.deepEqual(adopted.B[0].steerCommand, { command_id: "c", execution_id: "e" }, "asked about before it is sent");
+  assert.equal(adopted.B[0].deliveryError, false);
+  assert.deepEqual([adopted.C[0].deliveryError, adopted.C[0].deliveryReason], [true, "stopped"]);
   const saved = JSON.parse(store.get(KEY));
   assert.equal(saved.gone, undefined);
   assert.deepEqual(saved.live.A.map(r => r.id), ["l1"]);
@@ -73,7 +73,7 @@ test("a starting window adopts the rows of gone windows only, once", async () =>
 
 test("invalid rows and blocked storage are ignored", async () => {
   assert.deepEqual(parseQueues("not rows"), {});
-  assert.deepEqual(parseQueues({ A: [row("x", "t", { steerCommand: { ...command, action: "execution.cancel" } })] }), {});
+  assert.deepEqual(parseQueues({ A: [row("x", "t", { steerCommand: { ...command, command_id: "" } })] }), {});
   const previous = globalThis.localStorage;
   globalThis.localStorage = { getItem() { throw Error("blocked"); }, setItem() { throw Error("blocked"); }, removeItem() { throw Error("blocked"); } };
   try {
@@ -133,12 +133,15 @@ test("an unanswered request cannot be restored to a different branch", () => {
   assert.deepEqual(parsed.A.slice(0, 3).map(r => r.request), [request, request, request]);
 });
 
-test("a queued message keeps its request id across a reload; a malformed one is dropped", () => {
+test("a queued message keeps its request id across a reload; a malformed one is replaced and waits for the person", () => {
   const request = { requestId: "r1", branchId: null, outcome: "unanswered" };
   const parsed = parseQueues({ A: [row("q1", "came back", { request }), row("q2", "bad", { request: { requestId: 3 } }),
     row("q3", "bad too", { request: { ...request, outcome: "lost" } })] });
-  assert.deepEqual(parsed.A.map((r) => r.request), [request, undefined, undefined]);
-
+  assert.deepEqual(parsed.A[0].request, request);
+  for (const bad of parsed.A.slice(1)) {
+    assert.ok(bad.request.requestId);
+    assert.deepEqual([bad.request.outcome, bad.deliveryError], ["unsent", true]);
+  }
 });
 
 test("taking over a failed file read preserves its attachment IDs through a second reload", async () => {

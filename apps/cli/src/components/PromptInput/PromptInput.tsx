@@ -38,14 +38,12 @@ import {
 import { tr } from '../../i18n.js';
 
 export interface PromptInputProps {
-  /** Send now; `attachments` are the images and files whose placeholder
+  /** Send, also while a turn runs; `attachments` are the images and files whose placeholder
    *  is still in the text. */
   onSubmit: (text: string, attachments?: PendingAttachment[]) => void;
-  /** Enter while busy: hold the message until the turn ends. */
-  onQueue?: (text: string, attachments: PendingAttachment[]) => void;
-  /** Messages waiting for the running turn, oldest first. */
+  /** Messages that wait for their turn, oldest first. */
   queued?: QueuedMessage[];
-  /** Take a queued row out of the queue (to edit it). */
+  /** Take a queued row out of the queue (to edit it). One the Worker keeps comes through `returned`. */
   onTakeQueued?: (index: number) => QueuedMessage | undefined;
   onRemoveQueued?: (index: number) => void;
   /** A file that could not be attached, with the reason. */
@@ -286,7 +284,6 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   draftKey,
   drafts,
   conversationId,
-  onQueue,
   queued = [],
   onTakeQueued,
   onRemoveQueued,
@@ -445,7 +442,6 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   const submitText = (text: string) => {
     if (!text.trim()) return;
-    if (busy && !onQueue) return;
     const placed = attachmentsRef.current.filter((a) => text.includes(a.label));
     replaceInput('');
     attachmentsRef.current = [];
@@ -458,9 +454,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     // session lands on a clean prompt instead of replaying the last
     // message.
     clearDraft(draftKey);
-    // While a turn runs the message waits in the queue above the input.
-    if (busy) onQueue!(text, placed);
-    else onSubmit(text, placed);
+    onSubmit(text, placed);
   };
 
   const insertMatch = (pick: FileMatch) => {

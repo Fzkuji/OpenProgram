@@ -203,9 +203,6 @@ class SimpleStreamOptions(StreamOptions):
     # it (``thinking_spec.off_wire_value``); it is never a picker level.
     reasoning: ThinkingLevel | Literal["off"] | None = None
     thinking_budgets: ThinkingBudgets | None = None
-    routing_policy: dict[str, Any] | str | None = None
-    workspace_id: str | None = None
-    bandit_cascade: bool = False
 
 
 def is_reasoning_enabled(level: str | None) -> bool:
@@ -387,7 +384,7 @@ class UserMessage(BaseModel):
     # On a compaction summary rendered as user input: the deferred tools it
     # carries (see ``AssistantMessage.carried_tools``). Never stored.
     carried_tools: list[dict[str, Any]] | None = Field(default=None, exclude=True)
-    # Loop-internal or runtime-injected user notes (e.g. RuntimeNote,
+    # Loop-internal or runtime-injected user notes (e.g. the permission mode,
     # continuation/progress prompts) that are not user turns for compaction boundaries.
     synthetic_note: bool = Field(default=False, exclude=True)
     # The session node the host recorded this message as before it gave it to
@@ -443,11 +440,6 @@ class AssistantMessage(BaseModel):
     # The stored credential that sent this reply (``models/auth``), for the
     # usage log; ``None`` for a caller's own key or a provider with none.
     credential_id: str | None = None
-    # Per-call billing attribution stamped directly on the terminal reply so
-    # Task-isolated stream consumers (e.g. ``idle_bounded``) never lose
-    # tenant BYOK/markup metadata across ContextVar boundaries.
-    billing_mode: str | None = Field(default=None, exclude=True)
-    markup_bps: int | None = Field(default=None, exclude=True)
     # On a compaction summary only: the deferred tools it carries past the
     # turns it covers, as ``{"name", "definition"}`` records
     # (``shared.tool_loads.carried_records``). Rendered from the summary

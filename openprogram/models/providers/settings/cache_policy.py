@@ -98,7 +98,7 @@ def apply_cache_policy(
 
     # --- latest user message: mark its last text part, else its last part ---
     messages = context.messages
-    last_user_idx = _last_index(messages, UserMessage)
+    last_user_idx = _last_asking(messages)
     if last_user_idx >= 0:
         msg = messages[last_user_idx]
         new_msg = _mark_message_last_block(msg, _take)
@@ -123,9 +123,11 @@ def _last_resident_tool(tools) -> int:
     return -1
 
 
-def _last_index(messages, cls) -> int:
+def _last_asking(messages) -> int:
+    """Index of the last user message that is not a runtime note, or -1: a
+    note comes between a turn's rounds, the message stays put for all of them."""
     for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], cls):
+        if isinstance(messages[i], UserMessage) and not messages[i].synthetic_note:
             return i
     return -1
 

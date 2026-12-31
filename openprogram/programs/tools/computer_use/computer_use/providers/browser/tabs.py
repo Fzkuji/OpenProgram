@@ -75,7 +75,7 @@ def _name(browser: str, key: str, taken: set[str]) -> str:
 
 
 def identify(table: _Table, browser: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The listed tabs with their ids and their numbers in Playwright MCP's list."""
+    """The listed tabs with their ids and their numbers in the list."""
     with _guard:
         present = {str(row.get("key") or "") for row in rows}
         taken = set(table.ids.values())

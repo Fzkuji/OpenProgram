@@ -45,8 +45,8 @@ const { ChannelLogo } = await import("../../../components/channels/channel-logo.
 const { ChannelMenuRows } = await import("../../../components/chat/top-bar/menus/channel-menu.tsx");
 
 describe("brand map", () => {
-  test("names, brand colours and logos for the four apps", () => {
-    assert.deepEqual(Object.keys(CHANNEL_BRANDS).sort(), ["discord", "slack", "telegram", "wechat"]);
+  test("names, brand colours and logos for the apps", () => {
+    assert.deepEqual(Object.keys(CHANNEL_BRANDS).sort(), ["dingtalk", "discord", "feishu", "slack", "telegram", "wechat"]);
     assert.equal(channelBrand("wechat"), "WeChat");
     assert.equal(channelBrand("WeChat"), "WeChat");
     assert.equal(channelBrand("matrix"), "matrix");
@@ -59,11 +59,13 @@ describe("brand map", () => {
   });
 
   test("Settings reads its platform names from the same map", () => {
-    assert.deepEqual(PLATFORM_LABEL, { wechat: "WeChat", telegram: "Telegram", discord: "Discord", slack: "Slack" });
+    assert.deepEqual(PLATFORM_LABEL, {
+      wechat: "WeChat", telegram: "Telegram", discord: "Discord", slack: "Slack", feishu: "Feishu / Lark", dingtalk: "DingTalk",
+    });
   });
 
   test("every logo ships, and Slack's mark carries its four colours", () => {
-    for (const brand of Object.values(CHANNEL_BRANDS)) {
+    for (const brand of Object.values(CHANNEL_BRANDS).filter(({ logo }) => logo)) {
       const svg = readFileSync(new URL(`public${brand.logo}`, webRoot), "utf8");
       assert.match(svg, /^<svg[^>]*viewBox="0 0 24 24"/);
     }

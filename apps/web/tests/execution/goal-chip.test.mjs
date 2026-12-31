@@ -435,6 +435,15 @@ test("a stopped Goal explains its stop reason instead of a raw code", async () =
     await frame({ ...snapshot(3, "paused_recoverable"), pause_reason: "verification_blocked",
       last_reason: "Completion cannot be verified: unfinished_todos" });
     assert.match(view.host.textContent, /Completion cannot be verified yet: Complete the remaining todos/);
+    await frame({ ...snapshot(4, "stalled"), pause_reason: "verification_repeated",
+      last_reason: "3 verifications in a row failed for the same reason: no screenshot at phone width" });
+    assert.match(view.host.textContent, /3 verifications in a row failed.*Reason: no screenshot at phone width/);
+    // Waiting for other work has no known end: no countdown, and nothing to continue early.
+    await frame({ ...snapshot(5, "active"), phase: "resting",
+      rest: { until: Date.now() / 1000 + 86400, reason: "other work in this conversation to end", verify: true } });
+    assert.equal(view.host.querySelector(".badge-short").textContent, "Goal · Waiting to verify");
+    assert.match(view.host.textContent, /Waiting for: other work/);
+    assert.doesNotMatch(view.host.textContent, /Continue now|continues by itself in/);
   } finally { await view.close(); }
 });
 

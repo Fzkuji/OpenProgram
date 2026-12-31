@@ -190,7 +190,7 @@ def test_two_tasks_targeted_correction_before_and_after_dispatch(work):
 
             correction_after_dispatch = clock.advance_ms(15.0)
             assert task_control.control(sess._tasks(), {
-                "action": "update", "task": job_a.id, "prompt": "改为保存草稿",
+                "action": "change", "task": job_a.id, "prompt": "改为保存草稿",
             }) is job_a
             # The already-dispatched event remains recorded; outcome stays explicitly ambiguous.
             assert ambiguous_app.events[0].task_id == job_a.id
@@ -317,12 +317,7 @@ def _run_strategy_replay(
         if refused:
             assert not tracker.resolve_ref("#1", f_check).ok
         else:
-            res = pointing.resolve_named(
-                Rejected('click "Confirm"', "label"),
-                f_check,
-                tracker,
-                "pixels",
-            )
+            res = pointing.local_targets(pointing.parse_input('click "Confirm"'), f_check, tracker)
             assert isinstance(res, Rejected) and "Multiple matches" in res.reason
             # Exact ref resolves uniquely without misclick.
             cmd = parse_line("click #2")

@@ -148,18 +148,23 @@ def _claimed_job(tmp_path, monkeypatch, provider, **limits):
 
 
 @pytest.mark.parametrize("provider", ENGINES)
-@pytest.mark.parametrize("limit", ["max_total_tokens", "max_cost_usd", "max_runtime_seconds", "idle_timeout_seconds"])
+@pytest.mark.parametrize("limit", ["max_total_tokens", "max_runtime_seconds", "idle_timeout_seconds"])
 def test_claimed_job_rejects_unenforceable_effective_limits(provider, limit, dispatched, tmp_path, monkeypatch):
     req = _request(provider, source="agent_spawn", advance_head=False)
-    limits = {limit: "0.01" if limit == "max_cost_usd" else 7}
-    with _claimed_job(tmp_path, monkeypatch, provider, **limits) as context:
-        if limit == "max_cost_usd":
-            assert dict(context.effective_limits)["max_cost_microusd"] == 10_000
+    with _claimed_job(tmp_path, monkeypatch, provider, **{limit: 7}):
         with pytest.raises(LLMError) as exc:
             _run(req)
     assert exc.value.provider == provider and limit in exc.value.message
     assert exc.value.reason is ErrorReason.INVALID_REQUEST and not exc.value.retryable
     assert not dispatched
+
+
+def test_a_cost_limit_does_not_keep_an_agent_of_unknown_cost_from_running(dispatched, tmp_path, monkeypatch):
+    req = _request("codex-harness", source="agent_spawn", advance_head=False)
+    with _claimed_job(tmp_path, monkeypatch, "codex-harness", max_cost_usd="0.01") as context:
+        assert dict(context.effective_limits)["max_cost_microusd"] == 10_000
+        _run(req)
+    assert [call["req"] for call in dispatched] == [req]
 
 
 @pytest.mark.parametrize("provider", ENGINES)
@@ -335,7 +340,7 @@ def active_goal(monkeypatch):
 
 
 @pytest.mark.parametrize("job", [False, True])
-@pytest.mark.parametrize("limit", ["max_tokens", "max_cost_usd", "max_elapsed_s"])
+@pytest.mark.parametrize("limit", ["max_tokens", "max_elapsed_s"])
 def test_effective_goal_limit_follows_turn_and_child_job(dispatched, active_goal, limit, job):
     active_goal["budget"][limit] = 10
     identity = {"goal_id": "objective", "revision": 1, "run_id": "run"}

@@ -83,7 +83,7 @@
 <tr><th scope="row">A check-in that fails</th><td>Does not count as a look: the next one still covers everything since the last that finished, at the same pace. After three failures in a row, or at once if the model account is refused, one report tells you; then, without a fixed wake interval, it tries less and less often. A check-in cut by a restart or stopped by someone is not counted.</td></tr>
 <tr><th scope="row">Check-in model</th><td>Optional cheaper model in the Always-on tab. Default: the conversation's model.</td></tr>
 <tr><th scope="row">Daily budget</th><td>US dollars per Agent. Once spent, scheduled check-ins wait for the next day; <strong>Wake now</strong> still runs. A Goal started by a check-in, a handoff or a scheduled task may spend only what is left today, its cost joins the day's total, and none starts once the budget is gone. The Activity panel shows each check-in's tokens and cost and today's total.</td></tr>
-<tr><th scope="row">With a budget</th><td>One scheduled check-in of the Agent runs at a time; the others, and any Goal an automatic turn left waiting, retry five minutes later. A model with no known price cannot reach the limit, and its check-ins say so in the Activity panel.</td></tr>
+<tr><th scope="row">With a budget</th><td>One scheduled check-in of the Agent runs at a time; the others, and any Goal an automatic turn left waiting, retry five minutes later. Calls a subscription covers cost nothing here. A model with no known price does not count either, and its check-ins say so in the Activity panel.</td></tr>
 </tbody>
 </table>
 <h2 id="reports-and-notifications">Reports</h2>
@@ -101,7 +101,7 @@
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Conversation and unread dot</th><td>Always, unless it is on screen (no dot). A minimized or background window does not count</td></tr>
-<tr><th scope="row">Desktop App notification</th><td>While no App window has focus; clicking opens the conversation. With no App open, your computer shows it anyway, unless the conversation is on screen in a browser. Per kind, default on.</td></tr>
+<tr><th scope="row">Notification</th><td>One, <a href="../interfaces/desktop.html#notifications">where you are</a>: the App, a phone or browser with notifications on, or the computer itself. None while the conversation is on screen or an App window has focus. Per kind, default on.</td></tr>
 <tr><th scope="row">Channels</th><td>Per kind, default on</td></tr>
 <tr><th scope="row"><strong>Tasks</strong> in the sidebar, <strong>Inbox</strong> tab</th><td>The row shows a count. <strong>Waiting for your decision</strong>: approvals, until you write in that conversation; a handoff, a reminder or a Goal carrying on does not count, and turning always-on off keeps them. <strong>New</strong>: findings, finished work and scheduled task results (shown with a calendar), until you open the conversation. Also at the top of every Activity panel as <strong>Waiting for you</strong>. <strong>Open</strong> goes to the conversation. Older than seven days drops off.</td></tr>
 </tbody>
@@ -110,7 +110,7 @@
 <details>
 <summary>Send reports to channels</summary>
 <ul>
-<li>Under <strong>Also send reports to</strong>, check up to 10 conversations on a <a href="../integrations/channels.html">chat channel</a>: Telegram, Slack, Discord or WeChat. They apply to reports from every conversation with this Agent. A chat bound to a channel gets its own reports there without being checked, once; the <strong>Channels</strong> setting turns both off.</li>
+<li>Under <strong>Also send reports to</strong>, check up to 10 conversations on a <a href="../integrations/channels.html">chat channel</a>: Telegram, Slack, Discord, WeChat, Feishu / Lark or DingTalk. They apply to reports from every conversation with this Agent. A chat bound to a channel gets its own reports there without being checked, once; the <strong>Channels</strong> setting turns both off.</li>
 <li>The list holds the Agent's existing channel conversations plus people and groups bound with a peer binding: <code translate="no">openprogram channels bindings add &lt;agent&gt; --channel telegram --account &lt;id&gt; --peer &lt;id&gt;</code>. An Agent bound to a whole channel or account lists only people who have talked to it.</li>
 <li>Each report is sent once per picked conversation, after it is saved in the App. The Activity panel shows the outcome under each report; a failed send, such as a signed-out account, is shown there and the report is kept.</li>
 <li>When that person or group already has its own conversation, the report also appears there as a message, so a reply on the phone has its context, and it answers a report waiting for a decision.</li>
@@ -142,7 +142,7 @@
 <p>A conversation with an always-on Agent reads like a chat with a bot: short paragraphs as separate bubbles (at most four, and code, tables and lists stay with the text around them), the time shown again after 30 minutes and on a new day.</p>
 <p>Thinking, tool steps and message buttons are not drawn; three dots show while the Agent works after its last words.</p>
 <p>A reply that fails or stops short says so in a line under it, a reply cut by a restart continues as the one reply, and web sources sit once under the last bubble. Nothing is removed; this also applies to older conversations, and turning always-on off brings the full view back.</p>
-<p>In Telegram, Discord, Slack and WeChat the Agent writes shorter, offers choices as a numbered list, and a table arrives as one line per row, sent only once it is complete.</p>
+<p>In a chat app the Agent writes shorter, offers choices as a numbered list, and a table arrives as one line per row, sent only once it is complete.</p>
 <h2 id="limits">Limits</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Limit</th></tr></thead>

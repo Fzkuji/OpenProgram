@@ -59,17 +59,8 @@ def resolve_host_profile_dir(profile: Optional[str] = None) -> Optional[Path]:
     """Locate the host state directory to stage credentials from, without mutating it."""
     home = host_home()
     chosen = (profile or os.environ.get("OPENPROGRAM_LIVE_PROFILE") or "").strip()
-    if chosen:
-        if chosen == "default":
-            candidate = home / ".openprogram"
-            return candidate if candidate.is_dir() else None
-        candidate = home / f".openprogram-{chosen}"
-        return candidate if candidate.is_dir() else None
-    for name in (".openprogram-dev", ".openprogram"):
-        candidate = home / name
-        if candidate.is_dir():
-            return candidate
-    return None
+    candidate = home / (".openprogram" if chosen in ("", "default") else f".openprogram-{chosen}")
+    return candidate if candidate.is_dir() else None
 
 
 def _copy_tree_without_locks(src: Path, dst: Path) -> None:
@@ -82,12 +73,26 @@ def _copy_tree_without_locks(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=_ignore, dirs_exist_ok=True)
 
 
+def _drop_refresh_tokens(auth: Path) -> None:
+    """Renewing a sign-in in the copy would spend the token the App still holds and sign its owner out."""
+    def without(row: dict) -> dict:
+        return {key: "" if key == "refresh_token" else value for key, value in row.items()}
+
+    for path in auth.rglob("*.json"):
+        try:
+            kept = json.loads(path.read_text(encoding="utf-8"), object_hook=without)
+        except ValueError:
+            continue
+        path.write_text(json.dumps(kept), encoding="utf-8")
+
+
 def _stage_state_files(source_dir: Optional[Path], target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     if source_dir is None or not source_dir.is_dir():
         return
 
     _copy_tree_without_locks(source_dir / "auth", target_dir / "auth")
+    _drop_refresh_tokens(target_dir / "auth")
     _copy_tree_without_locks(source_dir / "agents", target_dir / "agents")
     agents_json = source_dir / "agents.json"
     if agents_json.is_file():

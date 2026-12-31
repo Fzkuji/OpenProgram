@@ -178,18 +178,6 @@ def _coerce(widget: str, value: Any) -> Any:
     return str(value)
 
 
-def _validate_skills_auto_evolve_min_tools(v: Any) -> Optional[str]:
-    if type(v) is not int or not 1 <= v <= 100:
-        return tr("must be a whole number from 1 to 100", "必须是 1 到 100 之间的整数")
-    return None
-
-
-def _validate_skills_curator_stale_days(v: Any) -> Optional[str]:
-    if type(v) is not int or not 1 <= v <= 3650:
-        return tr("must be a whole number from 1 to 3650", "必须是 1 到 3650 之间的整数")
-    return None
-
-
 def _validate_model_ref(v: Any) -> Optional[str]:
     if not isinstance(v, str) or (v and ("/" not in v or v.startswith("/") or v.endswith("/"))):
         return tr("must be empty or provider/model", "必须为空，或写成 provider/model")
@@ -462,6 +450,15 @@ def _validate_memory_recent_limit(v: Any) -> Optional[str]:
     return None
 
 
+def _validate_memory_core_max_tokens(v: Any) -> Optional[str]:
+    if isinstance(v, bool) or not isinstance(v, int) or (v != 0 and not 200 <= v <= 16_000):
+        return tr(
+            "must be 0 (disable core render) or a whole number in 200–16000",
+            "必须是 0（关闭核心渲染）或 200–16000 之间的整数",
+        )
+    return None
+
+
 AUTO_MODE_MAX_RULES = 50
 AUTO_MODE_MAX_RULE_CHARS = 500
 AUTO_MODE_MAX_ENV_CHARS = 2000
@@ -652,10 +649,12 @@ SETTINGS: list[SettingSpec] = [
         group="Storage", label="Trash size limit (MB)", widget="number",
         apply=APPLY_LIVE, default=5120, minimum=0,
         validate=lambda v: None if type(v) is int and v >= 0 else tr("must be 0 (no limit) or a positive whole number", "必须是 0（不限制）或正整数"),
-        help="When the trash on this computer holds more than this, the oldest runs' deleted "
-             "files go first. Default 5120 (5 GB); 0 means no limit.",
+        help="When the trash on this computer holds more than this, the deleted files of a run that alone "
+             "exceeds it go first, then the oldest. What was deleted in the last 24 hours stays. "
+             "Default 5120 (5 GB); 0 means no limit.",
         label_zh="回收站大小上限（MB）",
-        help_zh="本机回收站超过这个大小时，先清除最早的运行所删除的文件。默认 5120（5 GB）；0 表示不限。",
+        help_zh="本机回收站超过这个大小时，先清除单独就超过上限的运行所删除的文件，再从最早的开始清除。"
+                "最近 24 小时内删除的内容会保留。默认 5120（5 GB）；0 表示不限。",
     ),
     SettingSpec(
         key="ui.web_port", path=("ui", "web_port"), group="Ports",
@@ -715,17 +714,6 @@ SETTINGS: list[SettingSpec] = [
              "start.",
         label_zh="随处访问",
         help_zh="通过 OpenProgram 内置的 Tailscale，把这个 OpenProgram 发布到公开的 https://<name>.ts.net 地址，其他设备在任何网络下都能访问，不用装 App。每台设备仍要用一次性验证码配对。在 设置 → 设备 里切换立即生效；在这里设置，下次启动时生效。",
-    ),
-    SettingSpec(
-        key="mesh.discoverable", path=("mesh", "discoverable"), group="Ports",
-        label="Always findable on the local network", widget="toggle",
-        apply=APPLY_LIVE, default=False,
-        help="When on, other computers running OpenProgram on the same network always find this one to pair "
-             "with. Off by default: this computer announces itself only while a computer is paired with it, "
-             "or for a few minutes after you look for computers or begin pairing on it.",
-        label_zh="在局域网内始终可被发现",
-        help_zh="打开后，同一网络中运行 OpenProgram 的其他电脑始终能找到这台电脑并与它配对。默认关闭："
-                "只有已配对电脑时，或在这台电脑上查找电脑、开始配对后的几分钟内，它才会在网络上声明自己。",
     ),
     SettingSpec(
         key="own_computers.give_keys", path=("own_computers", "give_keys"), group="Security",
@@ -887,6 +875,64 @@ SETTINGS: list[SettingSpec] = [
         help_zh="留空使用引擎的默认模型：gpt-4o-mini-transcribe（OpenAI）、whisper-large-v3-turbo（Groq）、large-v3-turbo-q5_0（本机）。只在指定了引擎时生效。",
     ),
     SettingSpec(
+        key="voice.cloud_policy", path=("voice", "cloud_policy"),
+        group="Voice", label="Cloud audio privacy policy", label_zh="云端语音隐私策略", widget="enum",
+        apply=APPLY_LIVE, default="ask_before_cloud",
+        choices=lambda: ["local_only", "ask_before_cloud", "cloud_allowed"],
+        choice_labels={
+            "local_only": ("Local only", "仅本机处理"),
+            "ask_before_cloud": ("Ask before cloud", "云端前询问"),
+            "cloud_allowed": ("Allow cloud", "允许云端"),
+        },
+        help="Controls whether recorded audio and speech may leave this computer. "
+             "`local_only` forbids every remote STT/TTS upload. `ask_before_cloud` uses a ready local "
+             "engine silently and asks before sending audio to an unapproved cloud provider. "
+             "`cloud_allowed` permits configured cloud engines.",
+        help_zh="控制录音与语音是否可以离开本机。仅本机处理：禁止任何远程 STT/TTS 上传；"
+                "云端前询问：本地模型就绪时静默走本机，发往未授权云端服务前先确认；"
+                "允许云端：按配置自动使用云端语音服务。",
+    ),
+    SettingSpec(
+        key="voice.cloud_approved_providers", path=("voice", "cloud_approved_providers"),
+        group="Voice", label="Approved cloud voice providers", label_zh="已授权的云端语音服务商", widget="json",
+        apply=APPLY_LIVE, default=[],
+        validate=lambda v: None if isinstance(v, list) and all(isinstance(x, str) for x in v)
+        else tr("must be a JSON list of provider IDs", "必须是服务商 ID 的 JSON 列表"),
+        help="Cloud speech providers explicitly approved under `ask_before_cloud` (for example `[\"openai\"]`).",
+        help_zh="在“云端前询问”策略下已明确授权的云端语音服务商列表（例如 `[\"openai\"]`）。",
+    ),
+    SettingSpec(
+        key="voice.auto_transcribe_voice_messages", path=("voice", "auto_transcribe_voice_messages"),
+        group="Voice", label="Automatically transcribe voice messages", label_zh="自动转写语音消息", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="Automatically transcribe incoming voice notes from iOS and chat channels according to the privacy policy.",
+        help_zh="按隐私策略自动转写来自 iOS 与聊天渠道的入站语音条。",
+    ),
+    SettingSpec(
+        key="voice.max_auto_transcribe_minutes", path=("voice", "max_auto_transcribe_minutes"),
+        group="Voice", label="Maximum automatic transcription length (minutes)", label_zh="自动转写最大时长（分钟）",
+        widget="number", apply=APPLY_LIVE, default=30, minimum=1,
+        validate=lambda v: None if type(v) is int and 1 <= v <= 240 else tr("must be an integer between 1 and 240", "必须是 1 到 240 之间的整数"),
+        help="Recordings longer than this limit are kept as files without automatic transcription. Default: 30 minutes.",
+        help_zh="超过此时长的录音只保留原文件，不自动转写。默认 30 分钟。",
+    ),
+    SettingSpec(
+        key="voice.audio_attachment_mode", path=("voice", "audio_attachment_mode"),
+        group="Voice", label="Uploaded audio attachment handling", label_zh="上传音频附件处理方式", widget="enum",
+        apply=APPLY_LIVE, default="auto",
+        choices=lambda: ["auto", "transcribe", "native", "path_only"],
+        choice_labels={
+            "auto": ("Auto", "自动"),
+            "transcribe": ("Transcribe to text", "转写为文字"),
+            "native": ("Native audio when supported", "优先原生音频"),
+            "path_only": ("Keep file path only", "仅保留文件路径"),
+        },
+        help="How uploaded audio files (MP3, WAV, M4A, OGG, FLAC) are supplied to the model. "
+             "`path_only` stores files without automatic transcription or inline audio delivery.",
+        help_zh="控制用户主动上传的音频文件（MP3、WAV、M4A、OGG、FLAC）如何提供给模型。"
+                "仅保留文件路径：只落盘保存，不自动转写也不内联发送音频。",
+    ),
+    SettingSpec(
         key="tts.provider", path=("tts", "provider"),
         group="Voice", label="Text-to-speech engine", label_zh="文字转语音服务", widget="enum",
         apply=APPLY_LIVE, default="none",
@@ -910,11 +956,11 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="backup.automatic", path=("backup", "automatic"),
         group="Backup", label="Automatic backup", label_zh="自动备份", widget="enum",
-        apply=APPLY_LIVE, default="off",
+        apply=APPLY_LIVE, default="weekly",
         choices=lambda: ["off", "daily", "weekly"],
         choice_labels={"off": ("Off", "关闭"), "daily": ("Daily", "每天"), "weekly": ("Weekly", "每周")},
-        help="Makes a backup without keys or sign-ins while OpenProgram runs, and keeps the newest five automatic ones.",
-        help_zh="OpenProgram 运行时自动创建一份不含密钥和登录信息的备份，只保留最新的五份自动备份。",
+        help="Makes a backup without keys or sign-ins when no task is running, and keeps the newest two automatic ones.",
+        help_zh="在没有任务运行时自动创建一份不含密钥和登录信息的备份，只保留最新的两份自动备份。",
     ),
     SettingSpec(
         key="knowledge.automatic_update", path=("knowledge", "automatic_update"),
@@ -1129,6 +1175,16 @@ SETTINGS: list[SettingSpec] = [
         help_zh="留空：每段对话用它自己聊天的模型写入，整理时用最近使用的模型，再否则用默认 Agent 的模型。填写 provider/model 则所有后台写入和整理都用这一个模型。",
     ),
     SettingSpec(
+        key="memory.writer.extract_model",
+        path=("memory", "writer", "extract_model"),
+        group="Memory", label="Extraction model", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="Optional lightweight provider/model used only for Phase-1 fact "
+             "extraction before writing. Empty reuses the writer model.",
+        label_zh="事实提取模型",
+        help_zh="可选：仅用于第一阶段事实提取的轻量模型（provider/model），可大幅降低后台写入成本。留空则复用写入模型。",
+    ),
+    SettingSpec(
         key="memory.writer.enabled", path=("memory", "writer", "enabled"),
         group="Memory", label="Automatic writing", widget="toggle",
         apply=APPLY_LIVE, default=True,
@@ -1327,6 +1383,16 @@ SETTINGS: list[SettingSpec] = [
         help_zh="把精简的核心视图加入每次的系统提示词。",
     ),
     SettingSpec(
+        key="memory.core.max_tokens", path=("memory", "core", "max_tokens"),
+        group="Memory", label="Core Memory token budget", widget="number",
+        apply=APPLY_LIVE, default=2_000,
+        validate=_validate_memory_core_max_tokens,
+        help="Maximum stripped tokens rendered from topics/core.md into "
+             "MEMORY.md (default 2000). Footnotes do not count toward this budget.",
+        label_zh="核心记忆 Token 预算",
+        help_zh="从 topics/core.md 渲染进 MEMORY.md 的正文 Token 上限（默认 2000），来源脚注不计入预算。",
+    ),
+    SettingSpec(
         key="memory.recent.limit", path=("memory", "recent", "limit"),
         group="Memory", label="Recent view size", widget="number",
         apply=APPLY_LIVE, default=50,
@@ -1450,10 +1516,10 @@ SETTINGS: list[SettingSpec] = [
         key="research.max_cost_usd", path=("research", "max_cost_usd"),
         group="Research", label="Cost limit (USD)", widget="number", apply=APPLY_LIVE, default=5, minimum=0,
         validate=_validate_nonnegative_number,
-        help="What the models of a research may cost at list prices before the report is written. The report itself comes on "
-             "top. A model without a known price does not count. 0 means no limit.",
+        help="What the models of a research may cost you before the report is written. The report itself comes on "
+             "top. Calls a subscription covers and models without a known price do not count. 0 means no limit.",
         label_zh="费用上限（美元）",
-        help_zh="一次研究的模型费用（按标价计算）达到此值后开始写报告，写报告本身的费用另计。没有价格信息的模型不计入。0 表示不限。",
+        help_zh="一次研究的模型实际花费达到此值后开始写报告，写报告本身的费用另计。订阅覆盖的调用和没有价格信息的模型不计入。0 表示不限。",
     ),
     SettingSpec(
         key="research.max_sources", path=("research", "max_sources"),
@@ -1757,14 +1823,6 @@ SETTINGS: list[SettingSpec] = [
         help_zh="在 Claude Desktop 中使用 Claude Code 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
-        key="harnesses.antigravity.follow_cli_enabled", path=("harnesses", "antigravity", "follow_cli_enabled"),
-        group="Harness Models", label="Antigravity follows Antigravity CLI", widget="toggle",
-        apply=APPLY_LIVE, default=False,
-        help="Use Antigravity CLI's model source and default model in Antigravity. Chats can still choose another model.",
-        label_zh="Antigravity 跟随 Antigravity CLI",
-        help_zh="在 Antigravity 中使用 Antigravity CLI 的模型来源和默认模型。对话仍可单独选择其他模型。",
-    ),
-    SettingSpec(
         key="harnesses.claude_code.tiers", path=("harnesses", "claude_code", "tiers"),
         group="Harness Models", label="Claude Code Opus, Sonnet, Haiku and subagent models", widget="json",
         apply=APPLY_LIVE, default={},
@@ -1799,15 +1857,16 @@ SETTINGS: list[SettingSpec] = [
     ),
     SettingSpec(
         key="harnesses.sync_archive", path=("harnesses", "sync_archive"),
-        group="Harnesses", label="Sync archive state to external harnesses", widget="toggle",
+        group="Harnesses", label="Sync archive, name and pin to other apps", widget="toggle",
         apply=APPLY_LIVE, default=True,
-        label_zh="归档时同步外部 Harness 对话",
-        help="When archiving or unarchiving a synced or external-harness conversation in OpenProgram, "
-             "propagate that state to supported harnesses (Codex, Antigravity App, Claude Desktop, "
-             "DeepSeek Harness). Unsupported CLIs and editors stay local-only.",
-        help_zh="在 OpenProgram 中归档或取消归档外部同步对话或运行在外部 Harness 的对话时，"
-                "同步更新原应用中对应对话的归档状态（支持 Codex、Antigravity App、Claude Desktop、DeepSeek Harness；"
-                "不支持归档的 CLI 和编辑器仅保留本地归档）。",
+        label_zh="把归档、名称和置顶同步到其他应用",
+        help="Archiving, renaming or pinning a conversation here also changes it in the app it belongs to: "
+             "Codex (archive, name), Antigravity App (archive, name, pin), Claude Desktop (archive, name) and "
+             "DeepSeek Harness (archive). Claude Desktop and DeepSeek Harness get it once they are closed, "
+             "Antigravity once it is open.",
+        help_zh="在这里归档、改名或置顶一个对话，也会改它所属应用里的那一个：Codex（归档、名称）、"
+                "Antigravity App（归档、名称、置顶）、Claude Desktop（归档、名称）、DeepSeek Harness（归档）。"
+                "Claude Desktop 和 DeepSeek Harness 在关闭后更新，Antigravity 在打开后更新。",
     ),
     SettingSpec(
         key="harnesses.sync_sessions", path=("harnesses", "sync_sessions"),
@@ -1937,10 +1996,11 @@ SETTINGS: list[SettingSpec] = [
         help="How much the helpers started from one turn may spend together, "
              "in US dollars. Once reached, no new helper starts from that "
              "turn, the running ones are stopped and the conversation is "
-             "told. Usage whose price is unknown does not count. 20 (default); "
+             "told. Calls a subscription covers and usage whose price is unknown "
+             "do not count. 20 (default); "
              "0 = no limit.",
         label_zh="每次委派的花费上限（美元）",
-        help_zh="从一个回合启动的助手合计最多可以花多少美元。达到后，该回合不再启动新助手，正在运行的会停止，并告知对话。价格未知的用量不计。默认 20；0 表示不限。",
+        help_zh="从一个回合启动的助手合计最多可以花多少美元。达到后，该回合不再启动新助手，正在运行的会停止，并告知对话。订阅覆盖的调用和价格未知的用量不计。默认 20；0 表示不限。",
     ),
     SettingSpec(
         key="agent.stall_minutes", path=("agent", "stall_minutes"),
@@ -1986,9 +2046,12 @@ SETTINGS: list[SettingSpec] = [
                 _validate_positive_decimal_optional
                 if name == "max_cost_usd" else _validate_positive_optional
             ),
-            help="Empty means inherit or unlimited; non-empty values must be positive.",
+            help="Empty means inherit or unlimited; non-empty values must be positive."
+                 + (" Calls a subscription covers and models without a known price do not count."
+                    if name == "max_cost_usd" else ""),
             label_zh=label_zh,
-            help_zh="留空表示继承或不限；填写时必须是正数。",
+            help_zh="留空表示继承或不限；填写时必须是正数。"
+                    + ("订阅覆盖的调用和没有价格信息的模型不计入。" if name == "max_cost_usd" else ""),
         )
         for name, label, label_zh in (
             ("max_live_per_session", "Max live jobs per session", "每个对话的最大运行任务数"),
@@ -2049,12 +2112,14 @@ SETTINGS: list[SettingSpec] = [
         label_zh="Auto 模式如何判定",
         default="rules", choices=lambda: ["rules", "model"],
         help="rules: fixed rules, no model call. Reads, edits inside the working directories and ordinary "
-             "commands run; a known-dangerous command (sudo, recursive delete, forced push, hard reset), "
-             "an edit outside the working directories, a destructive connected-service tool and a "
-             "send on your behalf ask you. model: the calls the rules do not settle are reviewed by "
+             "commands run; a known-dangerous command (sudo, deleting a home or system folder, forced push, "
+             "hard reset), a file that a tool or a command writes, moves or deletes outside the working "
+             "directories and the folder for temporary files, a destructive connected-service tool and a "
+             "send on your behalf ask you. What a script does inside is not checked: Sandbox limits that. model: the calls the rules do not settle are reviewed by "
              "the conversation's model first, which costs a model call each.",
         help_zh="rules：按固定规则判定，不调用模型。读取、工作目录内的编辑和普通命令直接运行；已知危险的命令"
-                "（sudo、递归删除、强制推送、硬重置）、工作目录外的编辑、破坏性的外部服务工具和代你发送会问你。"
+                "（sudo、删除主目录或系统目录、强制推送、硬重置）、由工具或命令在工作目录和临时文件夹之外写入、移动或删除文件、"
+                "破坏性的外部服务工具和代你发送会问你。脚本内部做了什么不检查，由沙箱限制。"
                 "model：规则定不下来的调用先交给对话所用的模型审查，每次多一次模型调用。",
         choice_labels={
             "rules": ("Fixed rules", "固定规则"),
@@ -2402,71 +2467,19 @@ SETTINGS: list[SettingSpec] = [
         key="skills.install_scan_policy",
         path=("skills", "install_scan_policy"),
         group="Skills",
-        label="Install-time static security scan policy",
-        label_zh="安装时静态安全扫描策略",
+        label="Check skills and plugins from others",
+        label_zh="检查他人提供的技能和插件",
         widget="enum",
         apply=APPLY_LIVE,
         default="block",
         choices=lambda: ["block", "warn", "off"],
         choice_labels={
-            "block": ("Block dangerous", "拦截高风险"),
-            "warn": ("Warn only", "仅警告"),
+            "block": ("Wait for your trust", "等你信任后启用"),
+            "warn": ("Log only", "仅记录"),
             "off": ("Off", "关闭"),
         },
-        help="Static security content scan policy when installing or activating skills and plugins. `block` (default) refuses auto-activation on blocking findings unless explicitly overridden; `warn` logs findings without blocking; `off` disables static scanning.",
-        help_zh="安装或启用技能与插件时的静态安全内容扫描策略。`block`（默认）在命中拦截级规则时拒绝自动启用，除非显式覆盖；`warn` 仅记录告警而不拦截；`off` 关闭静态扫描。",
-    ),
-    SettingSpec(
-        key="skills.auto_evolve",
-        path=("skills", "auto_evolve"),
-        group="Skills",
-        label="Post-turn skill evolution drafts",
-        label_zh="回合后技能演进草稿",
-        widget="toggle",
-        apply=APPLY_LIVE,
-        default=False,
-        help="Off by default. When enabled, runs a background cache-safe review after complex multi-tool turns and stages proposed skill drafts or patches for manual review after passing static security scanning.",
-        help_zh="默认关闭。开启后，在复杂的多工具回合结束后通过不破坏前缀缓存的后台评审生成技能草稿或修订建议，通过静态安全扫描后暂存等待人工审阅，不会自动启用。",
-    ),
-    SettingSpec(
-        key="skills.auto_evolve_min_tools",
-        path=("skills", "auto_evolve_min_tools"),
-        group="Skills",
-        label="Minimum tool calls for skill evolution",
-        label_zh="触发技能演进的最少工具调用数",
-        widget="number",
-        apply=APPLY_LIVE,
-        default=6,
-        minimum=1,
-        validate=_validate_skills_auto_evolve_min_tools,
-        help="Minimum number of tool calls in a completed turn required before opt-in post-turn skill evolution runs (1–100, default 6).",
-        help_zh="触发回合后技能演进所需的单回合最少工具调用次数（1–100，默认 6）。",
-    ),
-    SettingSpec(
-        key="skills.curator_enabled",
-        path=("skills", "curator_enabled"),
-        group="Skills",
-        label="Idle skill curator",
-        label_zh="空闲技能整理器",
-        widget="toggle",
-        apply=APPLY_LIVE,
-        default=False,
-        help="Off by default. When enabled, periodically analyzes skill invocation logs and descriptions during idle passes to surface stale, unused, or overlapping skill recommendations for reversible archiving.",
-        help_zh="默认关闭。开启后，在空闲巡检期间分析技能调用日志与描述，给出陈旧、未使用或描述重叠的技能整理建议，支持可逆归档而不直接删除用户文件。",
-    ),
-    SettingSpec(
-        key="skills.curator_stale_days",
-        path=("skills", "curator_stale_days"),
-        group="Skills",
-        label="Skill staleness threshold (days)",
-        label_zh="技能陈旧判定天数",
-        widget="number",
-        apply=APPLY_LIVE,
-        default=45,
-        minimum=1,
-        validate=_validate_skills_curator_stale_days,
-        help="Days without invocation before the idle skill curator flags a skill as stale or unused (1–3650, default 45).",
-        help_zh="空闲技能整理器将技能标记为陈旧或未使用前所需的未调用天数（1–3650，默认 45）。",
+        help="When a skill or plugin from the internet or another OpenProgram is installed or updated, its files are checked once for text that sends keys away, runs hidden code, takes administrator rights or tells the model to act without your approval. `block` (default) installs it but keeps it off until you trust it; `warn` only writes a log entry; `off` checks nothing. Your own skills and those in your projects are never checked.",
+        help_zh="从网上或另一个 OpenProgram 安装、更新技能或插件时，对其文件检查一次，看是否会发送密钥、运行隐藏的代码、获取管理员权限，或要求模型绕过你的批准。`block`（默认）照常安装，但在你信任之前不启用；`warn` 只写日志；`off` 不检查。你自己的技能和项目里的技能从不检查。",
     ),
     SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",

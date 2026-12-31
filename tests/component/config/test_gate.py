@@ -411,7 +411,6 @@ def test_a_worktree_commit_passes_and_is_listed_once_it_is_in_dev(scratch: Scrat
     assert "Work on side" in merged.stdout + merged.stderr, "post-merge reports it"
     status, listed = scratch.gate("--unrecorded", base)
     assert status == 0 and "1 commit(s) entered without a recorded test run" in listed and "Work on side" in listed
-    assert scratch.gate("--all-recorded", base)[0] == 1
 
 
 # -------------------------------------------------------------------- merges
@@ -433,8 +432,6 @@ def test_a_merge_enters_beside_unrelated_changes(scratch: Scratch) -> None:
     assert (scratch.path / "openprogram/other.py").read_text() == "OTHER = (\n"
     assert scratch.git("diff", "--cached", "--name-only").stdout.split() == ["openprogram/staged.py"]
     assert "entered without a recorded" not in output + scratch.gate("--unrecorded", base)[1]
-    assert scratch.gate("--all-recorded", base)[0] == 0
-    assert scratch.gate("--all-recorded", "side")[0] == 0 and scratch.gate("--all-recorded", "0" * 40)[0] == 1
     assert "already in dev" in scratch.gate("--merge", "side")[1]
 
 

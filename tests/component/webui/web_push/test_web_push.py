@@ -1,4 +1,4 @@
-"""Web Push from this computer: what each run state sends, to whom, and that only the phone can read it."""
+"""Web Push from this computer: to whom a notice goes, and that only the phone can read it."""
 from __future__ import annotations
 
 import base64
@@ -47,7 +47,6 @@ class Phone:
 @pytest.fixture(autouse=True)
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
-    web_push._sent.clear()
     web_push.set_device_check(None)
     yield tmp_path
     web_push.set_device_check(None)
@@ -111,6 +110,7 @@ def test_categories_choose_what_a_phone_receives_and_a_gone_subscription_is_drop
     # Read back without categories: what it had.
     assert web_push.save_subscription(phone.subscription(), device_id=None, lang="en", categories=None) == {"categories": ["failures"]}
     assert web_push.send("replies", session_id="s") == 0 and not sent
+    assert [kind for kind in ("attention", "replies", "failures", "report", "reminder") if web_push.takes(kind)] == ["failures"]
     status["code"] = 410
     assert web_push.send("failures", session_id="s") == 0
     assert web_push._load() == {}
@@ -121,42 +121,3 @@ def test_a_revoked_phone_stops_getting_notices(posts):
     web_push.save_subscription(Phone().subscription(), device_id="dev1", lang="en", categories=None)
     web_push.set_device_check(lambda device_id: False)
     assert web_push.send("attention", session_id="s") == 0 and not sent and web_push._load() == {}
-
-
-def _frame(status, reason=None, parent=None, version=3):
-    return {"type": "execution.updated", "execution": {
-        "execution_id": "e1", "session_id": "s1", "status": status, "reason_code": reason,
-        "parent_execution_id": parent, "status_version": version}}
-
-
-@pytest.mark.parametrize("frame,kind", [
-    (_frame("paused", "wait_open"), "attention"),
-    (_frame("paused", "system_access_required"), "attention"),
-    (_frame("completed"), "replies"),
-    (_frame("failed", "agent_runner_error"), "failures"),
-    (_frame("running"), None),
-    (_frame("cancelled"), None),
-    (_frame("completed", parent="e0"), None),
-    ({"type": "chat_response"}, None),
-])
-def test_which_run_states_notify(frame, kind):
-    found = web_push.kind_of(frame)
-    assert (found[0] if found else None) == kind
-
-
-def test_one_notice_per_run_state(monkeypatch):
-    calls = []
-    web_push.save_subscription(Phone().subscription(), device_id=None, lang="en", categories=None)
-
-    class Now:
-        def __init__(self, target, args, kwargs, **_):
-            self.go = lambda: calls.append((args, kwargs))
-
-        def start(self):
-            self.go()
-
-    monkeypatch.setattr(web_push.threading, "Thread", Now)
-    web_push.on_frame(_frame("completed"))
-    web_push.on_frame(_frame("completed"))
-    web_push.on_frame(_frame("completed", version=4))
-    assert len(calls) == 2

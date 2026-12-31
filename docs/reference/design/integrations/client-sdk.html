@@ -56,8 +56,6 @@
 <tr><th scope="row">Stopping</th><td>Before acknowledgement a capable Worker can mark the specific request for cancellation. Otherwise a stop names the execution. A command receipt acknowledges the stop request. Only a matching terminal frame or stored execution status establishes the outcome.</td></tr>
 <tr><th scope="row">Lost result</th><td>A completed execution with no result after a short grace raises <code translate="no">RequestError</code> with <code translate="no">result_unavailable</code>. A broken socket ends the affected handles with <code translate="no">ConnectionLost</code>. Reconnection permits future sends. Inspect <code translate="no">messages()</code> or follow the known execution with <code translate="no">attach_turn()</code>. The client never repeats a write on a new connection.</td></tr>
 </tbody></table>
-<p>The deprecated <code translate="no">RunClient</code> wrappers use HTTP execution and workflow resources. Their event stream resumes with a cursor independently of chat admission.</p>
-
 <p>A turn retains at most 16 early terminal or status frames until acknowledgement, then checks each against the admitted owner. A Program run also requires its own final code node for successful output. A missing node raises <code translate="no">result_unavailable</code> even when the execution completed.</p>
 
 <h2 id="protocol">Protocol additions</h2>

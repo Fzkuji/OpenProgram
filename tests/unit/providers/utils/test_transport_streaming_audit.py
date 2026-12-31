@@ -16,23 +16,16 @@ from openprogram.models.auth.types import Credential, CredentialData
 from openprogram.models.providers.failures.recovery import RecoveryState, current_recovery
 from openprogram.models.providers.http_transport.deadline import reset_deadline, set_deadline
 from openprogram.models.providers.shared import responses_ws
-from openprogram.models.providers.streaming import credential_failover, native_bandit
-from openprogram.models.providers.streaming.bandit_router import BanditRouteDecision
-from openprogram.models.providers.streaming.complexity_classifier import ComplexityFeatures
+from openprogram.models.providers.streaming import credential_failover
 from openprogram.models.providers.streams import cancelable_stream, stream_idle, stream_retry
 from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream, close_stream
 from openprogram.models.providers.types import (
     AssistantMessage,
-    Context,
     EventDone,
     EventStart,
-    EventTextDelta,
     Model,
     SimpleStreamOptions,
-    TextContent,
-    UserMessage,
 )
-from openprogram.state.bandit_routing import CascadeTierArm
 
 
 def test_stream_idle_treats_nonfinite_timeout_as_unbounded():
@@ -202,107 +195,6 @@ def test_credential_failover_overloaded_without_status_and_closes_inner_on_aclos
         set_credential_provider_for_testing(None)
 
 
-def _two_model_cascade(monkeypatch):
-    arm_fast = CascadeTierArm(
-        arm_id="fast:m1",
-        model="m1",
-        tier="fast",
-        unit_cost_per_1k=0.001,
-        quality_prior=0.7,
-        max_complexity=0.8,
-        provider="openai",
-    )
-    arm_strong = CascadeTierArm(
-        arm_id="frontier:m2",
-        model="m2",
-        tier="frontier",
-        unit_cost_per_1k=0.01,
-        quality_prior=0.95,
-        max_complexity=1.0,
-        provider="openai",
-    )
-    decision = BanditRouteDecision(
-        decision_id="crd_test",
-        workspace_id="default",
-        endpoint="native.agent_loop",
-        requested_model="auto",
-        selected_arm=arm_fast,
-        escalation_chain=(arm_strong,),
-        complexity=ComplexityFeatures(
-            score=0.2,
-            bucket="trivial",
-            vector=(0.0,) * 7 + (1.0,),
-            signals={"code_density": 0.0},
-            est_tokens=10,
-        ),
-        algorithm="linucb",
-        score=0.8,
-        frontier_baseline_model="m2",
-        frontier_baseline_cost_per_1k=0.01,
-        confidence_threshold=0.65,
-        max_cascades=2,
-        est_tokens=10,
-        dry_run=True,
-    )
-    monkeypatch.setattr(native_bandit, "select_native_bandit_decision", lambda *a, **kw: decision)
-    monkeypatch.setattr(
-        native_bandit,
-        "get_bandit_model_router",
-        lambda: SimpleNamespace(record_outcome=lambda *a, **kw: None),
-    )
-
-    model = Model(
-        id="auto",
-        name="auto",
-        api="openai-responses",
-        provider="openai",
-        base_url="https://api.openai.com/v1",
-    )
-    ctx = Context(messages=[UserMessage(content="hi", timestamp=0)])
-
-    return model, ctx
-
-
-def test_native_bandit_closes_draft_stream_on_event_limit(monkeypatch):
-    monkeypatch.setattr(native_bandit, "_MAX_DRAFT_BUFFER_EVENTS", 2)
-    closed = {"draft": False, "final": False}
-
-    model, ctx = _two_model_cascade(monkeypatch)
-
-    async def _deliver(cand_model, _ctx, _opts):
-        msg = AssistantMessage(
-            content=[TextContent(text="ok")],
-            api=cand_model.api,
-            provider=cand_model.provider,
-            model=cand_model.id,
-            stop_reason="stop",
-            timestamp=0,
-        )
-        try:
-            yield EventStart(partial=msg)
-            yield EventTextDelta(content_index=0, delta="a", partial=msg)
-            yield EventTextDelta(content_index=0, delta="b", partial=msg)
-            yield EventDone(reason="stop", message=msg)
-        finally:
-            if cand_model.id == "m1":
-                closed["draft"] = True
-            else:
-                closed["final"] = True
-
-    async def _run():
-        return [
-            ev
-            async for ev in native_bandit.bandit_stream_simple(
-                model, ctx, SimpleStreamOptions(), deliver_fn=_deliver
-            )
-        ]
-
-    events = asyncio.run(_run())
-    assert closed["draft"] is True
-    assert closed["final"] is True
-    assert events[-1].type == "done"
-
-
 def test_responses_ws_skips_non_streaming_background_and_closed_pooled_sockets(monkeypatch):
     responses_ws._shunned_hosts.clear()
 
@@ -347,43 +239,6 @@ def test_responses_ws_skips_non_streaming_background_and_closed_pooled_sockets(m
         assert closed_called["close"] == 1
 
     asyncio.run(_run())
-
-
-@pytest.mark.parametrize("lost", [False, True])
-def test_replay_boundary_native_cascade_never_escalates_after_hosted_work(monkeypatch, lost):
-    from openprogram.models.providers.types import EventServerToolStart, ServerToolUse
-
-    model, ctx = _two_model_cascade(monkeypatch)
-    calls = []
-    seen = []
-    monkeypatch.setattr(native_bandit, "verify_draft_response", lambda *a, **k: SimpleNamespace(
-        confidence=0.0, passed=False, reason="low_confidence",
-    ))
-
-    async def deliver(candidate, context, options):
-        calls.append(candidate.id)
-        msg = AssistantMessage.empty(candidate)
-        yield EventStart(partial=msg)
-        msg.content.append(ServerToolUse(id="search", name="web_search"))
-        yield EventServerToolStart(content_index=0, partial=msg)
-        if lost:
-            raise ConnectionResetError("connection lost")
-        yield EventDone(reason="stop", message=msg)
-
-    async def read():
-        async for event in native_bandit.bandit_stream_simple(
-            model, ctx, SimpleStreamOptions(), deliver_fn=deliver,
-        ):
-            seen.append(event.type)
-
-    if lost:
-        with pytest.raises(stream_retry.ProviderStreamError) as failure:
-            asyncio.run(read())
-        assert failure.value.retryable is False
-    else:
-        asyncio.run(read())
-    assert calls == ["m1"]
-    assert seen == ["start", "servertool_start"] + ([] if lost else ["done"])
 
 
 def test_replay_boundary_first_terminal_controls_events_and_result():

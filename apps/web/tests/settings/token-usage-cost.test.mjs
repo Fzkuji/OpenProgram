@@ -59,7 +59,7 @@ test("nothing is said while the figures are on their way, and a revisit draws th
 });
 
 test("the cost card is the billed sum, with unpriced calls and subscriptions' list price", async () => {
-  serve(totals({ billed_cost: 6.3, included_cost: 41.2, unpriced_events: 25 }), [
+  serve(totals({ billed_cost: 6.3, included_cost: 41.2, unpriced_events: 25, included_unpriced: 7 }), [
     row({ model: "gpt-5.5", provider: "openai-codex", cost: 41.2, included: true }),
     row({ model: "deepseek-chat", provider: "deepseek", cost: 6.3, unpriced_events: 25 }),
     row({ model: "glm-4.6", provider: "zai", cost: 0 }),
@@ -68,7 +68,7 @@ test("the cost card is the billed sum, with unpriced calls and subscriptions' li
   const cost = card(view, "usage.card.cost");
   assert.equal(cost.querySelector(".cardValue").textContent, "$6.30");
   assert.equal(cost.querySelector(".cardNote").textContent, " · 25 calls unpriced");
-  assert.equal(cost.querySelector("[data-tip]").getAttribute("data-tip"), "Subscriptions cover $41.20 at API prices");
+  assert.equal(cost.querySelector("[data-tip]").getAttribute("data-tip"), "Subscriptions cover $41.20 at API prices; 7 subscription calls have no API price");
   const cells = [...view.container.querySelectorAll("tbody tr")].map((tr) => tr.lastElementChild.textContent);
   assert.deepEqual(cells, ["Included", "$6.30 · 25 unpriced", "$0.00"]);
   assert.ok(view.container.querySelector('[data-tip="$41.20 at API prices"]'));

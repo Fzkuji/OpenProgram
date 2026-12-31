@@ -1,18 +1,22 @@
 /** Whether a sidebar or panel is moving: a rail's shell (`.rail-shell`,
  *  components/layout/use-resizable-rail.ts) changes its width on a CSS
- *  transition, and the centre column, its panes and everything in them
- *  resize with it on every frame of the move. Read from the transition's
- *  own events, which the browser fires as it starts and ends or cancels
- *  the width's transition, so asking costs no style or layout read.
+ *  transition or under an active drag/glide, and the centre column, its panes
+ *  and everything in them resize with it on every frame of the move. Read from
+ *  the transition's own events and the rail hook's drag/glide signal, so asking
+ *  costs no style or layout read.
  *  Unlike canvas-motion.ts this changes nothing about how panes draw
  *  while it moves (native pages keep following); it is for work that can
- *  wait for the move to end, such as an editor measuring its text. */
+ *  wait for the move to end, such as an editor measuring its text, keeping
+ *  off-screen transcript rows skipped, or deferring tuck-band placement. */
 
 const RAIL_SHELL = "rail-shell";
 /** Width transitions running, per rail shell. A reversal cancels one and
  *  starts another, so the count, not a flag, says whether one runs. */
 const running = new Map<Element, number>();
+/** Active pointer-drag / glide sizing tokens registered by useResizableRail. */
+const sizing = new Set<unknown>();
 const listeners = new Set<() => void>();
+const sizingListeners = new Set<() => void>();
 let installed = false;
 
 function railOf(event: Event): Element | null {
@@ -26,10 +30,26 @@ function prune() {
   for (const shell of running.keys()) if (!shell.isConnected) running.delete(shell);
 }
 
+/** True while any rail is actively being pointer-dragged or gliding to rest. */
+export function railsSizing(): boolean {
+  return sizing.size > 0;
+}
+
 export function railsMoving(): boolean {
   install();
   prune();
-  return running.size > 0;
+  return running.size > 0 || sizing.size > 0;
+}
+
+/** Register or release an active rail pointer-drag / glide sizing session. */
+export function setRailSizing(token: unknown, active: boolean): void {
+  const beforeMoving = railsMoving();
+  const beforeSizing = sizing.size > 0;
+  if (active) sizing.add(token);
+  else sizing.delete(token);
+  const afterSizing = sizing.size > 0;
+  if (afterSizing !== beforeSizing) sizingListeners.forEach((listener) => listener());
+  if (railsMoving() !== beforeMoving) listeners.forEach((listener) => listener());
 }
 
 function update(shell: Element, delta: 1 | -1) {
@@ -56,4 +76,10 @@ export function onRailMotionChange(listener: () => void): () => void {
   install();
   listeners.add(listener);
   return () => { listeners.delete(listener); };
+}
+
+/** Called when pointer-drag / glide rail sizing starts or the last one stops. */
+export function onRailSizingChange(listener: () => void): () => void {
+  sizingListeners.add(listener);
+  return () => { sizingListeners.delete(listener); };
 }

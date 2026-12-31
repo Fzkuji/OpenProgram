@@ -7,7 +7,6 @@ import { useShallow } from "zustand/react/shallow";
 
 import { useTranslation } from "@/lib/i18n";
 import { selectRow, selectViewRows, useRow, useSessionStore, type AssistantBlock, type ChatMsg } from "@/lib/session-store";
-import { steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
 import { parseAttachments, type ParsedAttachment } from "@/lib/chat/transcript/message-attachments";
 import { AssistantFileCards } from "../attachments/assistant-file-cards";
 import {
@@ -20,13 +19,11 @@ import { useMarkdownReady } from "./markdown";
 import { errorHeadline, useReplyLive } from "./assistant-bubble";
 import { MarkdownText } from "./markdown-text";
 import { MessageActions } from "./message-actions";
-import { PendingSteers } from "./pending-steers";
 import { ProseFileLinks } from "./prose-file-links";
 import { CitationSources } from "./web-sources";
 import { UserBubble } from "./user-bubble";
 
 const NO_MESSAGES: ChatMsg[] = [];
-const NO_QUEUED: QueuedMessage[] = [];
 
 export function BotTyping() {
   const { text } = useTranslation();
@@ -103,7 +100,6 @@ function Reply({
     })}
     <CitationSources citations={botCitations(msg)} />
     {!streaming && attachments.length ? <AssistantFileCards msg={msg} sessionId={sessionId} attachments={attachments} /> : null}
-    {streaming && sessionId ? <PendingSteers sessionId={sessionId} replyId={msg.id} bot /> : null}
     {waitingApproval ? (
       <div className="bot-bubble bot-status" role="status">{text("Waiting for your confirmation…", "等待你的确认…")}</div>
     ) : working ? <BotTyping /> : null}
@@ -132,23 +128,8 @@ export function BotMessage({ msg: drawn, sessionIdOverride }: { msg: ChatMsg; se
   const attachments = useMemo(() => botReplyFiles([...cutOff, msg], parseAttachments), [cutOff, msg]);
   const live = useReplyLive(reply, sessionId);
   const streaming = msg.rowKind === "assistant" && live.streaming;
-  const hasPendingSteer = useSendQueue((s) => {
-    if (!sessionId || !streaming) return false;
-    return (s.queues[sessionId] ?? NO_QUEUED).some(steeringIntoTurn);
-  });
   const typing = streaming && !live.waitingApproval;
   if (!botShows(reply)) {
-    if (hasPendingSteer && sessionId) {
-      return <>
-        {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), text)}</div> : null}
-        <div className="bot-row" data-msg-id={msg.id}>
-          <PendingSteers sessionId={sessionId} replyId={msg.id} bot />
-          {live.waitingApproval ? (
-            <div className="bot-bubble bot-status" role="status">{text("Waiting for your confirmation…", "等待你的确认…")}</div>
-          ) : typing ? <BotTyping /> : null}
-        </div>
-      </>;
-    }
     if (live.waitingApproval) {
       return <>
         {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), text)}</div> : null}

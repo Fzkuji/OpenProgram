@@ -33,7 +33,7 @@
 <thead><tr><th scope="col">界面</th><th scope="col">点击后的前 100ms</th></tr></thead>
 <tbody>
 <tr><th scope="row">聊天发送</th><td>欢迎页 0ms 隐藏；socket 接下发送后，用户消息作为待处理的本地行加入，约一次往返后 <code translate="no">chat_ack</code> 给它服务端 id；回复随服务端的轮次到达</td></tr>
-<tr><th scope="row">停止按钮</th><td>0ms 清除 <code translate="no">runningTask</code>，在回复上设置已取消的覆盖层并保留已流出的文本；同时处理发送队列</td></tr>
+<tr><th scope="row">停止按钮</th><td>0ms 清除 <code translate="no">runningTask</code>，在回复上设置已取消的覆盖层并保留已流出的文本；轮次结束后，Worker 启动下一条等待的消息</td></tr>
 <tr><th scope="row">函数调用重试</th><td>0ms 卡片变为加载状态并显示运行中，切换器变为 N+1/N+1；重载后填充；10s 回滚</td></tr>
 <tr><th scope="row">fn-form 或欢迎页提交</th><td>0ms 以本地行插入待处理运行卡片；带其请求 id 的读取替换它；POST 失败则移除并提示</td></tr>
 <tr><th scope="row">Runtime <code translate="no">&lt; N/M &gt;</code> 切换器</th><td>0ms 当前卡片变为加载状态并显示目标同级索引；重载替换内容；10s 回滚</td></tr>

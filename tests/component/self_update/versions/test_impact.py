@@ -131,7 +131,6 @@ def worker(layout, monkeypatch) -> Layout:
     monkeypatch.setattr(served_version, "_adopted", [])
     monkeypatch.setattr(takeover, "_seen", None)
     monkeypatch.setattr(frontend, "_export_id_cache", None)
-    monkeypatch.setattr(frontend, "dev_live_upstream", lambda: None)
     monkeypatch.setattr(frontend, "out_dir", frontend.packaged_out_dir)
     served_version.note_running()
     return layout

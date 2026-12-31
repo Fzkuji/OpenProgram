@@ -139,7 +139,7 @@ function setRunPhase(sid: string, phase: string | undefined): void {
   const next = { ...task };
   if (phase) next.phase = phase;
   else delete next.phase;
-  store.setRunningTaskFor(sid, next, "never");
+  store.setRunningTaskFor(sid, next);
 }
 
 export function handleCompaction(

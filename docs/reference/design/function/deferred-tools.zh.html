@@ -54,7 +54,7 @@
 <tbody>
 <tr><th scope="row">发现（<code translate="no">select</code>）</th><td>在结果文本中返回内联 JSON schema，并提示通过 <code translate="no">tool_search(call="&lt;name&gt;", arguments={...})</code> 调用，不写入 <code translate="no">details["loads"]</code>，使 unit 0 <code translate="no">tools[]</code> 保持字节一致，避免 <code translate="no">tools:&lt;name&gt;</code> 前缀缓存失效。</td></tr>
 <tr><th scope="row">调用（<code translate="no">call</code> + <code translate="no">arguments</code>）</th><td>仅在当前轮次允许且非隐藏的工具集合内解析目标（拒绝递归调用自身），通过 <code translate="no">ToolProfile.named_call(..., outer_allows=False)</code> 和 <code translate="no">GuardedToolCall.named</code> 派发。</td></tr>
-<tr><th scope="row">安全执行</th><td>目标参数 schema 校验、<code translate="no">tool.before</code> / <code translate="no">tool.finished</code> hook、<code translate="no">permission_decision</code>（plan 模式、ask 审批、deny 规则、不提权的 allow 规则、Auto 风险分级、能力表、ABAC、taint 防火墙）、子代理 <code translate="no">read_only</code> / <code translate="no">allowed_tools</code> 信封、技能允许列表、<code translate="no">is_mutating_tool</code> 缓存失效、<code translate="no">screen</code> 归因以及结果裁剪与落盘均与直接派发一致。</td></tr>
+<tr><th scope="row">安全执行</th><td>目标参数 schema 校验、<code translate="no">tool.before</code> / <code translate="no">tool.finished</code> hook、<code translate="no">permission_decision</code>（plan 模式、ask 审批、deny 规则、不提权的 allow 规则、Auto 风险分级、能力表、taint 防火墙）、子代理 <code translate="no">read_only</code> / <code translate="no">allowed_tools</code> 信封、技能允许列表、<code translate="no">is_mutating_tool</code> 缓存失效、<code translate="no">screen</code> 归因以及结果裁剪与落盘均与直接派发一致。</td></tr>
 </tbody>
 </table>
 
@@ -205,7 +205,7 @@
 <tr><th scope="row">索引内容</th><td>名字、namespace（MCP server 或应用）、描述、hint、schema 属性的名字和描述</td></tr>
 <tr><th scope="row">分词</th><td>按 camelCase 和 <code translate="no">__</code> 切分；去掉停用词；词干化；CJK 逐字切分</td></tr>
 <tr><th scope="row">顺序</th><td>精确名，其次命中的查询词个数，再次分数</td></tr>
-<tr><th scope="row">工具名</th><td><code translate="no">select:a,b</code> 只加载点名的工具。查询本身正好是一个工具名时也一样，不做排序：<code translate="no">scheduler</code> 只加载 <code translate="no">scheduler</code>，不会连带 <code translate="no">cron</code> 和 <code translate="no">remind</code>。名字指的是工具；应用和 MCP server 不能被 select</td></tr>
+<tr><th scope="row">工具名</th><td><code translate="no">select:a,b</code> 只加载点名的工具。查询本身正好是一个工具名时也一样，不做排序：<code translate="no">scheduler</code> 只加载 <code translate="no">scheduler</code>，不会连带 <code translate="no">remind</code>。旧名（<code translate="no">FORMER_NAMES</code>：<code translate="no">cron</code>、<code translate="no">pdf</code>）对应接替它的工具。名字指的是工具；应用和 MCP server 不能被 select</td></tr>
 <tr><th scope="row">保留</th><td><code translate="no">select:</code>、逗号列表、先应用的 <code translate="no">+term</code> 过滤、Agent 的允许范围；已加载工具也在内</td></tr>
 <tr><th scope="row">默认个数</th><td>5</td></tr>
 </tbody>

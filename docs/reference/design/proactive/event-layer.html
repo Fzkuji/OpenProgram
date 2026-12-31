@@ -50,7 +50,7 @@
 <li><code translate="no">timeout_s</code> is a soft total; past it, remaining gates are skipped with a warning.</li>
 <li><code translate="no">tool.before</code> sits outside the <code translate="no">permission_mode</code> approval wrapper, so <code translate="no">bypass</code> and subagents do not escape it.</li>
 <li>Notify handlers run in the emitter's thread too; async handlers are scheduled on the running loop when one exists.</li>
-<li id="passive">A subscriber says whether it needs to hear of an event first. With <code translate="no">passive=True</code> it only keeps a record, and what the event announces may be under way already: traces, metrics and webhooks of <code translate="no">tool.before</code>. <code translate="no">must_tell_first(type)</code> answers whether a gate or any other subscriber is there.</li>
+<li id="passive">A subscriber says whether it needs to hear of an event first. With <code translate="no">passive=True</code> it only keeps a record, and what the event announces may be under way already: traces and metrics of <code translate="no">tool.before</code>. <code translate="no">must_tell_first(type)</code> answers whether a gate or any other subscriber is there.</li>
 </ul>
 
 <h2>Event</h2>
@@ -95,6 +95,9 @@ class Event:
 <ul>
 <li><code translate="no">continue_stop_hook_turns</code> asks the gate after each completed top-level chat turn. Failed or cancelled turns return without asking.</li>
 <li>A denial launches one more ordinary turn (<code translate="no">dataclasses.replace</code>, <code translate="no">source="hook_continue"</code>, <code translate="no">INHERIT_PARENT</code>), then the gate runs again.</li>
+<li>The prompt of that turn is stored with <code translate="no">display="runtime"</code>: the model receives it, the chat does not draw it as a message. The <code translate="no">result</code> frame of the denied turn carries <code translate="no">turn_continues</code>, so a page keeps the conversation running.</li>
+<li>A built-in gate checks the files the turn edited (Ruff, TypeScript, <code translate="no">go vet</code>, <code translate="no">cargo check</code>, language servers) for at most 12 s. It denies only for a problem on a line that the turn, or a continuation this gate asked for, changed, and at most twice.</li>
+<li>A check that times out, cannot start or is not installed gives this gate no verdict and is written to the log. <code translate="no">OPENPROGRAM_PRE_FINISH_VERIFY=0</code> turns the gate off.</li>
 <li>No numeric cap: <code translate="no">stop_hook_active</code> is true on every ask after the first, so a hook knows to allow the stop, as in Claude Code and Codex.</li>
 <li>Goal rounds stay out of this path: <code translate="no">goal()</code> owns their completion judge and <code translate="no">/goal clear</code> can stop them.</li>
 <li>Head movement stays with the normal <code translate="no">TurnWriter</code> path.</li>
@@ -108,6 +111,7 @@ class Event:
 <tr><th scope="row">Session whose directory exists</th><td><code translate="no">~/.openprogram/conversations/&lt;sid&gt;/events.jsonl</code></td></tr>
 <tr><th scope="row">Otherwise</th><td><code translate="no">~/.openprogram/logs/events.jsonl</code></td></tr>
 <tr><th scope="row">Rotation</th><td>Past 5 MB to <code translate="no">.1</code>, replacing the previous one</td></tr>
+<tr><th scope="row">After a deleted message is purged</th><td>Only the security events of the conversation stay, without arguments (<code translate="no">forget_event_text</code> in <code translate="no">runtime/permissions/audit.py</code>)</td></tr>
 <tr><th scope="row">Frames for windows</th><td>Counted by type, not written: another event or the conversation's store holds the same. One <code translate="no">ws.frame.counts</code> line for every 5 minutes in which frames were sent</td></tr>
 <tr><th scope="row">Gate verdict</th><td><code translate="no">gate: {allowed, reasons, duration_ms, subscribers}</code> on the event's own line</td></tr>
 <tr><th scope="row">Writer</th><td>Only the singleton; <code translate="no">create_event_bus()</code> buses stay silent</td></tr>

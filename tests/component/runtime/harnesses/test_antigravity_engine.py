@@ -643,3 +643,79 @@ def test_picked_reply_preserves_antigravity_app_thread_flag():
         "harness_threads": {"antigravity-harness": {"main": {"thread_id": "conv-2", "via": "agy"}}},
     }
     assert "antigravity_app_thread" not in picked_reply(agy_row)["chat"]
+
+
+def test_starting_model_normalizes_db_alias_gemini_4_helium():
+    from openprogram.runtime.harnesses.antigravity import client
+    from openprogram.runtime.harnesses.antigravity.engine import _starting_model
+
+    catalog = list(client.MODELS)
+    assert _starting_model("gemini-4-helium", "high", catalog=catalog) == "gemini-helium-high"
+    assert _starting_model("gemini-4-helium-low", None, catalog=catalog) == "gemini-helium-low"
+
+
+def test_live_sync_reconciles_titles_with_user_lock_scaffolding_repair_and_secret_redaction(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client, live_sync
+    from openprogram.state.store import SessionStore
+    from openprogram.state.store.session.external_import import live as ext_live
+    from openprogram.state.store.session.external_import.model import ANTIGRAVITY
+    from tests.support.sources import put_entry
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        win_ref = "- [项目根目录](/C:/Users/fzkuj/Dropbox/LLM Knowledge) C:\\Users\\fzkuj\\Dropbox\\LLM Knowledge"
+        # s1: normal synced session whose title + pin both update live.
+        store.create_session(
+            "s1", "main", title="Old Fallback", source=ANTIGRAVITY, pinned=False,
+            imported_from={"agent": ANTIGRAVITY, "source_id": "c1", "title": "Old Fallback"},
+        )
+        # s2: manually renamed by the user -> live title change MUST NOT overwrite.
+        store.create_session(
+            "s2", "main", title="My Manual Title", source=ANTIGRAVITY, pinned=False,
+            _user_titled=True,
+            imported_from={"agent": ANTIGRAVITY, "source_id": "c2", "title": "Original"},
+        )
+        # s3: legacy scaffolding title without imported_from["title"] -> repaired by live title.
+        store.create_session(
+            "s3", "main", title=win_ref, source=ANTIGRAVITY, pinned=False,
+            imported_from={"agent": ANTIGRAVITY, "source_id": "c3"},
+        )
+        put_entry(store, "s1", ANTIGRAVITY, "c1", {"turns": 1, "title": "Old Fallback"})
+        put_entry(store, "s2", ANTIGRAVITY, "c2", {"turns": 1, "title": "Original"})
+        put_entry(store, "s3", ANTIGRAVITY, "c3", {"turns": 1, "title": win_ref})
+
+        secret = "sk-proj-" + "A1b2" * 10
+        annotations = {
+            "c1": {"pinned": True, "title": f"Real Title {secret}", "archived": False},
+            "c2": {"pinned": False, "title": "Antigravity Renamed", "archived": False},
+            "c3": {"pinned": False, "title": "Knowledge Base Cleanup", "archived": False},
+        }
+        updated_events: list[tuple[str, dict]] = []
+        monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+        monkeypatch.setattr(client, "permission_preset", lambda **kw: "AGENT_PERMISSION_PRESET_AUTO")
+        monkeypatch.setattr(client, "list_annotations", lambda **kw: dict(annotations))
+        monkeypatch.setattr(ext_live, "sync_enabled", lambda: True)
+
+        changed = live_sync.sync_once(
+            store=store,
+            on_session_updated=lambda sid, fields: updated_events.append((sid, fields)),
+        )
+        assert changed == {"s1", "s3"}
+        assert store.get_session("s1")["title"] == "Real Title [secret removed]"
+        assert store.get_session("s1")["pinned"] is True
+        assert store.get_session("s2")["title"] == "My Manual Title"
+        assert store.get_session("s3")["title"] == "Knowledge Base Cleanup"
+        assert dict(updated_events) == {
+            "s1": {"pinned": True, "title": "Real Title [secret removed]"},
+            "s3": {"title": "Knowledge Base Cleanup"},
+        }
+
+        # Second identical pass is a complete no-op.
+        updated_events.clear()
+        assert live_sync.sync_once(
+            store=store,
+            on_session_updated=lambda sid, fields: updated_events.append((sid, fields)),
+        ) == set()
+        assert updated_events == []
+    finally:
+        store.close()

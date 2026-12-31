@@ -5,13 +5,12 @@ import threading
 import time
 from typing import Any
 
-from ..cross_platform.base import StaleElement
 from ..cross_platform.base import (BadArgument, ComputerUseError, NotAnswering, PermissionMissing, NotDispatched,
-    check_cancelled as _check_cancelled)
+    ReadOutOfTime, StaleElement, check_cancelled as _check_cancelled, read_limit, read_time_left)
 from ..cross_platform.tree import Node, TRANSPARENT_ROLES, leave_out, rebind
-from .frameworks import (ACTION_TIMEOUT, ANSWER_TIMEOUT, MAX_DEPTH, MAX_NODES, SCREEN_RECORDING_MISSING,
-    UNANSWERED_MAX, WindowState, _ATTRS, _ERROR_TYPE, _Frameworks, _INVALID_ELEMENT, _NOT_ANSWERED,
-    _SETTABLE_ROLES, _TOGGLE_ROLES, _log)
+from .frameworks import (ACTION_TIMEOUT, ANSWER_TIMEOUT, MAX_DEPTH, MAX_NODES, MAX_VISITED,
+    READ_ANSWER_TIMEOUT, READ_MAX, SCREEN_RECORDING_MISSING, UNANSWERED_MAX, WindowState, _ATTRS, _ERROR_TYPE,
+    _Frameworks, _INVALID_ELEMENT, _NOT_ANSWERED, _SETTABLE_ROLES, _TOGGLE_ROLES, _log)
 from . import frameworks
 
 
@@ -23,7 +22,9 @@ def _await(start):
         done.set()
 
     start(callback)
-    deadline = time.monotonic() + 8
+    left = read_time_left()
+    # The window server answers, not the app: a slow app leaves the capture a second at least.
+    deadline = time.monotonic() + (8 if left is None else min(8, max(1.0, left)))
     while not done.wait(0.02):
         _check_cancelled()
         if time.monotonic() >= deadline:
@@ -40,14 +41,37 @@ def _await(start):
 class Accessibility:
     """Accessibility attributes and actions of elements, and a window's tree as indexed nodes."""
 
+    def _ask(self, request, element, *args):
+        """``(error code, value)`` of one request for a value of ``element``.
+
+        In a read (``read_limit``) an element whose app pauses is asked again
+        until the read's time is up, so a pause never reads as a missing value.
+        """
+        if read_time_left() is None:
+            return request(element, *args)
+        _, ax, _, _ = frameworks._frameworks_cached()
+        # The timeout of the application element does not cover the elements below it, which wait 6 s each.
+        ax.AXUIElementSetMessagingTimeout(element, READ_ANSWER_TIMEOUT)
+        try:
+            while read_time_left() > 0:
+                started = time.monotonic()
+                code, value = request(element, *args)
+                if code != _NOT_ANSWERED or time.monotonic() - started < READ_ANSWER_TIMEOUT * 0.9:
+                    return code, value
+                _check_cancelled()
+            raise ReadOutOfTime
+        finally:
+            # The steps that act on the element later wait the usual time for it.
+            ax.AXUIElementSetMessagingTimeout(element, 0.0)
+
     def _attr(self, element, name):
         _, ax, _, _ = frameworks._frameworks_cached()
-        code, value = ax.AXUIElementCopyAttributeValue(element, name, None)
+        code, value = self._ask(ax.AXUIElementCopyAttributeValue, element, name, None)
         return value if code == 0 else None
 
     def _attrs(self, element, names):
         _, ax, _, _ = frameworks._frameworks_cached()
-        code, values = ax.AXUIElementCopyMultipleAttributeValues(element, names, 0, None)
+        code, values = self._ask(ax.AXUIElementCopyMultipleAttributeValues, element, names, 0, None)
         if code != 0 or values is None:
             return {}
         out = {}
@@ -59,12 +83,12 @@ class Accessibility:
 
     def _actions(self, element) -> list[str]:
         _, ax, _, _ = frameworks._frameworks_cached()
-        code, names = ax.AXUIElementCopyActionNames(element, None)
+        code, names = self._ask(ax.AXUIElementCopyActionNames, element, None)
         return [str(n) for n in names or []] if code == 0 else []
 
     def _settable(self, element, name) -> bool:
         _, ax, _, _ = frameworks._frameworks_cached()
-        code, value = ax.AXUIElementIsAttributeSettable(element, name, None)
+        code, value = self._ask(ax.AXUIElementIsAttributeSettable, element, name, None)
         return code == 0 and bool(value)
 
     def _frame(self, element) -> tuple[float, float, float, float] | None:
@@ -125,6 +149,8 @@ class Accessibility:
         """
         pid = int(app.processIdentifier())
         started = time.monotonic()
+        left = read_time_left()
+        seconds = seconds if left is None else min(seconds, left)
         while not self._answers(pid):
             _check_cancelled()
             waited = time.monotonic() - started
@@ -176,8 +202,9 @@ class Accessibility:
         seen = set() if seen is None else seen
         while stack:
             _check_cancelled()
-            if budget[0] <= 0:
+            if min(budget) <= 0:
                 return False
+            budget[1] -= 1
             element, depth = stack.pop()
             try:
                 if element in seen:
@@ -204,10 +231,19 @@ class Accessibility:
 
     def _read_tree(self, root, window):
         """The window, the menus and dialogs beside it, and the menu bar with only open menus
-        expanded (the menu action reads closed ones), so every read covers the same ground."""
+        expanded (the menu action reads closed ones), so every read covers the same ground.
+        The last value is False when a limit (elements listed, elements visited, time) cut it."""
         nodes: list[Node] = []
         elements: list[Any] = []
-        budget = [MAX_NODES]
+        try:
+            with read_limit(READ_MAX):
+                complete = self._read_nodes(root, window, nodes, elements)
+        except ReadOutOfTime:
+            complete = False
+        return nodes, elements, complete
+
+    def _read_nodes(self, root, window, nodes: list[Node], elements: list[Any]) -> bool:
+        budget = [MAX_NODES, MAX_VISITED]
         complete = True
         # The application element is never part of the tree; a child pointing back at it is a cycle.
         seen: set = {root}
@@ -224,7 +260,7 @@ class Accessibility:
         if menubar is not None and budget[0] > 0:
             complete = self._walk([(menubar, 0)], nodes, elements, budget, menus_open_only=True,
                                   seen=seen) and complete
-        return nodes, elements, complete
+        return complete
 
     def _element(self, state: WindowState, index) -> Any:
         if index is None or isinstance(index, bool):
@@ -250,12 +286,12 @@ class Accessibility:
         try:
             _, ax, _, _ = frameworks._frameworks()
             root = ax.AXUIElementCreateApplication(state.pid)
-            ax.AXUIElementSetMessagingTimeout(root, 3.0)
-            windows = self._windows(root)
-            if state.window_id:
-                found = [w for w in windows if self._ax_window_id(w) == state.window_id]
-            else:
-                found = [w for w in windows if str(self._attr(w, "AXTitle") or "") == state.window_title]
+            with read_limit(READ_MAX):
+                windows = self._windows(root)
+                if state.window_id:
+                    found = [w for w in windows if self._ax_window_id(w) == state.window_id]
+                else:
+                    found = [w for w in windows if str(self._attr(w, "AXTitle") or "") == state.window_title]
             if len(found) != 1:
                 return None
             nodes, elements, _ = self._read_tree(root, found[0])

@@ -80,15 +80,16 @@ def test_a_block_within_budget_is_rendered_whole(tmp_path: Path):
 
 
 def test_what_does_not_fit_stays_in_the_master(tmp_path: Path):
-    space = _workspace(tmp_path, limit=200)
+    space = _workspace(tmp_path, limit=50)
     _master(space, 8)
 
-    block = render_core_block(space.stage_dir, budget_tokens=200)
+    block = render_core_block(space.stage_dir, budget_tokens=50)
 
     rendered = _rendered(space.stage_dir)
     master = (space.stage_dir / "topics" / "core.md").read_text(encoding="utf-8")
-    assert block.dropped, "a 200-token budget cannot hold eight paragraphs"
-    assert block.tokens <= 200
+    assert block.dropped, "a 50-token stripped budget cannot hold eight paragraphs"
+    assert block.tokens <= 50
+    assert block.master_tokens > 50
     for block_id in block.dropped:
         assert f"^{block_id}" in master, "the master keeps every paragraph"
         assert f"^{block_id}" not in rendered
@@ -96,10 +97,10 @@ def test_what_does_not_fit_stays_in_the_master(tmp_path: Path):
 
 
 def test_a_footnote_follows_the_paragraph_it_belongs_to(tmp_path: Path):
-    space = _workspace(tmp_path, limit=200)
+    space = _workspace(tmp_path, limit=50)
     _master(space, 8)
 
-    render_core_block(space.stage_dir, budget_tokens=200)
+    render_core_block(space.stage_dir, budget_tokens=50)
 
     rendered = _rendered(space.stage_dir)
     for index in range(8):

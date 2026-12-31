@@ -235,6 +235,134 @@ button.user-attach-file-card:hover {
   text-overflow: ellipsis;
 }
 
+/* Structured audio attachment & voice-note cards (audio-attachment-card.tsx).
+   Concentric: 12px outer (--radius-xl) = 8px padding + 6px inner icon/transcript wells (--radius-sm). */
+.user-audio-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+.user-audio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(240px, 100%);
+  width: min(360px, 100%);
+  padding: 8px 10px;
+  border-radius: var(--radius-xl);
+  background: var(--user-msg-bg);
+  box-shadow: var(--composer-shadow);
+  color: var(--text-primary);
+}
+.user-audio-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.user-audio-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+}
+.user-audio-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.user-audio-title {
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.user-audio-meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.25;
+}
+.user-audio-player {
+  display: block;
+  width: 100%;
+  height: 36px;
+  border-radius: var(--radius-sm);
+}
+.user-audio-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+.user-audio-transcript-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.user-audio-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.user-audio-transcript-text {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.user-audio-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+.user-audio-notice-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.user-audio-notice-copy svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.user-audio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.user-audio-error {
+  margin: 0;
+  color: var(--danger-soft, var(--text-secondary));
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+
 /* Attachment preview dialog (components/chat/messages/attachments/attachment-preview.tsx) */
 .attach-preview-panel {
   display: flex;

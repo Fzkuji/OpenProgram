@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">worktree_create</code></th><td><code translate="no">source_repo</code>, <code translate="no">branch_name</code>, <code translate="no">base_ref</code> = <code translate="no">HEAD</code>, <code translate="no">label</code>, <code translate="no">pr</code></td><td>Creates and binds as the active worktree of the turn's branch</td></tr>
 <tr><th scope="row"><code translate="no">worktree_merge</code></th><td><code translate="no">worktree_id</code>, <code translate="no">strategy</code> = <code translate="no">ff-only</code> (or <code translate="no">squash</code>, <code translate="no">no-ff</code>, <code translate="no">auto</code>), <code translate="no">delete_branch</code> = false</td><td>Merges into <code translate="no">source_repo</code>, removes the directory, keeps the branch</td></tr>
-<tr><th scope="row"><code translate="no">worktree_discard</code></th><td><code translate="no">worktree_id</code>, <code translate="no">force</code> = false, <code translate="no">delete_branch</code> = true</td><td>Removes without merging; the record stays</td></tr>
+<tr><th scope="row"><code translate="no">worktree_discard</code></th><td><code translate="no">worktree_id</code>, <code translate="no">force</code> = false, <code translate="no">delete_branch</code> = true</td><td>Removes without merging; the record stays. Without <code translate="no">force</code> it refuses uncommitted changes and commits that are merged nowhere, and says how many commits</td></tr>
 <tr><th scope="row"><code translate="no">worktree_keep</code></th><td><code translate="no">worktree_id</code></td><td>Detaches; directory and branch stay for the user</td></tr>
 <tr><th scope="row"><code translate="no">worktree_list</code></th><td><code translate="no">status_filter</code>, <code translate="no">scope</code> = <code translate="no">session</code></td><td>Lists records</td></tr>
 <tr><th scope="row"><code translate="no">agent</code></th><td><code translate="no">isolation</code> = <code translate="no">"worktree"</code></td><td>The spawned sub-agent runs in a worktree of its own (see <a href="#branches">Branches and sub-agents</a>)</td></tr>
@@ -31,21 +31,28 @@
 </tbody>
 </table>
 
-<p class="note">Merged, discarded and kept are terminal. Illegal transitions raise. Merge and discard on a dirty tree refuse <code translate="no">worktree_dirty</code>, unless <code translate="no">force</code> on discard or <code translate="no">commit_pending</code> on merge, which commits everything in the worktree first. The agent's tool never sets <code translate="no">commit_pending</code>; the Merge button does, because the person asked to merge what the worktree holds. Discard has no backup of changes.</p>
+<p class="note">Merged, discarded and kept are terminal. Illegal transitions raise.</p>
+<ul>
+<li>Merge and discard on a dirty tree refuse <code translate="no">worktree_dirty</code>, and discard refuses <code translate="no">unmerged_commits</code> when no other branch, tag or remote holds what was committed.</li>
+<li><code translate="no">force</code> on discard passes both; <code translate="no">commit_pending</code> on merge commits everything in the worktree first.</li>
+<li>The agent's tool never sets <code translate="no">commit_pending</code>; the Merge button does, because the person asked to merge what the worktree holds.</li>
+<li>Discard has no backup of uncommitted changes.</li>
+<li>Unmerged commits stay reachable for 30 days under <code translate="no">refs/openprogram/discarded/&lt;id&gt;/</code>; the result names the last one (<code translate="no">discarded_commits</code>), and the Worker removes the refs after that.</li>
+</ul>
 <p>Files Git ignores are neither merged nor counted as dirty. Before the directory is removed, <code translate="no">state/worktree/results.py</code> moves them to the trash:</p>
 <ul>
 <li>The record names them in <code translate="no">results</code>. Restored, they are at the same place in <code translate="no">source_repo</code>.</li>
 <li>Installed packages, caches, build output and unchanged <code translate="no">.worktreeinclude</code> copies are not kept.</li>
 <li>The directory stays when one cannot be moved, or when together they take more than half of the trash's size limit. <code translate="no">results_at</code> says where they are, and <code translate="no">results_in_trash</code> names those moved before one failed.</li>
 <li>A worktree with such files counts as holding work: no cleanup discards it.</li>
-<li>A discard with <code translate="no">force</code> by the program itself, such as after a cancelled job, keeps nothing.</li>
+<li>A discard with <code translate="no">force</code> by the program itself, such as after a cancelled job, does not keep them.</li>
 </ul>
 
 <table class="stack">
 <thead><tr><th scope="col">Merge</th><th scope="col">Git</th><th scope="col">When</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">ff-only</code></th><td><code translate="no">merge --ff-only</code></td><td>Default; else <code translate="no">not_fast_forward</code></td></tr>
-<tr><th scope="row"><code translate="no">squash</code></th><td><code translate="no">merge --squash</code>, then a generic commit</td><td>Many exploratory commits</td></tr>
+<tr><th scope="row"><code translate="no">squash</code></th><td>One commit with a generic message, made of the branch's files (<code translate="no">commit-tree</code>, then <code translate="no">merge --ff-only</code>), so what the person has staged stays staged. After the checkout moved on, <code translate="no">merge --squash</code> and a commit; Git refuses that while anything is staged</td><td>Many exploratory commits</td></tr>
 <tr><th scope="row"><code translate="no">no-ff</code></th><td>Always a merge commit</td><td>Preserve history</td></tr>
 <tr><th scope="row"><code translate="no">auto</code></th><td><code translate="no">ff-only</code> when <code translate="no">source_repo</code>'s HEAD is an ancestor of the branch, else <code translate="no">no-ff</code></td><td>The Merge button: the checkout may have moved on while the branch worked</td></tr>
 </tbody>
@@ -68,7 +75,7 @@
 </tbody>
 </table>
 
-<p class="note">Stored in <code translate="no">&lt;state&gt;/worktrees.json</code>. Not cleaned up when a session closes. The Worker removes an active worktree after a day only when it holds neither a commit nor a change.</p>
+<p class="note">Stored in <code translate="no">&lt;state&gt;/worktrees.json</code>. A worktree whose conversation's turns run in it stays as long as the conversation exists. Any other active one, or one whose conversation was deleted, is removed by the Worker after a day when it holds neither a commit nor a change.</p>
 
 <h2 id="binding">Where tools run</h2>
 <p>The <code translate="no">_current_worktree_path</code> context variable (<code translate="no">state/worktree/context.py</code>) carries the path; no tool has a cwd argument. <code translate="no">worktree_create</code> binds it for the rest of its own turn. Each turn binds the first of these (<code translate="no">turn_context.py</code>, <code translate="no">runtime_location_for</code>):</p>
@@ -78,6 +85,7 @@
 <li>A conversation-wide worktree.</li>
 <li>The project folder.</li>
 </ol>
+<p>When the folder of the worktree is gone, the turn makes it again before it starts (<code translate="no">restore_worktree</code>): from its branch with every commit, or from <code translate="no">base_sha</code> when the branch is gone too, then <code translate="no">.worktreeinclude</code>, <code translate="no">.worktreeinit</code> and the project's prepare command. When that fails, the turn ends with the reason and never works in the project folder instead.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
@@ -128,7 +136,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">What</th></tr></thead>
 <tbody>
-<tr><th scope="row">Input box, environment row (<code translate="no">worktree-chip.tsx</code>)</th><td>A chip beside the environment chip: Checkout, or the worktree's branch with its changed-file count. Its menu chooses Checkout or Own worktree, and for an open worktree offers Merge into checkout, Squash into one commit, Keep as a git branch and Discard. Discard opens the confirmation dialog. Shown once the conversation's folder is in a git repository, or while any worktree of the branch is open. Merge, keep and discard wait while the branch is running</td></tr>
+<tr><th scope="row">Input box, environment row (<code translate="no">worktree-chip.tsx</code>)</th><td>A chip beside the environment chip: Checkout, or the worktree's branch with its changed-file count. Its menu chooses Checkout or Own worktree, and for an open worktree offers Merge into checkout, Squash into one commit, Keep as a git branch and Discard. Discard opens the confirmation dialog, which says how many files changed and how many commits there are. Shown once the conversation's folder is in a git repository, or while any worktree of the branch is open. Merge, keep and discard wait while the branch is running</td></tr>
 <tr><th scope="row">Transcript (<code translate="no">worktree-branch-marker.tsx</code>)</th><td>One line at the top of the branch: where it runs and how many files changed, or that its worktree was merged, kept or discarded</td></tr>
 <tr><th scope="row">Activity (<code translate="no">running-panel.tsx</code>)</th><td>The changed-file count of the branch's worktree, in the tip of its main agent's glyph on the work chart</td></tr>
 </tbody>
@@ -220,6 +228,7 @@
 <tr><th scope="row"><code translate="no">source_repo_not_resolved</code></th><td>Pass an absolute path or set the workdir</td></tr>
 <tr><th scope="row"><code translate="no">already_active</code></th><td>Merge, discard or keep the active one first</td></tr>
 <tr><th scope="row"><code translate="no">worktree_dirty</code></th><td>Commit or stash, or discard with <code translate="no">force</code></td></tr>
+<tr><th scope="row"><code translate="no">unmerged_commits</code></th><td>Merge or keep the worktree, or discard with <code translate="no">force</code></td></tr>
 <tr><th scope="row"><code translate="no">not_fast_forward</code></th><td>Rebase or use another strategy</td></tr>
 <tr><th scope="row"><code translate="no">merge_conflict</code>, <code translate="no">merge_failed</code></th><td>Resolve in the worktree with edit and bash, retry</td></tr>
 <tr><th scope="row"><code translate="no">worktree_in_sessions_dir</code></th><td>Choose a repository outside the session store</td></tr>
@@ -241,10 +250,9 @@
 <tbody>
 <tr><th scope="row">After keep</th><td>An Open in editor item for a kept worktree</td></tr>
 <tr><th scope="row">DAG markers and <code translate="no">worktree_id</code> on tool items</th><td>Create, merge, discard and keep as marker nodes of the conversation; a badge on tool calls. The transcript line and the Activity tag mark the branch today</td></tr>
-<tr><th scope="row">Running state per branch</th><td>The chip holds merge and discard while the conversation's shown branch runs; another branch's run does not hold it, and a merge does not check whether a sub-agent is still writing in its worktree</td></tr>
+<tr><th scope="row">Running state per branch</th><td>The chip holds merge and discard while the conversation's shown branch runs; another branch's run does not hold it, and a merge or discard from the command line or another conversation does not wait for the run. A sub-agent that still works in its worktree holds both (<code translate="no">owner_running</code>)</td></tr>
 <tr><th scope="row">Uncommitted edits into a new worktree</th><td>Not copied (Grok Build does); the turn re-reads</td></tr>
 <tr><th scope="row"><code translate="no">outside_worktree</code> metadata</th><td>Only the tool warning exists today</td></tr>
-<tr><th scope="row">Missing-directory detection</th><td><code translate="no">worktree_list</code> marks a vanished path <code translate="no">discarded</code>; after a restart, still-active ones become <code translate="no">kept</code></td></tr>
 </tbody>
 </table>
 

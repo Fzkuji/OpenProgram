@@ -1,8 +1,7 @@
 """The gateway's other client protocols, after yetone/magpie's tests of the
 same pieces: model metadata (``models_test.go``), ``/responses/compact``,
-Responses over a WebSocket (``responses_ws_test.go``), Google's Gemini API
-(``gemini_*_test.go``) and the Ollama API (``ollama_test.go``,
-``ollama_chat_test.go``). The scripted provider of ``test_gateway_protocols``
+Responses over a WebSocket (``responses_ws_test.go``) and Google's Gemini API
+(``gemini_*_test.go``). The scripted provider of ``test_gateway_protocols``
 stands in for the model."""
 from __future__ import annotations
 
@@ -270,62 +269,6 @@ def test_gemini_schema_and_split() -> None:
     assert split_call("models/a/b:c:generateContent") == ("a/b:c", "generateContent")
     assert json_schema({"type": ["STRING", "NULL"], "example": 1}) == {"type": ["string", "null"]}
     assert camel_keys({"function_call": {"args": {"keep_me": 1}}}) == {"functionCall": {"args": {"keep_me": 1}}}
-
-
-# Ollama
-
-def test_ollama_model_routes(client, listed) -> None:
-    assert client.get("/gateway/ollama/api/version").json() == {"version": "0.12.6"}
-    tags = client.get("/gateway/ollama/api/tags").json()["models"]
-    assert tags[0]["name"] == tags[0]["model"] == REF
-    assert tags[0]["capabilities"] == ["completion", "tools", "vision", "thinking"]
-    assert tags[1]["capabilities"] == ["completion", "tools"] and len(tags[0]["digest"]) == 64
-    shown = client.post("/gateway/ollama/api/show", json={"name": f"{REF}:latest"}).json()
-    assert shown["model_info"]["openprogram.context_length"] == 64000
-    assert shown["model_info"]["general.basename"] == "Scripted"
-    small = client.post("/gateway/ollama/api/show", json={"model": "plain/small"}).json()
-    assert small["model_info"]["openprogram.context_length"] == 32768
-    missing = client.post("/gateway/ollama/api/show", json={"model": "x"})
-    assert missing.status_code == 404 and missing.json() == {"error": "model 'x' not found"}
-
-
-def test_ollama_chat_streams_ndjson(client, provider, listed) -> None:
-    provider.replies.append([("thinking", "hm", None), ("text", "hi"), ("tool", "c1", "look", {"q": 1})])
-    reply = client.post("/gateway/ollama/api/chat", json={
-        "model": f"{REF}:latest", "think": "high", "options": {"num_predict": 50, "num_ctx": 4096},
-        "messages": [{"role": "user", "content": "see", "images": [PNG]},
-                     {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "look", "arguments": {"q": 0}}}]},
-                     {"role": "tool", "content": "zero", "tool_name": "look"}],
-        "tools": [{"type": "function", "function": {"name": "look", "parameters": {"type": "object"}}}]})
-    assert reply.headers["content-type"].startswith("application/x-ndjson")
-    lines = [json.loads(line) for line in reply.text.splitlines()]
-    context, options = provider.calls[0]
-    assert isinstance(context.messages[0].content[1], ImageContent)
-    assert context.messages[1].content[0].arguments == {"q": 0}
-    assert context.messages[2].tool_call_id == context.messages[1].content[0].id
-    assert options.max_tokens == 50 and options.reasoning == "high"
-    assert lines[0]["message"] == {"role": "assistant", "content": "", "thinking": "hm"}
-    assert lines[1]["message"]["content"] == "hi"
-    assert lines[-2]["message"]["tool_calls"] == [{"id": "c1", "function": {"index": 0, "name": "look", "arguments": {"q": 1}}}]
-    last = lines[-1]
-    assert last["done"] is True and last["done_reason"] == "stop"
-    assert last["prompt_eval_count"] == 135 and last["eval_count"] == 20
-
-
-def test_ollama_whole_reply_generate_and_warmup(client, provider, listed) -> None:
-    provider.replies.append([("text", "whole")])
-    one = client.post("/gateway/ollama/api/generate", json={"model": REF, "prompt": "hi", "system": "s", "stream": False}).json()
-    assert one["response"] == "whole" and one["done"] is True
-    assert provider.calls[0][0].system_prompt == "s"
-    warm = client.post("/gateway/ollama/api/chat", json={"model": REF, "messages": []}).json()
-    assert warm["done_reason"] == "load" and warm["message"]["content"] == ""
-    assert client.post("/gateway/ollama/api/chat", json={"model": "nope", "messages": []}).status_code == 404
-    odd = client.post("/gateway/ollama/api/chat", json={"model": REF, "stream": False, "messages": [
-        {"role": "assistant", "content": "a", "tool_calls": ["junk", 3, {"function": "junk"}]},
-        {"role": "user", "content": "b"}]})
-    assert odd.status_code != 500
-    bad = client.post("/gateway/ollama/api/chat", json={"model": REF, "messages": [{"role": "tool", "content": "x"}]})
-    assert bad.status_code == 400 and "no tool call before it" in bad.json()["error"]
 
 
 def test_socket_keeps_incomplete_response_for_previous_response_id(client, provider, monkeypatch) -> None:

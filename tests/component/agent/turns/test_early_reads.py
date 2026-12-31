@@ -6,21 +6,17 @@ import time
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from openprogram.interfaces.server import server
 from openprogram.models.providers import types as T
 from openprogram.operations import telemetry
 from openprogram.operations.telemetry import metrics_export
-from openprogram.operations.telemetry.trace_store import TraceAnalyticsStore
+from openprogram.operations.telemetry.config import TelemetryConfig
 from openprogram.runtime.agent.loop import agent_loop
 from openprogram.runtime.agent.loop.tool_cache import get_session_tool_cache, reset_session_tool_cache
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
 from openprogram.runtime.events import bus as bus_module
 from openprogram.runtime.events import emit_safe, get_event_bus, register_tool_gate
-from openprogram.runtime.events.webhooks import (
-    WebhookDispatcher, WebhookStore, install_webhook_bus_bridge, uninstall_webhook_bus_bridge,
-)
-from openprogram.state.audit_chain import unregister_audit_entry_hook
 from openprogram.state.store import _current_turn_id
 from openprogram.state.store.session.files import spill
 
@@ -29,30 +25,22 @@ READ_S, MORE_S = 0.1, 0.1
 
 
 @pytest.fixture
-def worker(tmp_path, monkeypatch):
+def worker(monkeypatch):
     """The observers a Worker attaches to the bus when it starts, on a bus of this test's own."""
     def detach():
         telemetry.shutdown_telemetry()
-        telemetry.shutdown_trace_analytics()
         telemetry.shutdown_runtime_metrics()
         metrics_export.reset_metrics_registry()
-        uninstall_webhook_bus_bridge()
 
     detach()
     monkeypatch.setattr(bus_module, "_event_bus", bus_module.create_event_bus())
-    traces = TraceAnalyticsStore(db_path=tmp_path / "traces.db")
-    monkeypatch.setattr(telemetry, "get_trace_analytics_store", lambda: traces)
-    webhooks = WebhookStore(tmp_path / "webhooks.db", state_dir=tmp_path)
+    spans = InMemorySpanExporter()
     reset_session_tool_cache()
 
-    server._install_observability_and_siem()
-    install_webhook_bus_bridge(WebhookDispatcher(webhooks))
-    assert telemetry.trace_analytics_running()
-    yield traces
+    assert telemetry.install_runtime_metrics()
+    assert telemetry.install_telemetry(TelemetryConfig(enabled=True), span_exporter=spans)
+    yield spans
     detach()
-    unregister_audit_entry_hook(server._audit_siem_hook)
-    webhooks.close()
-    traces.close()
     reset_session_tool_cache()
 
 
@@ -143,6 +131,13 @@ def _metric(name: str) -> float:
     raise AssertionError(f"{name} was not recorded")
 
 
+def _turn_and_calls(spans) -> tuple[Any, list[Any]]:
+    """The exported span of the turn, and those of its tool calls."""
+    done = spans.get_finished_spans()
+    [turn] = [span for span in done if span.name == "invoke_agent openprogram"]
+    return turn, [span for span in done if span.name == "execute_tool read"]
+
+
 def test_a_read_starts_early_and_the_workers_records_say_when_it_ran(worker):
     turn = _Turn()
     messages = turn.run()
@@ -154,11 +149,11 @@ def test_a_read_starts_early_and_the_workers_records_say_when_it_ran(worker):
     ran = turn.told[1][1]["ran_early"]
     assert ran["started_at"] <= turn.started[0] and turn.ended[0] <= ran["ended_at"] < turn.message_ended
 
-    [span] = [span for span in worker.get_trace("a1")["spans"] if span["kind"] == "tool"]
-    assert span["span_id"] == "call-0" and span["status"] == "ok"
-    assert span["started_at"] <= turn.started[0]
-    assert span["duration_ms"] >= READ_S * 1000 * 0.9
-    assert worker.get_trace("a1")["tool_calls"] == 1
+    exported, [call] = _turn_and_calls(worker)
+    assert call.attributes["gen_ai.tool.call.id"] == "call-0" and call.attributes["openprogram.outcome"] == "ok"
+    assert call.start_time <= turn.started[0] * 1e9
+    assert call.end_time - call.start_time >= READ_S * 1e9 * 0.9
+    assert exported.attributes["openprogram.tool.calls"] == 1
     assert _metric("openprogram_tool_calls_total") == 1
     assert _metric("openprogram_tool_duration_ms_sum") >= READ_S * 1000 * 0.9
 
@@ -170,9 +165,9 @@ def test_an_early_read_whose_message_is_void_leaves_no_record(worker):
     assert len(turn.started) == 2
     assert [(kind, about["tool_call_id"]) for kind, about in turn.told] == [
         ("tool.before", "call-1"), ("tool.after", "call-1")]
-    trace = worker.get_trace("a1")
-    assert [span["span_id"] for span in trace["spans"] if span["kind"] == "tool"] == ["call-1"]
-    assert trace["tool_calls"] == 1 and _metric("openprogram_tool_calls_total") == 1
+    exported, calls = _turn_and_calls(worker)
+    assert [call.attributes["gen_ai.tool.call.id"] for call in calls] == ["call-1"]
+    assert exported.attributes["openprogram.tool.calls"] == 1 and _metric("openprogram_tool_calls_total") == 1
 
 
 @pytest.mark.parametrize("listen", [

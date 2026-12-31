@@ -22,13 +22,13 @@ def test_only_the_unknown_drag_endpoint_goes_to_vision(monkeypatch):
     monkeypatch.setattr(pointing, "_read", read)
     monkeypatch.setattr(vision, "_infer", infer)
     locator = vision.Locator(lambda: "graphics/model")
-    request = {"line": "drag", "target": "A", "destination": "blue folder on right"}
+    request = pointing.parse_input('drag "A" "blue folder on right"')
     found = asyncio.run(locator.locate(request, frame, space="norm1000"))
     assert found.command.args == {"x1": 125, "y1": 200, "x2": 600, "y2": 550}
     infer.assert_awaited_once_with("graphics/model", frame, ["blue folder on right"], None)
     read.assert_called_once_with(frame)
     read.return_value *= 2
-    duplicate = asyncio.run(locator.locate({**request, "target": "left icon", "destination": "A"}, frame))
+    duplicate = asyncio.run(locator.locate(pointing.parse_input('drag "left icon" "A"'), frame))
     assert isinstance(duplicate, Rejected) and "Multiple" in duplicate.reason
     assert infer.await_count == 1
 
@@ -39,9 +39,9 @@ def test_no_extra_model_and_invalid_actions_never_send_an_image(monkeypatch):
     monkeypatch.setattr(pointing, "_read", lambda _: [])
     monkeypatch.setattr(vision, "_infer", infer)
     locator = vision.Locator(lambda: "local")
-    for req in ({"line": "click", "target": "graphic"}, {"line": "click", "target": "a", "destination": "b"},
-                {"line": "type", "target": "anything"}, {"line": "drag", "target": "only one"}):
-        assert isinstance(asyncio.run(locator.locate(req, frame)), Rejected)
+    assert isinstance(asyncio.run(locator.locate(pointing.parse_input('click "graphic"'), frame)), Rejected)
+    for line in ('click "a" "b"', 'drag "only one"', 'click ""', 'drag "a" 10 20'):
+        assert isinstance(pointing.parse_input(line), Rejected), line
     infer.assert_not_awaited()
 
 
@@ -59,7 +59,7 @@ def test_bad_reply_is_not_dispatched_or_echoed(monkeypatch, reply):
     ex.execute = AsyncMock()
     rt = RealtimeLiveSession(backend=object(), executor=ex, ring=FrameRing(), locator_model=lambda: "example/test")
     rt.ring.push(jpeg=b"private", width=800, height=400)
-    out = asyncio.run(rt._handle_tool("quick_step", {"line": "click", "target": "icon"}))
+    out = asyncio.run(rt._handle_tool("act", {"lines": ['click "icon"']}))
     assert not out["ok"] and not out["dispatched"] and "No input" in out["error"] and "private" not in str(out)
     ex.execute.assert_not_awaited()
 
@@ -78,7 +78,7 @@ def test_repaint_while_waiting_for_vision_sends_no_input(monkeypatch):
     ex.execute = AsyncMock()
     rt = RealtimeLiveSession(backend=object(), executor=ex, ring=ring, locator_model=lambda: "example/test")
     rt._last_screen = start
-    out = asyncio.run(rt._handle_tool("quick_step", {"line": "click", "target": "icon"}, source=start.source))
+    out = asyncio.run(rt._handle_tool("act", {"lines": ['click "icon"']}, source=start.source))
     assert not out["ok"] and "View changed" in out["error"]
     ex.execute.assert_not_awaited()
 
@@ -89,7 +89,7 @@ def test_an_unfinished_model_answer_cannot_dispatch_a_valid_looking_point(monkey
     answer = SimpleNamespace(stop_reason="aborted", content=[SimpleNamespace(type="text", text='{"points":[[4,5]]}')])
     monkeypatch.setattr(stream, "complete_simple", AsyncMock(return_value=answer))
     found = asyncio.run(vision.Locator(lambda: "example/test").locate(
-        {"line": "click", "target": "round icon"}, Frame(b"test", 80, 40, 0, 1)))
+        pointing.parse_input('click "round icon"'), Frame(b"test", 80, 40, 0, 1)))
     assert isinstance(found, Rejected) and "No input" in found.reason
 
 
@@ -109,13 +109,13 @@ def test_mode_switch_during_location_cannot_retarget_pending_input(monkeypatch, 
 
     monkeypatch.setattr(pointing, "_read", lambda _: [])
     monkeypatch.setattr(vision, "_infer", switch)
-    out = asyncio.run(rt._handle_tool("quick_step", {"line": "click", "target": "red dot"}))
+    out = asyncio.run(rt._handle_tool("act", {"lines": ['click "red dot"']}))
     ex.execute.assert_not_awaited()
     assert not out["ok"] and not out["dispatched"]
 
 
-@pytest.mark.parametrize("request_args", [{"line": "click", "target": "leftmost icon"}, {"line": 'click "Open"'}])
-def test_queued_target_belongs_to_original_picture(monkeypatch, request_args):
+@pytest.mark.parametrize("line", ['click "leftmost icon"', 'click "Open"'])
+def test_queued_target_belongs_to_original_picture(monkeypatch, line):
     ex = LiveExecutor(mode="background", refused=frozenset())
     ex.execute = AsyncMock(return_value=SimpleNamespace(ok=True, error="", observed={}, cursor=None, via="test"))
     rt = RealtimeLiveSession(backend=object(), executor=ex, ring=FrameRing(), locator_model=lambda: "example/test")
@@ -124,7 +124,7 @@ def test_queued_target_belongs_to_original_picture(monkeypatch, request_args):
     monkeypatch.setattr(pointing, "_read", lambda _: [TextBox("Open", 10, 20, 80, 40)])
     infer = AsyncMock(return_value=[[50, 40]])
     monkeypatch.setattr(vision, "_infer", infer)
-    out = asyncio.run(rt._handle_tool("quick_step", request_args, source=before.source))
+    out = asyncio.run(rt._handle_tool("act", {"lines": [line]}, source=before.source))
     ex.execute.assert_not_awaited()
     assert not out["ok"] and not out["dispatched"]
     if infer.await_count:

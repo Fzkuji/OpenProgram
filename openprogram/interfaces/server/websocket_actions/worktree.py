@@ -24,7 +24,7 @@ Wire shape (all messages JSON envelopes)::
     in   {"action": "discard_worktree", "worktree_id": "...",
           "force": false, "delete_branch": true}
     out  {"type": "discard_worktree_result",
-          "data": {"worktree_id", "status", "error"?}}
+          "data": {"worktree_id", "status", "discarded_commits", "error"?}}
 
   keep:
     in   {"action": "keep_worktree", "worktree_id": "..."}
@@ -195,6 +195,7 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
             "results": wt.results if wt else [],
             "results_at": wt.results_at if wt else None,
             "results_in_trash": wt.results_in_trash if wt else [],
+            "discarded_commits": wt.discarded_commits if wt else [],
             "error": _why(result),
         },
     }, default=str))

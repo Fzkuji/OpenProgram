@@ -137,7 +137,6 @@ const BACKGROUND_ACTIONS = new Set([
   "execution.replay",
   "mark_session_read",
   "project_file_operation_status",
-  "reminder_shown",
   "set_attended",
   "set_window_hidden",
   "turn_operation_status",

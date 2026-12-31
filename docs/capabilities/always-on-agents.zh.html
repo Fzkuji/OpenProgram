@@ -83,7 +83,7 @@
 <tr><th scope="row">巡检失败时</th><td>不算看过：下一次仍覆盖上次完成以来的全部内容，节奏不变。连续失败三次，或模型账号被拒绝时立刻，发一条报告告诉你；之后，没有固定唤醒间隔时，尝试间隔越来越长。被重启打断或被人停止的不计入。</td></tr>
 <tr><th scope="row">巡检模型</th><td>可在常驻标签页选更便宜的模型。默认用对话的模型。</td></tr>
 <tr><th scope="row">每日预算</th><td>每个 Agent 的美元额度。花完后定时巡检等到第二天；<strong>立即唤醒</strong>仍可运行。由巡检、交接或定时任务启动的 Goal 只能花当天剩余额度，费用计入当日合计，额度用完就不再启动。运行记录面板显示每次巡检的 token 和费用，以及当日合计。</td></tr>
-<tr><th scope="row">设了预算时</th><td>同一 Agent 的定时巡检一次只运行一个，其余巡检和自动轮次留下的 Goal 五分钟后重试。价格未知的模型触不到这个上限，运行记录面板会在它的巡检上注明。</td></tr>
+<tr><th scope="row">设了预算时</th><td>同一 Agent 的定时巡检一次只运行一个，其余巡检和自动轮次留下的 Goal 五分钟后重试。订阅覆盖的调用不算花费。价格未知的模型也不计入，运行记录面板会在它的巡检上注明。</td></tr>
 </tbody>
 </table>
 <h2 id="reports-and-notifications">报告</h2>
@@ -101,7 +101,7 @@
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">对话和未读圆点</th><td>总是有；对话正在屏幕上时没有圆点。最小化或在后台的窗口不算在屏幕上</td></tr>
-<tr><th scope="row">桌面 App 通知</th><td>没有 App 窗口获得焦点时；点击打开对话。没有打开 App 时，电脑仍会弹出通知，除非对话正显示在浏览器里。按类型设置，默认开。</td></tr>
+<tr><th scope="row">通知</th><td>只发一条，<a href="../interfaces/desktop.zh.html#notifications">发到你所在的地方</a>：App、打开了通知的手机或浏览器，或电脑本身。对话正显示在屏幕上，或有 App 窗口获得焦点时不发。按类型设置，默认开。</td></tr>
 <tr><th scope="row">渠道</th><td>按类型设置，默认开</td></tr>
 <tr><th scope="row">侧栏<strong>任务</strong>的<strong>收件箱</strong>标签</th><td>侧栏一行显示数量。<strong>等你决定</strong>：待决定的报告，直到你在该对话发言；交接、提醒或 Goal 继续运行都不算，关闭常驻也不会清空。<strong>新发现</strong>：发现、已完成的工作和定时任务的结果（用日历图标标出），直到你打开对话。也在每个运行记录面板顶部显示为<strong>需要你处理</strong>。<strong>打开</strong>跳到对话。超过七天不再列出。</td></tr>
 </tbody>
@@ -110,7 +110,7 @@
 <details>
 <summary>把报告发到渠道</summary>
 <ul>
-<li>在<strong>同时把报告发到</strong>下勾选最多 10 个<a href="../integrations/channels.zh.html">聊天渠道</a>对话：Telegram、Slack、Discord 或微信。对这个 Agent 所有对话的报告生效。绑定了渠道的聊天不用勾选，报告也会发到那里，只发一次；<strong>渠道</strong>设置可同时关闭这两条路径。</li>
+<li>在<strong>同时把报告发到</strong>下勾选最多 10 个<a href="../integrations/channels.zh.html">聊天渠道</a>对话：Telegram、Slack、Discord、微信、飞书 / Lark 或钉钉。对这个 Agent 所有对话的报告生效。绑定了渠道的聊天不用勾选，报告也会发到那里，只发一次；<strong>渠道</strong>设置可同时关闭这两条路径。</li>
 <li>列表包含该 Agent 已有的渠道对话，以及用 peer 绑定的人和群：<code translate="no">openprogram channels bindings add &lt;agent&gt; --channel telegram --account &lt;id&gt; --peer &lt;id&gt;</code>。绑定到整个渠道或账号的 Agent 只列出和它说过话的人。</li>
 <li>每条报告在 App 保存后向每个选中的对话发一次。运行记录面板在报告下显示结果；发送失败（例如账号已退出）会显示在那里，报告保留。</li>
 <li>该渠道已有自己的对话时，报告也作为消息出现在那个对话里，所以直接在手机上回复就有上下文；在那里回复也算答复了这条待决定的报告。</li>
@@ -142,7 +142,7 @@
 <p>使用常驻 Agent 的对话读起来像和机器人聊天：短段落各占一个气泡（最多四个，代码、表格和列表与前后文字留在一起），间隔 30 分钟或跨天后再显示时间。</p>
 <p>思考、工具步骤和消息按钮不绘制；Agent 说完一段后继续工作时显示三个点。</p>
 <p>回复失败或没发完时，下方有一行说明；被重启打断的回复接着显示为同一条；网页来源只在最后一个气泡下显示一次。内容没有删除；旧对话同样如此，关闭常驻后恢复完整视图。</p>
-<p>在 Telegram、Discord、Slack 和微信里，Agent 写得更短，用编号列表给出选项；表格写完后才发送，每行变成一行文字。</p>
+<p>在聊天应用里，Agent 写得更短，用编号列表给出选项；表格写完后才发送，每行变成一行文字。</p>
 <h2 id="limits">限制</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">限制</th></tr></thead>

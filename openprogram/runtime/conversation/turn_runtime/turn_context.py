@@ -13,6 +13,7 @@ success, exception and early-return paths all unwind identically.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
 from openprogram.runtime.execution.run_control import (
@@ -86,17 +87,25 @@ def sandbox_override_for_turn(req: "TurnRequest", db) -> Optional[bool]:
 
 
 def worktree_for_turn(req: "TurnRequest"):
-    """A job's isolated worktree takes precedence over its conversation branch."""
+    """A job's isolated worktree takes precedence over its conversation branch.
+
+    Its folder is made again when it is gone. ``WorktreeError`` when that
+    fails: the turn never works in the project folder instead."""
     from openprogram.state.worktree.manager import get_manager
 
     manager = get_manager()
-    job = _job_worktree(manager)
-    if job is not None:
-        return job
     branch = getattr(req, "branch_id", None)
-    if branch:
-        return manager.find_active_for_session(req.session_id, branch)
-    return manager.find_active_for_session(req.session_id)
+    tree = _job_worktree(manager) or (manager.find_active_for_session(req.session_id, branch) if branch
+                                      else manager.find_active_for_session(req.session_id))
+    if tree is not None and not Path(tree.worktree_path).is_dir():
+        manager.restore_worktree(tree)
+        from openprogram.host.project_commands import folder_in_worktree, prepare_new
+        from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
+        from openprogram.runtime.execution.run_control.binding import as_conversation
+
+        as_conversation(req.session_id, lambda: prepare_new(
+            folder_in_worktree(tree.worktree_path, tree.source_repo, project_workdir_for(req.session_id))))
+    return tree
 
 
 class TurnBindings:
@@ -120,7 +129,6 @@ class TurnBindings:
         self._execution_id_token = None
         self._open_applications_token = None
         self._tool_default_token = None
-        self._egress_domains_token = None
 
     @classmethod
     def bind(
@@ -136,6 +144,7 @@ class TurnBindings:
         # Resolve before binding ContextVars: a missing owning branch fails
         # without falling back to another branch or leaving partial bindings.
         sandbox_override = sandbox_override_for_turn(req, db)
+        _active_wt = worktree_for_turn(req)
         # A normal foreground turn has no outer execution owner. Bind its
         # assistant reply id so every question emitted during this turn is
         # cancellable by exact execution identity. An outer job/subprocess
@@ -217,7 +226,6 @@ class TurnBindings:
             self._environment_token = None
         try:
             from openprogram.state.worktree.context import set_worktree as _set_wt
-            _active_wt = worktree_for_turn(req)
             if _env is not None and _env.remote_files:
                 # The project's folder is on that machine: its tools start
                 # there, at the project's path on the machine.
@@ -298,8 +306,8 @@ class TurnBindings:
             )
             from openprogram.runtime.conversation.turn_runtime.loop_runner import turn_backup_models
 
-            profile = (req.profile_snapshot if req.profile_snapshot is not None
-                       else dispatcher._load_agent_profile(req.agent_id))
+            req._resolved = {}  # not a field: a turn that goes on from this one resolves its own
+            profile = dispatcher.turn_profile(req)
             override = req.model_override
             if not override:
                 if req.profile_snapshot is not None:
@@ -318,8 +326,9 @@ class TurnBindings:
             else:
                 # Nested model calls must honour the same selection as the chat
                 # loop, not auto-detect a separately authenticated default provider.
-                model = dispatcher._resolve_model(profile, override)
+                model = dispatcher.turn_model(req, profile, override)
                 req.model_override = f"{model.provider}/{model.id}"
+                req._resolved["model", req.model_override] = model
                 _dag_runtime = _create_rt(provider=model.provider, model=model.id)
                 _dag_runtime.backup_models = turn_backup_models(req, model)
                 self._runtime_token = _current_runtime_var.set(_dag_runtime)
@@ -350,64 +359,6 @@ class TurnBindings:
             )
         except Exception:
             self._sandbox_token = None
-        _egress_db_exists = False
-        try:
-            _auth = req.authority if isinstance(getattr(req, "authority", None), dict) else {}
-            _org_id = _auth.get("org_id") if isinstance(_auth.get("org_id"), str) and _auth.get("org_id") else None
-            _ws_id = _auth.get("workspace_id") if isinstance(_auth.get("workspace_id"), str) and _auth.get("workspace_id") else None
-            _proj_id = getattr(req, "project_id", None) or (
-                _auth.get("project_id") if isinstance(_auth.get("project_id"), str) and _auth.get("project_id") else None
-            )
-            if _proj_id is None and getattr(req, "session_id", None):
-                from openprogram.runtime.execution.projections.public import project_id_for_session
-
-                _cand_proj = project_id_for_session(req.session_id)
-                if _cand_proj and _cand_proj != "default":
-                    _proj_id = _cand_proj
-            if _org_id or _ws_id or _proj_id:
-                from openprogram.state import org_hierarchy
-                from openprogram.state.paths import get_state_dir
-                from openprogram.state.relational import configured_relational_dialect
-
-                _egress_db_exists = (
-                    org_hierarchy._DEFAULT_HIERARCHY is not None
-                    or configured_relational_dialect() == "postgres"
-                    or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
-                )
-                if _egress_db_exists:
-                    store = org_hierarchy.get_org_hierarchy_store()
-                    eff_proj = None
-                    if _proj_id:
-                        proj_rec = store.get_project(str(_proj_id))
-                        if proj_rec is not None and (_ws_id is None or proj_rec.workspace_id == _ws_id):
-                            eff_proj = str(_proj_id)
-                    eff_policy = store.resolve_policy(
-                        org_id=_org_id,
-                        workspace_id=_ws_id,
-                        project_id=eff_proj,
-                    )
-                    if eff_policy.egress_allowed_domains is not None:
-                        from openprogram.host.security.url_policy import (
-                            current_egress_allowed_domains,
-                            set_egress_allowed_domains,
-                        )
-
-                        cur_domains = current_egress_allowed_domains()
-                        if cur_domains is not None:
-                            cur_set = set(cur_domains)
-                            new_domains = tuple(
-                                d for d in eff_policy.egress_allowed_domains if d.lower() in cur_set or "*" in cur_set
-                            )
-                        else:
-                            new_domains = eff_policy.egress_allowed_domains
-                        self._egress_domains_token = set_egress_allowed_domains(new_domains)
-        except Exception:
-            if _egress_db_exists:
-                from openprogram.host.security.url_policy import set_egress_allowed_domains
-
-                self._egress_domains_token = set_egress_allowed_domains(())
-            else:
-                self._egress_domains_token = None
         return self
 
     def release(self, *, suspended: bool = False) -> None:
@@ -485,7 +436,3 @@ class TurnBindings:
         if self._environment_token is not None:
             from openprogram.host.machines import reset_turn_environment
             _safe_reset(reset_turn_environment, self._environment_token)
-        if self._egress_domains_token is not None:
-            from openprogram.host.security.url_policy import reset_egress_allowed_domains
-            _safe_reset(reset_egress_allowed_domains, self._egress_domains_token)
-            self._egress_domains_token = None

@@ -59,9 +59,6 @@ def _results(snapshot):
     submission = (snapshot["iteration"] or {}).get("submission")
     if submission is not None:
         yield f"iteration:{submission['status']}"
-    runtime = snapshot["last_verified_runtime"]
-    if runtime is not None and runtime["source"] == "owner_repair":
-        yield "owner_repair"
 
 
 def _validate_existing_result(existing, snapshot, kind, origin_id) -> None:
@@ -98,9 +95,8 @@ def _persist(db, snapshot, kind, node_id):
         "update_id", "attempt", "phase", "candidate_revision", "last_verified_runtime",
         "verifier_verdict", "diagnosis", "source_repair_result", "iteration",
     )}
-    for key in ("dev_deploy", "versions"):
-        if key in snapshot:
-            summary[key] = snapshot[key]
+    if "versions" in snapshot:
+        summary["versions"] = snapshot["versions"]
     node = Call(
         id=node_id, role="code", name="self_update_result",
         created_at=snapshot["updated_at"], caller=origin.id, predecessor=origin.id,

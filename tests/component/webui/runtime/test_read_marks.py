@@ -161,3 +161,44 @@ def test_a_person_who_marks_a_conversation_unread_does_it_now(store):
     assert row()["unread_at"] > first
     opened(phone(), "s1", read_up_to=first)
     assert row()["unread"] is True
+
+
+def test_mark_read_and_update_flags_never_create_empty_stub_for_missing_session(store, monkeypatch):
+    import json
+
+    sent: list[dict] = []
+
+    class Socket:
+        _focused_session_id = None
+
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+    # mark_session_read without/with read_up_to and mark_sessions_read never create a stub.
+    opened(phone(), "missing-remote-1")
+    opened(phone(), "missing-remote-1", read_up_to=42.0)
+    asyncio.run(actions.handle_mark_sessions_read(phone(), {"session_ids": ["missing-remote-2"]}))
+    for sid in ("missing-remote-1", "missing-remote-2"):
+        assert store.db.get_session_meta(sid) is None
+        assert store.db.is_there(sid) is False
+
+    # Already-read local conversation and an existing uncreated stub cost no write on up_to=None.
+    opened(phone(), "s1")
+    store.db.update_session("existing-stub", unread=False)
+    monkeypatch.setattr(store.db, "update_session", lambda *_a, **_k: pytest.fail("unexpected store write"))
+    opened(phone(), "s1")
+    opened(phone(), "existing-stub")
+
+    # update_session_flags without or with request_id refuses to create a stub for a missing session.
+    ws = Socket()
+    asyncio.run(lifecycle.handle_update_session_flags(ws, {"session_id": "missing-flag-1", "pinned": True}))
+    assert store.db.get_session_meta("missing-flag-1") is None
+    assert sent == []
+
+    asyncio.run(lifecycle.handle_update_session_flags(
+        ws, {"session_id": "missing-flag-2", "pinned": True, "request_id": "req-missing"},
+    ))
+    assert store.db.get_session_meta("missing-flag-2") is None
+    assert len(sent) == 1
+    assert sent[0]["data"]["status"] == "failed"
+    assert sent[0]["data"]["code"] == "session_not_found"

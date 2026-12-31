@@ -115,7 +115,7 @@ describe('/compare', () => {
   });
 
   it('keeps the models of a message that waits, also when it is edited', async () => {
-    const { view, chats, sendText, answer, ack } = compareClient();
+    const { view, chats, sendText, answer, ack, emit, messages } = compareClient();
     try {
       await sendText('first');
       ack(chats()[0]!.client_request_id, 'run-1');
@@ -123,11 +123,19 @@ describe('/compare', () => {
       await answer('compare_options', 'compare_options', OPTIONS);
       await view.type(KEYS.enter);
       await sendText('to both');
-      expect(chats()).toHaveLength(1);
+      const { client_request_id: id, session_id, compare } = chats()[1] as Record<string, string>;
+      expect(compare).toMatchObject({ columns: [{ model: 'lab/one' }, { model: 'lab/two' }] });
+      const list = (revision: number, waiting: object[], request_id?: unknown) => emit({ type: 'waiting_messages', data: { session_id, revision, messages: waiting, request_id } });
+      const message = { id, branch_id: '', text: 'to both', files: [], compare, queued_at: 1, state: 'waiting', waits_for: 'turn' };
+      list(1, [message]);
+      emit({ type: 'chat_waiting', data: { session_id, client_request_id: id, message } });
+      await view.settle();
       expect(screen(view)).toContain('To 2 models · to both');
       expect(screen(view)).not.toContain('The next message goes to');
       // ↑ selects the waiting message, Enter takes it back into the input.
       await view.type('\x1b[A'); await view.type(KEYS.enter);
+      list(2, [], messages('waiting_message')[0]!.request_id);
+      await view.settle();
       expect(screen(view)).toContain('The next message goes to one, two (low)');
       expect(screen(view)).not.toContain('To 2 models');
     } finally { view.unmount(); }

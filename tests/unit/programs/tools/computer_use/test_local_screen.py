@@ -675,6 +675,16 @@ def test_mac_screen_hold_release_chinese_layout_double_space_shift_drag_and_mid_
 
     mac = screen_mod.MacScreen(event_tag=0x4F504C43)
 
+    # 0. A move with a duration passes the points between, and one without goes there at once.
+    mac.move((250.0, 150.0), 0.05)
+    way = [event["point"] for event in posted]
+    assert len(way) > 2 and way[-1] == (250.0, 150.0)
+    assert [x for x, _ in way] == sorted(x for x, _ in way) and way[0][0] >= 150.0
+    posted.clear()
+    mac.move((10.0, 10.0))
+    assert [event["point"] for event in posted] == [(10.0, 10.0)]
+    posted.clear()
+
     # 1. Typing ASCII letters under a non-US / Chinese layout uses character_key() layout mapping (not keycode 0)
     monkeypatch.setattr(kb_mod, "_layout_table", lambda: {"a": (0, 0), "b": (11, 0), "z": (6, 0)})
     mac.type("bz")

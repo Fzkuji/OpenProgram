@@ -7,12 +7,6 @@ import json
 from fastapi import FastAPI
 import pytest
 
-from openprogram.interfaces.server.rate_limit import (
-    TenantQuotaPolicy,
-    TenantRateLimiter,
-    get_default_rate_limiter,
-    reset_default_rate_limiter,
-)
 from openprogram.interfaces.server.routes.settings import system as system_routes
 from openprogram.models.providers.streaming.budget import (
     BudgetExhaustedError,
@@ -28,12 +22,8 @@ from openprogram.state.backend_adapter import (
     DistributedLockAdapter,
     KVStateAdapter,
     LocalSQLiteStateAdapter,
-    PostgresStateAdapter,
     PubSubReplayAdapter,
     RateLimitCountersAdapter,
-    RedisStateAdapter,
-    get_state_backend_adapter,
-    reset_state_backend_adapter,
 )
 
 
@@ -67,17 +57,9 @@ def test_local_sqlite_state_adapter_kv_lock_counter_pubsub(tmp_path):
     adapter.close()
 
 
-def test_shared_counter_adapter_across_two_workers_and_optional_backends(tmp_path, monkeypatch):
+def test_shared_counter_adapter_across_two_workers(tmp_path):
     now = {"t": 2000.0}
     shared = LocalSQLiteStateAdapter(tmp_path / "shared.db", clock=lambda: now["t"])
-
-    # Two independent TenantRateLimiter instances share TPM across the counter adapter.
-    pol = TenantQuotaPolicy(rpm=100, burst=100, tpm=500)
-    w1_rl = TenantRateLimiter(default_policy=pol, counter_adapter=shared, clock=lambda: now["t"])
-    w2_rl = TenantRateLimiter(default_policy=pol, counter_adapter=shared, clock=lambda: now["t"])
-    w1_rl.consume_tokens("tenant-x", 600, force_record=True)
-    res_w2 = w2_rl.acquire("tenant-x")
-    assert res_w2.allowed is False and res_w2.reason == "tpm_exceeded"
 
     # Two independent SpendCircuitBreaker instances share spend cap via counter_adapter.
     sb1 = SpendCircuitBreaker(tenant_cap_usd=0.50, counter_adapter=shared, clock=lambda: now["t"])
@@ -85,63 +67,17 @@ def test_shared_counter_adapter_across_two_workers_and_optional_backends(tmp_pat
     sb1.record_spend(0.60, tenant_id="tenant-x")
     with pytest.raises(BudgetExhaustedError):
         sb2.check_before_request(tenant_id="tenant-x")
-
-    # Optional Redis / Postgres fail cleanly when driver missing & backend env selected.
-    monkeypatch.setenv("OPENPROGRAM_STATE_BACKEND", "redis")
-    reset_state_backend_adapter()
-    with pytest.raises(RuntimeError, match="redis"):
-        get_state_backend_adapter()
-    reset_state_backend_adapter()
-
-    # Fake injected clients satisfy adapter wrappers cleanly.
-    class _FakeRedis:
-        def __init__(self):
-            self.data = {}
-
-        def get(self, k):
-            return self.data.get(k)
-
-        def set(self, k, v, ex=None, nx=False):
-            if nx and k in self.data:
-                return False
-            self.data[k] = v
-            return True
-
-        def delete(self, k):
-            return 1 if self.data.pop(k, None) is not None else 0
-
-        def incrby(self, k, amt):
-            val = int(self.data.get(k, 0)) + int(amt)
-            self.data[k] = str(val).encode("ascii")
-            return val
-
-        def expire(self, k, _ttl):
-            return True
-
-    rad = RedisStateAdapter(client=_FakeRedis())
-    assert rad.acquire("lk", owner="a") is True
-    assert rad.acquire("lk", owner="b") is False
-    assert rad.incr_window("bucket", 10) == 10
-
-    class _FakePg:
-        def execute(self, _sql):
-            return type("Cur", (), {"fetchone": lambda self: (1,)})()
-
-    pad = PostgresStateAdapter(conn=_FakePg())
-    assert pad.health_check()["ok"] is True
     shared.close()
 
 
-def test_hot_config_reload_route_updates_spend_and_rate_limits(tmp_path, monkeypatch):
+def test_hot_config_reload_route_updates_spend(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     reset_config_reloader()
     reset_spend_circuit_breaker()
-    reset_default_rate_limiter()
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(
         json.dumps({
             "spend": {"global_cap_usd": 12.5, "tenant_cap_usd": 3.0},
-            "rate_limit": {"rpm": 120, "burst": 20, "max_concurrent": 8, "tpm": 9000},
         }),
         encoding="utf-8",
     )
@@ -185,13 +121,10 @@ def test_hot_config_reload_route_updates_spend_and_rate_limits(tmp_path, monkeyp
         st_ok, body = await _call(authority=auth)
         assert st_ok == 200 and body["ok"] is True
         assert "spend_circuit_breaker" in body["hooks_applied"]
-        assert "rate_limiter" in body["hooks_applied"]
         assert get_spend_circuit_breaker().snapshot()["global_cap_usd"] == pytest.approx(12.5)
-        assert get_default_rate_limiter()._default_policy.tpm == 9000
 
     try:
         asyncio.run(_run())
     finally:
         reset_config_reloader()
         reset_spend_circuit_breaker()
-        reset_default_rate_limiter()

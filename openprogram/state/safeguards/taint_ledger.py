@@ -17,7 +17,6 @@ from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
     SchemaMigration,
-    configured_relational_dialect,
     open_relational_store,
 )
 from openprogram.state.secrets.removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
@@ -105,37 +104,6 @@ _TAINT_MIGRATIONS = (
                 scope_id TEXT NOT NULL,
                 policy_json TEXT NOT NULL,
                 updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_taint_policy_scope
-                ON taint_policy_rules(scope_type, scope_id);
-        """,
-        sql_postgres="""
-            CREATE TABLE IF NOT EXISTS session_taint_labels (
-                session_id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL DEFAULT 'default',
-                org_id TEXT,
-                tier TEXT NOT NULL DEFAULT 'trusted_owner',
-                tainted INTEGER NOT NULL DEFAULT 0,
-                suspicious INTEGER NOT NULL DEFAULT 0,
-                secret_bearing INTEGER NOT NULL DEFAULT 0,
-                sources_json TEXT NOT NULL DEFAULT '[]',
-                patterns_json TEXT NOT NULL DEFAULT '[]',
-                fingerprints_json TEXT NOT NULL DEFAULT '[]',
-                origins_json TEXT NOT NULL DEFAULT '[]',
-                inherited_from TEXT,
-                observation_count INTEGER NOT NULL DEFAULT 0,
-                created_at DOUBLE PRECISION NOT NULL,
-                updated_at DOUBLE PRECISION NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_taint_sessions_ws_tier
-                ON session_taint_labels(workspace_id, tier, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS taint_policy_rules (
-                scope_key TEXT PRIMARY KEY,
-                scope_type TEXT NOT NULL,
-                scope_id TEXT NOT NULL,
-                policy_json TEXT NOT NULL,
-                updated_at DOUBLE PRECISION NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_taint_policy_scope
                 ON taint_policy_rules(scope_type, scope_id);
@@ -419,7 +387,6 @@ class TaintLedgerStore:
         store: RelationalStore | None = None,
     ) -> None:
         self._lock = threading.RLock()
-        self.dialect = configured_relational_dialect() if store is None else store.dialect
         resolved = db_path or (get_state_dir() / "audit" / "taint_ledger.sqlite")
         self.db_path = resolved
         if store is not None:
@@ -533,10 +500,7 @@ class TaintLedgerStore:
                 ),
             )
             if int(getattr(inserted, "rowcount", 0) or 0) == 0:
-                lock_sql = "SELECT * FROM session_taint_labels WHERE session_id = ?"
-                if self.dialect == "postgres":
-                    lock_sql += " FOR UPDATE"
-                row = self._store.fetchone(lock_sql, (sid,))
+                row = self._store.fetchone("SELECT * FROM session_taint_labels WHERE session_id = ?", (sid,))
                 if row is not None:
                     cur = self._row_to_record(row)
                     new_tier = max_tier(cur.tier, obs_tier)
@@ -768,15 +732,7 @@ class TaintLedgerStore:
                     if not (st == "workspace" and sid == workspace_id):
                         continue
                 elif org_id is not None:
-                    if st == "org":
-                        if sid != org_id:
-                            continue
-                    elif st == "workspace":
-                        from openprogram.state.org_hierarchy import workspace_belongs_to_org
-
-                        if not workspace_belongs_to_org(sid, org_id):
-                            continue
-                    else:
+                    if not (st == "org" and sid == org_id):
                         continue
             else:
                 if workspace_id and st == "workspace" and sid != workspace_id:
@@ -795,32 +751,6 @@ class TaintLedgerStore:
                 "updated_at": float(r["updated_at"]),
             })
         return out
-
-    def purge_workspace(self, workspace_id: str, *, dry_run: bool = False) -> dict[str, int]:
-        """Purge workspace session taint labels and workspace-scoped taint policies."""
-        ws = str(workspace_id or "").strip()
-        if not ws:
-            raise ValueError("workspace_id is required")
-        with self._lock, self._store.transaction():
-            sess_cnt = int(
-                (self._store.fetchone("SELECT COUNT(*) AS c FROM session_taint_labels WHERE workspace_id = ?", (ws,)) or {"c": 0})["c"]
-            )
-            pol_cnt = int(
-                (
-                    self._store.fetchone(
-                        "SELECT COUNT(*) AS c FROM taint_policy_rules WHERE scope_type = 'workspace' AND scope_id = ?",
-                        (ws,),
-                    )
-                    or {"c": 0}
-                )["c"]
-            )
-            if not dry_run:
-                self._store.execute("DELETE FROM session_taint_labels WHERE workspace_id = ?", (ws,))
-                self._store.execute(
-                    "DELETE FROM taint_policy_rules WHERE scope_type = 'workspace' AND scope_id = ?",
-                    (ws,),
-                )
-        return {"sessions": sess_cnt, "policies": pol_cnt}
 
 
 _LEDGER_LOCK = threading.Lock()
@@ -850,7 +780,6 @@ def has_taint_ledger_store() -> bool:
     cur_dir = str(get_state_dir())
     return (
         (_DEFAULT_LEDGER is not None and _DEFAULT_LEDGER_STATE_DIR == cur_dir)
-        or configured_relational_dialect() == "postgres"
         or (get_state_dir() / "audit" / "taint_ledger.sqlite").exists()
     )
 

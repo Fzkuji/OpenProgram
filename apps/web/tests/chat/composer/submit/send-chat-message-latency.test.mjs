@@ -44,7 +44,8 @@ globalThis.WebSocket = { OPEN: 1 };
 const { setSocket } = await import("../../../../lib/net/ws/socket.ts");
 const { selectRow, useSessionStore } = await import("../../../../lib/session-store/index.ts");
 const pending = await import("../../../../lib/chat/send/pending-user-text.ts");
-const { sendChatMessage } = await import("../../../../components/chat/composer/submit/send-chat-message.ts");
+const { directSender } = await import("../../../_support/direct-send.mjs");
+const sendChatMessage = await directSender();
 const follow = await import("../../../../lib/chat/history/chat-scroll.ts");
 
 function reset(sid) {
@@ -58,10 +59,9 @@ test("socket write immediately paints pending user row before delayed ACK", () =
   const sid = "s_latency_ack";
   reset(sid);
   const frames = [];
-  let sentCleanup = 0;
   setSocket({ readyState: 1, send(payload) { frames.push(JSON.parse(payload)); } });
   assert.equal(sendChatMessage({
-    text: "delayed", sessionId: sid, thinking: "medium", webSearchEnabled: false, onSent: () => { sentCleanup += 1; },
+    text: "delayed", sessionId: sid, thinking: "medium", webSearchEnabled: false,
   }), true);
   const state = useSessionStore.getState();
   assert.equal(frames.length, 1);
@@ -70,7 +70,6 @@ test("socket write immediately paints pending user row before delayed ACK", () =
   assert.equal(row.role, "user");
   assert.equal(row.content, "delayed");
   assert.equal(row.status, "pending");
-  assert.equal(sentCleanup, 1);
   assert.equal(follow.peekTakeLatest(sid, sid)?.turnSeed, row.id);
   assert.equal(follow.peekTakeLatest(sid, follow.defaultScrollerKey(sid, true)), null);
 });
@@ -89,15 +88,13 @@ test("background send notes the peer scroller key, not live focus", () => {
   assert.equal(follow.peekTakeLatest("other", "other"), null);
 });
 
-test("socket failure leaves draft reservation and paints no optimistic row", () => {
+test("socket failure paints no optimistic row", () => {
   const sid = "s_latency_socket_failure";
   reset(sid);
-  let sentCleanup = 0;
   setSocket({ readyState: 1, send() { throw new Error("closed during write"); } });
   assert.equal(sendChatMessage({
-    text: "keep me", sessionId: sid, thinking: "medium", webSearchEnabled: false, onSent: () => { sentCleanup += 1; },
+    text: "keep me", sessionId: sid, thinking: "medium", webSearchEnabled: false,
   }), false);
   assert.equal(useSessionStore.getState().messageOrder[sid]?.length ?? 0, 0);
   assert.equal(pending.getPendingUserText(sid), undefined);
-  assert.equal(sentCleanup, 0);
 });

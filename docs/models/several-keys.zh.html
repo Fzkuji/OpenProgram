@@ -63,7 +63,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">行上显示</th><th scope="col">会怎样，怎么处理</th></tr></thead>
 <tbody>
-<tr><th scope="row">14:32 恢复</th><td>被限流：在那之前跳过，到时自动恢复使用</td></tr>
+<tr><th scope="row">gemini-2.5-pro 暂停使用，14:32 恢复</th><td>只有这个模型的限流或额度到了上限：在那之前用它时跳过这个密钥，其他模型照常可用</td></tr>
+<tr><th scope="row">14:32 恢复</th><td>整个账号被限流：在那之前跳过，到时自动恢复使用</td></tr>
 <tr><th scope="row">额度用完</th><td>额度重置前跳过。Provider 卡片上的<strong>充值</strong>会打开这一行</td></tr>
 <tr><th scope="row">密钥无效</th><td>Provider 拒绝了它。<strong>更换</strong>把新密钥粘贴到同一行，名称和位置不变</td></tr>
 <tr><th scope="row">需要重新登录</th><td>登录已失效。<strong>重新登录</strong>更新同一行</td></tr>

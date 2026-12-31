@@ -6,7 +6,7 @@ const {
   WebContentsView,
   Menu,
   dialog,
-  ipcMain: nativeIpcMain,
+  ipcMain,
   powerSaveBlocker,
   Notification,
   session,
@@ -33,16 +33,10 @@ const {
 } = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
 const { SILENT_NOTICE_MS, hasServedWorkerPid, liveWorkerPid, probeLocalHealth, restoreRunning, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
-const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
-const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
-const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
-const uiVerificationGuard = createUiVerificationGuard(nativeIpcMain);
-const { ipcMain } = uiVerificationGuard;
 // The keys in force (Settings → Keyboard shortcuts), sent by the App windows.
 const { createKeybindings, registerSystemShortcuts } = require("./main/keybindings");
 const keybindings = createKeybindings();
 const { resolvePackagedWorker } = require("./main/self-update/packaged-runtime");
-const { loadInstance, resolveInstanceWorker } = require("./main/instance");
 const { useBrowserUserAgent, forgetClearanceOnChange } = require("./main/web-views/webtab-user-agent");
 const { readClientHints, registerClientHints } = require("./main/web-views/webtab-client-hints");
 const webTabPermissions = require("./main/web-views/webtab-permissions");
@@ -132,21 +126,13 @@ const {
   registerWindowZoomIpc,
 } = require("./main/windows/window-zoom");
 
-const INSTANCE = loadInstance(process.resourcesPath, app.isPackaged);
 // How the shell loader started this process (apps/desktop/shell/loader.js).
 // Null in embedded mode, where this file starts itself.
 let shellContext = null;
-if (INSTANCE.development) {
-  // Its own name and userData: window state, the single-instance lock and
-  // Chromium storage stay apart from the stable App's.
-  app.setName(INSTANCE.name);
-  app.setPath("userData", path.join(app.getPath("appData"), INSTANCE.name));
-}
 // 单实例：worker 单端口。端口由 worker 在本账户第一次启动时选定并记在
 // <state>/web-port（通常 18100），App 只读这些文件，见
 // main/worker/web-port.js 和 docs/reference/design/cli/single-port.html。
 const WEB_PORT_FILES = {
-  instance: INSTANCE,
   stateDir: webPort.stateDirectory(),
 };
 const WEB_PORT_CHOICE = webPort.resolveWebPort(WEB_PORT_FILES);
@@ -154,11 +140,9 @@ const WEB_PORT = String(WEB_PORT_CHOICE.port);
 const START_URL =
   process.env.OPENPROGRAM_DESKTOP_URL || `http://127.0.0.1:${WEB_PORT}/chat`;
 const UI_ORIGIN = new URL(START_URL).origin;
-const selfUpdateReopen = createSelfUpdateReopen({ argv: process.argv, origin: UI_ORIGIN });
 const {
   OPEN_SESSION_FLAG,
   OPEN_SESSION_ID,
-  protocolSchemeForInstance,
   parseSessionFromUrl,
   parseOpenSessionArg,
   createChatLinks,
@@ -712,7 +696,7 @@ function handleHotSwitch() {
 }
 
 function ensureDesktopUpdates() {
-  if (!INSTANCE.development && !desktopUpdates) initializeDesktopUpdates();
+  if (!desktopUpdates) initializeDesktopUpdates();
   return desktopUpdates;
 }
 
@@ -804,8 +788,8 @@ function playSystemSound(name) {
   }
 }
 
-// Notifications and keep-awake are reported by every app window; the
-// service collapses them into one notification and one power hold.
+// The Worker tells this process what to notify the user of; every app window
+// reports running and waiting chats, which the service collapses into one power hold.
 function registerAttentionIpc() {
   const attention = new DesktopAttentionService({
     statePath: path.join(app.getPath("userData"), "attention-prefs.json"),
@@ -816,28 +800,18 @@ function registerAttentionIpc() {
     notificationsSupported: () => Notification.isSupported(),
     powerSaveBlocker,
     isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
+    secondsSinceInput: () => {
+      const { powerMonitor } = require("electron");
+      return powerMonitor.getSystemIdleState(1) === "locked" ? Infinity : powerMonitor.getSystemIdleTime();
+    },
+    text,
     onBusyChange: (busy) => {
       desktopUpdates?.notifyBusyChanged(busy);
       taskbar?.setBusy(busy);
     },
     onWaitingChange: (count) => { taskbar?.setWaiting(count); },
-    onAttention: (senderId) => {
-      const open = appWindows();
-      taskbar?.flash(open.find((win) => win.webContents.id === senderId) || open[0]);
-    },
-    openSession: (senderId, sessionId) => {
-      const sender = BrowserWindow.getAllWindows().find((candidate) =>
-        !candidate.isDestroyed() && candidate.webContents.id === senderId,
-      );
-      // Any window can be the first to report. The page of a full window brings the small one forward that has it.
-      const small = sender && isSmallWindow(contextsByBrowserWindowId.get(sender.id)?.id);
-      const win = (small ? pageWindow() : sender) || sender || appWindows()[0];
-      if (!win) return;
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-      if (sessionId) win.webContents.send("attention:open-session", sessionId);
-    },
+    onAttention: () => { taskbar?.flash(appWindows()[0]); },
+    openSession: (sessionId) => { if (sessionId) openSessionInMainWindow(sessionId); else showMainWindow(); },
     emit: (prefs) => {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send("attention:prefs", prefs);
@@ -871,10 +845,6 @@ function registerAttentionIpc() {
     if (!appDocumentWindow(event)) return attention.getPrefs();
     return attention.setPrefs(patch);
   });
-  ipcMain.on("attention:notify", (event, request) => {
-    if (!appDocumentWindow(event)) return;
-    attention.notify(event.sender.id, request);
-  });
   ipcMain.on("attention:waiting", (event, count) => {
     if (!appDocumentWindow(event)) return;
     track(event.sender);
@@ -890,8 +860,9 @@ function registerAttentionIpc() {
 // agent 接管内置浏览器的数据面通道：后端 browser 工具（engine=auto/app）经
 // CDP attach 这里的可见 web tab。Electron 默认只绑 127.0.0.1，不对外暴露；
 // 9222 留给后端 sidecar Chrome，互不冲突。必须在 app ready 之前设置。
+// The browser tool attaches to this port (openprogram/programs/applications/browser/app_endpoint.py).
 // An update's trial leaves the port to the running App (main/self-update/trial-sandbox.js).
-if (!trialSandbox.inTrial()) app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort));
+if (!trialSandbox.inTrial()) app.commandLine.appendSwitch("remote-debugging-port", "9223");
 
 // Nothing here is encrypted with a key of the user's keychain (safeStorage on
 // Windows only, main/terminal/terminal-text-cipher.js; cookie encryption off): Chromium is never to look for one there, or in the
@@ -967,8 +938,7 @@ function isErrorPageUrl(url) {
  */
 function appInstallInProgress() {
   if (shellContext?.switchingInProgress?.()) return true;
-  // The stable installers' lock says nothing about the development runtime.
-  if (!app.isPackaged || INSTANCE.development) return false;
+  if (!app.isPackaged) return false;
   return installInProgress(installLockPath(process.execPath));
 }
 
@@ -1166,10 +1136,7 @@ function spawnWorker(action = "start") {
   delete env.PYTHONHOME;
   delete env.PYTHONPATH;
   let launch;
-  if (INSTANCE.development) {
-    launch = resolveInstanceWorker(INSTANCE);
-    Object.assign(env, launch.env);
-  } else if (app.isPackaged) {
+  if (app.isPackaged) {
     env.OPENPROGRAM_IMMUTABLE_RUNTIME = "1";
     launch = resolvePackagedWorker(process.resourcesPath, app.getVersion());
     Object.assign(env, launch.env);
@@ -1313,9 +1280,7 @@ async function authenticatedStartUrl(notePortHeld) {
     if (direct) return direct;
     return resolveAuthenticatedStartUrl(START_URL, process.env, undefined, notePortHeld);
   }
-  const launch = INSTANCE.development
-    ? resolveInstanceWorker(INSTANCE)
-    : resolvePackagedWorker(process.resourcesPath, app.getVersion());
+  const launch = resolvePackagedWorker(process.resourcesPath, app.getVersion());
   const env = { ...process.env, ...launch.env };
   const direct = await resolveDirectAuthenticatedStartUrl(START_URL, stateDirForEnv(env));
   if (direct) return direct;
@@ -1365,7 +1330,7 @@ async function runningWorkerVersion(authenticatedUrl, prefetchedHealth = null) {
 
 /** The version a worker on this port should run, or null when any may. */
 function expectedWorkerVersion() {
-  if (INSTANCE.development || !app.isPackaged || process.env.OPENPROGRAM_DESKTOP_URL) return null;
+  if (!app.isPackaged || process.env.OPENPROGRAM_DESKTOP_URL) return null;
   if (shellContext) return shellContext.versionId && !shellContext.switchingInProgress?.() ? runningReleaseVersion() : null;
   return app.getVersion();
 }
@@ -1568,15 +1533,13 @@ async function runWindowRecoveryProbe(ctx) {
     if (action === "spawn" || action === "restart") {
       spawnWorker(action === "restart" ? "restart" : "start");
     } else if (action === "load" && !ctx.win.isDestroyed()) {
-      const resolved = await selfUpdateReopen.resolveStartUrl(ctx, authenticated);
-      if (ctx.win.isDestroyed()) return;
       if (!workerRestartSettled() || workerVersionRestart || workerSwitching()) {
         startRecoveryCycle(state);
         return;
       }
       if (state.timer !== null) clearInterval(state.timer);
       state.timer = null;
-      const startUrl = applyPendingOpenSession(ctx, resolved);
+      const startUrl = applyPendingOpenSession(ctx, authenticated);
       ctx.watchInitialPage?.(startUrl);
       void ctx.win.loadURL(startUrl).catch(() => {});
     }
@@ -2824,9 +2787,9 @@ function restartToUpdateItems() {
 
 function applicationMenu(settingsItem) {
   return {
-    label: INSTANCE.name,
+    label: "OpenProgram",
     submenu: [
-      { role: "about", label: text(`About ${INSTANCE.name}`, `关于 ${INSTANCE.name}`) },
+      { role: "about", label: text("About OpenProgram", "关于 OpenProgram") },
       ...(shellContext?.openRecovery ? [goBackMenuItem()] : []),
       ...restartToUpdateItems(),
       { type: "separator" },
@@ -2834,11 +2797,11 @@ function applicationMenu(settingsItem) {
       { type: "separator" },
       { role: "services" },
       { type: "separator" },
-      { role: "hide", label: text(`Hide ${INSTANCE.name}`, `隐藏 ${INSTANCE.name}`) },
+      { role: "hide", label: text("Hide OpenProgram", "隐藏 OpenProgram") },
       { role: "hideOthers" },
       { role: "unhide" },
       { type: "separator" },
-      { role: "quit", label: text(`Quit ${INSTANCE.name}`, `退出 ${INSTANCE.name}`) },
+      { role: "quit", label: text("Quit OpenProgram", "退出 OpenProgram") },
     ],
   };
 }
@@ -3009,10 +2972,6 @@ const ensureMainWindow = createMainWindowGate({
   windows,
   createWindow,
 });
-registerReopenIpc({ ipcMain, windows, recovery: selfUpdateReopen, origin: UI_ORIGIN });
-registerUiVerificationIpc({ ipcMain, windows, app, origin: UI_ORIGIN,
-  request: selfUpdateReopen.requestVerification, guard: uiVerificationGuard,
-  sealedVersion: () => shellContext });
 
 async function createWindow(options = {}) {
   const state = loadWindowState();
@@ -3166,7 +3125,6 @@ async function createWindow(options = {}) {
   win.once("ready-to-show", revealWindow);
   // External links from the app itself (not web tabs) open in the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (uiVerificationGuard.blocked(win.webContents)) return { action: "deny" };
     try {
       const u = new URL(url);
       if (u.protocol === "http:" || u.protocol === "https:") shell.openExternal(url);
@@ -3179,7 +3137,6 @@ async function createWindow(options = {}) {
   // bridge is exposed to whatever document runs there. Remote links
   // (docs footer, message content) go to the system browser instead.
   win.webContents.on("will-navigate", (e, url) => {
-    if (uiVerificationGuard.blocked(win.webContents)) { e.preventDefault(); return; }
     try {
       const dest = new URL(url);
       if (dest.origin === UI_ORIGIN) return;
@@ -3205,12 +3162,8 @@ async function createWindow(options = {}) {
     // The real UI is back: the picture it stood in for is done with.
     if (windowId === "main" && updateSnapshot && !isErrorPageUrl(url)) forgetUpdateSnapshot();
     clearOwnedViews(ctx);
-    selfUpdateReopen.observeNavigation(ctx, url);
   });
-  win.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-    if (isMainFrame) selfUpdateReopen.observeNavigation(ctx, url);
-  });
-  const rawStartUrl = await selfUpdateReopen.resolveStartUrl(ctx, await resolveStartUrl());
+  const rawStartUrl = await resolveStartUrl();
   if (win.isDestroyed()) return ctx;
   const startUrl = typeof applyPendingOpenSession === "function"
     ? applyPendingOpenSession(ctx, rawStartUrl)
@@ -3664,6 +3617,13 @@ function initDeferredDesktopServices() {
     registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation, selectionToolbar, liveControl: liveControlBar });
     workerTray?.render?.();
   });
+  if (!trialSandbox.inTrial()) {
+    const quitting = new AbortController();
+    app.once("will-quit", () => quitting.abort());
+    // The address of a Worker that does not run is asked of Python: only one that answers is asked for notices.
+    void desktopAttention?.watch(async (...request) =>
+      (await probeLocalHealth(HEALTH_URL, 1000)).healthy ? postWorkerJson(...request) : null, { signal: quitting.signal });
+  }
   embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
     ipcMain, desktopCapturer: require("electron").desktopCapturer, screen: require("electron").screen,
     systemPreferences, requestScreenPermission,
@@ -3686,15 +3646,9 @@ function initDeferredDesktopServices() {
       return wc.mainFrame;
     },
   });
-  // The development App moves with each deploy, never by release updates.
-  if (!INSTANCE.development) {
-    initializeDesktopUpdates();
-    void desktopUpdates.removeOldPackages();
-  }
-  registerProtocolClient(app, {
-    scheme: protocolSchemeForInstance(INSTANCE),
-    isPackaged: Boolean(app.isPackaged),
-  });
+  initializeDesktopUpdates();
+  void desktopUpdates.removeOldPackages();
+  registerProtocolClient(app, { isPackaged: Boolean(app.isPackaged) });
   buildMenu();
   createBackgroundTray();
 }
@@ -3758,6 +3712,15 @@ const registerMainWindow = () => registerSingleMainWindow({
     });
     require("./main/files/open-default").registerOpenFileIpc({
       ipcMain, shell, fs, path, platform: process.platform, contextForSender, openText: editors.openText,
+    });
+    require("./main/files/pick-folder").registerPickFolderIpc({
+      ipcMain,
+      dialog,
+      fs,
+      path,
+      home: app.getPath("home"),
+      contextForSender,
+      title: () => text("Select working directory", "选择工作目录"),
     });
     registerUpdateIpc();
     registerAttentionIpc();
@@ -3850,7 +3813,7 @@ function registerAppShell() {
   if (taskbar) app.on("browser-window-created", (_event, win) => taskbar.adopt(win));
   const explorer = require("./main/windows/explorer-menu");
   const explorerMenu = explorer.createExplorerMenu({
-    offered: process.platform === "win32" && app.isPackaged && !INSTANCE.development && !trialSandbox.inTrial(),
+    offered: process.platform === "win32" && app.isPackaged && !trialSandbox.inTrial(),
     settingPath: path.join(app.getPath("userData"), explorer.FILE_NAME),
   });
   appLanguage.onChange(() => { void explorerMenu.refresh(); });
@@ -3858,7 +3821,7 @@ function registerAppShell() {
   const windowShell = require("./main/windows/window-shell");
   windowPins = windowShell.createWindowPins({ filePath: path.join(app.getPath("userData"), windowShell.PINS_NAME) });
   windowShell.registerWindowShellIpc({
-    ipcMain, app, appDocumentWindow, development: INSTANCE.development, explorerMenu,
+    ipcMain, app, appDocumentWindow, explorerMenu,
     windowId: (win) => contextsByBrowserWindowId.get(win.id)?.id || null,
     pins: windowPins,
   });

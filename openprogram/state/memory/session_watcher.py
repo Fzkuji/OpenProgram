@@ -33,77 +33,44 @@ A failed write is recorded at the scope of its cause:
 from __future__ import annotations
 
 import contextlib
-
-import hashlib
 import json
 import logging
 import os
-import tempfile
 import threading
 import time
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform import locking
-
-from . import store
+from . import ingest_state, store
+from ._io import file_lock as _io_file_lock
 from .backend import MemoryWriteFailureCode, WriteFailure
-from openprogram.host._platform.filesystem import replace_file
+from .ingest_state import (
+    CREDENTIAL_REASON_CODES,
+    DEFAULT_POLL_INTERVAL,
+    RETRY_BASE_DELAY,
+    RETRY_MAX_DELAY,
+    SESSION_MAX_ATTEMPTS,
+    SESSION_RETRY_SPACING,
+    STATE_FILE,
+    STATE_VERSION,
+    TRANSIENT_REASON_CODES,
+    WORKSPACE_REASON_CODES,
+    WatcherStateError,
+    _BOOT,
+    empty_state as _empty_state,
+    failure_scope as _scope,
+    retry_due as _due,
+    same_dir as _same_dir,
+    valid_session_entry as _valid_session,
+)
+from .waiting_turns import scheduled_branch as _scheduled_branch
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_IDLE_MINUTES = 20
-DEFAULT_POLL_INTERVAL = 300  # seconds — 5 min, the longest wait between passes
-
-STATE_FILE = "ingest-state.json"
-STATE_VERSION = 1
-
-# A cause that ends by itself: the wait doubles up to RETRY_MAX_DELAY.
-RETRY_BASE_DELAY = DEFAULT_POLL_INTERVAL
-RETRY_MAX_DELAY = 6 * 3600
-# A cause in the conversation: the same input fails the same way, so it
-# gets a few tries an hour apart, then waits for the conversation to move.
-SESSION_MAX_ATTEMPTS = 3
-SESSION_RETRY_SPACING = 3600
-
-# Causes that end by themselves: a provider that is down, slow or rate
-# limited, a lock another writer holds. An idle conversation never changes
-# again, so giving up on one of these would lose it for good once the
-# outage is over; they keep the longest wait instead.
-TRANSIENT_REASON_CODES = frozenset({
-    MemoryWriteFailureCode.MODEL_TRANSPORT,
-    MemoryWriteFailureCode.MODEL_RATE_LIMIT,
-    MemoryWriteFailureCode.MODEL_PROVIDER_INTERNAL,
-    MemoryWriteFailureCode.MODEL_TIMEOUT,
-    MemoryWriteFailureCode.CONCURRENT_UPDATE,
-    MemoryWriteFailureCode.EMBEDDING_UNAVAILABLE,
-})
-# Causes in the writer's sign-in or model, the same for every
-# conversation: a rejected credential, or no model to write on at all.
-CREDENTIAL_REASON_CODES = frozenset({
-    MemoryWriteFailureCode.MODEL_AUTHENTICATION,
-    MemoryWriteFailureCode.MODEL_AUTHORIZATION,
-    MemoryWriteFailureCode.MEMORY_PROVIDER_RESOLUTION_FAILED,
-})
-# Causes in the memory being written to, the same for every conversation
-# that writes there: committed files the writer cannot start from, a Git
-# history that refuses commits.
-WORKSPACE_REASON_CODES = frozenset({
-    MemoryWriteFailureCode.WRITER_PRECONDITION_FAILED,
-    MemoryWriteFailureCode.GIT_COMMIT_FAILED,
-})
-# One per process: a memory stopped in an earlier process gets one more
-# try in this one.
-_BOOT = uuid.uuid4().hex
-
 
 SESSION_PAGE = 500
-
-
-class WatcherStateError(RuntimeError):
-    """The persisted watcher state is unreadable and was not overwritten."""
 
 
 def _watcher_lock_path() -> Path:
@@ -119,126 +86,26 @@ def watcher_lock(*, timeout_s: float = 0.0):
     racing each other's processed state.
     """
     path = _watcher_lock_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    deadline = time.monotonic() + timeout_s
     try:
-        while True:
-            try:
-                locking.flock(handle, locking.LOCK_EX | locking.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise WatcherStateError(
-                        "another memory watcher holds the session-end lock"
-                    ) from None
-                time.sleep(0.05)
-        try:
+        with _io_file_lock(path, timeout_s=timeout_s, mode=0o600, reentrant=False):
             yield
-        finally:
-            try:
-                locking.flock(handle, locking.LOCK_UN)
-            except OSError:
-                pass
-    finally:
-        os.close(handle)
+    except TimeoutError:
+        raise WatcherStateError(
+            "another memory watcher holds the session-end lock"
+        ) from None
 
 
 def _state_path() -> Path:
-    # The personal memory's runtime directory, named directly: the
-    # status of any memory, project ones included, reads it from here.
-    from openprogram.state.store.project.layout import personal_memory_dir
-
-    from .workspace_layout import ensure_runtime_dir
-
-    return ensure_runtime_dir(personal_memory_dir()) / STATE_FILE
-
-
-def _empty_state() -> dict[str, Any]:
-    return {
-        "version": STATE_VERSION, "processed": {}, "sessions": {},
-        "workspaces": {}, "credentials": {},
-    }
-
-
-def _valid_session(value: Any) -> bool:
-    return (
-        isinstance(value, dict)
-        and isinstance(value.get("updated_at"), (int, float))
-        and isinstance(value.get("attempts"), int)
-        and isinstance(value.get("next_at"), (int, float))
-    )
+    return ingest_state.state_path()
 
 
 def load_state() -> dict[str, Any]:
-    """Everything the watcher has recorded.
-
-    A corrupt file is reported rather than treated as empty: read as
-    empty, every session it names would be handed to the model again,
-    which is the expensive way to lose this file.
-    """
-    path = _state_path()
-    if not path.exists():
-        return _empty_state()
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise WatcherStateError(f"watcher state is unreadable: {path}") from exc
-    if not isinstance(payload, dict):
-        raise WatcherStateError(f"watcher state is not an object: {path}")
-    state = _empty_state()
-    processed = payload.get("processed")
-    if isinstance(processed, dict):
-        state["processed"] = {
-            str(key): float(value) for key, value in processed.items()
-            if isinstance(value, (int, float))
-        }
-    for key in ("sessions", "workspaces", "credentials"):
-        value = payload.get(key)
-        if isinstance(value, dict):
-            state[key] = {
-                str(name): entry for name, entry in value.items()
-                if isinstance(entry, dict)
-                and (key != "sessions" or _valid_session(entry))
-            }
-    return state
+    """Everything the watcher has recorded."""
+    return ingest_state.load_state(_state_path())
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    """Replace the state file whole: write, flush, fsync, rename, fsync.
-
-    An interrupted write must not leave half a JSON document behind, so
-    nothing is ever written into the real path directly.
-
-    The second fsync is of the parent directory, and it is what makes the
-    rename durable. Flushing the temp file's contents alone leaves the
-    rename in the directory's own unwritten cache, so a power loss
-    restores the previous state and hands every session it named to the
-    model a second time — one model call per session, for nothing.
-    """
-    path = _state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        prefix="ingest-state-", suffix=".json.tmp", dir=path.parent,
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(
-                {**state, "version": STATE_VERSION},
-                indent=2, ensure_ascii=False,
-            ))
-            handle.flush()
-            os.fsync(handle.fileno())
-        # Records which conversations were fed to the model; owner-only
-        # like the rest of the profile.
-        os.chmod(temporary, 0o600)
-        replace_file(temporary, path)
-        from openprogram.host._platform.filesystem import sync_directory
-
-        sync_directory(path.parent)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    ingest_state.save_state(state, _state_path())
 
 
 def _save_state_safely(state: dict[str, Any]) -> None:
@@ -260,22 +127,11 @@ def _save_processed(processed: dict[str, float]) -> None:
 
 
 def load_retries() -> dict[str, dict[str, Any]]:
-    """Conversations waiting to be offered again, and the ones stopped.
-
-    Unreadable reads as empty: this is what a status shows, and a status
-    must answer.
-    """
+    """Conversations waiting to be offered again, and the ones stopped."""
     try:
         return load_state()["sessions"]
     except WatcherStateError:
         return {}
-
-
-def _same_dir(a: Path | str, b: Path | str) -> bool:
-    try:
-        return Path(a).resolve() == Path(b).resolve()
-    except OSError:
-        return False
 
 
 def retries_for(memory_dir: Path | str) -> dict[str, dict[str, Any]]:
@@ -290,7 +146,7 @@ def retries_for(memory_dir: Path | str) -> dict[str, dict[str, Any]]:
 
 
 def _target_root(session_id: str) -> Path:
-    """The memory this session's background writing lands in."""
+    """The primary memory this session's background writing lands in."""
     try:
         from .project_layer import write_root
 
@@ -300,55 +156,28 @@ def _target_root(session_id: str) -> Path:
     return Path(target) if target is not None else store.root()
 
 
-def _scope(code: str) -> str:
-    if code in TRANSIENT_REASON_CODES:
-        return "transient"
-    if code in CREDENTIAL_REASON_CODES:
-        return "credential"
-    if code in WORKSPACE_REASON_CODES:
-        return "workspace"
-    return "session"
+def _target_roots(session_id: str) -> tuple[Path, ...]:
+    """All memory workspaces a session's dual-layer write may touch."""
+    primary = _target_root(session_id)
+    try:
+        personal = store.root()
+    except Exception:  # noqa: BLE001
+        return (primary,)
+    if _same_dir(primary, personal):
+        return (primary,)
+    return (primary, personal)
 
 
 def _config_digest() -> str:
-    """The user configuration, as a fingerprint: any change to it may be
-    the fix for a stopped cause."""
-    try:
-        from openprogram.state.user.config import read_config
-
-        text = json.dumps(read_config(), sort_keys=True, default=str)
-    except Exception:  # noqa: BLE001 - unreadable reads as one value
-        text = ""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return ingest_state.config_digest()
 
 
 def _logins_digest() -> str:
-    """The profile's stored sign-ins, by name, size and time — never by
-    content: signing in again, or out, changes it."""
-    from openprogram.state.paths import get_state_dir
-
-    digest = hashlib.sha256()
-    auth = get_state_dir() / "auth"
-    try:
-        for path in sorted(auth.rglob("*")):
-            if path.is_file():
-                stat = path.stat()
-                digest.update(
-                    f"{path.relative_to(auth).as_posix()}\0{stat.st_size}"
-                    f"\0{stat.st_mtime_ns}\0".encode()
-                )
-    except OSError:
-        pass
-    return digest.hexdigest()[:16]
+    return ingest_state.logins_digest()
 
 
 def _workspace_digest(memory_dir: Path | str) -> str:
-    from .management.transaction import workspace_revision
-
-    try:
-        return workspace_revision(Path(memory_dir))
-    except OSError:
-        return ""
+    return ingest_state.workspace_digest(memory_dir)
 
 
 def _expire_stops(state: dict[str, Any]) -> bool:
@@ -375,13 +204,9 @@ def _expire_stops(state: dict[str, Any]) -> bool:
 
 
 def _stop(left: WriteFailure, now: float, **fingerprints: str) -> dict[str, Any]:
-    return {
-        "reason": str(left.reason or ""),
-        "reason_code": str(getattr(left, "reason_code", "") or ""),
-        "at": now,
-        "config": _config_digest(),
-        **fingerprints,
-    }
+    return ingest_state.make_stop(
+        left, now, config_fn=_config_digest, **fingerprints,
+    )
 
 
 def _retry_after(
@@ -391,51 +216,17 @@ def _retry_after(
     now: float,
     workspace: Path | str | None = None,
 ) -> dict[str, Any]:
-    """The next retry for a session whose write failed.
-
-    Everything counts per watermark, which only moving on resets.
-    ``attempts`` is every try; ``failures`` the tries that failed in the
-    conversation itself, which stop it at ``SESSION_MAX_ATTEMPTS``;
-    ``backoff`` the transient failures in a row, which set the wait. A
-    transient failure neither spends nor resets ``failures``.
-    """
-    reason_code = str(getattr(left, "reason_code", "") or "")
-    transient = reason_code in TRANSIENT_REASON_CODES
-    same = entry is not None and entry.get("updated_at") == updated_at
-    previous = entry if same else {}
-    attempts = int(previous.get("attempts", 0)) + 1
-    failures = int(previous.get("failures", 0)) + (0 if transient else 1)
-    backoff = int(previous.get("backoff", 0)) + 1 if transient else 0
-    delay = (
-        min(RETRY_BASE_DELAY * 2 ** min(backoff - 1, 32), RETRY_MAX_DELAY)
-        if transient else SESSION_RETRY_SPACING
+    return ingest_state.retry_after(
+        entry,
+        left,
+        updated_at,
+        now,
+        workspace,
+        retry_base_delay=RETRY_BASE_DELAY,
+        retry_max_delay=RETRY_MAX_DELAY,
+        session_retry_spacing=SESSION_RETRY_SPACING,
+        session_max_attempts=SESSION_MAX_ATTEMPTS,
     )
-    return {
-        "updated_at": updated_at,
-        "reason": str(left.reason or ""),
-        "reason_code": reason_code,
-        "workspace": str(workspace) if workspace is not None else None,
-        "attempts": attempts,
-        "failures": failures,
-        "backoff": backoff,
-        "first_at": previous.get("first_at", now),
-        "last_at": now,
-        "next_at": now + delay,
-        "stopped": failures >= SESSION_MAX_ATTEMPTS,
-    }
-
-
-def _due(entry: dict[str, Any] | None, updated_at: float, now: float) -> bool:
-    """Whether a session with this retry entry is offered on this poll.
-
-    A stopped session waits for its conversation to move on; nothing
-    another conversation does, a successful write included, counts.
-    """
-    if entry is None or entry.get("updated_at") != updated_at:
-        return True
-    if entry.get("stopped"):
-        return False
-    return now >= float(entry["next_at"])
 
 
 def _all_sessions(db: Any) -> list[dict[str, Any]]:
@@ -471,7 +262,6 @@ def start_idle_session_watcher(
 
     ``idle_minutes`` left unset follows ``memory.writer.idle_minutes``,
     read again on every pass."""
-    import os
     from . import is_enabled
 
     if not is_enabled():
@@ -580,60 +370,10 @@ def _wait_after_scan(poll_interval: float) -> float:
     return min(float(poll_interval), max(1.0, due - time.time() + 1.0))
 
 
-def _scheduled_branch(rows: list[dict[str, Any]]) -> bool:
-    """Whether a branch ends in an automatic scheduler run."""
-    last_user = next(
-        (row for row in reversed(rows) if row.get("role") == "user"), None
-    )
-    return last_user is not None and last_user.get("source") == "scheduler"
-
-
 def _collect_eligible_messages(db: Any, session_id: str) -> list[dict[str, Any]]:
-    """Collect messages across all eligible active branches of ``session_id``."""
-    if not hasattr(db, "list_branches"):
-        rows = list(db.get_branch(session_id) or [])
-        return [] if _scheduled_branch(rows) else rows
-
-    default_rows = list(db.get_branch(session_id) or [])
-    heads: list[str] = []
-    if hasattr(db, "get_session_meta"):
-        meta = db.get_session_meta(session_id) or {}
-        cur_head = meta.get("last_node_id") or meta.get("head_id")
-        if isinstance(cur_head, str) and cur_head:
-            heads.append(cur_head)
-    elif hasattr(db, "get_session"):
-        sess = db.get_session(session_id) or {}
-        cur_head = sess.get("head_id") or sess.get("last_node_id")
-        if isinstance(cur_head, str) and cur_head:
-            heads.append(cur_head)
-
-    for branch in db.list_branches(session_id) or ():
-        if not isinstance(branch, dict) or branch.get("archived"):
-            continue
-        head = branch.get("head_msg_id")
-        if isinstance(head, str) and head and head not in heads:
-            heads.append(head)
-
-    collected: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-
-    def _extend(branch_rows: list[dict[str, Any]]) -> None:
-        if not branch_rows or _scheduled_branch(branch_rows):
-            return
-        for idx, row in enumerate(branch_rows):
-            row_id = str(row.get("id") or f"#{len(collected)}_{idx}")
-            if row_id not in seen_ids:
-                seen_ids.add(row_id)
-                collected.append(row)
-
-    if default_rows:
-        _extend(default_rows)
-    for head in heads:
-        if default_rows and default_rows[-1].get("id") == head:
-            continue
-        branch_rows = list(db.get_branch(session_id, head) or [])
-        _extend(branch_rows)
-    return collected
+    """Collect messages on the active branch of ``session_id`` (matching the writer)."""
+    rows = list(db.get_branch(session_id) or [])
+    return [] if _scheduled_branch(rows) else rows
 
 
 def _nothing_waits(
@@ -752,8 +492,9 @@ def _scan_locked(
                 due.append(float(entry["next_at"]))
             continue
         target = _target_root(sid)
-        if str(target) in state["workspaces"]:
-            # Its memory is stopped; so is every conversation writing there.
+        targets = _target_roots(sid)
+        if any(str(root) in state["workspaces"] for root in targets):
+            # One of the workspaces this session writes to is stopped.
             continue
         candidates.append((sid, updated_at, entry, target))
 
@@ -777,7 +518,7 @@ def _scan_locked(
     for sid, updated_at, entry, target in candidates:
         if state["credentials"]:
             break
-        if str(target) in state["workspaces"]:
+        if any(str(root) in state["workspaces"] for root in _target_roots(sid)):
             continue
         if _nothing_waits(
             db, sid,

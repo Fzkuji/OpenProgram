@@ -1,8 +1,8 @@
 """What changed on a page of the user's own browser since an agent last saw it.
 
 The user's browsers answer every step with the whole page outline (a YAML
-block after ``- Page Snapshot:``), as Playwright MCP, the AppleScript page
-scripts and the Firefox agent write it. OpenProgram's own browser returns
+block after ``### Snapshot`` from Playwright MCP, after ``- Page Snapshot:``
+from the AppleScript page scripts and the Firefox agent). OpenProgram's own browser returns
 what changed instead, in Playwright's incremental form; this module gives the
 user's browsers the same form, worked out here from two whole outlines:
 
@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_BLOCK = re.compile(r"(- Page Snapshot:\n```yaml\n)(.*?)(\n```)", re.S)
+_BLOCK = re.compile(r"((?:- Page Snapshot:|### Snapshot)\n```yaml\n)(.*?)(\n```)", re.S)
 _REF = re.compile(r"\[ref=(\w+)\]")
 # The changes are used only while they are at most this share of the whole outline.
 _SHORTER = 0.7

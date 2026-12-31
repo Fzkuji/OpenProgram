@@ -131,7 +131,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">身份</th><td>一个带 <code translate="no">clientRequestId</code> 标记的本地行。聊天动作把同一个 id 作为 <code translate="no">metadata.client_request_id</code> 存到 user 节点上，函数分发把它存到预创建的函数运行节点上，所以读取或更新能指明它属于哪次发送。</td></tr>
-<tr><th scope="row">替换</th><td><code translate="no">chat_ack</code> 把本地行改为服务端 id，服务端的行已经到达时则移除它。携带该 <code translate="no">clientRequestId</code> 的 <code translate="no">turn_upsert</code> 或读取即使抢在确认之前也会替换它，确认丢失后的重连会替换被 <code translate="no">settleSendsOnDisconnect</code> 标为 Not sent 的行。函数运行同理；占位在确认或 upsert 时移除。</td></tr>
+<tr><th scope="row">替换</th><td><code translate="no">chat_ack</code> 把本地行改为服务端 id，服务端的行已经到达时则移除它。携带该 <code translate="no">clientRequestId</code> 的 <code translate="no">turn_upsert</code> 或读取即使抢在确认之前也会替换它。确认之前连接关闭时，<code translate="no">settleSendsOnDisconnect</code> 移除本地行；Worker 回答之前，消息保存在<a href="../turn-lifecycle/send-queue-reliability.zh.html#web-queue">发送队列</a>里。函数运行同理；占位在确认或 upsert 时移除。</td></tr>
 <tr><th scope="row">同一个气泡</th><td>行列表在行带 <code translate="no">clientRequestId</code> 时用它作 key（<code translate="no">row-render-key.ts</code> 的 <code translate="no">rowRenderKeys</code>），所以改 id 只是一个保持挂载的行换了字段：气泡从回车起就是同一个 DOM 节点，出现动画只播一次。</td></tr>
 <tr><th scope="row">高度不变</th><td>气泡下的操作行从第一帧就画出，确认前隐藏（<code translate="no">.is-pending</code>），所以确认不会让行变高；气泡从 0.6 到完全不透明是一次过渡。独立的“思考中…”指示也带着空回复的操作行（不可见），所以回复行替换它时什么都不动。</td></tr>
 <tr><th scope="row">替换时不闪</th><td>接替指示的回复行从指示已播放到的位置继续出现动画（<code translate="no">appearProgress</code>、<code translate="no">--appear-delay</code>），不会重新播放。操作行有没有按钮都是一个按钮高，回复结束时不会变高。任何长度下每一行都是 <code translate="no">RecyclableRow</code>：跨过 40 行的回收阈值不会重新挂载。完全在视口上方的行之后变高时，视口跟着移动同样的距离。</td></tr>
@@ -144,12 +144,12 @@
 <tr><th scope="row">一个新回合的开销</th><td>一两行，与对话有多长无关：实时到达的回合和从服务器读来的回合填进同一个有上限的窗口。见<a href="reads.zh.html#window-limit">窗口的上限</a>。</td></tr>
 <tr><th scope="row">外壳变化重画什么</th><td><code translate="no">AppShell</code> 在标签或路由变化时重画。它不带属性的子组件都做了记忆：标签栏、视图控件、右侧面板、欢迎页、页面外壳、聚焦对话的输入框。输入框的环境行和控件组也做了记忆，输入框保持它们的属性稳定（回调、思考档位、联网搜索的来源），所以敲一个键只重画输入区，不重画那些标签。右侧面板下的文件树同样做了记忆。</td></tr>
 <tr><th scope="row">新对话的第一条消息</th><td>草稿发出后沿用同一个对话 id，它的项目会按对话重新解析一次。这期间右侧面板保留这个对话的项目树，所以树不会重新加载，展开的文件夹保持展开。不会显示别的对话的项目。</td></tr>
-<tr><th scope="row">确认前被拒绝</th><td>拒绝响应只标记对应的本地消息行，把服务端文本保存为 <code translate="no">errorDetail</code>，不创建回复。<code translate="no">NotSent</code> 组件在“未发送”后显示该文本。</td></tr>
+<tr><th scope="row">确认前被拒绝</th><td>拒绝响应只移除对应的本地行，不创建回复。队列卡片把这条消息标为“未发送”并显示原因。</td></tr>
 <tr><th scope="row">确认前连接断开</th><td><code translate="no">settleSendsOnDisconnect</code> 将消息标为“发送结果待确认”，将草稿和文件还给输入框，并清除临时运行状态。再次读取时，客户端按请求标识核对服务端已接收的消息。</td></tr>
 <tr><th scope="row">消息分发错误</th><td><code translate="no">operation_error</code> 只有在会话和请求均匹配时才能解除发送等待。处理程序失败时，发送结果仍待确认，输入框恢复草稿和文件。回执恢复流程见<a href="wire.zh.html#wire-protocol">通信协议</a>。</td></tr>
 <tr><th scope="row">没有本地行</th><td>请求失败时，如果没有本地消息行，界面会通过提示显示原因。</td></tr>
-<tr><th scope="row">Worker 忙碌</th><td><code translate="no">run_active</code> 响应通过请求标识匹配发送操作。只有仍待接纳、未关联执行的本地文本可以自动回到<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">原分支</a>的队首。已停止的请求、附件或录制内容需要用户主动重试。若后续消息在排队，客户端会通过 <code translate="no">get_run_state</code> 确认当前回合的状态。</td></tr>
-<tr><th scope="row">插话</th><td>插话行把命令 id 作为 <code translate="no">clientRequestId</code>。当读取或更新交付带这个 id 的行时，reducer 返回 <code translate="no">settleSteers</code> 效果，调用方运行 <code translate="no">settleDelivered</code>，带这个 id 的退回消息也由它落定。这也覆盖读取，帧做不到这一点。</td></tr>
+<tr><th scope="row">Worker 忙碌</th><td>发送带 <code translate="no">wait</code> 时，Worker 保存消息（<code translate="no">chat_waiting</code>）：本地行移除，由队列卡片显示。Worker 版本较旧的已配对电脑返回 <code translate="no">run_active</code>，通过请求标识匹配发送操作，消息留在发送队列里，直到那次运行结束。客户端通过 <code translate="no">get_run_state</code> 确认当前回合。</td></tr>
+<tr><th scope="row">插话</th><td>插话行把消息的 id 作为 <code translate="no">clientRequestId</code>。当读取或更新交付带这个 id 的行时，reducer 返回 <code translate="no">settle_steer</code> 效果，调用方运行 <code translate="no">settleDelivered</code>，把消息从发送队列移除。队列卡片隐藏 Worker 列表中带这个 id 的条目。这也覆盖读取，帧做不到这一点。</td></tr>
 </tbody>
 </table>
 <h2 id="optimistic-writes">乐观写入</h2>

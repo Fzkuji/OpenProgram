@@ -197,7 +197,7 @@ def _validate_agent_id(agent_id: str) -> str | None:
     return f"[manage_session error] unknown agent_id {aid!r} — pass a built-in or saved Agent id."
 
 
-def _caller_security_context(db) -> tuple[bool, str | None]:
+def caller_security_context(db) -> tuple[bool, str | None]:
     """Return ``(is_owner, caller_active_permission_mode)`` for privilege checks."""
     from openprogram.runtime.permissions.modes import normalize_permission
     from openprogram.state.authority import normalize_authority
@@ -274,7 +274,7 @@ def _check_mutation_security(db, requested_perm: str = "") -> tuple[str | None, 
     """
     from openprogram.runtime.permissions.modes import VALID_PERMISSION, normalize_permission
 
-    is_owner, caller_mode = _caller_security_context(db)
+    is_owner, caller_mode = caller_security_context(db)
     if not is_owner:
         return None, caller_mode, "[manage_session error] only owner turns may create, update, or sync sessions."
     if caller_mode == "plan":
@@ -616,8 +616,10 @@ def _action_update(
 
     # 3. Apply validated mutations.
     changes: list[str] = []
+    told: dict[str, Any] = {}
     if (title or "").strip():
         db.update_session(sid, title=title.strip())
+        told["title"] = title.strip()
         changes.append(f"title={title.strip()!r}")
 
     if resolved_workdir is not None:
@@ -664,10 +666,14 @@ def _action_update(
 
     if archived is not None:
         db.set_archived(sid, bool(archived))
+        told["archived"] = bool(archived)
         changes.append(f"archived={bool(archived)}")
 
     if not changes:
         return f"[manage_session] no changes requested for {sid}."
+    if told:
+        from openprogram.runtime.harnesses.archive_sync import schedule_sync
+        schedule_sync(sid, **told, store=db)
     return f"[manage_session] updated {sid}: {', '.join(changes)}."
 
 

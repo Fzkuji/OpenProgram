@@ -4,9 +4,6 @@
     "load_mcp_servers import": 1
   },
   "openprogram/interfaces/server/frontend.py": {
-    "mount_frontend.<locals>._get_proxy_client import": 1,
-    "mount_frontend.<locals>._proxy_http import": 1,
-    "mount_frontend.<locals>._proxy_next_ws import": 1,
     "watch_frontend file": 1
   },
   "openprogram/interfaces/server/lan_listener.py": {
@@ -25,9 +22,6 @@
   "openprogram/interfaces/server/remote_machines/forward.py": {
     "Upstream._open file": 1,
     "Upstream._open import": 1
-  },
-  "openprogram/interfaces/server/remote_machines/mesh_bridge.py": {
-    "find_owner import": 1
   },
   "openprogram/interfaces/server/routes/catalog/applications.py": {
     "register.<locals>.close_application.<locals>.apply database": 1,
@@ -71,9 +65,6 @@
     "invoke file": 1,
     "invoke import": 1
   },
-  "openprogram/interfaces/server/routes/execution/goal.py": {
-    "register.<locals>.goal_queue import": 1
-  },
   "openprogram/interfaces/server/routes/execution/lifecycle.py": {
     "register.<locals>._command import": 1
   },
@@ -98,11 +89,8 @@
   },
   "openprogram/interfaces/server/routes/openai_compatible.py": {
     "_chunks import": 1,
-    "apply_v1_guardrails_async import": 1,
-    "lookup_v1_response_cache_async import": 1,
     "register.<locals>.chat_completions import": 1,
-    "register.<locals>.list_models import": 1,
-    "store_v1_response_cache_async import": 1
+    "register.<locals>.list_models import": 1
   },
   "openprogram/interfaces/server/routes/performance_frames.py": {
     "register.<locals>._performance_frames import": 1
@@ -139,7 +127,6 @@
     "create_app.<locals>._stop_execution_event_effects import": 1,
     "create_app.<locals>._stop_index_refresh import": 1,
     "create_app.<locals>._stop_mcp_servers import": 1,
-    "create_app.<locals>._stop_mesh_relay_rpc import": 1,
     "create_app.<locals>._subscribe_event_bus import": 1
   },
   "openprogram/interfaces/server/server_runtime/slow_replies.py": {
@@ -192,14 +179,14 @@
   },
   "openprogram/interfaces/server/websocket_actions/chat/turn.py": {
     "_handle_chat file": 1,
-    "_handle_chat import": 1,
     "_join_and_read import": 1,
     "_reserve_and_commit import": 1,
     "_reserve_run import": 1,
     "_resolve_side_branch import": 1,
     "_send_chat_ack file": 1,
     "_send_chat_ack import": 1,
-    "_send_repeat_refusal import": 1
+    "_send_repeat_refusal import": 1,
+    "start_message import": 1
   },
   "openprogram/interfaces/server/websocket_actions/chat/turn_local_command.py": {
     "_run_local_command folder": 1,
@@ -316,9 +303,6 @@
     "QueuedWebSocket._enqueue import": 1,
     "QueuedWebSocket._sender import": 1
   },
-  "openprogram/operations/mesh/p2p_nat.py": {
-    "map_upnp_igd_async import": 1
-  },
   "openprogram/operations/project_logo.py": {
     "generate_project_logo import": 1
   },
@@ -335,11 +319,6 @@
     "CanonicalAgentEntry._stopped_by_mark file": 1,
     "CanonicalAgentEntry.activate file": 1,
     "CanonicalAgentEntry.activate import": 1
-  },
-  "openprogram/runtime/evals/live_hook.py": {
-    "LiveGuardrailRegistry.aevaluate_live database": 1,
-    "StreamingGuardrailFilter.afinish database": 1,
-    "StreamingGuardrailFilter.apush database": 1
   },
   "openprogram/runtime/execution/control/submission.py": {
     "submit_execution_control import": 1

@@ -38,8 +38,11 @@ def _tool(name, fields, seen):
     ("Bash", "bash", {"command": "pwd"}),
     ("Read", "read", {"file_path": "/tmp/example"}),
     ("ToolSearch", "tool_search", {"query": "select:report"}),
+    # A conversation that loaded them before still calls them so.
+    ("cron", "scheduler", {"action": "list"}),
+    ("pdf", "read", {"file_path": "/tmp/example.pdf"}),
 ])
-def test_claude_spelling_uses_available_tool(called, available, args):
+def test_claude_spelling_or_former_name_uses_available_tool(called, available, args):
     seen = []
     field = "select" if available == "tool_search" else next(iter(args))
     result = _call(called, args, [_tool(available, {field: {"type": "string"}}, seen)])

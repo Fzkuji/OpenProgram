@@ -14,7 +14,7 @@ installLoader({
     "@/lib/net/fetch-client": "export const jsonFetch = async (url, init) => { const { path } = JSON.parse(init.body); globalThis.__log.push([url, path]); if (globalThis.__state.refused) throw Object.assign(new Error('not a file'), { status: 404 }); return { path: globalThis.__state.resolved ?? path }; };",
     "@/lib/net/ws/socket": "export const getSocket = () => globalThis.__state.socket ?? null;",
     "@/lib/net/ws/ws-request": "export const wsRequest = async (action, payload) => { globalThis.__log.push([action, payload.path, ...(payload.machine_id ? [payload.machine_id] : [])]); return globalThis.__state.created; };",
-    "@/lib/projects/list-projects": "export const listSessionProjects = async () => ({ projects: globalThis.__state.projects });",
+    "@/lib/projects/list-projects": "export const listSessionProjects = async () => ({ projects: globalThis.__state.projects }); export const forgetProjectLists = () => globalThis.__log.push(['forget_projects']);",
     "@/lib/session-store": "export const useSessionStore = { getState: () => ({ setPendingProject: (chat, project) => globalThis.__log.push(['project', chat, project]) }) };",
     "@/lib/tabs/navigation/open-session": "export const openNewChat = () => 'draft-1';",
     "./bridge-events": "export const showCenterSurface = () => true;",
@@ -52,7 +52,7 @@ test("a folder becomes the project of a new chat once the worker is connected", 
   state.socket = { readyState: 1 };
   window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
   await opening;
-  assert.deepEqual(log, [["create_project", "C:\\work"], ["project", "draft-1", "p1"]]);
+  assert.deepEqual(log, [["create_project", "C:\\work"], ["forget_projects"], ["project", "draft-1", "p1"]]);
 });
 
 test("a file opens beside a new chat of its project and is named in the message box", async () => {
@@ -76,7 +76,7 @@ test("a WSL folder opened in the Explorer is the project of its distribution", a
   log.length = 0;
   state.created = { ok: true, project: { id: "p4", path: "/home/me/my app", machine_id: "ubuntu" } };
   await openPathFromSystem({ kind: "folder", path: "\\\\wsl.localhost\\ubuntu-24.04\\home\\me\\my app" });
-  assert.deepEqual(log, [["create_project", "/home/me/my app", "ubuntu"], ["project", "draft-1", "p4"]]);
+  assert.deepEqual(log, [["create_project", "/home/me/my app", "ubuntu"], ["forget_projects"], ["project", "draft-1", "p4"]]);
   log.length = 0;
   state.projects = [{ id: "here", path: "/home/me" }, { id: "p4", path: "/home/me/my app", machine_id: "ubuntu" }];
   await openPathFromSystem({ kind: "file", path: "\\\\wsl$\\Ubuntu-24.04\\home\\me\\my app\\图 1.png" });

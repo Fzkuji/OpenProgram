@@ -1,6 +1,7 @@
 """GET /api/providers/status and its Refresh, read from a temp ledger and fake providers."""
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -183,6 +184,26 @@ def test_refresh_reads_the_login_again_before_the_quota_and_says_when(client, mo
     # Only the provider that was asked is stamped.
     after = {p["id"]: p for p in client.get("/api/providers/status").json()["providers"]}
     assert after["openrouter"]["checked_at"] is None
+
+
+def test_refresh_answers_without_a_provider_that_takes_too_long(client, monkeypatch):
+    release, late, read = threading.Event(), threading.Event(), []
+
+    def fake_refresh(providers, *, reason, **_):
+        if reason == "manual":
+            read.extend(providers)
+            if "openai-codex" in providers:
+                late.set()
+
+    _hooks(monkeypatch, "openai-codex", reread_login=lambda: release.wait(5))
+    monkeypatch.setattr(quota_fetchers, "refresh", fake_refresh)
+    monkeypatch.setattr(provider_status, "REFRESH_WAIT_S", 0.3)
+    try:
+        assert client.post("/api/providers/status/refresh").status_code == 200
+        assert read == ["openrouter"]
+    finally:
+        release.set()
+    assert late.wait(5), "the slow one is still read, in the background"
 
 
 def test_a_login_that_cannot_be_reread_does_not_fail_refresh(client, monkeypatch):

@@ -507,11 +507,11 @@ def test_a_remotes_switch_connects_the_agents_it_has_connected(fake, monkeypatch
     pid = add_studio(fake)
     remote.set_options(pid, connect_agents=True)
     fake.on("GET", ADDRESS + remote.AGENT_MODELS_PATH,
-            (200, {"agents": {"crush": {"model": "deepseek/deepseek-chat"}}}, {}))
+            (200, {"agents": {"claude_code": {"model": "deepseek/deepseek-chat"}}}, {}))
     entries: dict = {}
     monkeypatch.setattr(stash, "entry", lambda agent_id: entries.get(agent_id))
     monkeypatch.setattr(stash, "connected", lambda: dict(entries))
-    monkeypatch.setattr(base.Agent, "installed", lambda self: self.id == "crush")
+    monkeypatch.setattr(base.Agent, "installed", lambda self: self.id == "claude_code")
     monkeypatch.setattr(remote_picks, "_served", lambda: {f"{pid}/deepseek/deepseek-chat"})
     monkeypatch.setattr(lifecycle, "_follow_settings", lambda agent_id, values: None)
 
@@ -519,11 +519,11 @@ def test_a_remotes_switch_connects_the_agents_it_has_connected(fake, monkeypatch
         entries[agent_id] = {"values": dict(values)}
     monkeypatch.setattr(engine, "connect", connect)
     remote_picks.follow()
-    assert entries["crush"]["values"] == {"model": f"{pid}/deepseek/deepseek-chat"}
+    assert entries["claude_code"]["values"] == {"model": f"{pid}/deepseek/deepseek-chat"}
     # disconnected here by hand: never connected again
     entries.clear()
     remote_picks.follow()
-    assert not entries and remote_picks._load()[remote_picks.auto_key("crush")] == "off"
+    assert not entries and remote_picks._load()[remote_picks.auto_key("claude_code")] == "off"
 
 
 # What this OpenProgram tells another

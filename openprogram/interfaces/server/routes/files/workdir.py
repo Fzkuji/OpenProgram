@@ -5,14 +5,293 @@ listing prior conversation history, and reading the canvas markdown file.
 """
 from __future__ import annotations
 
+import atexit
+from contextlib import suppress
+import json
 import os
+import select
+import subprocess
 import sys
+import threading
 
 from fastapi import Depends
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform.language import tr
 from .limited_callers import refuse_outside_projects
+
+_MACOS_PANEL_HELPER_CODE = r"""
+import ctypes, json, os, select, sys
+
+cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+cg.CGSessionCopyCurrentDictionary.argtypes = []
+cf.CFRelease.restype = None
+cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+sess = cg.CGSessionCopyCurrentDictionary()
+if not sess:
+    sys.stdout.write(json.dumps({"ready": False, "headless": True}) + "\n")
+    sys.stdout.flush()
+    sys.exit(0)
+cf.CFRelease(sess)
+
+objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+objc.objc_getClass.restype = ctypes.c_void_p
+objc.objc_getClass.argtypes = [ctypes.c_char_p]
+objc.sel_registerName.restype = ctypes.c_void_p
+objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+msg_ptr_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+msg_ptr_1ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+msg_ptr_1cstr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(("objc_msgSend", objc))
+msg_cstr_0 = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+msg_void_0 = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+msg_void_1ptr = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+msg_void_1bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(("objc_msgSend", objc))
+msg_bool_1long = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
+msg_long_0 = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+
+CLS_POOL = objc.objc_getClass(b"NSAutoreleasePool")
+CLS_APP = objc.objc_getClass(b"NSApplication")
+CLS_PANEL = objc.objc_getClass(b"NSOpenPanel")
+CLS_STR = objc.objc_getClass(b"NSString")
+CLS_URL = objc.objc_getClass(b"NSURL")
+
+SEL_ALLOC = objc.sel_registerName(b"alloc")
+SEL_INIT = objc.sel_registerName(b"init")
+SEL_DRAIN = objc.sel_registerName(b"drain")
+SEL_SHARED = objc.sel_registerName(b"sharedApplication")
+SEL_POLICY = objc.sel_registerName(b"setActivationPolicy:")
+SEL_ACTIVATE = objc.sel_registerName(b"activateIgnoringOtherApps:")
+SEL_OPEN_PANEL = objc.sel_registerName(b"openPanel")
+SEL_CHOOSE_FILES = objc.sel_registerName(b"setCanChooseFiles:")
+SEL_CHOOSE_DIRS = objc.sel_registerName(b"setCanChooseDirectories:")
+SEL_CREATE_DIRS = objc.sel_registerName(b"setCanCreateDirectories:")
+SEL_MULTI = objc.sel_registerName(b"setAllowsMultipleSelection:")
+SEL_MSG = objc.sel_registerName(b"setMessage:")
+SEL_TITLE = objc.sel_registerName(b"setTitle:")
+SEL_DIR_URL = objc.sel_registerName(b"setDirectoryURL:")
+SEL_ORDER_FRONT = objc.sel_registerName(b"orderFrontRegardless")
+SEL_RUN_MODAL = objc.sel_registerName(b"runModal")
+SEL_ORDER_OUT = objc.sel_registerName(b"orderOut:")
+SEL_URL = objc.sel_registerName(b"URL")
+SEL_PATH = objc.sel_registerName(b"path")
+SEL_UTF8 = objc.sel_registerName(b"UTF8String")
+SEL_STR_UTF8 = objc.sel_registerName(b"stringWithUTF8String:")
+SEL_FILE_URL = objc.sel_registerName(b"fileURLWithPath:")
+
+app = msg_ptr_0(CLS_APP, SEL_SHARED)
+# NSApplicationActivationPolicyAccessory (1): no Dock icon, can present key panels.
+msg_bool_1long(app, SEL_POLICY, 1)
+
+sys.stdout.write(json.dumps({"ready": True}) + "\n")
+sys.stdout.flush()
+
+while True:
+    readable, _, _ = select.select([sys.stdin], [], [], 600.0)
+    if not readable:
+        break
+    line = sys.stdin.readline()
+    if not line:
+        break
+    req = json.loads(line)
+    if req.get("op") == "ping":
+        sys.stdout.write(json.dumps({"ok": True}) + "\n")
+        sys.stdout.flush()
+        continue
+    pool = msg_ptr_0(msg_ptr_0(CLS_POOL, SEL_ALLOC), SEL_INIT)
+    try:
+        panel = msg_ptr_0(CLS_PANEL, SEL_OPEN_PANEL)
+        msg_void_1bool(panel, SEL_CHOOSE_FILES, False)
+        msg_void_1bool(panel, SEL_CHOOSE_DIRS, True)
+        msg_void_1bool(panel, SEL_CREATE_DIRS, True)
+        msg_void_1bool(panel, SEL_MULTI, False)
+        prompt = req.get("prompt") or "Select working directory"
+        ns_prompt = msg_ptr_1cstr(CLS_STR, SEL_STR_UTF8, prompt.encode("utf-8"))
+        msg_void_1ptr(panel, SEL_MSG, ns_prompt)
+        msg_void_1ptr(panel, SEL_TITLE, ns_prompt)
+        start = req.get("start") or ""
+        if start and os.path.isdir(start):
+            ns_start = msg_ptr_1cstr(CLS_STR, SEL_STR_UTF8, start.encode("utf-8"))
+            ns_url = msg_ptr_1ptr(CLS_URL, SEL_FILE_URL, ns_start)
+            msg_void_1ptr(panel, SEL_DIR_URL, ns_url)
+        msg_void_1bool(app, SEL_ACTIVATE, True)
+        msg_void_0(panel, SEL_ORDER_FRONT)
+        resp = msg_long_0(panel, SEL_RUN_MODAL)
+        msg_void_1ptr(panel, SEL_ORDER_OUT, None)
+        chosen = None
+        if resp == 1:
+            url = msg_ptr_0(panel, SEL_URL)
+            if url:
+                ns_path = msg_ptr_0(url, SEL_PATH)
+                if ns_path:
+                    raw = msg_cstr_0(ns_path, SEL_UTF8)
+                    if raw:
+                        chosen = raw.decode("utf-8")
+                        if chosen != "/":
+                            chosen = chosen.rstrip("/")
+        sys.stdout.write(json.dumps({"path": chosen}) + "\n")
+        sys.stdout.flush()
+    finally:
+        msg_void_0(pool, SEL_DRAIN)
+"""
+
+
+class _HeadlessMacosError(RuntimeError):
+    """Raised when no Aqua GUI session exists on macOS (e.g. headless SSH)."""
+
+
+class _MacosPanelHelper:
+    """Lazy persistent macOS NSOpenPanel helper process.
+
+    Keeps the macOS ``openAndSavePanelService`` XPC connection warm across
+    picks (~100 ms per open vs 1.5-3.5 s for ``osascript`` + ``System Events``)
+    and needs no macOS Automation TCC permission. Exits automatically after
+    10 minutes idle or on worker shutdown.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_locked()
+
+    def _kill_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        with suppress(OSError):
+            if proc.stdin:
+                proc.stdin.close()
+        try:
+            proc.terminate()
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            with suppress(OSError, subprocess.SubprocessError):
+                proc.kill()
+                proc.wait(timeout=1.0)
+
+    @staticmethod
+    def _readline(proc: subprocess.Popen[str], timeout: float) -> str | None:
+        if proc.stdout is None:
+            return None
+        readable, _, _ = select.select([proc.stdout], [], [], timeout)
+        if not readable:
+            return None
+        return proc.stdout.readline()
+
+    def _ensure_started_locked(self) -> subprocess.Popen[str] | None:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._kill_locked()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-c", _MACOS_PANEL_HELPER_CODE],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+        except OSError:
+            return None
+        self._proc = proc
+        line = self._readline(proc, 10.0)
+        if not line:
+            self._kill_locked()
+            return None
+        try:
+            hello = json.loads(line)
+        except ValueError:
+            self._kill_locked()
+            return None
+        if hello.get("ready"):
+            return proc
+        self._kill_locked()
+        if hello.get("headless"):
+            raise _HeadlessMacosError("no macOS GUI session")
+        return None
+
+    def pick(self, start: str, *, timeout: float = 610.0) -> tuple[str | None, bool] | None:
+        """Open ``NSOpenPanel`` via the warm helper.
+
+        Returns ``(path_or_None, unsupported)`` when handled, or ``None`` if
+        the helper could not run and the caller should fall back to AppleScript.
+        """
+        with self._lock:
+            try:
+                proc = self._ensure_started_locked()
+            except _HeadlessMacosError:
+                return None, True
+            if proc is None or proc.stdin is None:
+                return None
+            request = json.dumps({"start": start, "prompt": tr("Select working directory", "选择工作目录")}) + "\n"
+            try:
+                proc.stdin.write(request)
+                proc.stdin.flush()
+            except OSError:
+                self._kill_locked()
+                return None
+            line = self._readline(proc, timeout)
+            if not line:
+                timed_out = proc.poll() is None
+                self._kill_locked()
+                return (None, False) if timed_out else None
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                self._kill_locked()
+                return None
+            chosen = reply.get("path")
+            if isinstance(chosen, str) and chosen:
+                if chosen != "/":
+                    chosen = chosen.rstrip("/")
+                return (chosen or None), False
+            return None, False
+
+
+_macos_panel_helper = _MacosPanelHelper()
+atexit.register(_macos_panel_helper.close)
+
+
+def _pick_folder_macos_applescript(start: str) -> tuple[str | None, bool]:
+    """Fallback macOS picker via ``osascript`` + ``System Events``."""
+    location = start or os.path.expanduser("~")
+    safe = location.replace("\\", "\\\\").replace('"', '\\"')
+    # AppleScript defaults `tell application` blocks to a 120 s AppleEvent
+    # timeout (-1712). Extend it to match the subprocess wait so browsing
+    # deep or mounted cloud folders does not silently abort at 2 minutes.
+    script = (
+        'with timeout of 600 seconds\n'
+        '  tell application "System Events"\n'
+        '    activate\n'
+        '    set chosenFolder to choose folder with prompt '
+        '"Select working directory" default location '
+        f'POSIX file "{safe}"\n'
+        '  end tell\n'
+        'end timeout\n'
+        'return POSIX path of chosenFolder'
+    )
+    r = subprocess.run(
+        ["osascript", "-e", script], capture_output=True, text=True, timeout=610
+    )
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        if not err or "(-128)" in err or "(-1712)" in err:
+            return None, False  # cancelled or timed out
+        return None, True  # System Events unavailable or Automation denied
+    chosen = r.stdout.strip()
+    if chosen != "/":
+        chosen = chosen.rstrip("/")
+    return (chosen or None), False
 
 
 def _pick_folder_native(start: str):
@@ -24,32 +303,20 @@ def _pick_folder_native(start: str):
       * ``(None, False)``        — user cancelled (native dialog ran)
       * ``(None, True)``         — no native dialog available on this OS
 
-    Cross-platform: macOS ``osascript`` / Windows ``FolderBrowserDialog``
-    via PowerShell (STA) / Linux ``zenity`` → ``kdialog``. In every case
-    we try to bring the dialog to the foreground, since the worker is a
-    detached process and its windows otherwise open *behind* the browser.
+    Cross-platform: macOS warm ``NSOpenPanel`` helper (fallback: ``osascript``)
+    / Windows ``IFileOpenDialog`` via PowerShell (STA) / Linux ``zenity`` →
+    ``kdialog``. In every case we try to bring the dialog to the foreground,
+    since the worker is a detached process and its windows otherwise open
+    *behind* the browser.
     """
     import base64
-    import subprocess
 
     plat = sys.platform
     if plat == "darwin":
-        safe = start.replace("\\", "\\\\").replace('"', '\\"')
-        script = (
-            'tell application "System Events"\n'
-            '  activate\n'
-            '  set chosenFolder to choose folder with prompt '
-            '"Select working directory" default location '
-            f'POSIX file "{safe}"\n'
-            'end tell\n'
-            'return POSIX path of chosenFolder'
-        )
-        r = subprocess.run(
-            ["osascript", "-e", script], capture_output=True, text=True, timeout=600
-        )
-        if r.returncode != 0:
-            return None, False  # cancelled
-        return (r.stdout.strip().rstrip("/") or None), False
+        result = _macos_panel_helper.pick(start)
+        if result is not None:
+            return result
+        return _pick_folder_macos_applescript(start)
 
     if plat == "win32":
         # Modern folder picker. We drive the Vista+ Common Item Dialog
@@ -244,10 +511,18 @@ def register(app):
                 )
             return JSONResponse(content={"path": path, "unsupported": False})
 
-        start = payload.get("start") or str(pathlib.Path.home())
-        start = os.path.abspath(os.path.expanduser(start))  # noqa: ASYNC240 - path arithmetic, no I/O
-        if not os.path.isdir(start):  # noqa: ASYNC240 - one stat of a local folder
-            start = str(pathlib.Path.home())
+        raw_start = (payload.get("start") or "").strip() if isinstance(payload.get("start"), str) else ""
+        if raw_start:
+            candidate = os.path.abspath(os.path.expanduser(raw_start))  # noqa: ASYNC240 - path arithmetic, no I/O
+            if os.path.isdir(candidate):  # noqa: ASYNC240 - one stat of a local folder
+                start = candidate
+            else:
+                parent = os.path.dirname(candidate)
+                start = parent if parent and os.path.isdir(parent) else str(pathlib.Path.home())  # noqa: ASYNC240
+        else:
+            # On macOS leaving start empty lets NSOpenPanel open at its
+            # remembered folder instead of re-enumerating all home-dir mounts.
+            start = "" if sys.platform == "darwin" else str(pathlib.Path.home())
         try:
             # Run the blocking dialog off the event loop so the worker
             # stays responsive while it's open (it can be open for a

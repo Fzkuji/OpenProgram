@@ -6,6 +6,8 @@ import re
 import runpy
 import subprocess
 
+from scripts.testing import affected_tests, harness, live_tests
+
 
 ROOT = Path(__file__).resolve().parents[3]
 TOP_LEVEL_DIRECTORIES = {
@@ -57,7 +59,6 @@ WORKSPACE_READMES = (
     "apps/web/README.md",
     "apps/desktop/README.md",
     "apps/cli/README.md",
-    "apps/sdk/README.md",
 )
 
 PYTHON_CLI_PATHS = (
@@ -262,7 +263,6 @@ def test_workspace_entry_readmes_describe_current_ownership() -> None:
     web_readme = (ROOT / "apps/web/README.md").read_text(encoding="utf-8")
     desktop_readme = (ROOT / "apps/desktop/README.md").read_text(encoding="utf-8")
     cli_readme = (ROOT / "apps/cli/README.md").read_text(encoding="utf-8")
-    sdk_readme = (ROOT / "apps/sdk/README.md").read_text(encoding="utf-8")
 
     assert "programs/" in python_readme
     assert "skills_bundled/" not in python_readme
@@ -273,8 +273,6 @@ def test_workspace_entry_readmes_describe_current_ownership() -> None:
     assert "Electron" in desktop_readme
     assert "Ink" in cli_readme
     assert "dist/index.js" in cli_readme
-    assert "@openprogram/sdk" in sdk_readme
-    assert "OpenProgramClient" in sdk_readme
 
 
 def test_python_cli_implementation_is_owned_by_the_cli_app() -> None:
@@ -408,7 +406,7 @@ def test_node_apps_share_one_root_npm_workspace_lock() -> None:
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 
     assert package["private"] is True
-    assert package["workspaces"] == ["apps/web", "apps/desktop", "apps/cli", "apps/sdk"]
+    assert package["workspaces"] == ["apps/web", "apps/desktop", "apps/cli"]
     assert (ROOT / "package-lock.json").is_file()
     assert all(
         not (ROOT / "apps" / app / "package-lock.json").exists()
@@ -428,3 +426,26 @@ def test_no_package_directory_is_a_utility_bucket() -> None:
         if path.is_dir() and path.name in BUCKET_DIRECTORY_NAMES and any(path.glob("*.py"))
     )
     assert buckets == []
+
+
+def _strings(value: object) -> set[str]:
+    if isinstance(value, dict):
+        value = [*value, *value.values()]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return set().union(*map(_strings, value))
+    return {value} if isinstance(value, str) else set()
+
+
+def test_every_path_the_test_tools_name_matches_a_file() -> None:
+    """A folder that moved left its old name in a selection rule, and its tests stopped running unseen."""
+    tracked = _tracked_paths()
+    folders = tuple(f"{name}/" for name in TOP_LEVEL_DIRECTORIES)
+    named = {(module.__name__, name, path)
+             for module in (affected_tests, harness, live_tests)
+             for name, value in vars(module).items() if name.lstrip("_").isupper()
+             for path in _strings(value) if path.startswith(folders)}
+    assert len(named) > 100, "the rules are not found"
+    # Commands and suites of an application name their files from its folder.
+    unmatched = sorted(one for one in named if not any(
+        path.startswith((one[2], f"apps/web/{one[2]}", f"apps/cli/{one[2]}")) for path in tracked))
+    assert unmatched == []

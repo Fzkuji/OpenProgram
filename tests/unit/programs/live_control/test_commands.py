@@ -43,7 +43,8 @@ def test_parse_all_verbs_and_options():
 
     assert isinstance(parse_line("hold cmd"), Command)
     assert isinstance(parse_line("release all"), Command)
-    assert isinstance(parse_line('done "finished"'), Command)
+    shown = parse_line('show "Notes"')
+    assert isinstance(shown, Command) and shown.args == {"app": "Notes", "foreground": True}
     opened = parse_line('open "Visual Studio Code"')
     assert isinstance(opened, Command) and (opened.verb, opened.args) == ("open", {"app": "Visual Studio Code"})
 
@@ -51,6 +52,7 @@ def test_parse_all_verbs_and_options():
 def test_parse_rejects_invalid_syntax():
     assert isinstance(parse_line("click 10"), Rejected)
     assert isinstance(parse_line("unknown_verb 1 2"), Rejected)
+    assert isinstance(parse_line('done "finished"'), Rejected)
     assert isinstance(parse_line('type "unterminated'), Rejected)
     assert isinstance(parse_line("hold a"), Rejected)
     assert isinstance(parse_line("open Visual Studio Code"), Rejected)

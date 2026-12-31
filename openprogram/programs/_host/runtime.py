@@ -334,10 +334,13 @@ def filter_for(*, names: Optional[list[str]] = None,
     """Pick tools by name list, toolset name, or both. Excludes any
     tool flagged unsafe in `source`.
     """
+    from openprogram.runtime.permissions.tool_profiles import FORMER_NAMES
+
     _load_pending()
     with _registry_lock:
         if names is not None:
-            candidates = [t for t in (_registry.get(n) for n in names) if t is not None]
+            current = dict.fromkeys(n if n in _registry else FORMER_NAMES.get(n, n) for n in names)
+            candidates = [t for t in (_registry.get(n) for n in current) if t is not None]
         elif toolset is not None:
             candidates = [t for t in _registry.values()
                           if toolset in _toolset_membership.get(t.name, ())]

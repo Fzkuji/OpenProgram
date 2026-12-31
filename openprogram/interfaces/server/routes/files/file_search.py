@@ -29,8 +29,12 @@ The endpoints:
 * ``POST /api/file-reveal?path=...`` — select that absolute path in the
   worker machine's file manager (same root check as file-raw).
 
+* ``POST /api/folder-open?path=...`` — open an absolute directory path in
+  the worker machine's file manager window (same root check as file-raw;
+  refuses non-directories).
+
 * ``GET /api/file-paths?path=...&path=...`` — which of a reply's
-  path-looking strings name a file the chat can open (stat only).
+  path-looking strings name a file or folder the chat can open (stat only).
 
 * ``GET /api/file-raw?path=...`` — the BYTES behind an absolute path, so
   the chat can render an attachment the user or the agent sent. The
@@ -319,24 +323,46 @@ def register(app) -> None:
             raise HTTPException(status_code=500, detail=in_reader_language(result["error"]))
         return JSONResponse(content={"ok": True})
 
+    @app.post("/api/folder-open", dependencies=[Depends(refuse_outside_projects)])
+    def folder_open(path: str, session_id: str = ""):
+        """Open an absolute directory inside the attachment roots in a
+        window of the worker machine's file manager. Same root check as
+        ``/api/file-raw``; refuses regular files and missing paths."""
+        target = _attach.resolve_session_attachment(
+            path, session_id or None,
+            _attach.readable_roots(session_id or None),
+            allow_missing=True,
+        )
+        if target is None:
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
+        if not target.is_dir():
+            raise HTTPException(status_code=404, detail=tr("not a folder", "不是文件夹"))
+        from openprogram.interfaces.server.websocket_actions.files.mutations import open_folder_in_file_manager
+        from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language
+        result = open_folder_in_file_manager(str(target))
+        if result.get("error"):
+            raise HTTPException(status_code=500, detail=in_reader_language(result["error"]))
+        return JSONResponse(content={"ok": True})
+
     @app.get("/api/file-paths")
     async def file_paths(request: Request, path: list[str] = Query(default=[]), session_id: str = ""):
-        """Which of these paths name a file the chat can open, and where.
+        """Which of these paths name a file or folder the chat can open, and where.
 
-        Backs the clickable file paths in a reply: the client sends every
-        path-looking string of a reply in one request and links only the
-        ones that come back. An absolute or ``~`` path is checked against
-        the same roots as ``/api/file-raw``; a relative one is first joined
-        to the chat's working directory. Stat only, never reads bytes;
-        answers ``null`` for a path that is missing, a folder or outside
-        every root, so the response never says which of those it was. For a
-        limited caller that is also so for one outside the projects and the
-        chat it names.
+        Backs the clickable file and folder paths in a reply: the client
+        sends every path-looking string of a reply in one request and links
+        only the ones that come back. An absolute or ``~`` path is checked
+        against the same roots as ``/api/file-raw``; a relative one is
+        first joined to the chat's working directory. Stat only, never
+        reads bytes; ``files`` maps regular files and ``folders`` maps
+        directories, answering ``null`` in both for a path that is missing
+        or outside every root, so the response never says which of those it
+        was. For a limited caller that is also so for one outside the
+        projects and the chat it names.
         """
         asked = list(dict.fromkeys(p for p in path if p))[:_PATHS_MAX]
-        found = await _off_loop(session_id, lambda: _existing_files(
+        files, folders = await _off_loop(session_id, lambda: _existing_paths(
             asked, session_id, folders_within(request, session_id)))
-        return JSONResponse(content={"files": found},
+        return JSONResponse(content={"files": files, "folders": folders},
                             headers={"Cache-Control": "no-store"})
 
     @app.post("/api/files/opened")
@@ -568,15 +594,21 @@ def _refuse_beyond(target: Path, within: list[Path] | None) -> None:
         raise HTTPException(status_code=403, detail="path not allowed")
 
 
-def _existing_files(paths: list[str], session_id: str, within: list[Path] | None = None) -> dict[str, str | None]:
-    """``/api/file-paths``: each asked path mapped to the absolute file it
-    names inside the readable roots, or ``None``."""
+def _existing_paths(
+    paths: list[str],
+    session_id: str,
+    within: list[Path] | None = None,
+) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    """``/api/file-paths``: each asked path mapped to the absolute file or
+    folder it names inside the readable roots, or ``None``."""
     session = session_id or None
     roots = _attach.readable_roots(session)
     chat_root = _chat_root(session_id, "") if session_id else None
-    found: dict[str, str | None] = {}
+    files: dict[str, str | None] = {}
+    folders: dict[str, str | None] = {}
     for asked in paths:
-        found[asked] = None
+        files[asked] = None
+        folders[asked] = None
         if "\0" in asked or len(asked) > 1024:
             continue
         if asked.startswith("~") or os.path.isabs(asked):
@@ -587,11 +619,20 @@ def _existing_files(paths: list[str], session_id: str, within: list[Path] | None
             continue
         try:
             target = _attach.resolve_session_attachment(candidate, session, roots, allow_missing=True)
-            if target is not None and _is_within(target, within) and target.is_file():
-                found[asked] = str(target)
+            if target is None or not _is_within(target, within):
+                continue
+            if not asked.endswith(("/", "\\")) and target.is_file():
+                files[asked] = str(target)
+            elif target.is_dir():
+                folders[asked] = str(target)
         except (OSError, ValueError):
             continue
-    return found
+    return files, folders
+
+
+def _existing_files(paths: list[str], session_id: str, within: list[Path] | None = None) -> dict[str, str | None]:
+    """Regular-file view of :func:`_existing_paths`."""
+    return _existing_paths(paths, session_id, within)[0]
 
 
 def _remote_project(session_id: str, project_id: str):

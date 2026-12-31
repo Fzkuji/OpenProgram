@@ -66,8 +66,6 @@ globalThis.fetch = (...args) => respond(...args);
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { RunningPanel } = await import("../../../components/right-sidebar/running/running-panel.tsx");
-const { MessageList } = await import("../../../components/chat/messages/list/message-list.tsx");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 
 async function connected(t) {
@@ -384,34 +382,6 @@ test("an open program is asked only for the output after what is held", async ()
     assert.equal(shown(), "start\n100%\nend");
   });
 });
-
-test("conversation parent ignores historical update fixtures", async () => {
-  const calls = [];
-  respond = async (...args) => { calls.push(args); throw new Error("unexpected update request"); };
-  const previousSessionId = useSessionStore.getState().currentSessionId;
-  useSessionStore.setState({ currentSessionId: "session-one" });
-  try {
-    // The transcript asks the Agents list whether this conversation is always-on.
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    const WithQueries = () => createElement(QueryClientProvider, { client }, createElement(MessageList));
-    await mount(WithQueries, {}, async (host) => {
-      window.dispatchEvent(new CustomEvent("op:self-update-test-object", {
-        detail: { phase: "pending", session_id: "session-one", update_id: "update-one" },
-      }));
-      window.dispatchEvent(new CustomEvent("op:self-update-reopen", {
-        detail: { status: "pending", sessionId: "session-one", updateId: "update-one" },
-      }));
-      await act(async () => {});
-      assert.equal(calls.filter(([url]) => String(url).includes("/api/self-updates")).length, 0);
-      assert.equal(host.querySelector('[data-update-id]'), null);
-      assert.equal(host.querySelector('[aria-label="Self-update conversation recovery"]'), null);
-      assert.doesNotMatch(host.textContent, /Self-update|Update status|Waiting for the original conversation/);
-    });
-  } finally {
-    useSessionStore.setState({ currentSessionId: previousSessionId });
-  }
-});
-
 
 test("activity list does not load unselected execution events or debugger bodies", async () => {
   const urls = [];

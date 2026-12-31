@@ -13,47 +13,29 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform import changes
-from openprogram.operations import audit_outbox
+from openprogram.operations import pull_request_repair
 from openprogram.operations.worker import control_plane_daemons, fleet
 from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
 from openprogram.operations.worker.fleet import WorkerRegistry
-from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import (
-    DistributedSwarmOrchestrator,
-    SwarmTaskOutcome,
-    SwarmTaskSpec,
-)
-from openprogram.runtime.events import webhooks
-from openprogram.runtime.execution.store import ExecutionStore
-from openprogram.runtime.execution.workflow_engine import (
-    WorkflowDefinition,
-    WorkflowEngine,
-    WorkflowRegistry,
-    WorkflowStateStore,
-)
-from openprogram.runtime.execution.workflows import StepDefinition
-from openprogram.state import api_batches, forge_connections, work
+from openprogram.state import api_batches, forge_connections
 from openprogram.state.api_files import get_api_file_store, reset_api_file_store
-from openprogram.state.backend_adapter import LocalSQLiteStateAdapter, stores_shared
+from openprogram.state.backend_adapter import LocalSQLiteStateAdapter, distributed_coordination_enabled
 
-#: From the commit of the work to its start: far less than the time to the next regular look,
-#: which is five seconds for a webhook and five minutes for the rest.
+#: From the commit of the work to its start: far less than the five minutes to the next regular look.
 STARTS_WITHIN = 2.0
-QUEUES = 7
+QUEUES = sum(name.startswith("_look_") for name in vars(ControlPlaneDaemons))
 
 
 @pytest.fixture(autouse=True)
 def own_state(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "data"))
-    for name in ("OPENPROGRAM_STATE_BACKEND", "OPENPROGRAM_RELATIONAL_BACKEND",
-                 "OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "OPENPROGRAM_SHARED_LIMITERS"):
+    for name in ("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "OPENPROGRAM_SHARED_LIMITERS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(audit_outbox, "_DEFAULT_OUTBOX", None)
 
     def reset():
         api_batches.reset_batch_job_store()
         reset_api_file_store()
         forge_connections.reset_forge_connection_store()
-        webhooks.reset_webhook_store()
         fleet.reset_worker_registry()
 
     reset()
@@ -73,46 +55,18 @@ def plane(tmp_path, adapter):
     """The control plane over real stores; ``ran`` holds what began, by name, and when."""
     ran: dict[str, float] = {}
 
-    def begins(name):
-        ran.setdefault(name, time.monotonic())
-
-    async def step(_previous):
-        begins("workflow")
-        return {}
-
-    async def swarm(spec, ctx):
-        begins("swarm")
-        return SwarmTaskOutcome(task_id=spec.task_id, status="completed", output="", worker_id=ctx["worker_id"])
-
     async def batch(_item):
-        begins("batch")
+        ran.setdefault("batch", time.monotonic())
         return 200, {}
 
-    def sleeping(_given, runtime):
-        async def nap(_previous):
-            await runtime.sleep(0.5, key="nap")
-            begins("timer")
-            return {}
-
-        return [StepDefinition(name="nap", fn=nap)]
-
-    flows = WorkflowRegistry()
-    flows.register(WorkflowDefinition(name="flow", steps_factory=lambda _i, _r: [StepDefinition(name="s", fn=step)]))
-    flows.register(WorkflowDefinition(name="sleeper", steps_factory=sleeping))
-    engine = WorkflowEngine(registry=flows, state_store=WorkflowStateStore(tmp_path / "workflows.db"),
-                            execution_store=ExecutionStore(tmp_path / "executions"))
-    engine._queue_adapter = lambda _given=None: adapter
-    swarms = DistributedSwarmOrchestrator(adapter=adapter, state_dir=tmp_path / "boards")
     registry = WorkerRegistry(adapter=adapter)
-    registry.register("worker-test", capabilities=("swarms",))
+    registry.register("worker-test", capabilities=("batches",))
     registry.keep("worker-test")
     daemons = ControlPlaneDaemons(
-        worker_id="worker-test", background_jobs=True, workflow_engine=engine, swarm_orchestrator=swarms,
-        swarm_executor=swarm, batch_store=api_batches.get_batch_job_store(), batch_executor_factory=lambda _rec: batch,
-        fleet_registry=registry)
-    yield SimpleNamespace(daemons=daemons, engine=engine, swarms=swarms, ran=ran, begins=begins)
+        worker_id="worker-test", background_jobs=True, batch_store=api_batches.get_batch_job_store(),
+        batch_executor_factory=lambda _rec: batch, fleet_registry=registry)
+    yield SimpleNamespace(daemons=daemons, ran=ran)
     daemons.stop()
-    engine.close()
 
 
 def settled(daemons, *, seconds=20.0):
@@ -162,99 +116,28 @@ def test_empty_queues_cost_two_looks_in_five_minutes_and_write_nothing(plane, ad
     assert written == []
 
 
-@pytest.mark.parametrize("name", ["workflow", "swarm", "batch", "audit", "forge"])
-def test_added_work_starts_at_once(name, plane, monkeypatch):
-    monkeypatch.setattr(webhooks.WebhookDispatcher, "enqueue_event", lambda _self, _event: plane.begins("audit"))
-    if name == "forge":
-        from openprogram.operations.forge_plane import ForgeControlPlaneService
-
-        monkeypatch.setattr(ForgeControlPlaneService, "process_webhook_job",
-                            lambda _self, _job, **_how: plane.begins("forge") or {"ok": True})
-        store = forge_connections.get_forge_connection_store()
-    add = {
-        "workflow": lambda: plane.engine.enqueue_workflow("flow"),
-        "swarm": lambda: plane.swarms.create_swarm(tasks=[SwarmTaskSpec(task_id="t", title="t", prompt="p")]),
-        "batch": add_batch(),
-        "audit": lambda: audit_outbox.get_audit_outbox_store().enqueue(
-            event_id="e", event_type="audit.entry", event_ts=1.0, payload={}),
-        "forge": lambda: store.enqueue_webhook_job(
-            delivery_key="k", installation_id="i", provider="github_app", event_type="push"),
-    }[name]
+def test_added_work_starts_at_once(plane):
+    add = add_batch()
     with running(plane.daemons):
         add()
         added = time.monotonic()
-        assert started(plane.ran, name) - added < STARTS_WITHIN
+        assert started(plane.ran, "batch") - added < STARTS_WITHIN
 
 
-def test_a_timer_wakes_its_workflow_when_it_is_due(plane):
+def test_a_pull_request_under_repair_is_checked_each_time_it_is_due(plane, monkeypatch):
+    checked = []
+    monkeypatch.setattr(pull_request_repair, "check_all", lambda: checked.append(time.monotonic()) or 1)
+    plane.daemons.forge_poll_interval_s = 0.5
+    store = forge_connections.get_forge_connection_store()
     with running(plane.daemons):
-        began = time.monotonic()
-        asyncio.run(plane.engine.start("sleeper", {}))
-        assert 0.5 <= started(plane.ran, "timer") - began < 0.5 + STARTS_WITHIN
-
-
-def test_a_sandbox_created_while_the_worker_runs_hibernates_when_its_idle_time_is_over(plane):
-    from openprogram.operations.sandbox_hibernator import reset_sandbox_hibernator
-    from openprogram.operations.sandbox_manager import get_sandbox_manager, reset_sandbox_manager
-
-    reset_sandbox_manager()
-    reset_sandbox_hibernator()
-    try:
-        with running(plane.daemons):
-            made = get_sandbox_manager().create_sandbox(driver="local_cow", workspace_id="w", idle_hibernate_s=1.0)
-            deadline = time.monotonic() + 10
-            while get_sandbox_manager().get_sandbox(made["sandbox_id"])["status"] != "hibernated":
-                assert time.monotonic() < deadline
-                time.sleep(0.05)
-    finally:
-        reset_sandbox_manager()
-        reset_sandbox_hibernator()
-
-
-def test_a_webhook_is_delivered_at_once_and_its_retry_when_it_is_due(monkeypatch):
-    store = webhooks.get_webhook_store()
-    tried = []
-
-    def deliver(_self, delivery_id, **_how):
-        tried.append(time.monotonic())
-        return store.record_attempt_outcome(delivery_id, ok=len(tried) > 1, backoff_base_s=0.5)
-
-    monkeypatch.setattr(webhooks.WebhookDispatcher, "deliver_one", deliver)
-    worker = webhooks.WebhookDeliveryWorker(store, webhooks.WebhookDispatcher(store), poll_interval_s=5.0)
-    worker.start()
-    try:
-        time.sleep(0.3)
-        assert worker.status()["cycles"] == 1
-        store.enqueue_delivery(webhook_id="w", event_id="e", event_type="t", payload={})
+        checked.clear()
         added = time.monotonic()
-        while len(tried) < 2:
+        store.upsert_pr_binding(installation_id=pull_request_repair.INSTALLATION_ID, provider="github_app",
+                                repo_full_name="o/r", pr_number=7, branch="b")
+        while len(checked) < 2:
             assert time.monotonic() - added < 10
             time.sleep(0.01)
-        assert tried[0] - added < STARTS_WITHIN and 0.4 < tried[1] - tried[0] < 0.5 + STARTS_WITHIN
-        time.sleep(0.3)
-        assert worker.status()["cycles"] <= 5
-    finally:
-        worker.stop()
-
-
-def test_a_webhook_worker_that_failed_looks_again_soon(monkeypatch):
-    store = webhooks.get_webhook_store()
-    failed = []
-
-    def locked(_self):
-        failed.append(1)
-        raise OSError("database is locked")
-
-    monkeypatch.setattr(webhooks.WebhookDeliveryWorker, "run_once", locked)
-    worker = webhooks.WebhookDeliveryWorker(store, webhooks.WebhookDispatcher(store), poll_interval_s=0.1)
-    worker.start()
-    try:
-        deadline = time.monotonic() + 5
-        while len(failed) < 3:
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
-    finally:
-        worker.stop()
+    assert checked[0] - added < 0.5 + STARTS_WITHIN and 0.4 < checked[1] - checked[0] < 0.5 + STARTS_WITHIN
 
 
 def test_work_that_is_due_later_is_looked_at_by_the_time_of_day(plane, monkeypatch):
@@ -263,68 +146,77 @@ def test_work_that_is_due_later_is_looked_at_by_the_time_of_day(plane, monkeypat
     slept = [0.0]
     now = time.time
     monkeypatch.setattr(control_plane_daemons.time, "time", lambda: now() + slept[0])
-    monkeypatch.setattr(webhooks.WebhookDispatcher, "enqueue_event", lambda _self, _event: plane.begins("audit"))
-    store = audit_outbox.get_audit_outbox_store()
-    later = store.enqueue(event_id="e", event_type="audit.entry", event_ts=1.0, payload={})
-    store._store.execute("UPDATE audit_siem_outbox SET next_attempt_at = ? WHERE outbox_id = ?", (now() + 3600, later))
+    add_batch()()
+    assert api_batches.get_batch_job_store().claim_next_pending_batch(worker_id="ended", lease_ttl_s=3600)
     plane.daemons.start()
     deadline = time.monotonic() + 20
     while plane.daemons.looks < QUEUES + 2:
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    assert "audit" not in plane.ran
+    assert "batch" not in plane.ran
     slept[0] = 3601.0
-    started(plane.ran, "audit")
+    started(plane.ran, "batch")
 
 
-def test_events_ask_the_store_for_subscriptions_once(monkeypatch):
-    store = webhooks.get_webhook_store()
-    asked = []
-    listed = store.list_subscriptions
-    monkeypatch.setattr(store, "list_subscriptions", lambda **how: (asked.append(1), listed(**how))[1])
-    for _ in range(1000):
-        assert store.subscriptions_for_events() == []
-    assert len(asked) == 1
-    made, _secret = store.create_subscription("https://example.com/hook")
-    assert [each.webhook_id for each in store.subscriptions_for_events()] == [made.webhook_id]
-    store.delete_subscription(made.webhook_id)
-    assert store.subscriptions_for_events() == [] and len(asked) == 3
-
-
-def test_a_swarm_that_waits_for_room_starts_when_one_ends(plane):
+def test_a_batch_that_waits_for_room_starts_when_one_ends(plane):
     release = threading.Event()
     began = []
 
-    async def executor(spec, ctx):
-        began.append(spec.task_id)
-        while spec.task_id == "first" and not release.is_set():
+    async def executor(_item):
+        began.append(1)
+        while len(began) == 1 and not release.is_set():
             await asyncio.sleep(0.01)
-        return SwarmTaskOutcome(task_id=spec.task_id, status="completed", output="", worker_id=ctx["worker_id"])
+        return 200, {}
 
-    plane.daemons._swarm_executor = executor
-    plane.daemons.max_concurrent_swarms = 1
+    plane.daemons._batch_executor_factory = lambda _rec: executor
+    plane.daemons.max_concurrent_batches = 1
     with running(plane.daemons):
-        for name in ("first", "second"):
-            plane.swarms.create_swarm(tasks=[SwarmTaskSpec(task_id=name, title=name, prompt="p")])
+        for _ in range(2):
+            add_batch()()
             time.sleep(0.4)
-        assert began == ["first"]
+        assert len(began) == 1
         looks = plane.daemons.looks
         time.sleep(0.3)
         assert plane.daemons.looks == looks, "nothing looks again while there is no room"
         release.set()
         deadline = time.monotonic() + 10
-        while began != ["first", "second"]:
+        while len(began) < 2:
             assert time.monotonic() < deadline
             time.sleep(0.01)
 
 
 def test_work_that_cannot_be_taken_is_not_asked_for_in_a_circle(plane, monkeypatch):
-    monkeypatch.setattr(plane.daemons, "_should_accept_swarm_dispatch", lambda *_a, **_k: False)
-    plane.swarms.create_swarm(tasks=[SwarmTaskSpec(task_id="t", title="t", prompt="p")])
+    monkeypatch.setattr(api_batches.get_batch_job_store(), "claim_next_pending_batch", lambda **_how: None)
+    add_batch()()
     with running(plane.daemons):
         looks = plane.daemons.looks
         time.sleep(0.5)
         assert plane.daemons.looks == looks
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_a_round_does_not_wait_for_a_batch_and_a_drain_ends_it(plane, released):
+    add_batch()()
+
+    async def scenario():
+        began, release = asyncio.Event(), asyncio.Event()
+
+        async def executor(_item):
+            began.set()
+            await release.wait()
+            return 200, {}
+
+        plane.daemons._batch_executor_factory = lambda _rec: executor
+        # The batch ends only when this test releases it, so a round that waited for it would not return.
+        report = await asyncio.wait_for(plane.daemons.run_once(), timeout=30)
+        await asyncio.wait_for(began.wait(), timeout=5)
+        assert report.batches_executed == 1 and plane.daemons.active_jobs_count() == 1
+        if released:
+            release.set()
+        assert await plane.daemons.drain_active_tasks(timeout_s=5.0 if released else 0.1) == 1
+        assert plane.daemons.active_jobs_count() == 0 and not plane.daemons._inflight_batches
+
+    asyncio.run(scenario())
 
 
 # -- the fleet ---------------------------------------------------------------
@@ -332,26 +224,25 @@ def test_work_that_cannot_be_taken_is_not_asked_for_in_a_circle(plane, monkeypat
 def test_a_worker_alone_is_found_after_an_hour_without_a_heartbeat(adapter):
     now = [1000.0]
     registry = WorkerRegistry(adapter=adapter, clock=lambda: now[0])
-    registry.register("worker-1", capabilities=("swarms",))
+    registry.register("worker-1", capabilities=("batches",))
     registry.keep("worker-1", active_jobs_fn=lambda: 3)
     written = []
     adapter._conn.set_trace_callback(lambda sql: written.append(sql))
     now[0] += 3600.0
-    found = registry.select_worker(capability="swarms")
+    [found] = registry.list_workers()
     assert (found.worker_id, found.active_jobs, found.is_healthy(now[0])) == ("worker-1", 3, True)
-    assert [each.worker_id for each in registry.list_workers()] == ["worker-1"]
     assert registry._hb_thread is None and written == []
     # Another process finds it by its process, which lives.
     assert [each.worker_id for each in WorkerRegistry(adapter=adapter).list_workers()] == ["worker-1"]
 
 
-def test_a_worker_alone_takes_work_after_its_computer_got_another_name(adapter, monkeypatch):
+def test_a_worker_alone_is_healthy_after_its_computer_got_another_name(adapter, monkeypatch):
     """A network may name the computer; the Worker is the same."""
     registry = WorkerRegistry(adapter=adapter)
-    registry.register("worker-1", capabilities=("swarms",))
+    registry.register("worker-1", capabilities=("batches",))
     registry.keep("worker-1")
     monkeypatch.setattr(fleet.socket, "gethostname", lambda: "named-by-another-network")
-    assert registry.select_worker(capability="swarms").worker_id == "worker-1"
+    assert [(each.worker_id, each.is_healthy()) for each in registry.list_workers()] == [("worker-1", True)]
 
 
 def test_the_entry_of_a_worker_that_died_is_removed_at_the_next_start(adapter):
@@ -384,15 +275,16 @@ def test_a_drain_ordered_by_another_process_holds_the_queues(plane, tmp_path):
             assert time.monotonic() < deadline
             time.sleep(0.02)
 
+    add = add_batch()
     with running(plane.daemons):
         ordered("on")
         until(True)
-        plane.engine.enqueue_workflow("flow")
+        add()
         time.sleep(0.4)
-        assert "workflow" not in plane.ran
+        assert "batch" not in plane.ran
         ordered("off")
         until(False)
-        started(plane.ran, "workflow")
+        started(plane.ran, "batch")
 
 
 def test_the_file_of_the_store_is_watched_for_a_drain(adapter, monkeypatch):
@@ -406,7 +298,7 @@ def test_the_file_of_the_store_is_watched_for_a_drain(adapter, monkeypatch):
 
 def test_workers_that_share_their_stores_keep_looking(plane, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "1")
-    assert stores_shared()
+    assert distributed_coordination_enabled()
     plane.daemons.interval_s = 0.1
     plane.daemons.start()
     deadline = time.monotonic() + 20

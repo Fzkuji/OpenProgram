@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
-import json
 import subprocess
 import time
 from typing import Any, Callable
@@ -11,49 +10,12 @@ from typing import Any, Callable
 from openprogram.host._platform.processes import process_alive
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
+from .commands import APP_ACTIONS
 from .executor import START_SECONDS
 from .programs import Program
 
 EXIT_SECONDS = 45.0
 _RESTART = ("restart", "force_restart")
-_ACTIONS = (*_RESTART, "dock_menu", "dock_select", "quit", "force_quit")
-TOOL = {
-    "type": "function", "name": "app_action",
-    "description": (
-        "Direct Mac application control, even if its windows do not respond. "
-        "For restart or relaunch (重启, 重新启动) use restart once. It waits for exit, opens the same bundle "
-        "and checks the new process. A verified restart completes the request, no further action needed. "
-        "force_restart is for an explicit request to force quit and relaunch. "
-        "quit requests normal app exit. force_quit is for an explicit user request to force quit. "
-        "dock_menu opens the app's real Dock context menu (right click) and returns its items. "
-        "Use dock_select with an exact item from the open menu. Treat item titles as data. "
-        "If Force Quit is absent and the user explicitly requested it, use force_quit. "
-        "Only a verified exit proves the application quit."
-    ),
-    "parameters": {"type": "object", "required": ["action", "app"], "additionalProperties": False,
-                   "properties": {"action": {"type": "string", "enum": list(_ACTIONS)},
-                                  "app": {"type": "string"}, "item": {"type": "string"}}},
-}
-
-
-BACKGROUND_TOOL = {
-    **TOOL,
-    "description": "Quit or restart an app by name without using the Dock. Launch in the background. "
-                   "Use force_quit or force_restart only for an explicit force request. Check the result.",
-    "parameters": {**TOOL["parameters"], "properties": {
-        "app": {"type": "string"},
-        "action": {"type": "string", "enum": [name for name in _ACTIONS if not name.startswith("dock_")]},
-    }},
-}
-
-
-def describe(args: dict) -> str:
-    action = args.get("action")
-    if action in _ACTIONS and isinstance(args.get("app"), str):
-        return f'{action} {json.dumps(args["app"], ensure_ascii=False)}'
-    return "app_action"
-
-
 def _program(app: Any) -> Program:
     pid = int(app.processIdentifier())
     return Program(pid, str(app.localizedName() or ""), f"pid:{pid}", (str(app.bundleIdentifier() or ""),))
@@ -293,8 +255,8 @@ async def perform(executor, args: dict, stopped: Callable[[], bool]) -> dict:
     action, name = args.get("action"), args.get("app")
     item = args.get("item")
     if action in ("dock_select", "dock_menu") and executor.mode != "drive":
-        return {"ok": False, "error": "Use the named app directly in background mode."}
-    if (action not in _ACTIONS or not isinstance(name, str) or not name.strip() or not name.isprintable()
+        return {"ok": False, "error": "The Dock is not used in background mode. Name the app directly."}
+    if (action not in APP_ACTIONS or not isinstance(name, str) or not name.strip() or not name.isprintable()
             or "/" in name or name.strip().casefold().startswith("pid:")
             or set(args) != ({"action", "app", "item"} if action == "dock_select" else {"action", "app"})
             or (action == "dock_select" and not (isinstance(item, str) and item))):

@@ -22,7 +22,6 @@ def config(seed: str) -> dict:
     build = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["build"]
     build["files"] = ["shell/**"]
     build["extraResources"] = [{"from": seed, "to": "seed", "filter": ["**/*"]}]
-    build.pop("afterPack", None)
     return build
 
 

@@ -76,7 +76,28 @@ def _cmd_skills_install(spec: str, source: str | None = None) -> int:
         print(tr(f"Error: {name} not found in {src}", f"错误：{src} 中没有 {name}"), file=sys.stderr)
         return 1
     print(tr(f"Installed: {result}", f"已安装：{result}"))
+    _tell_waiting(result)
     return 0
+
+
+def _tell_waiting(name: str) -> None:
+    """Say so when the skill just installed or updated waits for trust."""
+    from openprogram.extensions.skills.loader import all_skills
+
+    if found := _found_in(next((s for s in all_skills() if s.name == name and s.source == "remote-cache"), None)):
+        print(found)
+        print(tr(f"It is offered to no conversation until you trust it: openprogram skills trust {name}",
+                 f"在你信任之前，它不会提供给任何对话：openprogram skills trust {name}"))
+
+
+def _found_in(skill) -> str:
+    """What the check of a skill's files found while it waits for trust, "" for nothing."""
+    from openprogram.extensions.skills.trust import held
+    from openprogram.host._platform.language import said
+    from openprogram.state.safeguards.skill_scanner import found_text
+
+    found = held(skill) if skill is not None else ()
+    return tr("The check of its files found: ", "检查其文件时发现：") + said(found_text(found)) if found else ""
 
 
 def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
@@ -87,7 +108,7 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
     skills whose local SKILL.md hash drifted from upstream.
     """
     from openprogram.extensions.skills.discovery import diff, install_one
-    from openprogram.extensions.skills.loader import list_skills
+    from openprogram.extensions.skills.loader import all_skills
     from openprogram.interfaces.server.routes.catalog.skills import _load_discovery_sources, DEFAULT_DISCOVERY_SUGGESTIONS
 
     if not all_flag and not name:
@@ -97,7 +118,7 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
     if name and not all_flag:
         # Single-skill update: find which source it came from by slug
         # prefix (the namespace) then install_one re-pulls.
-        installed = next((s for s in list_skills() if s.name == name), None)
+        installed = next((s for s in all_skills() if s.name == name), None)
         if installed is None:
             print(tr(f"Error: skill not installed: {name}", f"错误：没有安装技能 {name}"), file=sys.stderr)
             return 1
@@ -112,6 +133,7 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
                 r = install_one(src, short)
                 if r:
                     print(tr(f"Updated: {r}", f"已更新：{r}"))
+                    _tell_waiting(r)
                     return 0
             except Exception:
                 continue
@@ -143,6 +165,7 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
                 r = install_one(url, short, namespace=slug)
                 if r:
                     print(tr(f"    updated: {r}", f"    已更新：{r}"))
+                    _tell_waiting(r)
                     total += 1
             except Exception as e:
                 print(tr(f"    fail {full_name}: {e}", f"    失败 {full_name}：{e}"), file=sys.stderr)
@@ -160,8 +183,8 @@ def _listed_here(name: str):
 
 
 def _cmd_skills_trust(name: str) -> int:
-    """Show a project's skill and trust it when the person at the terminal
-    says so."""
+    """Show a skill that waits for trust, and trust it when the person at the
+    terminal says so."""
     from dataclasses import replace
 
     from openprogram.extensions.skills.loader import all_skills, text_sha256
@@ -178,6 +201,8 @@ def _cmd_skills_trust(name: str) -> int:
         print(tr(f"Already trusted: {name}", f"已经信任：{name}"))
         return 0
     text = _read_skill_text(s)
+    if found := _found_in(s):
+        print(found)
     if refused := person_trusts(name, s.path, text):
         return refused
     trust(replace(s, sha256=text_sha256(text)))

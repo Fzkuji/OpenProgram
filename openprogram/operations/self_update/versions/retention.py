@@ -293,6 +293,17 @@ def _remove_work(layout: Layout, path: Path) -> bool:
     return removed
 
 
+def _let_go_of_work(path: Path) -> None:
+    """The conversation that made the worktree goes back to its project folder: its next turn would make an active
+    one again, and the next pass would remove it with what was edited there."""
+    from openprogram.state.worktree.manager import get_manager
+    from openprogram.state.worktree.store import active_at_path
+
+    known = active_at_path(str(path))
+    if known is not None:
+        get_manager().keep_worktree(known.id)
+
+
 def run(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
     """Remove what :func:`plan` decides, and finish any interrupted deletion.
 
@@ -333,7 +344,9 @@ def _run_locked(layout: Layout, state_dir: Path, now: float | None) -> Plan:
         except OSError:
             blocked.append(str(layout.frontends / name))
     for name in decided.work:
-        if not _remove_work(layout, layout.work / name):
+        if _remove_work(layout, layout.work / name):
+            _let_go_of_work(layout.work / name)
+        else:
             blocked.append(str(layout.work / name))
     decided.remaining = _under_root(layout, [*blocked, *_sweep_trash(layout)])
     if decided.remaining:

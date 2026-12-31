@@ -640,7 +640,7 @@ def grep(
         offset: Skip N lines.
         include_ignored: Include ignored files.
     """
-    from ._remote import is_mesh_uri, mesh_grep, remote_target
+    from ._remote import remote_target
     _remote_fs = remote_target()
     from . import _remote
     # What was attached to the conversation is on this computer, wherever the conversation works.
@@ -661,26 +661,6 @@ def grep(
             after_context=after_context,
             multiline=multiline,
             fixed_strings=fixed_strings,
-            head_limit=head_limit,
-            offset=offset,
-            include_ignored=include_ignored,
-        )
-    if is_mesh_uri(path):
-        assert path is not None
-        if multiline:
-            return "Error: multiline search is not yet supported on mesh:// paths."
-        eff_ctx = context_lines
-        if eff_ctx is None and any(x is not None for x in (before_context, after_context)):
-            eff_ctx = max(int(before_context or 0), int(after_context or 0))
-        return mesh_grep(
-            pattern,
-            path,
-            glob,
-            output_mode,
-            case_insensitive,
-            file_type=file_type,
-            fixed_strings=fixed_strings,
-            context_lines=int(eff_ctx or 0),
             head_limit=head_limit,
             offset=offset,
             include_ignored=include_ignored,

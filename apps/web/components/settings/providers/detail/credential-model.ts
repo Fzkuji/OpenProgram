@@ -124,9 +124,10 @@ export function credentialWord(row: CredentialRow, now: number, text: Text): str
 /** When the list next changes by itself (a cooldown or quota hold runs
  *  out), in seconds; null when nothing is waiting. */
 export function nextExpiry(rows: CredentialRow[], now: number): number | null {
-  const ends = rows
-    .filter((r) => r.enabled && (r.status === "cooling" || r.status === "quota") && !!r.cooldown_until && r.cooldown_until > now)
-    .map((r) => r.cooldown_until as number);
+  const ends = rows.filter((r) => r.enabled).flatMap((r) => [
+    ...(r.status === "cooling" || r.status === "quota" ? [r.cooldown_until ?? 0] : []),
+    ...Object.values(r.blocked_models ?? {}),
+  ]).filter((at) => at > now);
   return ends.length ? Math.min(...ends) : null;
 }
 
@@ -138,7 +139,8 @@ export function usableNow(row: CredentialRow, now: number): boolean {
 }
 
 /** Why a credential stopped, from its last error ("Rate limited (429) at
- *  14:31", "Rejected by OpenAI (401)"); empty when it works. */
+ *  14:31", "Rejected by OpenAI (401)"); for one that works, the models it is
+ *  held for ("gemini-2.5-pro paused until 14:31"), else empty. */
 export function failureLine(row: CredentialRow, provider: string, text: Text, now: number = Date.now() / 1000): string {
   if (row.status === "not_set_up") {
     return text(`${provider} has no address here; add the provider again to use this key`, `${provider} 在这里没有接口地址；重新添加这个服务商后才能用这个密钥`);
@@ -146,7 +148,11 @@ export function failureLine(row: CredentialRow, provider: string, text: Text, no
   if (row.status === "no_file") {
     return text("The file this sign-in reads is not there; sign in with that tool again", "这个登录读取的文件不在了；在原来的工具里重新登录");
   }
-  if (row.status === "ready" || !row.last_error || usableNow(row, now)) return "";
+  if (row.status === "ready" || !row.last_error || usableNow(row, now)) {
+    return Object.entries(row.blocked_models ?? {}).filter(([, at]) => at > now)
+      .map(([model, at]) => text(`${model} paused until ${untilText(text, at, now)}`, `${model} 暂停使用，${untilText(text, at, now)} 恢复`))
+      .join(text("; ", "；"));
+  }
   const code = row.last_error.code ?? "";
   const status = /\b(\d{3})\b/.exec(`${row.last_error.message ?? ""} ${code}`)?.[1];
   const at = dateText(text, row.last_error.at, "time");

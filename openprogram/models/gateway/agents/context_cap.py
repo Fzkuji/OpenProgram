@@ -6,9 +6,7 @@ License, Copyright (c) yetone). One cap, the setting
 ``harnesses.context_cap`` in tokens, holds every window an agent's config is
 told, in place of setting each model's: a model's own window longer than it
 is told the cap, and so is the default an agent gives a model whose window
-the catalog doesn't know (ZCode's, Crush's, Snow's and WorkBuddy's 200000;
-Kimi's, jcode's, Vibe's, AtomCode's, OpenClaw's, Dim's, Pencil's, VS Code's,
-Zed's, Zoo Code's and Copilot for JetBrains' 128000). It only lowers: a window
+the catalog doesn't know. It only lowers: a window
 shorter than the cap, or one not known (0), is told as it is. 0, the default,
 is no cap. Known windows are held where the gateway's model rows are made
 (``conversion.enabled_model_refs``, magpie ``Provider.WindowOf``), so every

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from openprogram.models.auth import selection
 from openprogram.models.listing import provider_status, provider_views
 from openprogram.models.usage import quota
 from openprogram.models.usage.event import UsageEvent
@@ -171,7 +172,7 @@ def _ready(*ids: str, spent: tuple[str, ...] = ()) -> dict:
     return out
 
 
-def test_the_fallback_prefers_the_same_model_elsewhere(tmp_path):
+def test_the_fallback_prefers_the_same_model_elsewhere(tmp_path, monkeypatch):
     ledger = UsageLedger(db_path=tmp_path / "usage.db")
     enabled = [_enabled("kimi-coding", "kimi-k2"), _enabled("openrouter", "moonshotai/kimi-k2"),
                _enabled("deepseek", "flash")]
@@ -179,6 +180,10 @@ def test_the_fallback_prefers_the_same_model_elsewhere(tmp_path):
                                       states=_ready("openrouter", "deepseek"), ledger=ledger, now=NOW)
     assert got["suggestion"]["provider"] == "openrouter" and got["suggestion"]["reason"] == "same_model"
     assert [a["model"] for a in got["alternatives"]] == ["flash"]
+    monkeypatch.setattr(selection, "can_answer", lambda provider, model: provider != "openrouter")
+    held = provider_views.fallback_for("kimi-coding", "kimi-k2", enabled=enabled,
+                                       states=_ready("openrouter", "deepseek"), ledger=ledger, now=NOW)
+    assert held["suggestion"]["model"] == "flash", "a model held on every key of its provider is not offered"
     ledger.close()
 
 

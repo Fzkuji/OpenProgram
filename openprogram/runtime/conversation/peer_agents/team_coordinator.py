@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 import time
-from typing import Any, Sequence
+from typing import Any
 
 from openprogram.state.store.project.work_board import ProjectWorkBoard, WorkItem
 
@@ -252,40 +252,6 @@ class TeamCoordinator:
                 },
                 "message_count": self.board.count_team_messages(self.team_id),
             }
-
-    def merge_completed_worktrees(
-        self,
-        source_repo: Path | str,
-        worktree_or_branch_ids: Sequence[str],
-        *,
-        base_ref: str = "HEAD",
-        integration_branch: str = "merge-train/integration",
-        run_gates: bool = True,
-        gate_runner: Any = None,
-        sender_id: str = "coordinator",
-    ) -> dict[str, Any]:
-        """Run ``WorktreeMergeOrchestrator`` over completed branches/worktrees and post a board summary."""
-        from .merge_orchestrator import WorktreeMergeOrchestrator
-
-        result = WorktreeMergeOrchestrator().run_merge_train(
-            source_repo,
-            worktree_or_branch_ids,
-            base_ref=base_ref,
-            integration_branch=integration_branch,
-            board=self.board,
-            run_gates=run_gates,
-            gate_runner=gate_runner,
-        )
-        merged = result.get("merged_branches") or []
-        failed = result.get("failed_branches") or []
-        created_items = result.get("created_work_items") or []
-        summary = (
-            f"Merge train onto {result.get('integration_branch', integration_branch)}: "
-            f"{len(merged)} merged, {len(failed)} failed"
-            + (f"; conflict work items: {', '.join(created_items)}" if created_items else "")
-        )
-        self.post_message(sender_id, summary, kind="merge_train")
-        return result
 
 
 _COORDS_LOCK = threading.Lock()

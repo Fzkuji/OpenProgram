@@ -41,6 +41,9 @@ from openprogram.host._platform.filesystem import replace_file
 from openprogram.state.extra_packages import NUMPY, ExtraPackages
 
 ENGINES = ("openai", "groq", "local")
+CLOUD_ENGINES = frozenset({"openai", "groq"})
+CLOUD_CONSENT_PROVIDERS = frozenset({"openai", "groq", "elevenlabs"})
+CLOUD_POLICIES = ("local_only", "ask_before_cloud", "cloud_allowed")
 LANGUAGES = ("auto", "zh", "en", "ja", "ko", "fr", "de", "es")
 
 DEFAULT_MODELS = {
@@ -113,6 +116,90 @@ def read_settings() -> VoiceSettings:
     language = cfg.get("language") if cfg.get("language") in LANGUAGES else "auto"
     model = cfg.get("model") if isinstance(cfg.get("model"), str) else ""
     return VoiceSettings(engine=engine, language=language, model=model.strip())
+
+
+def read_cloud_policy(*, default_when_unset: str = "ask_before_cloud") -> tuple[str, frozenset[str]]:
+    """Return ``(cloud_policy, approved_providers)`` from user config.
+
+    Defaults to ``"ask_before_cloud"`` across STT, TTS, Meetings, and audio
+    ingestion, matching ``voice.cloud_policy`` in ``state/settings.py``.
+    """
+    try:
+        from openprogram.state.user.config import read_config
+        cfg = (read_config().get("voice") or {})
+    except Exception:
+        cfg = {}
+    raw_policy = cfg.get("cloud_policy")
+    policy = raw_policy if raw_policy in CLOUD_POLICIES else default_when_unset
+    raw_approved = cfg.get("cloud_approved_providers")
+    approved = frozenset(
+        str(item).strip().lower()
+        for item in (raw_approved if isinstance(raw_approved, list) else ())
+        if isinstance(item, str) and str(item).strip()
+    )
+    return policy, approved
+
+
+def approve_cloud_provider(provider: str) -> list[str]:
+    """Persist explicit user approval for a cloud speech/TTS provider under ``ask_before_cloud``."""
+    norm = str(provider or "").strip().lower()
+    if norm not in CLOUD_CONSENT_PROVIDERS:
+        raise ValueError(f"unsupported cloud speech provider: {provider!r}")
+    from openprogram.state.user.config import update_config
+
+    updated: list[str] = []
+
+    def _mutate(cfg: dict[str, Any]) -> None:
+        voice_cfg = dict(cfg.get("voice") or {})
+        existing = [
+            str(x).strip().lower()
+            for x in (voice_cfg.get("cloud_approved_providers") or [])
+            if isinstance(x, str) and str(x).strip()
+        ]
+        if norm not in existing:
+            existing.append(norm)
+        voice_cfg["cloud_approved_providers"] = existing
+        cfg["voice"] = voice_cfg
+        updated[:] = existing
+
+    update_config(_mutate)
+    return updated
+
+
+def _service_name(engine: str) -> str:
+    return {"openai": "OpenAI", "groq": "Groq", "elevenlabs": "ElevenLabs"}.get(engine, engine)
+
+
+def _check_cloud_allowed(
+    engine: str,
+    settings: VoiceSettings,
+    *,
+    cloud_policy: str | None,
+    approved: frozenset[str],
+    allow_cloud_once: bool = False,
+) -> None:
+    """Enforce ``voice.cloud_policy`` independently of engine selection."""
+    del settings
+    if engine not in CLOUD_ENGINES:
+        return
+    service = _service_name(engine)
+    if cloud_policy == "local_only":
+        raise VoiceError(
+            f"Cloud speech recognition ({service}) is disabled by voice.cloud_policy=local_only. "
+            "Use local whisper.cpp or change the privacy policy in Settings → Voice.",
+            "cloud_blocked",
+            service,
+            zh=f"当前隐私策略为“仅本机处理”，已阻止将音频发送至 {service}。请使用本机 whisper.cpp，或在“设置 → 语音”中修改隐私策略。",
+        )
+    if cloud_policy == "ask_before_cloud":
+        if allow_cloud_once or engine in approved:
+            return
+        raise VoiceError(
+            f"Sending audio to {service} requires confirmation under voice.cloud_policy=ask_before_cloud.",
+            "cloud_consent_required",
+            service,
+            zh=f"将音频发送给 {service} 需要你的确认（当前策略：云端前询问）。你可以授权本次使用、允许 {service}，或改用本机离线模型。",
+        )
 
 
 # ---------------------------------------------------------------- engines
@@ -347,12 +434,27 @@ def _fetch_model(model: str, target: Path, progress: Callable[[float], None] | N
         partial.unlink(missing_ok=True)
 
 
-def _run_local(audio: bytes, *, model: str, language: str, timed: bool) -> str:
+def _run_local(
+    audio: bytes,
+    *,
+    model: str,
+    language: str,
+    timed: bool,
+    timeout_s: float = 300.0,
+    cancel_event: Any = None,
+) -> str:
     """whisper.cpp's output for one WAV file: plain text, or ``[from --> to]`` lines."""
+    import contextlib
+    import time
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise VoiceError("Local transcription was cancelled.", "cancelled", zh="本地语音识别已取消。")
     cli = local_cli()
     if not cli:
         install_local_package()
     model_file = download_local_model(model)
+    if cancel_event is not None and cancel_event.is_set():
+        raise VoiceError("Local transcription was cancelled.", "cancelled", zh="本地语音识别已取消。")
     prompt = _LANGUAGE_PROMPTS.get(language, "")
     with tempfile.TemporaryDirectory(prefix="openprogram-voice-") as tmp:
         wav = Path(tmp) / "phrase.wav"
@@ -368,14 +470,56 @@ def _run_local(audio: bytes, *, model: str, language: str, timed: bool) -> str:
                     os.pathsep.join(map(str, LOCAL_PACKAGES.paths())), str(model_file), str(wav), language, "1" if timed else "0"]
             if prompt:
                 argv.append(prompt)
-        try:
-            done = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
-        except subprocess.TimeoutExpired as exc:
-            raise VoiceError("Local transcription took longer than 5 minutes.", "slow", zh="本地语音识别的时间超过 5 分钟。") from exc
-    if done.returncode != 0:
-        tail = (done.stderr or done.stdout).strip().splitlines()[-1:] or ["no output"]
+        if cancel_event is None and timeout_s == 300.0:
+            try:
+                done = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+            except subprocess.TimeoutExpired as exc:
+                raise VoiceError("Local transcription took longer than 5 minutes.", "slow", zh="本地语音识别的时间超过 5 分钟。") from exc
+            returncode, stdout, stderr = done.returncode, done.stdout, done.stderr
+        else:
+            out_path = Path(tmp) / "stdout.txt"
+            err_path = Path(tmp) / "stderr.txt"
+            with out_path.open("wb") as out_f, err_path.open("wb") as err_f:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out_f, stderr=err_f)
+                deadline = time.monotonic() + max(1.0, float(timeout_s))
+                try:
+                    while proc.poll() is None:
+                        if cancel_event is not None and cancel_event.is_set():
+                            proc.terminate()
+                            try:
+                                proc.wait(timeout=3)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                                with contextlib.suppress(subprocess.TimeoutExpired):
+                                    proc.wait(timeout=3)
+                            raise VoiceError("Local transcription was cancelled.", "cancelled", zh="本地语音识别已取消。")
+                        if time.monotonic() >= deadline:
+                            proc.terminate()
+                            try:
+                                proc.wait(timeout=3)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                                with contextlib.suppress(subprocess.TimeoutExpired):
+                                    proc.wait(timeout=3)
+                            raise VoiceError(
+                                f"Local transcription took longer than {int(timeout_s)} seconds.",
+                                "slow",
+                                zh=f"本地语音识别超过 {int(timeout_s)} 秒。",
+                            )
+                        time.sleep(0.05)
+                    returncode = proc.returncode
+                except BaseException:
+                    if proc.poll() is None:
+                        proc.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=3)
+                    raise
+            stdout = out_path.read_text(encoding="utf-8", errors="replace")
+            stderr = err_path.read_text(encoding="utf-8", errors="replace")
+    if returncode != 0:
+        tail = (stderr or stdout).strip().splitlines()[-1:] or ["no output"]
         raise VoiceError(f"whisper.cpp failed: {tail[0]}", "local", zh=f"whisper.cpp 运行失败：{tail[0]}")
-    return done.stdout
+    return stdout
 
 
 def _transcribe_local(audio: bytes, *, model: str, language: str) -> str:
@@ -405,17 +549,36 @@ def parse_timed_lines(output: str) -> list[dict[str, Any]]:
     return segments
 
 
-def _segments_local(audio: bytes, *, model: str, language: str) -> list[dict[str, Any]]:
-    return parse_timed_lines(_run_local(audio, model=model, language=language, timed=True))
+def _segments_local(
+    audio: bytes,
+    *,
+    model: str,
+    language: str,
+    timeout_s: float = 300.0,
+    cancel_event: Any = None,
+) -> list[dict[str, Any]]:
+    return parse_timed_lines(
+        _run_local(audio, model=model, language=language, timed=True, timeout_s=timeout_s, cancel_event=cancel_event)
+    )
 
 
 def wav_duration_ms(audio: bytes) -> int:
-    """Length of a WAV recording, or 0 when it is not one."""
+    """Length of a WAV recording from actual PCM bytes, or 0 when not WAV.
+
+    Computes duration from the actual PCM payload read rather than trusting
+    ``reader.getnframes()``, because streamed WAVs from ``ffmpeg pipe:1`` write
+    ``0xFFFFFFFF`` in the RIFF/data headers (which makes ``getnframes()`` report
+    2^31-1 frames / ~37 hours).
+    """
     import io
     import wave
     try:
         with wave.open(io.BytesIO(audio)) as reader:
-            return int(reader.getnframes() * 1000 / max(1, reader.getframerate()))
+            frames = reader.readframes(reader.getnframes())
+            width = reader.getsampwidth()
+            channels = reader.getnchannels() or 1
+            rate = reader.getframerate() or 16000
+            return int(len(frames) / max(1, width * channels) * 1000 / rate)
     except (wave.Error, EOFError):
         return 0
 
@@ -522,26 +685,62 @@ def engine_status(settings: VoiceSettings | None = None) -> list[dict[str, Any]]
     ]
 
 
-def resolve_engine(settings: VoiceSettings | None = None) -> str | None:
+def resolve_engine(
+    settings: VoiceSettings | None = None,
+    *,
+    cloud_policy: str | None = None,
+) -> str | None:
     settings = settings or read_settings()
-    if settings.engine != "auto":
-        return settings.engine
+    policy = cloud_policy
+    if policy is None:
+        policy, _approved = read_cloud_policy()
     status = {row["id"]: row for row in engine_status(settings)}
+    if settings.engine != "auto":
+        if policy == "local_only" and settings.engine in CLOUD_ENGINES:
+            return None
+        return settings.engine
     if status["local"]["available"] and status["local"]["model_ready"]:
         return "local"
-    for engine in ("openai", "groq", "local"):
+    order = ("local",) if policy == "local_only" else ("openai", "groq", "local")
+    for engine in order:
         if status[engine]["available"]:
             return engine
     return None
 
 
+def _read_audio_ingestion_settings() -> dict[str, Any]:
+    try:
+        from openprogram.state.user.config import read_config
+        cfg = (read_config().get("voice") or {})
+    except Exception:
+        cfg = {}
+    auto_voice = cfg.get("auto_transcribe_voice_messages")
+    if not isinstance(auto_voice, bool):
+        auto_voice = True
+    max_mins = cfg.get("max_auto_transcribe_minutes")
+    if type(max_mins) is not int or not 1 <= max_mins <= 240:
+        max_mins = 30
+    mode = cfg.get("audio_attachment_mode")
+    if mode not in ("auto", "transcribe", "native", "path_only"):
+        mode = "auto"
+    return {
+        "auto_transcribe_voice_messages": auto_voice,
+        "max_auto_transcribe_minutes": max_mins,
+        "audio_attachment_mode": mode,
+    }
+
+
 def status() -> dict[str, Any]:
     settings = read_settings()
-    engine = resolve_engine(settings)
+    policy, approved = read_cloud_policy()
+    engine = resolve_engine(settings, cloud_policy=policy)
     return {
         "engine": settings.engine,
         "language": settings.language,
         "model": settings.model,
+        "cloud_policy": policy,
+        "cloud_approved_providers": sorted(approved),
+        **_read_audio_ingestion_settings(),
         "resolved_engine": engine,
         "resolved_model": model_for(engine, settings) if engine else "",
         "engines": engine_status(settings),
@@ -549,15 +748,39 @@ def status() -> dict[str, Any]:
     }
 
 
-def _engine_for(audio: bytes) -> tuple[str, str, VoiceSettings]:
+def _engine_for(
+    audio: bytes,
+    *,
+    cloud_policy: str | None = None,
+    default_cloud_policy: str = "ask_before_cloud",
+    allow_cloud_once: bool = False,
+) -> tuple[str, str, VoiceSettings]:
     if len(audio) > MAX_AUDIO_BYTES:
         raise VoiceError("The recording is too long to transcribe in one piece.", "too_long", zh="录音太长，不能一次识别。")
     settings = read_settings()
-    engine = resolve_engine(settings)
+    cfg_policy, approved = read_cloud_policy(default_when_unset=default_cloud_policy)
+    policy = cloud_policy if cloud_policy in CLOUD_POLICIES else cfg_policy
+    if policy == "local_only" and settings.engine in CLOUD_ENGINES:
+        _check_cloud_allowed(settings.engine, settings, cloud_policy=policy, approved=approved, allow_cloud_once=False)
+    engine = resolve_engine(settings, cloud_policy=policy)
     if engine is None:
+        if policy == "local_only":
+            raise VoiceError(
+                "Local speech recognition is unavailable and cloud engines are blocked by voice.cloud_policy=local_only.",
+                "cloud_blocked",
+                "",
+                zh="本机语音识别不可用，且当前隐私策略“仅本机处理”禁止使用云端服务。",
+            )
         raise VoiceError("No speech engine is set up. Add an OpenAI or Groq key in "
                          "Settings → Model Services, or install whisper.cpp.", "no_engine",
                          zh="没有设置语音识别引擎。请在“设置 → 模型服务”中添加 OpenAI 或 Groq 密钥，或安装 whisper.cpp。")
+    _check_cloud_allowed(
+        engine,
+        settings,
+        cloud_policy=policy,
+        approved=approved,
+        allow_cloud_once=allow_cloud_once,
+    )
     return engine, model_for(engine, settings), settings
 
 

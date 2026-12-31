@@ -70,7 +70,7 @@ def reconcile(runner) -> None:
         )
     for record in records:
         try:
-            if _checkpoint_due(store, record, marker):
+            if _checkpoint_due(store, record):
                 _pause(store, record, runner)
             elif marker is None and (is_terminal(record.state.phase) or _reopened(store, record)):
                 _resume(store, record, runner)
@@ -80,18 +80,16 @@ def reconcile(runner) -> None:
             )
 
 
-def _checkpoint_due(store, record, marker) -> bool:
-    """A paused task needs a marker on legacy_app and a request on versions."""
+def _checkpoint_due(store, record) -> bool:
+    """Whether the controller asked this update's worker to pause its tasks."""
     from ..control.switch import CHECKPOINT_REQUESTED
 
-    if record.state.phase is UpdatePhase.READY:
-        return bool(marker)
     return record.state.phase in {UpdatePhase.QUIESCING, UpdatePhase.ACTIVATING} and (
         store.root / record.request.update_id / CHECKPOINT_REQUESTED).exists()
 
 
 def _reopened(store, record) -> bool:
-    """On versions, admission reopens inside ``verifying``, before commit."""
+    """Admission reopens inside ``verifying``, before commit."""
     return record.state.phase is UpdatePhase.VERIFYING and bool(record.request.controller_version)
 
 
@@ -111,7 +109,7 @@ def _pause(store, record, runner):
     executions = runner._execution_store
     with store._locked():
         marker = load_maintenance(store)
-        if not _checkpoint_due(store, store._load_unlocked(record.request.update_id), marker):
+        if not _checkpoint_due(store, store._load_unlocked(record.request.update_id)):
             return
         if marker is not None and marker["update_id"] != record.request.update_id:
             return

@@ -194,10 +194,12 @@ DEFAULT_TOOLS: list[str] = [
     "read_mcp_resource",
     "list_mcp_prompts",
     "get_mcp_prompt",
-    # Persistent memory is available in ordinary chats. Its schemas are
-    # deferred below, so the model sees the names and descriptions here but
-    # only loads the full contracts when it needs to inspect or edit memory.
+    # Persistent memory and local session history lookup are resident in
+    # ordinary chats so explicit "remember this", memory verification, and
+    # lossless archive search work in one round trip without tool_search.
     *MEMORY_TOOL_NAMES,
+    "search_sessions",
+    "list_sessions",
     "scheduler",
     # Reminders and scheduled wake-ups. Deferred below alongside `scheduler`;
     # listed in `<deferred-tools>` for immediate same-turn loading.
@@ -229,7 +231,6 @@ DEFAULT_TOOLS: list[str] = [
 DEFERRED_DEFAULT_TOOLS: set = {
     # A document in another language is asked for rarely; its catalog line says when.
     "translate_document",
-    *MEMORY_TOOL_NAMES,
     "scheduler",
     # 644 tok。只在 plan mode 内有意义；plan 提示块已指名要调它。
     "exit_plan_mode",
@@ -280,25 +281,8 @@ DEFERRED_DEFAULT_TOOLS: set = {
 # 这是治「exec 默认全塞 ~14000 token」的唯一旋钮 —— 保守取，宁多勿缺。
 RESIDENT_TOOLS: set = (
     (set(DEFAULT_TOOLS) - DEFERRED_DEFAULT_TOOLS)
-    | {"read_conversation", "search_knowledge"}
+    | {"read_conversation", "search_knowledge", "search_sessions", "list_sessions"}
 )
-
-
-# Tools an Agent gets only by naming them (a selected list or a preset
-# that lists them), never through ``full``: an automatic Agent does not
-# carry them. ``mixture_of_agents`` asks several models for one answer;
-# that is a cross-model answer, not collaboration, and every tool in the
-# list costs prefix tokens (Pi keeps a small cache-stable list for the
-# same reason). Design: agent-collaboration.html#tools.
-OPT_IN_TOOLS: frozenset[str] = frozenset({
-    "mixture_of_agents",
-    "speculative_solve",
-    "visual_session_open",
-    "visual_act",
-    "visual_snapshot",
-    "request_human_takeover",
-    "visual_session_close",
-})
 
 
 # Hermes-style named presets. ``default`` is the always-on minimal
@@ -325,7 +309,7 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
         "includes": [],
     },
     "research": {
-        "tools":    ["web_search", "web_fetch", "pdf", "image_analyze",
+        "tools":    ["web_search", "web_fetch", "image_analyze",
                      "research_plan", "research_sources", "research_report"],
         "includes": ["default"],
     },
@@ -334,7 +318,7 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
         "includes": ["default"],
     },
     "vision": {
-        "tools":    ["image_analyze", "image_generate", "pdf"],
+        "tools":    ["image_analyze", "image_generate"],
         "includes": ["default"],
     },
     "memory": {
@@ -350,7 +334,7 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
         # paths where we want the LLM to still answer questions but
         # never touch the host.
         "tools":    ["read", "glob", "grep", "list", "web_search",
-                     "web_fetch", "image_analyze", "pdf"],
+                     "web_fetch", "image_analyze"],
         # Deliberately does NOT include `default` (which has
         # bash/write/edit/apply_patch).
         "includes": [],
@@ -359,27 +343,6 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
         # Composition example: union of research + coding.
         "tools":    [],
         "includes": ["research", "coding"],
-    },
-    "mixture_of_agents": {
-        # The opt-in group for OPT_IN_TOOLS' cross-model answer.
-        "tools":    ["mixture_of_agents"],
-        "includes": ["default"],
-    },
-    "speculative_solve": {
-        # Opt-in group for Best-of-N / CoW speculative tree search racing.
-        "tools":    ["speculative_solve"],
-        "includes": ["coding"],
-    },
-    "visual_browser": {
-        # Opt-in group for sandbox & mesh visual browser/desktop + human takeover.
-        "tools": [
-            "visual_session_open",
-            "visual_act",
-            "visual_snapshot",
-            "request_human_takeover",
-            "visual_session_close",
-        ],
-        "includes": ["default"],
     },
 }
 
@@ -391,14 +354,13 @@ def _preset_tool_names(name: str, entry: dict[str, list[str]]) -> list[str]:
     the exception: it means "every exposed tool", so it is read from
     the live registry instead of being written down. A tool joins it by
     registering, and a private helper stays out of it by registering
-    with ``expose=False`` — neither needs an edit here. ``OPT_IN_TOOLS``
-    stay out of it: they are offered only where named.
+    with ``expose=False`` — neither needs an edit here.
     """
     if name == "full":
         exposed = _exposed_set()
         if exposed is None:      # exposure filter disabled by a test fixture
             exposed = {t.name for t in _all_agent_tools()}
-        return sorted(set(exposed) - OPT_IN_TOOLS)
+        return sorted(exposed)
     return list(entry.get("tools", []) or [])
 
 
@@ -531,8 +493,8 @@ def agent_tools(
       5. ``only_available=True`` drops tools whose ``check_fn`` /
          ``requires_env`` / ``can_use`` reports them unrunnable.
 
-    All filters compose: ``toolset="research", deny=["pdf"],
-    allow=["web_search", "read"]`` is "research minus pdf, then
+    All filters compose: ``toolset="research", deny=["web_fetch"],
+    allow=["web_search", "read"]`` is "research minus web_fetch, then
     intersected with [web_search, read]". The allow step runs last so
     it acts as a hard ceiling regardless of what the preset includes.
     """
@@ -754,8 +716,7 @@ def apply_default_deferral() -> None:
     tools, reloaded packages) get theirs at registration.
     """
     from openprogram.programs._host.runtime import set_tier
-    # Iterate the live registry directly (covering ``full`` + ``OPT_IN_TOOLS``)
-    # without invoking ``current_tool()`` / ``_describe()`` hooks at import time.
+    # Iterate the live registry directly without invoking ``current_tool()`` / ``_describe()`` hooks at import time.
     exposed = _exposed_set()
     for t in _all_agent_tools():
         if exposed is not None and t.name not in exposed:

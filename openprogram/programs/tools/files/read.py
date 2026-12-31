@@ -12,7 +12,6 @@ import mimetypes
 import os
 import selectors
 import stat
-import sys
 import time
 from typing import Any, Callable
 
@@ -128,10 +127,14 @@ def _is_binary(file_path: str) -> bool:
         return False
 
 
-def _read_pdf(file_path: str, offset: int, limit: int) -> str:
+def _read_pdf(file_path: str, offset: int, limit: int, data: bytes | None = None, *, weight: int | None = None,
+              max_chars: int | None = None) -> str:
     """Extract text page by page via pypdf. ``offset``/``limit`` are
     page-based here (1-based first page / page count); a caller leaving
-    the line default gets the first PDF_PAGES_DEFAULT pages."""
+    the line default gets the first PDF_PAGES_DEFAULT pages. ``data`` is
+    the PDF itself where ``file_path`` only names it, ``weight`` the
+    bound of a tool that has a smaller one, and ``max_chars`` how much
+    text to return in place of these bounds."""
     try:
         from pypdf import PdfReader
         from pypdf.errors import FileNotDecryptedError
@@ -142,7 +145,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
         )
 
     try:
-        reader = PdfReader(filesystem_path(file_path))
+        reader = PdfReader(filesystem_path(file_path) if data is None else io.BytesIO(data))
         total = len(reader.pages)
     except FileNotDecryptedError:
         from ._office import PASSWORD
@@ -151,7 +154,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
 
     start = max(1, offset) - 1
-    pages = PDF_PAGES_DEFAULT if limit == MAX_LINES_DEFAULT else max(1, limit)
+    pages = total if max_chars else PDF_PAGES_DEFAULT if limit == MAX_LINES_DEFAULT else max(1, limit)
     end = min(total, start + pages)
     if start >= total:
         return (f"# {file_path} (PDF, {total} pages)\n"
@@ -164,7 +167,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
     used_q = 0
     # The page's text with its header and note, the numbers at their widest,
     # within one read's weight (``_page_quarters``).
-    max_q = _page_quarters() - quarters(
+    max_q = _page_quarters(weight) - quarters(
         _pdf_header(file_path, total, total, total) + "\n" + _pdf_note(total))
     truncated_at: int | None = None
     any_text = False
@@ -187,7 +190,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
         # the next read instead; the first page is kept whatever its size.
         joined = len(chunk) + (2 if chunks else 0)
         joined_q = quarters(chunk) + (8 if chunks else 0)
-        if chunks and (chars + joined > PDF_MAX_CHARS or used_q + joined_q > max_q):
+        if chunks and (chars + joined > (max_chars or PDF_MAX_CHARS) or not max_chars and used_q + joined_q > max_q):
             truncated_at = i
             break
         chunks.append(chunk)
@@ -445,27 +448,13 @@ def _read_outline(
     return format_outline(file_path, text, offset, limit, shown=shown, warning=warning)
 
 
-def _use_hashline(hashline: bool | None = None, edit_mode: str | None = None) -> bool:
-    if hashline is not None:
-        return bool(hashline)
-    if edit_mode is not None and str(edit_mode).strip():
-        return str(edit_mode).strip().lower() == "hashline"
-    mod = sys.modules.get("openprogram.programs.tools.files.hashline")
-    if mod is not None:
-        return mod.is_hashline_enabled()
-    return os.environ.get("OPENPROGRAM_EDIT_MODE", "").strip().lower() == "hashline"
-
-
 def execute(file_path: str,
             offset: int | None = 1,
             limit: int | None = MAX_LINES_DEFAULT,
             region: list[int] | None = None,
             cells: str | None = None,
             outline: bool = False,
-            force: bool = False,
-            *,
-            hashline: bool | None = None,
-            edit_mode: str | None = None) -> Any:
+            force: bool = False) -> Any:
     """Read a file and return its contents with line numbers.
 
     Args:
@@ -485,10 +474,9 @@ def execute(file_path: str,
     limit = MAX_LINES_DEFAULT if limit is None else limit
     outline = bool(outline)
     force = bool(force)
-    use_hashline = _use_hashline(hashline, edit_mode)
 
     # An SSH conversation reads the remote disk.
-    from ._remote import is_mesh_uri, mesh_read, remote_target
+    from ._remote import remote_target
     _remote_fs = remote_target()
     from . import _remote
     # A file attached to the conversation is on this computer, wherever the conversation works.
@@ -497,10 +485,6 @@ def execute(file_path: str,
         file_path = kept
     elif _remote_fs is not None:
         return _remote.read(_remote_fs, file_path, offset, limit, region, cells, outline=outline)
-    if is_mesh_uri(file_path):
-        if region is not None:
-            return _NO_REGION.format(file_path)
-        return mesh_read(file_path, offset, limit, outline=outline)
 
     # Worktree-aware resolution: relative paths bind to the active
     # worktree root when one is set; absolute paths outside the
@@ -555,8 +539,7 @@ def execute(file_path: str,
             return format_outline(file_path, fifo_out, offset, limit, shown=file_path, warning=outside_warning)
         return numbered_page(
             fifo_out.splitlines(), offset, limit,
-            shown=file_path, path=file_path, warning=outside_warning,
-            hashline=use_hashline)
+            shown=file_path, path=file_path, warning=outside_warning)
 
     from . import _office
     if _office.is_office(file_path, native):
@@ -621,19 +604,17 @@ def execute(file_path: str,
         path=file_path,
         warning=outside_warning,
         force=force,
-        hashline=use_hashline,
-        hashline_explicit=hashline is True,
     )
 
 
-def _page_quarters() -> int:
+def _page_quarters(weight: int | None = None) -> int:
     """How much one read's text may weigh, in quarters (``state.store.session.weight``):
     a page ends before the agent loop's bound (``spill.result_cap``,
     smaller on a model with a small window) would cut it. Guides and
     AGENTS.md files are sent beside the result, not in it, so they take
     nothing from the page."""
     from openprogram.state.store.session.files import spill
-    return spill.result_cap() * 4
+    return spill.result_cap(weight) * 4
 
 
 def _continue_note(shown_end: int, end: int, total: int | str, path: str) -> str:
@@ -750,8 +731,6 @@ def _read_text_streamed(
     path: str,
     warning: str | None = None,
     force: bool = False,
-    hashline: bool = False,
-    hashline_explicit: bool = False,
 ) -> str:
     """Stream text file line-by-line with bounded memory while preserving ``numbered_page`` output."""
     from openprogram.state.store.session.weight import quarters
@@ -770,7 +749,7 @@ def _read_text_streamed(
     # Unchanged-file re-read deduplication: when the active uncompacted branch
     # already holds this exact file hash covering the requested line range at
     # compatible line truncation, emit a cache-safe 1-line stub.
-    if active_session and not force and not hashline_explicit:
+    if active_session and not force:
         prior = _rt.delivered_ranges(file_path)
         if prior:
             hashed = _hash_file_sha1(native)
@@ -848,18 +827,14 @@ def _read_text_streamed(
     rows: list[str] = []
     used = 0
     any_line_truncated = False
-    format_hl = None
-    if hashline:
-        from .hashline import format_line as format_hl
-    for idx_offset, raw_text in enumerate(window):
+    for idx_offset, text in enumerate(window):
         i = start + idx_offset
         if i >= end:
             break
-        text = raw_text
         if len(text) > line_cap:
             text = text[:line_cap] + "…[truncated]"
             any_line_truncated = True
-        row = format_hl(i + 1, raw_text, display_line=text) if format_hl is not None else f"{i + 1:>6}\t{text}"
+        row = f"{i + 1:>6}\t{text}"
         weight = quarters(row) + 1
         if rows and used + weight > budget:
             break
@@ -897,8 +872,7 @@ def _read_text_streamed(
 
 
 def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,
-                  path: str, warning: str | None = None,
-                  hashline: bool = False) -> str:
+                  path: str, warning: str | None = None) -> str:
     """Lines ``offset``..``offset+limit-1`` in ``cat -n`` form, as one page.
 
     The page is contiguous from ``offset``: when the asked range is longer
@@ -923,15 +897,11 @@ def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,
     line_cap = max(80, min(MAX_LINE_LENGTH, (budget - quarters(f"{total:>6}\t…[truncated]")) // 4))
     rows: list[str] = []
     used = 0
-    format_hl = None
-    if hashline:
-        from .hashline import format_line as format_hl
     for i in range(start, end):
-        raw_text = lines[i]
-        text = raw_text
+        text = lines[i]
         if len(text) > line_cap:
             text = text[:line_cap] + "…[truncated]"
-        row = format_hl(i + 1, raw_text, display_line=text) if format_hl is not None else f"{i + 1:>6}\t{text}"
+        row = f"{i + 1:>6}\t{text}"
         weight = quarters(row) + 1
         if rows and used + weight > budget:
             break
@@ -949,8 +919,6 @@ def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,
     return body
 
 
-# Explicit resident schema keeps opt-in ``hashline`` / ``edit_mode`` out of the
-# default tool prefix (zero prompt-snapshot token regression).
 _READ_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {

@@ -38,7 +38,6 @@ from .agent import (
     _record_trajectory, _run_agent, model_name, render_conversation, usage_label,
 )
 from .config import MemoryConfig
-from .retrying import STRUCTURED_OUTPUT_ATTEMPTS
 from .transaction import BatchCommit, TransactionError, workspace_write_lock
 
 logger = logging.getLogger(__name__)
@@ -48,6 +47,9 @@ OUTCOMES = ("passed", "repaired", "unrepaired", "error")
 # The log is for reading back what verification found, not an archive; the
 # oldest entries go once it holds this many.
 LOG_LIMIT = 500
+# A model reached through a gateway returns structured output only most of the
+# time; one miss is retried before verification gives up.
+STRUCTURED_OUTPUT_ATTEMPTS = 3
 
 _PROBE_SCHEMA = {
     "type": "object",

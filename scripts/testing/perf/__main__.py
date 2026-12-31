@@ -10,7 +10,7 @@
     python -m scripts.testing.perf first-screen    only: what each page loads up to its first screen (first_screen.py)
 
 The bundle and first-screen budgets check the production export in apps/web/out (it must be
-built first, as the development deploy does). Design and budgets:
+built first). Design and budgets:
 docs/reference/design/ui/performance-architecture.html.
 """
 from __future__ import annotations

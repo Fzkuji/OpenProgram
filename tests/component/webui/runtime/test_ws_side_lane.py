@@ -52,9 +52,6 @@ def isolated(monkeypatch):
     monkeypatch.setattr(server, "_ws_connections", [])
     monkeypatch.setattr(server, "_discover_functions", lambda: [])
     monkeypatch.setattr(server, "_get_provider_info", lambda: {})
-    monkeypatch.setattr(
-        "openprogram.operations.self_update.verification.ui_checks.permits_ws_command",
-        lambda ws, cmd: True)
 
 
 def test_a_chat_sent_while_a_slow_read_runs_is_admitted_at_once(monkeypatch):

@@ -194,12 +194,6 @@ class ShellProfile:
         # A quoted string is a value to PowerShell until & calls it.
         return "& " + " ".join(powershell_quoted(argument) for argument in argv)
 
-    def interactive_argv(self) -> list[str]:
-        """The argv that opens this Windows shell in a pseudo console."""
-        if not self.is_powershell:
-            return [self.path, "-i"]
-        return [self.path, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"]
-
     @property
     def promises(self) -> dict[str, str]:
         return dict(_PROMISES_BY_KIND[self.kind])

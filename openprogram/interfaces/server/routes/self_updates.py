@@ -1,20 +1,15 @@
-"""Owner-authenticated self-update projections and Desktop location ACKs."""
+"""Owner-authenticated self-update projections and the update controller's requests."""
 from __future__ import annotations
 
 from types import SimpleNamespace
-import json
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
 
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
 from openprogram.operations.self_update.control.projection import list_status
 from openprogram.operations.self_update.control.projection import read_evidence
 from openprogram.operations.self_update.control.projection import read_status
-from openprogram.operations.self_update.control.reopen import ReopenUnavailable
-from openprogram.operations.self_update.control.reopen import acknowledge_reopen
-from openprogram.operations.self_update.control.reopen import resolve_reopen
 from openprogram.operations.self_update.store import SelfUpdateStore
 from openprogram.operations.self_update.types import ConcurrentUpdateError, SelfUpdateError, UpdateNotFoundError
 
@@ -50,69 +45,10 @@ def _response(request, session_id, reader, **kwargs):
     return JSONResponse({"error": error}, status_code=code, headers={"Cache-Control": "no-store"})
 
 
-class ReopenAck(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    session_id: str = Field(min_length=1, max_length=256)
-    reopen_id: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
-def _reopen_response(request, update_id, ack=None):
-    try:
-        require_owner(request)
-        kwargs = dict(update_id=update_id, principal_id=request.state.authority["principal_id"])
-        result = (resolve_reopen(SelfUpdateStore(), **kwargs) if ack is None
-                  else acknowledge_reopen(SelfUpdateStore(), **kwargs, **ack.model_dump()))
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
-    except ProjectionAccessError:
-        code, reason = 403, "owner_mismatch"
-    except UpdateNotFoundError:
-        code, reason = 404, "update_missing"
-    except ConcurrentUpdateError:
-        code, reason = 503, "temporarily_unavailable"
-    except ReopenUnavailable as exc:
-        code, reason = 409, str(exc)
-    except (SelfUpdateError, OSError, ValueError, KeyError, TypeError):
-        code, reason = 409, "state_invalid"
-    return JSONResponse({"reason": reason}, status_code=code, headers={"Cache-Control": "no-store"})
-
-
 def register(app):
-    @app.api_route("/api/self-updates/{update_id}/desktop-verification/{nonce}", methods=["GET", "POST"])
-    async def api_desktop_verification(request: Request, update_id: str, nonce: str):
-        from openprogram.operations.self_update.verification.ui_checks import MAX_CAPTURE_BYTES
-        from openprogram.operations.self_update.verification.ui_checks import exchange
-        try:
-            require_owner(request)
-            body = None
-            if request.method == "POST":
-                raw = bytearray()
-                async for chunk in request.stream():
-                    raw.extend(chunk)
-                    if len(raw) > MAX_CAPTURE_BYTES:
-                        raise ValueError("capture too large")
-                body = SelfUpdateStore._loads_json(raw.decode())
-                token = request.headers.get("authorization", "").removeprefix("Bearer ")
-                if body is None or token and token in json.dumps(body, allow_nan=False):
-                    raise ValueError("invalid capture")
-            result = exchange(SelfUpdateStore(), update_id=update_id, nonce=nonce,
-                              principal_id=request.state.authority["principal_id"], body=body)
-            return JSONResponse(result, headers={"Cache-Control": "no-store"})
-        except ProjectionAccessError:
-            return JSONResponse({"reason": "owner_mismatch"}, status_code=403, headers={"Cache-Control": "no-store"})
-        except (SelfUpdateError, OSError, ValueError, KeyError, TypeError):
-            return JSONResponse({"reason": "capture_unavailable"}, status_code=409, headers={"Cache-Control": "no-store"})
-
-    @app.get("/api/self-updates/{update_id}/desktop-reopen")
-    def api_self_update_reopen(request: Request, update_id: str):
-        return _reopen_response(request, update_id)
-
-    @app.post("/api/self-updates/{update_id}/desktop-reopen/ack")
-    def api_self_update_reopen_ack(request: Request, update_id: str, ack: ReopenAck):
-        return _reopen_response(request, update_id, ack)
-
     @app.post("/api/self-updates/{update_id}/dispatch")
     def api_self_update_dispatch(request: Request, update_id: str):
-        """Start verification or diagnosis after a hot swap kept this worker."""
+        """Start the verifier of an update in its trial, in this worker."""
         headers = {"Cache-Control": "no-store"}
         try:
             require_owner(request)

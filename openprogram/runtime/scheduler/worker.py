@@ -75,11 +75,11 @@ from .store import (
     TOPIC,
     _load,
     _resolve_path,
+    _save,
     _store_lock,
     _verify_execution_spec,
-    claim_scheduler_lease,
+    read_refusals,
     report_refusal,
-    upsert_task_entry,
 )
 from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import replace_file, text_digest, write_json_atomic
@@ -916,59 +916,6 @@ def _record_command_exit(entry: dict[str, Any], spec: dict[str, Any], proc: Any,
     threading.Thread(target=wait, name="openprogram-sched-cmd-wait", daemon=True).start()
 
 
-async def _run_workflow(engine: Any, name: str, input_data: dict[str, Any], session_id: str) -> tuple[Any, bool]:
-    """Run a workflow to its end or its time limit: (run record, stopped at the limit)."""
-    from openprogram.runtime.scheduler import time_limits
-
-    execution_id = f"wf_{uuid.uuid4().hex[:16]}"
-    run = asyncio.ensure_future(engine.start(
-        name, input_data=input_data, session_id=session_id, execution_id=execution_id))
-    done, _pending = await asyncio.wait({run}, timeout=time_limits.SCHEDULED_RUN_LIMIT_S)
-    if not done:
-        await engine.cancel_run(execution_id, reason=time_limits.SCHEDULED_RUN_STOPPED)
-    return await run, not done
-
-
-def _start_workflow(
-    entry: dict[str, Any], spec: dict[str, Any], engine: Any, input_data: dict[str, Any], session_id: str,
-    log_path: str,
-) -> bool:
-    """Run a task's workflow in a thread of its own, so the tasks after it are
-    not held up; ``False`` while the task's previous one runs.
-
-    A run the Worker leaves behind is ended by the engine's
-    ``reconcile_startup``, so only this process's threads need asking."""
-    from openprogram.runtime.scheduler import task_runs, time_limits
-
-    entry_id, name = str(entry.get("id")), spec["workflow"]
-
-    def run() -> None:
-        try:
-            record, stopped = asyncio.run(_run_workflow(engine, name, input_data, session_id))
-            line = f"# workflow {name!r} -> {record.execution_id} ({record.status})"
-            status = task_runs.RESULT if record.status == "completed" else task_runs.FAILED
-            text = time_limits.SCHEDULED_RUN_STOPPED if stopped else record.last_error or f"status={record.status}"
-        except Exception as exc:  # noqa: BLE001 - the run's outcome, recorded below
-            _LOG.warning("scheduled workflow %s failed: %s: %s", entry_id, type(exc).__name__, exc, exc_info=True)
-            status, text = task_runs.FAILED, f"{type(exc).__name__}: {exc}"
-            line = f"# workflow {name!r} failed: {text}"
-        try:
-            with open(log_path, "a", encoding="utf-8") as handle:
-                handle.write(f"{line}\n")
-        except OSError:
-            _LOG.warning("log of scheduled workflow not written: %s", log_path)
-        _record_run(entry, spec, status, text)
-
-    thread = threading.Thread(target=run, name=f"openprogram-sched-workflow-{entry_id}", daemon=True)
-    with _RUNNING_LOCK:
-        previous = _RUNNING.get(entry_id)
-        if previous is not None and previous.is_alive():
-            return False
-        thread.start()
-        _RUNNING[entry_id] = thread
-    return True
-
-
 def _previous_run_active(entry_id: str, session_id: str) -> bool:
     """Whether a run of this task is unfinished, even one an earlier Worker started."""
     with _RUNNING_LOCK:
@@ -1104,30 +1051,6 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             if proc is None:
                 return _skip_firing(entry, spec, log_fh)
             _record_command_exit(entry, spec, proc, log_path, output_at)
-        elif kind == "workflow":
-            from openprogram.runtime.execution.workflow_engine import get_workflow_engine
-            from openprogram.state.backend_adapter import distributed_coordination_enabled
-
-            report_refusal(str(entry.get("id")), None)
-            wf_input = dict(spec.get("input_data") or {}) if isinstance(spec.get("input_data"), dict) else {}
-            if event and "event" not in wf_input:
-                wf_input["event"] = event
-            wf_session = str(spec.get("session_id") or "scheduler")
-            engine = get_workflow_engine()
-            if distributed_coordination_enabled() or bool(spec.get("async_enqueue")):
-                job_id = engine.enqueue_workflow(
-                    body,
-                    input_data=wf_input,
-                    session_id=wf_session,
-                    dedupe_key=f"sched:{entry.get('id')}:{ts}",
-                )
-                log_fh.write(f"# workflow {body!r} -> enqueued job_id={job_id}\n")
-                _record_run(entry, spec, task_runs.RESULT, f"enqueued job_id={job_id}")
-                proc = SimpleNamespace(pid=os.getpid())
-            elif not _start_workflow(entry, spec, engine, wf_input, wf_session, log_path):
-                return _skip_firing(entry, spec, log_fh)
-            else:
-                proc = SimpleNamespace(pid=os.getpid())
         else:
             log_fh.flush()
             if _previous_run_active(str(entry.get("id")), spec.get("session_id") or ""):
@@ -1169,6 +1092,29 @@ def fire_event(entry: dict[str, Any], event: dict[str, Any]) -> Any | None:
     if entry.get("enabled", True) is False:
         return None
     return _spawn(entry, _logs_dir(), event=event)
+
+
+def run_now(entry: dict[str, Any]) -> dict[str, Any]:
+    """Start a task by hand, a paused one too; its schedule stays as it is.
+
+    An event task runs with the newest event that fits. Only the Worker can
+    start a run, whose process it serves. Raises ``SourceError`` with the reason."""
+    from openprogram.runtime.scheduler import event_tasks, task_runs
+    from openprogram.runtime.scheduler.event_sources import SourceError
+
+    if entry.get("type") == "event":
+        return event_tasks.run_newest(entry)
+    try:
+        started = _spawn(entry, _logs_dir())
+    except Exception as exc:  # noqa: BLE001 - recorded as a failed run by ``_spawn``
+        raise SourceError(f"The run could not start: {exc}", f"无法启动运行：{exc}") from exc
+    if started is PREVIOUS_RUN_ACTIVE:
+        raise SourceError("The previous run has not finished.", "上一次运行尚未结束。")
+    if started is None:
+        why = read_refusals().get(str(entry.get("id"))) or "the task has nothing to run"
+        raise SourceError(f"The run could not start: {why}", f"无法启动运行：{why}")
+    task_runs.tasks_changed()
+    return {"started_now": 1}
 
 
 # --- watch: run a task only when a command's output changed ---------------
@@ -1439,7 +1385,7 @@ def _stamp_first_firing(entry_id: str, now: dt.datetime) -> None:
         for current in entries:
             if current.get("id") == entry_id and "updated_at" not in current:
                 current["updated_at"] = int(now.timestamp())
-                upsert_task_entry(path, entries, current)
+                _save(path, entries)
                 return
 
 
@@ -1569,9 +1515,6 @@ def _tick(
                     lock_adapter.release(_key, owner=_owner)
                 except Exception as exc:  # noqa: BLE001 - best-effort lease cleanup
                     _LOG.debug("[%s] lock release failed %s: %s", stamp, _eid, type(exc).__name__)
-        if not claim_scheduler_lease(str(eid), minute_stamp=stamp, owner=lease_owner, lease_s=60.0):
-            _release_lock()
-            continue
         try:
             claimed = _claim_entry(entry, now, reboot=reboot)
         except Exception as exc:  # noqa: BLE001 — state failure is task-local
@@ -1795,12 +1738,7 @@ def run_forever(stop_event: threading.Event | None = None) -> None:
 def run_once(*, lock_adapter: Any = None, worker_id: str | None = None) -> int:
     """One-shot tick. Useful for testing / external schedulers."""
     state = _load_state()
-    fired = _tick(state, lock_adapter=lock_adapter, worker_id=worker_id)
-    with _RUNNING_LOCK:
-        workflows = [run for run in _RUNNING.values() if isinstance(run, threading.Thread)]
-    for thread in workflows:  # They run in this process, which ends after the tick.
-        thread.join()
-    return fired
+    return _tick(state, lock_adapter=lock_adapter, worker_id=worker_id)
 
 
 def start_in_worker() -> tuple[threading.Event, threading.Thread]:

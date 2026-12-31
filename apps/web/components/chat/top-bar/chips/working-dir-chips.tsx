@@ -31,7 +31,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
-import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
+import { forgetProjectLists, listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
 import { useBoundChat } from "../bound-chat";
 import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { activateOnKey, cn } from "@/lib/utils";
@@ -215,12 +215,19 @@ export function WorkingDirChips({ mainFolder: MainFolder }: { mainFolder?: typeo
 
   const refresh = useCallback(async () => {
     const generation = ++refreshGeneration.current;
-    const data = await listSessionProjects<ProjectListing>(sessionId);
+    let data = await listSessionProjects<ProjectListing>(sessionId);
     if (generation !== refreshGeneration.current || !Array.isArray(data?.projects)) return;
-    // Reconcile a missing draft choice only against a successful listing.
+    // Reconcile a missing draft choice only against an uncached successful
+    // listing so a cached or pre-creation list cannot discard a newly created
+    // project before projects_changed arrives.
     if (!sessionId && activeChatKey && pendingProjectId && !data.projects.some((p) => p.id === pendingProjectId)) {
-      const store = useSessionStore.getState();
-      if (store.pendingProjectsByChat[activeChatKey] === pendingProjectId) store.takePendingProject(activeChatKey);
+      forgetProjectLists();
+      data = await listSessionProjects<ProjectListing>(sessionId);
+      if (generation !== refreshGeneration.current || !Array.isArray(data?.projects)) return;
+      if (!data.projects.some((p) => p.id === pendingProjectId)) {
+        const store = useSessionStore.getState();
+        if (store.pendingProjectsByChat[activeChatKey] === pendingProjectId) store.takePendingProject(activeChatKey);
+      }
     }
   }, [sessionId, activeChatKey, pendingProjectId]);
 

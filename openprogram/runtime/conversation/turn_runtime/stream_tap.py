@@ -101,7 +101,8 @@ def naming_reply_row(on_event: "EventCallback", session_id: str, user_msg_id: st
     def emit(env: dict) -> None:
         data = env.get("data") if env.get("type") == "chat_response" else None
         if (isinstance(data, dict) and "row_id" not in data and data.get("msg_id") == user_msg_id
-                and data.get("session_id") in (None, session_id) and data.get("type") != "user_message"):
+                and data.get("session_id") in (None, session_id)
+                and data.get("type") not in ("user_message", "audio_transcription_updated")):
             env = {**env, "data": {**data, "row_id": reply_row_id}}
         on_event(env)
     return emit

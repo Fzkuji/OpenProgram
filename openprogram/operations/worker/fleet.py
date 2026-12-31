@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import logging
 import os
@@ -15,8 +15,6 @@ import uuid
 from openprogram.host._platform import background_passes, changes
 from openprogram.host._platform.processes import process_alive
 from openprogram.state.backend_adapter import get_state_backend_adapter
-from openprogram.state.paths import get_state_dir
-from openprogram.state.relational import configured_relational_dialect
 
 _log = logging.getLogger(__name__)
 _FLEET_NS = "worker_fleet"
@@ -47,11 +45,6 @@ class WorkerNodeInfo:
     started_at: float = 0.0
     heartbeat_at: float = 0.0
     ttl_s: float = 30.0
-    region: str = ""
-    zone: str = ""
-    gpu_type: str = ""
-    gpu_count: int = 0
-    labels: dict[str, str] = field(default_factory=dict)
 
     def is_healthy(self, now: float | None = None) -> bool:
         """It reported itself lately. A Worker alone on its computer (``ttl_s`` 0) reports to
@@ -64,19 +57,12 @@ class WorkerNodeInfo:
     def to_dict(self, *, now: float | None = None) -> dict[str, Any]:
         d = asdict(self)
         d["capabilities"] = list(self.capabilities)
-        d["labels"] = dict(self.labels)
         d["healthy"] = self.is_healthy(now=now)
         return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkerNodeInfo:
         caps = tuple(str(c) for c in (data.get("capabilities") or ()) if str(c).strip())
-        raw_labels = data.get("labels")
-        clean_labels = (
-            {str(k): str(v) for k, v in raw_labels.items() if str(k).strip()}
-            if isinstance(raw_labels, dict)
-            else {}
-        )
         return cls(
             worker_id=str(data.get("worker_id") or ""),
             host=str(data.get("host") or ""),
@@ -89,16 +75,11 @@ class WorkerNodeInfo:
             started_at=float(data.get("started_at") or 0.0),
             heartbeat_at=float(data.get("heartbeat_at") or 0.0),
             ttl_s=max(0.0, float(data["ttl_s"] if data.get("ttl_s") is not None else 30.0)),
-            region=str(data.get("region") or "").strip().lower(),
-            zone=str(data.get("zone") or "").strip().lower(),
-            gpu_type=str(data.get("gpu_type") or "").strip().lower(),
-            gpu_count=max(0, int(data.get("gpu_count") or 0)),
-            labels=clean_labels,
         )
 
 
 class WorkerRegistry:
-    """Cluster-shared worker liveness, capacity selection, and drain registry.
+    """Cluster-shared worker liveness and drain registry.
 
     Workers that share their coordination store report to each other every few
     seconds (:meth:`start_heartbeat_loop`). A Worker alone on its computer has
@@ -189,20 +170,10 @@ class WorkerRegistry:
         capabilities: Sequence[str] = (),
         max_concurrency: int = 16,
         ttl_s: float = 30.0,
-        region: str = "",
-        zone: str = "",
-        gpu_type: str = "",
-        gpu_count: int = 0,
-        labels: dict[str, str] | None = None,
     ) -> WorkerNodeInfo:
         now = float(self._clock())
         wid = str(worker_id or f"worker-{uuid.uuid4().hex[:12]}").strip()
         eff_ttl = max(1.0, float(ttl_s))
-        clean_labels = (
-            {str(k).strip(): str(v).strip() for k, v in labels.items() if str(k).strip()}
-            if isinstance(labels, dict)
-            else {}
-        )
         info = WorkerNodeInfo(
             worker_id=wid,
             host=str(host or socket.gethostname()),
@@ -215,11 +186,6 @@ class WorkerRegistry:
             started_at=now,
             heartbeat_at=now,
             ttl_s=eff_ttl,
-            region=str(region or "").strip().lower(),
-            zone=str(zone or "").strip().lower(),
-            gpu_type=str(gpu_type or "").strip().lower(),
-            gpu_count=max(0, int(gpu_count or 0)),
-            labels=clean_labels,
         )
         self._kv().set(_FLEET_NS, wid, self._encode(info), ttl_s=eff_ttl * 2.0)
         with contextlib.suppress(Exception):
@@ -269,11 +235,6 @@ class WorkerRegistry:
                 started_at=cur.started_at,
                 heartbeat_at=now,
                 ttl_s=eff_ttl,
-                region=cur.region,
-                zone=cur.zone,
-                gpu_type=cur.gpu_type,
-                gpu_count=cur.gpu_count,
-                labels=dict(cur.labels),
             )
             kv.set(_FLEET_NS, wid, self._encode(updated), ttl_s=eff_ttl * 2.0 if eff_ttl > 0 else None)
             own = self._own is not None and self._own.worker_id == wid
@@ -309,99 +270,11 @@ class WorkerRegistry:
                 out.append(info)
         return sorted(out, key=lambda w: w.worker_id)
 
-    def select_worker(
-        self,
-        *,
-        capability: str | None = None,
-        region: str | None = None,
-        zone: str | None = None,
-        require_gpu: bool = False,
-        gpu_type: str | None = None,
-        min_gpus: int = 0,
-        labels: dict[str, str] | None = None,
-        org_id: str | None = None,
-        workspace_id: str | None = None,
-    ) -> WorkerNodeInfo | None:
-        now = float(self._clock())
-        cap = str(capability).strip() if capability else None
-        req_region = str(region).strip().lower() if isinstance(region, str) and region.strip() else None
-        req_zone = str(zone).strip().lower() if isinstance(zone, str) and zone.strip() else None
-        req_gtype = str(gpu_type).strip().lower() if isinstance(gpu_type, str) and gpu_type.strip() else None
-        need_gpus = max(1 if require_gpu else 0, int(min_gpus or 0))
-        req_labels = (
-            {str(k).strip(): str(v).strip() for k, v in labels.items() if str(k).strip()}
-            if isinstance(labels, dict)
-            else {}
-        )
-
-        allowed_regions_set: set[str] | None = None
-        if org_id or workspace_id:
-            from openprogram.state import org_hierarchy
-
-            db_exists = (
-                org_hierarchy._DEFAULT_HIERARCHY is not None
-                or configured_relational_dialect() == "postgres"
-                or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
-            )
-            if db_exists:
-                pol = org_hierarchy.get_org_hierarchy_store().resolve_policy(
-                    org_id=org_id,
-                    workspace_id=workspace_id,
-                )
-                if pol.allowed_regions is not None:
-                    allowed_regions_set = {r.lower() for r in pol.allowed_regions}
-                    if pol.data_residency_region:
-                        pin = pol.data_residency_region.lower()
-                        allowed_regions_set = allowed_regions_set & {pin}
-                elif pol.data_residency_region:
-                    allowed_regions_set = {pol.data_residency_region.lower()}
-
-        if allowed_regions_set is not None:
-            if not allowed_regions_set:
-                return None
-            if req_region is not None and req_region not in allowed_regions_set:
-                return None
-
-        candidates: list[WorkerNodeInfo] = []
-        for w in self.list_workers(include_stale=False):
-            if not w.is_healthy(now=now) or w.draining:
-                continue
-            if w.active_jobs >= w.max_concurrency:
-                continue
-            if cap and cap not in w.capabilities:
-                continue
-            if allowed_regions_set is not None and w.region not in allowed_regions_set:
-                continue
-            if req_region is not None and w.region != req_region:
-                continue
-            if req_zone is not None and w.zone != req_zone:
-                continue
-            if need_gpus > 0 and w.gpu_count < need_gpus:
-                continue
-            if req_gtype is not None and w.gpu_type != req_gtype:
-                continue
-            if req_labels and any(w.labels.get(lk) != lv for lk, lv in req_labels.items()):
-                continue
-            candidates.append(w)
-        if not candidates:
-            return None
-        candidates.sort(key=lambda w: (w.active_jobs / max(1, w.max_concurrency), w.active_jobs, w.worker_id))
-        return candidates[0]
-
-    def cluster_summary(self, *, queues: Sequence[str] = ("workflows",)) -> dict[str, Any]:
+    def cluster_summary(self) -> dict[str, Any]:
         now = float(self._clock())
         all_workers = self.list_workers(include_stale=True)
         healthy = [w for w in all_workers if w.is_healthy(now=now)]
         draining = [w for w in healthy if w.draining]
-        kv = self._kv()
-        q_depths: dict[str, dict[str, int]] = {}
-        q_fn = getattr(kv, "queue_depth", None)
-        if callable(q_fn):
-            for q in queues:
-                try:
-                    q_depths[str(q)] = dict(q_fn(str(q)))
-                except Exception:
-                    _log.debug("queue_depth probe failed for %s", q, exc_info=True)
         return {
             "total": len(all_workers),
             "healthy": len(healthy),
@@ -409,7 +282,6 @@ class WorkerRegistry:
             "ready": len(healthy) - len(draining),
             "active_jobs": sum(w.active_jobs for w in healthy),
             "total_capacity": sum(w.max_concurrency for w in healthy if not w.draining),
-            "queues": q_depths,
         }
 
     def start_heartbeat_loop(

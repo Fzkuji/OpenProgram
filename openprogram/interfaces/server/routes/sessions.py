@@ -52,8 +52,6 @@ def _schedule_session_code_index_warmup(folder: str | None) -> None:
         _log.debug("session LSP prewarm skipped for %s", folder, exc_info=True)
 
 _OPENPROGRAM = "openprogram"
-_CLI_HEADLESS_SENDER = "cli"
-_CLI_HEADLESS_TURN = "headless"
 _RETURN_FIELDS = ("provider_override", "model_override", "thinking_effort")
 
 _HARNESS_ALIASES = {
@@ -666,6 +664,16 @@ def create_configured_session(
     if patch_err:
         return None, patch_err
 
+    from openprogram.runtime.agent_registry import delegation
+    from openprogram.runtime.agent_registry.builtin_agents import BUILTIN_IDS
+
+    chosen_agent = (agent or "main").strip() or "main"
+    if found := delegation.find(chosen_agent):
+        chosen_agent = found.id
+    elif chosen_agent != "main" and chosen_agent not in BUILTIN_IDS:
+        names = ", ".join(spec.name or spec.id for spec in delegation.delegatable())
+        return None, Both(f"No Agent {chosen_agent!r}; there are: {names or 'none'}", f"没有 Agent {chosen_agent!r}，可用：{names or '无'}")
+
     resolved_project_id = project_id
     resolved_project_path: str | None = None
     if resolved_project_id:
@@ -691,7 +699,6 @@ def create_configured_session(
         extra["project_path"] = resolved_project_path
         extra["work_dir"] = resolved_project_path
 
-    chosen_agent = (agent or "main").strip() or "main"
     db.create_session(sid, chosen_agent, title=title or "", source=source, **extra)
     if branch_patch:
         row_doc = _session_meta(db, sid) or {}
@@ -769,10 +776,10 @@ def update_configured_session(
         clean_title = title.strip()
         db.update_session(sid, title=clean_title, _user_titled=True)
         try:
-            from openprogram.runtime.harnesses.archive_sync import schedule_antigravity_annotations
-            schedule_antigravity_annotations(sid, title=clean_title)
+            from openprogram.runtime.harnesses.archive_sync import schedule_sync
+            schedule_sync(sid, title=clean_title)
         except Exception:  # noqa: BLE001
-            _log.debug("Antigravity title sync skipped for %s", sid, exc_info=True)
+            _log.debug("title sync skipped for %s", sid, exc_info=True)
         changes.append("title")
 
     if resolved_cwd is not None:
@@ -1221,7 +1228,7 @@ async def _watch_execution(db, target: str, timeout: float, until_asked: bool) -
     if is_job:
         failed = done and job.status != JobStatus.COMPLETED
         payload.update(job_status=job.status.value, head_id=job.head_id, failed=failed,
-                       reason=agent_result.status_of(job)[1] or None)
+                       reason=agent_result.status_of(job)[1] or None, **({"error": job.error} if failed and job.error else {}))
         if done and not failed:
             payload["reply"] = job.result_text or await asyncio.to_thread(agent_result.render, job)
     else:
@@ -1246,7 +1253,9 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
     if (not isinstance(body.get("to"), str) or not isinstance(body.get("message"), str)
             or (body.get("from_session") is not None and not isinstance(body.get("from_session"), str))
             or not isinstance(body.get("wait", True), bool) or not isinstance(body.get("steer", False), bool)
-            or ("timeout" in body and type(body["timeout"]) is not int)):
+            or ("timeout" in body and type(body["timeout"]) is not int)
+            # How many agents above this message made one another, on a paired computer: the limit holds across both.
+            or type(body.get("generations", 0)) is not int or body.get("generations", 0) < 0):
         return {"ok": False, "error": Both("Invalid session delivery arguments", "发送的参数无效")}, 400
     to = str(body.get("to") or "").strip()
     message = str(body.get("message") or "")
@@ -1260,8 +1269,7 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
     if not message.strip():
         return {"ok": False, "error": Both("`message` cannot be empty", "`message` 不能为空")}, 400
 
-    caller_sid = _CLI_HEADLESS_SENDER
-    caller_aid = _CLI_HEADLESS_TURN
+    caller_sid, caller_aid = notices.OUTSIDE_SENDER
     parent_agent: str | None = None
     if from_raw:
         if ":" in from_raw and _session_meta(db, from_raw.partition(":")[0]) is not None:
@@ -1303,7 +1311,7 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
         target_tip=target_tip or "",
         caller_authority=authority,
         messages=0,
-        generations=0,
+        generations=body.get("generations", 0),
         ancestors=ancestors,
         steer=steer,
     )
@@ -1480,6 +1488,7 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents import inbox
     from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.control.submission import hold_waiting
     from openprogram.runtime.execution.run_control.cancellation import (
         cancel_session_executions,
     )
@@ -1545,6 +1554,7 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         if sess_row is not None:
             sid = str(sess_row["id"])
             discarded = inbox.clear(sid, detail=reason)
+            hold_waiting(sid)
             cancelled = cancel_session_executions(sid)
             stopped_count = sum(_checked_cancellation(item, sid) for item in cancelled)
             if archive and not sess_row.get("archived"):

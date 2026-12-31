@@ -28,14 +28,13 @@ from openprogram.interfaces.a2a import (
 )
 from openprogram.interfaces.mcp_server.http_transport import register_mcp_http_routes
 from openprogram.interfaces.mcp_server.oauth21 import register_oauth21_routes
-from openprogram.interfaces.sdk.client import AsyncOpenProgram
-from openprogram.interfaces.sdk.sync import OpenProgram
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-from openprogram.interfaces.server.rbac import get_api_key_store, request_usage_scope, reset_api_key_store
+from openprogram.interfaces.server.rbac import request_usage_scope
 from openprogram.state.protocols.a2a import reset_a2a_store
 from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.protocols.mcp_tasks import reset_mcp_task_store
 from openprogram.state.protocols.oauth21 import reset_oauth21_store
+from tests.support.limited_callers import LimitedCallers, limited_authority
 
 _OWNER_RAW = bytes.fromhex("cd" * 32)
 
@@ -47,12 +46,11 @@ def _reset_wave19a_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     reset_mcp_task_store()
     reset_a2a_store()
     reset_a2a_service()
-    reset_api_key_store()
     reset_dlp_engine()
     reset_elicitation_registry()
 
 
-def _make_wave19a_app() -> tuple[FastAPI, OwnerAuthState, Any]:
+def _make_wave19a_app(**callers: dict[str, Any]) -> tuple[FastAPI, OwnerAuthState, Any]:
     app = FastAPI()
 
     @app.middleware("http")
@@ -75,7 +73,7 @@ def _make_wave19a_app() -> tuple[FastAPI, OwnerAuthState, Any]:
         port=18200,
         allowed_origins=(),
     )
-    wrapped = OwnerAuthMiddleware(app, auth_state)
+    wrapped = LimitedCallers(app, OwnerAuthMiddleware(app, auth_state), callers)
     return app, auth_state, wrapped
 
 
@@ -88,11 +86,9 @@ def test_mcp_oauth21_dcr_pkce_rfc8707_audience_and_replay_protection(
     tmp_path: Path,
 ) -> None:
     _reset_wave19a_state(monkeypatch, tmp_path)
-    _app, auth_state, wrapped = _make_wave19a_app()
+    _app, auth_state, wrapped = _make_wave19a_app(viewer=limited_authority("viewer", workspace_id="ws-1"))
     owner_hdr = {"Authorization": f"Bearer {auth_state.token}"}
-    keys = get_api_key_store()
-    viewer_key, _ = keys.issue_key("viewer-key", workspace_id="ws-1", role="viewer")
-    viewer_hdr = {"Authorization": f"Bearer {viewer_key}"}
+    viewer_hdr = {"Authorization": "Bearer viewer"}
 
     async def _scenario() -> None:
         async with httpx.AsyncClient(
@@ -261,11 +257,9 @@ def test_mcp_2025_11_25_tasks_structured_output_and_elicitation(
     tmp_path: Path,
 ) -> None:
     _reset_wave19a_state(monkeypatch, tmp_path)
-    app, auth_state, wrapped = _make_wave19a_app()
+    app, auth_state, wrapped = _make_wave19a_app(other=limited_authority("admin", workspace_id="ws-2"))
     owner_hdr = {"Authorization": f"Bearer {auth_state.token}"}
-    keys = get_api_key_store()
-    other_key, _ = keys.issue_key("other-mcp", workspace_id="ws-2", role="admin")
-    other_hdr = {"Authorization": f"Bearer {other_key}"}
+    other_hdr = {"Authorization": "Bearer other"}
 
     async def _scenario() -> None:
         async with httpx.AsyncClient(
@@ -432,17 +426,17 @@ def test_mcp_2025_11_25_tasks_structured_output_and_elicitation(
     asyncio.run(_scenario())
 
 
-def test_a2a_server_streaming_dlp_tenant_isolation_ssrf_and_sdk_v2_parity(
+def test_a2a_server_streaming_dlp_tenant_isolation_and_ssrf(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     _reset_wave19a_state(monkeypatch, tmp_path)
-    _app, auth_state, wrapped = _make_wave19a_app()
-    keys = get_api_key_store()
-    key_a, _ = keys.issue_key("a2a-ws-a", workspace_id="ws-a", role="member")
-    key_b, _ = keys.issue_key("a2a-ws-b", workspace_id="ws-b", role="member")
-    hdr_a = {"Authorization": f"Bearer {key_a}"}
-    hdr_b = {"Authorization": f"Bearer {key_b}"}
+    _app, _auth_state, wrapped = _make_wave19a_app(
+        a=limited_authority("member", workspace_id="ws-a", name="a"),
+        b=limited_authority("member", workspace_id="ws-b", name="b"),
+    )
+    hdr_a = {"Authorization": "Bearer a"}
+    hdr_b = {"Authorization": "Bearer b"}
 
     async def _scenario() -> None:
         async with httpx.AsyncClient(
@@ -529,39 +523,4 @@ def test_a2a_server_streaming_dlp_tenant_isolation_ssrf_and_sdk_v2_parity(
             with pytest.raises(A2AClientError, match="SSRF"):
                 await a2a_cli.discover_agent_card("http://169.254.169.254", allow_private=False)
 
-            # 6) SDK v2 async parity
-            class _ASGIAdapter:
-                def __init__(self, c: httpx.AsyncClient, hdrs: dict[str, str]) -> None:
-                    self._c = c
-                    self._hdrs = hdrs
-
-                async def http(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-                    resp = await self._c.request(method, path, json=body, headers=self._hdrs)
-                    if resp.status_code >= 400:
-                        return {"error": resp.text, "status": resp.status_code}
-                    return resp.json()
-
-            sdk = AsyncOpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
-            monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=_ASGIAdapter(client, hdr_a)))
-            assert (await sdk.a2a.get_agent_card())["protocolVersion"] == "0.3.0"
-            t_res = await sdk.a2a.send("hello via sdk")
-            assert t_res["status"]["state"] == "completed"
-            assert (await sdk.a2a.get_task(t_res["id"]))["id"] == t_res["id"]
-            assert any(t["id"] == t_res["id"] for t in await sdk.a2a.list_tasks())
-            assert await sdk.mcp.list_elicitations() == []
-
     asyncio.run(_scenario())
-
-    # 7) Sync wrapper method existence & signature parity check
-    for m in (
-        "get_a2a_agent_card",
-        "send_a2a_message",
-        "get_a2a_task",
-        "list_a2a_tasks",
-        "cancel_a2a_task",
-        "discover_remote_a2a_agent",
-        "invoke_remote_a2a_agent",
-        "list_mcp_elicitations",
-        "respond_mcp_elicitation",
-    ):
-        assert callable(getattr(OpenProgram, m))

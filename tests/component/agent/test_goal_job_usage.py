@@ -14,7 +14,7 @@ transport = _test_goal_request_budget.transport
 
 
 @pytest.mark.parametrize("process_status", ["running", "unknown", "exited"])
-def test_cross_session_job_managed_work_blocks_verification(tmp_path, monkeypatch, store_fixture, transport, process_status, as_owner):
+def test_a_running_program_of_a_cross_session_job_is_shown_and_blocks_no_verification(tmp_path, monkeypatch, store_fixture, transport, process_status, as_owner):
     from fastapi import FastAPI
     from openprogram.runtime.execution.run_control import (
         get_current_execution_id,
@@ -44,26 +44,23 @@ def test_cross_session_job_managed_work_blocks_verification(tmp_path, monkeypatc
     goal = goals.load_goal("p1")
     child = store.get_execution(created[0]["execution_id"])
     assert child.parent_execution_id is None
-    expected = "managed_work_unfinished" if process_status != "exited" else None
-    assert verification.blockers(store, "p1", goal["execution_id"], goal) == expected
+    assert verification.blockers(store, "p1", goal["execution_id"]) is None
     records = verification.managed_work(store, "p1", goal)
-    assert {item["id"] for item in records} == ({created[0]["id"]} if expected else set())
+    assert {item["id"] for item in records} == ({created[0]["id"]} if process_status != "exited" else set())
     assert verification.managed_work(store, "p1", dict(goal, revision=goal["revision"] + 1)) == []
     assert verification.managed_work(store, "p2", goals.load_goal("p2")) == []
     app = FastAPI()
     register(app)
     with as_owner(app) as client:
         controls = client.get("/api/sessions/p1/goal").json()["controls"]
-        assert controls["can_verify"] is (expected is None)
-        assert controls["reasons"]["verify"] == expected
-        if expected:
-            assert client.post("/api/sessions/p1/goal", json={"action": "verify"}).status_code == 409
-            goal["completion_requested"] = chat.identity(goal)
-            verification.prepare(store, store.get_execution(goal["execution_id"]), goal)
-            assert goal.get("verification", {}).get("status") != "pending"
+        assert controls["can_verify"] is True
+        goal["completion_requested"] = chat.identity(goal)
+        verification.prepare(store, store.get_execution(goal["execution_id"]), goal)
+        assert goal["verification"]["status"] == "pending"
+        assert goal["verification"]["running"] == records
 
 
-@pytest.mark.parametrize("mode", ["normal", "receipt_failure", "descendant", "cross_session", "mid_turn", "budgeted", "priority", "queued", "unowned"])
+@pytest.mark.parametrize("mode", ["normal", "receipt_failure", "descendant", "cross_session", "mid_turn", "budgeted", "queued", "unowned"])
 def test_canonical_child_job_inherits_goal_and_settles_once(tmp_path, monkeypatch, store_fixture, transport, mode):
     import openprogram.programs.tools.planning.goal as goals
     from openprogram.programs.tools.planning.goal import chat
@@ -101,13 +98,6 @@ def test_canonical_child_job_inherits_goal_and_settles_once(tmp_path, monkeypatc
     def child(*, request, cancel_event):
         with usage_scope(session_id=request.session_id, call_kind="sub_agent"):
             seen.append(request_context())
-            if mode == "priority":
-                from openprogram.models.providers.types import SimpleStreamOptions
-                from openprogram.models.providers.streaming.budget import QuotaExceeded
-                with pytest.raises(QuotaExceeded, match="quota.cost_unavailable"):
-                    asyncio.run(consume(provider, bounded_model(), options=SimpleStreamOptions(
-                        max_tokens=20, api_key="test", service_tier="priority")))
-                return AgentTurnResult(head_id="a1", final_text="request refused", failed=False)
             asyncio.run(consume(provider, bounded_model()))
             if mode == "descendant" and request.user_text == "child task":
                 grandchild = jobs.spawn_job(session_id="p1", prompt="grandchild", agent_id="main",
@@ -116,11 +106,7 @@ def test_canonical_child_job_inherits_goal_and_settles_once(tmp_path, monkeypatc
                 jobs.await_job(grandchild, timeout=10)
         return AgentTurnResult(head_id="a1", final_text="child finished", failed=False)
 
-    from openprogram.runtime.jobs.resource_governance import ResourceLimits, resolve_resource_limits
-    limits = resolve_resource_limits(ResourceLimits(max_cost_usd="1"), scheduler_capacity=2)
-    governor = ResourceGovernor(meter, limit_resolver=lambda _sid, _job: limits,
-                                session_limit_resolver=lambda _sid: limits) if mode == "priority" else ResourceGovernor(meter)
-    jobs = JobRunner(max_workers=2, governor=governor,
+    jobs = JobRunner(max_workers=2, governor=ResourceGovernor(meter),
                      agent_driver_factory=lambda store, control: AgentProductionDriver(
                          store, control_service=control, turn_runner=child))
     child_ids = []
@@ -165,10 +151,6 @@ def test_canonical_child_job_inherits_goal_and_settles_once(tmp_path, monkeypatc
         admission = adapter.admit(TurnRequest("p1", "run parent", "main", "web"),
                                   trusted_actor={}, user_message_id="goal-parent", config_snapshot_ref="session:p1")
         asyncio.run(adapter.activate(admission))
-        if mode == "priority":
-            assert calls == []
-            assert goals.load_goal("p1")["usage"]["requests"] == 0
-            return
         count = 2 if mode == "descendant" else 1
         assert len(calls) == count
         assert seen[0].goal_id == goal["goal_id"]

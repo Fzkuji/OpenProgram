@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.limited_callers import CallerTokens
 from tests.support.conversations import put_in_project
 
 
@@ -33,7 +34,7 @@ def test_a_skill_made_in_the_ui_lands_in_this_instance(tmp_path, monkeypatch):
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    """The routes, asked by the owner or an API key, and one project with a skill."""
+    """The routes, asked by the owner or a limited caller, and one project with a skill."""
     import json
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -119,22 +120,17 @@ def test_an_edit_does_not_make_a_skill_trusted(site):
     assert site.client.get("/api/skills", params=scope).json()[0]["trusted"] is False
 
 
-def test_an_api_key_cannot_trust_or_change_a_skill(site):
-    from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
-
-    reset_api_key_store()
-    try:
-        key, _record = get_api_key_store().issue_key(name="reader", scopes=["chat:read", "projects:read", "projects:write"])
-        site.who["authority"] = get_api_key_store().authenticate(key)
-        sha = "0" * 64
-        scope = {"project_id": site.project.id}
-        assert site.client.post("/api/skills/deploy/trust", json={**scope, "sha256": sha}).status_code == 403
-        assert site.client.put("/api/skills/deploy", params=scope, json={"content": "x"}).status_code == 403
-        assert site.client.delete("/api/skills/deploy", params=scope).status_code == 403
-        assert site.client.post("/api/skills/deploy/toggle", json={"enabled": False}).status_code == 403
-        assert site.client.post("/api/skills", json={"name": "mine"}).status_code == 403
-    finally:
-        reset_api_key_store()
+def test_a_limited_caller_cannot_trust_or_change_a_skill(site, monkeypatch):
+    callers = CallerTokens(monkeypatch)
+    site.who["authority"] = callers.authority(
+        callers.issue("reader", scopes=("chat:read", "projects:read", "projects:write")))
+    sha = "0" * 64
+    scope = {"project_id": site.project.id}
+    assert site.client.post("/api/skills/deploy/trust", json={**scope, "sha256": sha}).status_code == 403
+    assert site.client.put("/api/skills/deploy", params=scope, json={"content": "x"}).status_code == 403
+    assert site.client.delete("/api/skills/deploy", params=scope).status_code == 403
+    assert site.client.post("/api/skills/deploy/toggle", json={"enabled": False}).status_code == 403
+    assert site.client.post("/api/skills", json={"name": "mine"}).status_code == 403
     assert site.skill.is_file()
 
 

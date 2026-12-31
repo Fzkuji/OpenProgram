@@ -14,10 +14,6 @@ per agent:
 * ``at``: when OpenProgram last changed the agent's files, for an app that
   reads them only as it starts.
 
-Beside the agents, ``~takeout`` keeps what is still to be taken out of an app
-that was uninstalled when its agent was turned off (``AppGone``), until it
-is installed and answers again.
-
 The stash is read, changed and written whole under a lock, through a temp
 file renamed over it. A stash that does not parse is never read as empty:
 :class:`StashUnreadable` is raised and nothing is written or restored until
@@ -46,9 +42,7 @@ NAME = "harness-stash.json"
 #: Signalled as an agent is connected, disconnected or its record changed.
 CHANGED = "gateway.agents"
 
-#: The stash's entry for what is still to be taken out of an app that was
-#: uninstalled when its agent was turned off (magpie keeps ``alma.takeout``
-#: and ``shelley.takeout`` in its own stash); never an agent's id.
+#: An entry an earlier version kept beside the agents; never an agent's id.
 TAKEOUT = "~takeout"
 
 
@@ -133,29 +127,6 @@ def _agent(key: str, record: Any) -> bool:
     return isinstance(record, dict) and (isinstance(record.get("files"), dict) or isinstance(record.get("values"), dict))
 
 
-def take_outs() -> dict[str, Any]:
-    """What a live hook kept of each agent turned off while its app was
-    uninstalled, to be taken out of the app once it is back."""
-    return dict(load().get(TAKEOUT) or {})
-
-
-def keep_take_out(agent: str, kept: Optional[dict[str, Any]]) -> None:
-    """Keep ``kept`` for :func:`take_outs` (``None`` drops it)."""
-    with _lock:
-        data = load()
-        outs = dict(data.get(TAKEOUT) or {})
-        if kept is None:
-            if outs.pop(agent, None) is None:
-                return
-        else:
-            outs[agent] = _copy.deepcopy(kept)
-        if outs:
-            data[TAKEOUT] = outs
-        else:
-            data.pop(TAKEOUT, None)
-        _save(data)
-
-
 def put(agent: str, record: Optional[dict[str, Any]]) -> None:
     """Set an agent's whole record back (``None`` removes it): the undo of a
     connect whose writes failed."""
@@ -230,61 +201,3 @@ def forget(agent: str) -> None:
         data = load()
         if data.pop(agent, None) is not None:
             _save(data)
-
-
-# Shared files left behind (engine.disconnect, Agent.shared_used)
-
-def _left_path():
-    return gateway_dir() / "left-shared.json"
-
-
-def _left_load() -> dict[str, Any]:
-    try:
-        data = json.loads(_left_path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (ValueError, OSError) as exc:
-        raise StashUnreadable(f"the record of OpenProgram's files left in place cannot be read ({_left_path()}): "
-                              f"{exc}",
-                              zh=f"无法读取 OpenProgram 留在原处的文件的记录（{_left_path()}）：{exc}") from exc
-    return data if isinstance(data, dict) else {}
-
-
-def _left_save(data: dict[str, Any]) -> None:
-    path = _left_path()
-    if not data:
-        path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    try:
-        os.write(fd, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    from openprogram.host._platform.filesystem import replace_file
-    replace_file(tmp, path)
-
-
-def leave(path: str, kept: dict[str, Any]) -> None:
-    """Keep, outside every agent's record, a shared file's record (what was
-    there before OpenProgram, the copy of it) when the last disconnect leaves
-    the file because an agent of the app still names it."""
-    with _lock:
-        data = _left_load()
-        data[path] = _copy.deepcopy(kept)
-        _left_save(data)
-
-
-def left(path: str) -> dict[str, Any] | None:
-    """The record :func:`leave` kept of ``path``, if any."""
-    with _lock:
-        return _copy.deepcopy(_left_load().get(path))
-
-
-def forget_left(path: str) -> None:
-    with _lock:
-        data = _left_load()
-        if data.pop(path, None) is not None:
-            _left_save(data)

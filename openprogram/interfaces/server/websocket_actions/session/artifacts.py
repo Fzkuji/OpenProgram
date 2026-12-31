@@ -8,13 +8,16 @@ Wire format::
           "request_id": "...",
           "action": "get_session_artifacts",
           "outputs": [{"path", "name", "tool", "updated_at"}],
-          "subagents": [{"id", "label", "status", "branch_id", "head_msg_id", "session_id", "updated_at"}],
+          "subagents": [{"id", "label", "status", "job_id", "head_msg_id", "session_id",
+                         "card_id", "anchor_id", "updated_at"}],
           "sources": [{"kind": "file"|"url", "target", "label", "tool", "updated_at"}],
           "project_id": "..." | null,
           "project_path": "..." | null}}
 
-Everything is derived from persisted tool calls, attach nodes, and branches
-in the session store — no extra persistent storage is added.
+Everything is derived from persisted tool calls and attach nodes in the
+session store — no extra persistent storage is added. A sub-agent is its
+card (``attach``), which names its Job and its status; the branch it runs on
+is not listed a second time.
 """
 from __future__ import annotations
 
@@ -179,7 +182,6 @@ def _extract_search_urls(raw_output: Any) -> list[tuple[str, str]]:
 def extract_session_artifacts(
     rows: Iterable[dict[str, Any]],
     *,
-    branches: Iterable[dict[str, Any]] = (),
     project_id: str | None = None,
     project_path: str | None = None,
 ) -> dict[str, Any]:
@@ -206,27 +208,22 @@ def extract_session_artifacts(
                 sub_session = attach.get("session_id")
                 sub_head = attach.get("head_id")
                 sub_id = str(
-                    attach.get("execution_id")
-                    or attach.get("job_id")
+                    attach.get("job_id")
+                    or attach.get("execution_id")
                     or sub_head
-                    or sub_session
                     or row.get("id")
                     or ""
                 ).strip()
                 if sub_id:
-                    status = str(attach.get("result_status") or attach.get("status") or "completed")
-                    label = str(
-                        attach.get("label")
-                        or (attach.get("prompt") or "")[:80]
-                        or sub_id
-                    ).strip()
                     subagents_by_id[sub_id] = {
                         "id": sub_id,
-                        "label": label,
-                        "status": status,
-                        "branch_id": attach.get("branch_id") or None,
+                        "label": str(attach.get("label") or (attach.get("prompt") or "")[:80] or sub_id).strip(),
+                        "status": str(attach.get("result_status") or attach.get("status") or "completed"),
+                        "job_id": attach.get("job_id") or None,
                         "head_msg_id": sub_head or None,
                         "session_id": sub_session or None,
+                        "card_id": row.get("id") or None,
+                        "anchor_id": row.get("predecessor") or row.get("caller") or None,
                         "updated_at": ts,
                         "_seq": seq,
                     }
@@ -290,38 +287,6 @@ def extract_session_artifacts(
                         }
                         seq += 1
 
-    for branch in branches:
-        if not isinstance(branch, dict):
-            continue
-        if branch.get("scheduled_task") and not branch.get("active"):
-            continue
-        is_sub = bool(branch.get("sub_agent"))
-        branch_id = branch.get("branch_id") or None
-        head_id = branch.get("head_msg_id") or None
-        sub_id = str(branch_id or head_id or "").strip()
-        if not sub_id or not is_sub:
-            continue
-        status = "active" if branch.get("active") else str(branch.get("status") or "completed")
-        label = str(branch.get("name") or sub_id).strip()
-        existing = subagents_by_id.get(sub_id)
-        if existing is None:
-            subagents_by_id[sub_id] = {
-                "id": sub_id,
-                "label": label,
-                "status": status,
-                "branch_id": branch_id,
-                "head_msg_id": head_id,
-                "session_id": None,
-                "updated_at": float(branch.get("updated_at") or 0),
-                "_seq": seq,
-            }
-            seq += 1
-        else:
-            existing["branch_id"] = existing.get("branch_id") or branch_id
-            existing["head_msg_id"] = existing.get("head_msg_id") or head_id
-            if branch.get("active"):
-                existing["status"] = "active"
-
     def _ordered(items: Iterable[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
         sorted_items = sorted(
             items,
@@ -339,18 +304,25 @@ def extract_session_artifacts(
     }
 
 
+def _with_cards(db, session_id: str, ids: list[str]) -> list[str]:
+    """The branch's rows, each followed by the sub-agent cards that hang off it."""
+    on_branch = set(ids)
+    cards: dict[str, list[str]] = {}
+    for node in db.graph(session_id).messages():
+        if (node.metadata or {}).get("function") != "attach" or node.id in on_branch:
+            continue
+        anchor = next((at for at in (node.predecessor, node.caller) if at in on_branch), None)
+        if anchor:
+            cards.setdefault(anchor, []).append(node.id)
+    return [row for at in ids for row in (at, *cards.get(at, ()))]
+
+
 def session_artifacts(db, session_id: str) -> dict[str, Any]:
     """Read persisted branch rows and derive session Overview artifacts."""
-    ids = db.get_branch_ids(session_id)
+    ids = _with_cards(db, session_id, db.get_branch_ids(session_id))
     rows: list[dict[str, Any]] = []
     for start in range(0, len(ids), _CHUNK):
         rows.extend(db.get_messages_by_id(session_id, ids[start:start + _CHUNK]))
-    branches: list[dict[str, Any]] = []
-    if hasattr(db, "list_branches"):
-        try:
-            branches = list(db.list_branches(session_id) or ())
-        except Exception:
-            branches = []
     project_id: str | None = None
     project_path: str | None = None
     try:
@@ -363,7 +335,6 @@ def session_artifacts(db, session_id: str) -> dict[str, Any]:
         project_id, project_path = None, None
     return extract_session_artifacts(
         rows,
-        branches=branches,
         project_id=project_id,
         project_path=project_path,
     )

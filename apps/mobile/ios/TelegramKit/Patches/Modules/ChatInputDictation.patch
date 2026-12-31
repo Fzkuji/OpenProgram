@@ -235,7 +235,7 @@ model server is available, so speech-to-text dictation works out of the box.
 +                    return
 +                }
 +                guard let sfRecognizer = SFSpeechRecognizer(locale: targetLocale),
-+                      let created = SpeechFrameworkRecognizer(language: targetLabel, recognizer: sfRecognizer, callbacks: callbacks, allowServerFallback: true) else {
++                      let created = SpeechFrameworkRecognizer(language: targetLabel, recognizer: sfRecognizer, callbacks: callbacks, allowServerFallback: !UserDefaults.standard.bool(forKey: "openprogram.voice.localOnly")) else {
 +                    self.isPreparingAppleRecognizer = false
 +                    self.applePendingSamples.removeAll()
 +                    self.fail(.unavailable)

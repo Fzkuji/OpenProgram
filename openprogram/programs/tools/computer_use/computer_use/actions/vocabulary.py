@@ -106,6 +106,15 @@ class Family:
 
 
 _PAGE_ELEMENT = ("element", "role", "name")
+# Arguments that name a target by how it looks. They are offered (guides, signatures) only while a vision
+# model can locate it; a call that sends them anyway is still understood.
+_BY_DESCRIPTION = frozenset({"target_description", "to_target_description", "ground_visual"})
+
+
+def takes_descriptions() -> bool:
+    """Whether a target can be located by description now."""
+    from .. import vision_grounding
+    return vision_grounding.is_configured()
 
 FAMILIES: dict[str, Family] = {
     "window": Family(
@@ -412,6 +421,8 @@ class Surface:
     def signature(self, action: str) -> str:
         """The action with every argument it takes: its own, then the family's shared ones."""
         own = self.arguments(action)
+        if not _BY_DESCRIPTION.isdisjoint(own) and not takes_descriptions():
+            own = tuple(name for name in own if name not in _BY_DESCRIPTION)
         names = own + tuple(name for name in self.table.shared if name not in own)
         return f"{action}({', '.join(names)})" if names else action
 

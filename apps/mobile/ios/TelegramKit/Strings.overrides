@@ -94,3 +94,13 @@
 /* Misspelled in Telegram's own. */
 "Settings.SaveToCameraRollInfo" = "Automatically save all new photos and videos from these chats to your Camera Roll.";
 "Settings.PauseMusicOnRecording" = "Pause Music While Recording";
+/* Telegram's scheduled messages are here the ones that wait until the agent can start them; the date is when each was written. */
+"VoiceOver.ScheduledMessages" = "Waiting Messages";
+"ScheduledMessages.Title" = "Waiting Messages";
+"ScheduledMessages.ScheduledDate" = "%@";
+"ScheduledMessages.ScheduledToday" = "Today";
+"ScheduledMessages.ClearAllConfirmation" = "Clear Waiting Messages";
+"ScheduledMessages.Delete" = "Delete Waiting Message";
+"ScheduledMessages.DeleteMany" = "Delete Waiting Messages";
+"ScheduledMessages.EmptyPlaceholder" = "No waiting messages here yet...";
+"Undo.ScheduledMessagesCleared" = "Waiting messages cleared";

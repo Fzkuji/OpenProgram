@@ -124,7 +124,7 @@ export function usePermissionSetting(
         const code = event.type === 'error' ? event.error : event.data?.code;
         if (code === 'forbidden') {
           reportRef.current(tr('Permission update refused: this client is not authorized to change it.', '权限更改被拒绝：此客户端无权更改。'));
-        } else if (code === 'worker_stopping' || code === 'ui_verification_active' || code === 'unknown_action') {
+        } else if (code === 'worker_stopping' || code === 'unknown_action') {
           reportRef.current(tr('Permission update refused.', '权限更改被拒绝。'));
         } else {
           // A handler may have failed after the change. Ask what applies

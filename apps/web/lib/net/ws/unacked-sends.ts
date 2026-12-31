@@ -1,4 +1,4 @@
-/** Sends written to the socket that have no `chat_ack` yet. */
+/** Sends written to the socket that have no answer yet. */
 import { sendStops } from "@/lib/chat/run/stop-records";
 import {
   clearPendingFirstAck,
@@ -6,14 +6,12 @@ import {
   getPendingUserRequestId,
   getPendingUserMessageId,
   getPendingUserBranchId,
-  hasPendingFirstAck,
-  hasPendingUserText,
   pendingUserSessions,
 } from "@/lib/chat/send/pending-user-text";
 import { finishStoppedSend } from "@/lib/chat/run/pending-stop";
+import { STOPPED } from "@/lib/chat/send/queue-storage";
 import { forgetQueuedSends } from "@/lib/chat/send/send-queue";
 import { staleHistoryRead } from "@/lib/chat/history/session-history";
-import { flushSessionDraftState } from "@/lib/chat/send/session-draft-persistence";
 import { selectRow, useSessionStore } from "@/lib/session-store";
 
 /** Both ACK consumers check ownership before touching a draft, including
@@ -37,7 +35,8 @@ export function conflictsWithPendingAck(
   const requestId = pending || stopped?.clientRequestId;
   if (frame.client_request_id && requestId && frame.client_request_id !== requestId) return true;
   if (!stopped?.clientRequestId && stopped?.targetMessageId && frame.msg_id && stopped.targetMessageId !== frame.msg_id) return true;
-  const owner = state.runningTasks[sid];
+  // The running turn may be another message's: this one was sent to wait for it.
+  const owner = pending ? undefined : state.runningTasks[sid];
   return Boolean(owner?.client_request_id && frame.client_request_id && owner.client_request_id !== frame.client_request_id);
 }
 
@@ -53,94 +52,61 @@ export function frameNamesPendingSend(
   return echoed === getPendingUserRequestId(sid);
 }
 
-/** Whether the send waiting for its ACK is drawn as a message. */
-export function pendingSendHasRow(sid: string): boolean {
+/** The optimistic bubble goes: the message is not in the transcript, its row
+ *  in the send queue or on the Worker's list shows it. */
+export function dropSendRow(sid: string): void {
   const rowId = getPendingUserMessageId(sid);
-  return Boolean(rowId && selectRow(sid, rowId)(useSessionStore.getState()));
-}
-
-/** The optimistic row of a send that never reached the backend says so. */
-export function markSendNotSent(sid: string, rowId: string | undefined, reason = "not_sent"): void {
   const store = useSessionStore.getState();
-  if (!rowId || selectRow(sid, rowId)(store)?.status !== "pending") return;
-  store.applyLocalChange(sid, { kind: "local_patch", rowId, fields: { status: "error", rawType: "error", errorReason: reason } });
+  if (rowId && selectRow(sid, rowId)(store)) store.applyLocalChange(sid, { kind: "local_remove", rowId });
 }
 
-/** A definitive refusal ends the wait for this request. Retire its Stop
- * before the draft callback can submit a new message. The optimistic
- * Stop may already have removed the running slot, leaving no transition
- * to resume the waiting queue. Busy refusals require a separate read. */
-export function rejectUnadmittedSend(sid: string, reason?: string): void {
-  const requestId = getPendingUserRequestId(sid);
-  const released = requestId && finishStoppedSend(sid, requestId);
-  clearPendingFirstAck(sid);
-  const stopped = released && reason !== "request_conflict" && reason !== "session_deleted";
-  rejectPendingUserText(sid, { code: stopped ? "stopped_before_admission" : reason });
-  // The direct refusal can arrive before the deletion broadcast. Retire
-  // all following rows before releasing this request's running slot.
-  if (requestId && reason === "session_deleted") forgetQueuedSends([sid]);
-  const store = useSessionStore.getState();
-  if (released && !store.runningTasks[sid]) store.setRunningTaskFor(sid, null, "always");
-}
-
-/** A missing receipt says nothing about server-side execution. Keep the
- * draft recoverable and release only this request's local reservation. */
-export function unconfirmedSend(sid: string, requestId: string): void {
-  if (requestId !== getPendingUserRequestId(sid)) return;
-  markSendNotSent(sid, getPendingUserMessageId(sid), "unconfirmed");
-  rejectPendingUserText(sid, { unanswered: sendStops[sid]?.clientRequestId !== requestId });
-  clearPendingFirstAck(sid);
-  if (sendStops[sid]?.clientRequestId === requestId) {
-    delete sendStops[sid];
-  }
+/** Free the running slot the send took before its answer. One that names a
+ *  turn stays. */
+export function releaseSendSlot(sid: string, requestId: string): void {
   const store = useSessionStore.getState();
   const owner = store.runningTasks[sid];
   if (owner?.client_request_id === requestId && !owner.msg_id && !owner.execution_id) {
-    store.setRunningTaskFor(sid, null, "always");
+    store.setRunningTaskFor(sid, null);
   }
 }
 
-/** A closed socket ends every send still waiting for its ACK: the ACK can
- *  only come on the socket that carried the send. Their rows show "Not
- *  sent"; a later load drops any the backend did accept. */
+/** A refusal ends the wait for this request: its bubble goes, and its row in
+ * the send queue says why. Retire its Stop first: the refusal is then what the
+ * Stop asked for. */
+export function rejectUnadmittedSend(sid: string, reason?: string, detail?: string): void {
+  const requestId = getPendingUserRequestId(sid);
+  const released = requestId && finishStoppedSend(sid, requestId);
+  dropSendRow(sid);
+  clearPendingFirstAck(sid);
+  const stopped = released && reason !== "request_conflict" && reason !== "session_deleted";
+  rejectPendingUserText(sid, stopped ? { code: STOPPED } : { code: reason, detail });
+  // The direct refusal can arrive before the deletion broadcast. Retire
+  // all following rows before releasing this request's running slot.
+  if (requestId && reason === "session_deleted") forgetQueuedSends([sid]);
+  if (requestId) releaseSendSlot(sid, requestId);
+}
+
+/** A missing receipt says nothing about server-side execution. The message
+ * stays in the send queue under its id; only this request's local reservation
+ * is released. After a Stop it is not sent again by itself: the Worker keeps
+ * that Stop for the id, and the person asks for a new run. */
+export function unconfirmedSend(sid: string, requestId: string): void {
+  if (requestId !== getPendingUserRequestId(sid)) return;
+  const stopped = sendStops[sid]?.clientRequestId === requestId;
+  dropSendRow(sid);
+  clearPendingFirstAck(sid);
+  // Left behind, the Stop would end the next message's turn instead.
+  if (stopped) delete sendStops[sid];
+  rejectPendingUserText(sid, stopped ? { code: STOPPED } : { unanswered: true });
+  releaseSendSlot(sid, requestId);
+}
+
+/** A closed socket ends every send still waiting for its answer: that can
+ *  only come on the socket that carried the send. */
 export function settleSendsOnDisconnect(): void {
-  const store = useSessionStore.getState();
-  // A command waits for its ACK without a row (`bubble: false`).
-  for (const sid of new Set([...Object.keys(store.messageOrder), ...pendingUserSessions()])) {
-    const pending = (store.messageOrder[sid] ?? []).filter((id) => {
-      const row = selectRow(sid, id)(store);
-      return row?.role === "user" && row.status === "pending";
-    });
-    if (!pending.length && !hasPendingUserText(sid) && !hasPendingFirstAck(sid)) continue;
-    for (const id of pending) markSendNotSent(sid, id, "disconnected");
-    // The send's files and draft left the composer when the socket took the
-    // frame: its reject callback gives them back. Dropping the callback
-    // unrun lost them, with a "Not sent" bubble that cannot retry files.
-    // Sending it again unchanged repeats its id, except after a Stop: the
-    // Worker keeps that Stop for the id, and the user asks for a new run.
-    rejectPendingUserText(sid, { unanswered: !sendStops[sid] });
-    clearPendingFirstAck(sid);
-    // A Stop pressed on that send waits for its ack, which now never comes:
-    // left behind, it would stop the next message's turn instead.
-    delete sendStops[sid];
-    // A placeholder that names no turn belongs to that unsent message:
-    // "Thinking…" and Stop do not stay under "Not sent". If the backend did
-    // take the send, the load after reconnecting puts the run back.
-    const task = useSessionStore.getState().runningTasks[sid];
-    if (task && !task.execution_id && !task.msg_id) {
-      useSessionStore.getState().setRunningTaskFor(sid, null, "always");
-    }
-  }
-}
-
-/** The page goes away (a reload, a closed window) with sends still waiting
- *  for their ACK: their content goes back to the stored draft or queue row
- *  under the same id. The next page's read takes it away again when the
- *  server has the send. The running slots stay: clearing one would write the
- *  next queued message to a socket that is about to close. */
-export function returnSendsOnPageHide(): void {
   for (const sid of pendingUserSessions()) {
-    rejectPendingUserText(sid, { unanswered: !sendStops[sid], leaving: true });
+    const requestId = getPendingUserRequestId(sid);
+    if (requestId) unconfirmedSend(sid, requestId);
+    clearPendingFirstAck(sid);
   }
-  flushSessionDraftState();
 }

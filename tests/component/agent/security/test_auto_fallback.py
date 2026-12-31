@@ -285,7 +285,7 @@ def test_cancelled_review_has_no_durable_verdict(automatic, monkeypatch):
         raise asyncio.CancelledError
     tool = _tool(request, monkeypatch, classify)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(tool._permission_preflight("cancel", {"command": "test"}))
+        asyncio.run(tool._permission_preflight("cancel", {"command": "make x"}))
     assert _reviews(store, execution) == []
 
 

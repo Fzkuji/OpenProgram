@@ -180,7 +180,7 @@
 <thead><tr><th scope="col">步骤</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">慢不再被当成坏</th><td>已完成：Worker 进程活着，App 最多等十分钟，仍无应答才重启它，且只重启一次；20 秒没有应答时，等待页会给出重启按钮。正在恢复备份的 Worker（<code translate="no">.restore-running.json</code>）从最近一步算起最多等两小时，等待页会说明正在恢复，不显示按钮。App 自己启动、从未应答过的 Worker 不会自动重启，同样等满十分钟后打开恢复页。进程已不在时，12 秒后重启。连接没断，请求就等</td></tr>
-<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒，测于对话改为记录之前</td></tr>
+<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒，测于对话改为记录之前</td></tr>
 <tr><th scope="row">存好的 token 数和未结束运行登记表</th><td>进行中</td></tr>
 <tr><th scope="row">列表、搜索索引和按查询读取</th><td>已完成：<a href="#data">由记录生成的内容</a></td></tr>
 <tr><th scope="row">辅助主机和它的任务</th><td>进行中：<a href="#utility-host">两个进程</a>。其余循环仍在 Worker 里运行</td></tr>

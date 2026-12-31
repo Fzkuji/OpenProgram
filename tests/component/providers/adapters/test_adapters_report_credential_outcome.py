@@ -103,7 +103,7 @@ def test_a_limited_key_gives_way_to_the_next_after_one_request(api, server, stor
     assert _Refuser.keys == ["sk-first-0000000000", "sk-second-0000000000"], \
         f"{api}: one request per key, no retry of its own"
     for cred in store.get(P).credentials:
-        assert cred.status == "cooling", (api, cred.label, cred.last_error)
+        assert list(cred.blocked_models) == ["test-model"], (api, cred.label, cred.last_error)
 
 
 @pytest.mark.parametrize("api", sorted(APIS))

@@ -1,11 +1,9 @@
 """Targeted RED -> GREEN tests for Task 2 computer_use, code_mode, paired, browser, and visual hardening."""
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 import threading
-import time
 from types import SimpleNamespace
 
 import httpx
@@ -13,7 +11,6 @@ import pytest
 
 from openprogram.host import machines, sandbox
 from openprogram.host.machines import Connection, Machine, local_machine, status
-from openprogram.programs import OPT_IN_TOOLS, agent_tools
 from openprogram.programs.applications.browser import (
     extension as extension_browser,
     firefox,
@@ -22,7 +19,6 @@ from openprogram.programs.applications.browser import (
     script_page as sp,
     tabs as app_tabs,
 )
-from openprogram.programs.tools.computer_use import sandbox_visual
 from openprogram.programs.tools.computer_use.computer_use import (
     context as cu_context,
     errors,
@@ -598,11 +594,12 @@ def test_user_browser_guards_identify_and_blocks_dead_subagent_re_add(monkeypatc
         connected=lambda s, n: True,
         Lost=extension_browser.Lost,
         Unavailable=extension_browser.Unavailable,
+        TabMoved=extension_browser.TabMoved,
         ExtensionBrowser=extension_browser.ExtensionBrowser,
         connect=lambda s, n: SimpleNamespace(
             tabs=lambda: [{"key": "k1", "url": "https://a.test/", "title": "A", "current": True}],
             run=lambda act, args: {"ok": True, "result": "- Page URL: https://a.test/\n- Page Title: A"},
-            select=lambda idx, url: True,
+            select=lambda row, at_url: True,
         ),
         close_session=lambda s, n="": closed_sessions.append((s, n)),
     )
@@ -718,138 +715,3 @@ def test_catalog_discovers_firefox_bin_and_firefox_esr(tmp_path, monkeypatch):
         lambda p: p == "/Applications/Firefox ESR.app/Contents/MacOS/firefox-bin",
     )
     assert catalog.executable("firefox") == "/Applications/Firefox ESR.app/Contents/MacOS/firefox-bin"
-
-
-# ---------------------------------------------------------------------------
-# 6. sandbox_visual, visual_sessions expiry/resurrection & visual_runtime wait
-# ---------------------------------------------------------------------------
-
-
-def test_sandbox_visual_resolves_run_control_ids_and_registers_close_tool(monkeypatch):
-    from openprogram.runtime.execution import run_control
-
-    assert "visual_session_close" in OPT_IN_TOOLS
-    vis_names = {t.name for t in agent_tools(toolset="visual_browser")}
-    assert "visual_session_close" in vis_names
-    full_names = {t.name for t in agent_tools(toolset="full")}
-    assert "visual_session_close" not in full_names
-
-    captured: dict = {}
-
-    class FakeMgr:
-        def open_session(self, **kw):
-            captured["open"] = kw
-            return {"session": {"visual_id": "vis_1", "status": "agent_active"}}
-
-        def execute_action(self, vid, **kw):
-            captured["act"] = (vid, kw)
-            return {"session": {"visual_id": vid, "status": "agent_active"}}
-
-        def capture_snapshot(self, vid, **kw):
-            captured["snap"] = (vid, kw)
-            return {"session": {"visual_id": vid, "status": "agent_active"}}
-
-        def close_session(self, vid, **kw):
-            captured["close"] = (vid, kw)
-            return {"visual_id": vid, "status": "closed"}
-
-    monkeypatch.setattr(sandbox_visual, "_visual_mgr", lambda: FakeMgr())
-    monkeypatch.setattr(run_control, "get_current_session_id", lambda: "sess_auto_1")
-    monkeypatch.setattr(run_control, "get_current_execution_id", lambda: "exec_auto_1")
-
-    r_open = asyncio.run(sandbox_visual._visual_session_open(host_kind="sandbox", sandbox_id="sbx_1"))
-    assert not r_open.is_error
-    assert captured["open"]["session_id"] == "sess_auto_1"
-    assert captured["open"]["execution_id"] == "exec_auto_1"
-
-    r_act = asyncio.run(sandbox_visual._visual_act("vis_1", "wait", {"ms": 10}))
-    assert not r_act.is_error and captured["act"][1]["session_id"] == "sess_auto_1"
-
-    r_snap = asyncio.run(sandbox_visual._visual_snapshot("vis_1"))
-    assert not r_snap.is_error and captured["snap"][1]["session_id"] == "sess_auto_1"
-
-    r_close = asyncio.run(sandbox_visual._visual_session_close("vis_1", reason="done"))
-    assert not r_close.is_error
-    assert captured["close"][0] == "vis_1"
-    assert json.loads(r_close.text)["session"]["status"] == "closed"
-
-
-def test_visual_sessions_no_closed_resurrection_auto_expire_recovery_and_wait_sleep(tmp_path, monkeypatch):
-    from openprogram.host.backend.visual_runtime import create_visual_driver
-    from openprogram.operations.visual_session_manager import VisualSessionManager
-    from openprogram.state.sandbox.visual_sessions import VisualSessionStore
-
-    store = VisualSessionStore(tmp_path / "vis.sqlite")
-    now = [1_000_000.0]
-    mgr = VisualSessionManager(store=store, clock=lambda: now[0])
-
-    # Create a session directly in store and bind a virtual driver:
-    rec = store.create_session(
-        visual_id="vis_test_1",
-        host_kind="sandbox",
-        sandbox_id="sbx_test",
-        status="agent_active",
-        now=now[0],
-    )
-    drv = create_visual_driver("cdp_browser", backend_mode="virtual")
-    drv.start()
-    mgr._drivers["vis_test_1"] = drv
-    monkeypatch.setattr(mgr, "_ensure_host_ready", lambda s: None)
-
-    try:
-        # 1. Request takeover with 60s TTL:
-        tk = mgr.request_human_takeover("vis_test_1", reason="2FA", ttl_s=60.0)
-        assert tk["session"]["status"] == "awaiting_human"
-
-        # While unexpired, agent execute_action is blocked:
-        with pytest.raises(PermissionError, match="human_takeover_active"):
-            mgr.execute_action("vis_test_1", action="wait", args={"ms": 5})
-
-        # Advance clock past expiry -> status check and agent execute_action auto-recover!
-        now[0] += 61.0
-        recovered = store.get_session("vis_test_1", now=now[0])
-        assert recovered is not None and recovered["status"] == "agent_active"
-        assert recovered["takeover_expires_at"] is None
-
-        # Also test auto-recovery directly from execute_action without prior get_session:
-        mgr.request_human_takeover("vis_test_1", reason="CAPTCHA", ttl_s=30.0)
-        now[0] += 35.0
-        t0 = time.monotonic()
-        act_res = mgr.execute_action("vis_test_1", action="wait", args={"ms": 60})
-        elapsed = time.monotonic() - t0
-        assert act_res["session"]["status"] == "agent_active"
-        assert elapsed >= 0.05  # visual_runtime actually slept for 60ms!
-
-        # 2. Close session, then verify consume_takeover_token AND update_session NEVER resurrect it,
-        # and an in-flight execute_action/capture_snapshot finishing after close emits NO late frame!
-        events_seen: list[dict] = []
-        orig_broadcast = mgr._broadcast_event
-        monkeypatch.setattr(mgr, "_broadcast_event", lambda vid, ev: events_seen.append(dict(ev)) or orig_broadcast(vid, ev))
-
-        orig_exec = drv.execute_action
-
-        def close_mid_flight(action, args, **kw):
-            out = orig_exec(action, args, **kw)
-            # Concurrent close happens right after driver finishes, before manager updates store / broadcasts frame:
-            mgr.close_session("vis_test_1", reason="concurrent_close")
-            return out
-
-        monkeypatch.setattr(drv, "execute_action", close_mid_flight)
-        mgr.execute_action("vis_test_1", action="wait", args={"ms": 0})
-
-        assert store.get_session("vis_test_1")["status"] == "closed"
-        event_types = [ev.get("type") for ev in events_seen]
-        assert "session.closed" in event_types
-        # No "frame" event may appear after "session.closed":
-        closed_idx = event_types.index("session.closed")
-        assert "frame" not in event_types[closed_idx:]
-
-        with pytest.raises(ValueError, match="closed"):
-            store.update_session("vis_test_1", status="agent_active", frame_seq=999, now=now[0])
-        assert store.get_session("vis_test_1")["status"] == "closed"
-
-        with pytest.raises(ValueError, match="closed"):
-            store.consume_takeover_token("vis_test_1", owner_authenticated=True, new_status="agent_active", now=now[0])
-        assert store.get_session("vis_test_1")["status"] == "closed"
-    finally:
-        drv.stop()

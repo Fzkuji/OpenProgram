@@ -8,6 +8,7 @@
  */
 import type { Text } from "../../../lib/i18n/format.ts";
 import { filterUnreconciledPreparing, type ToolPreparingEntry } from "../../../lib/chat/tool-preparing.ts";
+import type { JobDoing } from "../../../lib/chat/transcript/job-doing.ts";
 import type { AssistantBlock, ChatMsg, RetryStatus } from "../../../lib/chat/transcript/model/rows.ts";
 import { doingOf, doingWords } from "../messages/execution/doing.ts";
 import { hasActiveSubAgents, isLiveSubAgentCard } from "./subagent-fleet-check.ts";
@@ -97,15 +98,23 @@ export function collectActiveSubAgents(
   return [...byKey.values()];
 }
 
-/** Live human-readable activity phrase for one sub-agent row in the fleet strip. */
+/** Admitted and not started yet: it waits for one that runs to end. */
+export const isQueued = (agent: Pick<ActiveSubAgent, "status">): boolean =>
+  agent.status === "queued" || agent.status === "pending";
+
+/** What one sub-agent does, for its row in the fleet strip: from its reply
+ *  when its transcript is open, else from its Job's latest frame, else the
+ *  first line of the task it was given. */
 export function subAgentFleetStatusText(
-  agent: Pick<ActiveSubAgent, "status">,
+  agent: Pick<ActiveSubAgent, "status" | "prompt">,
   {
+    job,
     blocks = [],
     retry,
     preparing = [],
     text,
   }: {
+    job?: JobDoing;
     blocks?: readonly AssistantBlock[];
     retry?: RetryStatus;
     preparing?: readonly ToolPreparingEntry[];
@@ -117,5 +126,7 @@ export function subAgentFleetStatusText(
   if (blocks.length > 0 || retry || unreconciled.length > 0) {
     return doingWords(doingOf(blocks, { retry, preparing: unreconciled }), text);
   }
-  return text("Running…", "运行中…");
+  if (isQueued(agent)) return text("Queued", "排队中");
+  if (job) return doingWords(job, text);
+  return agent.prompt.split("\n").map((line) => line.trim()).find(Boolean) || text("Running…", "运行中…");
 }

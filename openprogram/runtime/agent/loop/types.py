@@ -120,6 +120,12 @@ class AgentLoopConfig(SimpleStreamOptions):
     # later turns and resumes replay the exact prefix the provider cached.
     on_runtime_note: Callable[[str], Any] | None = None
 
+    # What the runtime has to tell the model before the next request, given
+    # the loop's messages; "" when they already say it. The text is added
+    # after them as a runtime note, once, so every later request sends it at
+    # the same place and the provider's cached prefix goes on past it.
+    request_note: Callable[[list[AgentMessage]], str] | None = None
+
     # A conversation turn's durable compaction between two of its requests
     # (``turn_runtime/turn_compaction.py``). Called with the loop's messages
     # and why: ``"mid_turn"`` after a step's tool results when the next
@@ -160,12 +166,6 @@ class AgentContext(BaseModel):
     _prefetch_anchor: Any = PrivateAttr(default=None)
     # That message with its block, as every request of the turn sends it.
     _prefetch_carrier: list = PrivateAttr(default_factory=list)
-    # Active Wave 21E/22B contextual bandit routing decision stashed per turn
-    # so post-turn tool execution & mechanical verifiers can submit rewards.
-    _active_bandit_decision: Any = PrivateAttr(default=None)
-    # Wave 23E turn deduplication hashes for extracted KG facts & cache hit provenance.
-    _extracted_kg_hashes: set[str] = PrivateAttr(default_factory=set)
-    _last_cache_hit: Any = PrivateAttr(default=None)
     # Wave 32A speculative parallel read-only tool pool handed off from streaming to tool dispatch.
     _speculative_read_pool: Any = PrivateAttr(default=None)
     memory_prefetch: str | None = None

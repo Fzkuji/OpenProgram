@@ -20,14 +20,12 @@ from .state import (
 def unwritten_turns(
     records: list[ChatTurn], marked_ids: set[str] | frozenset[str],
 ) -> list[ChatTurn]:
-    """Unmarked branch suffix after the newest marked source record."""
-    pending: list[ChatTurn] = []
-    for record in reversed(records):
-        if record.message_id in marked_ids:
-            break
-        pending.append(record)
-    pending.reverse()
-    return pending
+    """Every unmarked record on the branch, preserving chronological order.
+
+    Does not stop at the newest marked record, so an unmarked earlier turn
+    (e.g. after a partial cross-layer write or merged branch) is never stranded.
+    """
+    return [record for record in records if record.message_id not in marked_ids]
 
 
 def _parse(value: str | None) -> datetime | None:

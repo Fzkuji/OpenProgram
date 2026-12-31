@@ -37,18 +37,33 @@ type MemoryStatus = {
 const KEYS = [
   "memory.backend",
   "memory.writer.model",
+  "memory.writer.extract_model",
   "memory.writer.enabled",
+  "memory.writer.trigger",
   "memory.writer.trigger_tokens",
+  "memory.writer.trigger_turns",
+  "memory.writer.idle_minutes",
+  "memory.writer.imported_sessions",
   "memory.writer.verify",
+  "memory.organize.daily_tokens",
   "memory.retrieval.method",
+  "memory.retrieval.embedding_model",
   "memory.retrieval.top_k",
   "memory.retrieval.hybrid.weighting",
   "memory.retrieval.hybrid.file_boost",
   "memory.layers.project",
   "memory.layers.project_writes",
   "memory.core.inject",
+  "memory.core.max_tokens",
   "memory.recent.limit",
 ] as const;
+
+const EMBEDDING_PRESET_VALUES = new Set([
+  "",
+  "multilingual-e5-small",
+  "bge-small-zh",
+  "paraphrase-multilingual-minilm",
+]);
 
 type SettingsReply = { settings?: SettingRow[] };
 type SaveReply = { value?: unknown; error?: unknown };
@@ -149,12 +164,19 @@ export function MemorySettings() {
 
   const backend = String(draft["memory.backend"] ?? "local");
   const writerModel = String(draft["memory.writer.model"] ?? "");
+  const extractModel = String(draft["memory.writer.extract_model"] ?? "");
+  const writerTrigger = String(draft["memory.writer.trigger"] ?? "auto");
+  const embeddingModel = String(draft["memory.retrieval.embedding_model"] ?? "");
+  const embeddingIsEnglishOnly = !embeddingModel || embeddingModel === "all-minilm" || embeddingModel === "sentence-transformers/all-MiniLM-L6-v2";
   const retrieval = String(draft["memory.retrieval.method"] ?? "auto");
   const embeddingAvailable = memoryStatus?.embedding_available === true;
   /** Checked and not there (before the check answers, nothing is claimed). */
   const embeddingMissing = !!memoryStatus && !embeddingAvailable;
   const writerLabel = writerModel || text("Automatic", "自动");
   const projectMemory = Boolean(draft["memory.layers.project"]);
+  const dailyOrganizeTokens = String(draft["memory.organize.daily_tokens"] ?? 300000);
+  const idleMinutes = String(draft["memory.writer.idle_minutes"] ?? 20);
+  const coreMaxTokens = String(draft["memory.core.max_tokens"] ?? 2000);
   const recallLabel =
     retrieval === "auto"
       ? embeddingAvailable
@@ -192,7 +214,7 @@ export function MemorySettings() {
         </SettingsSection>
 
         <SettingsSection title={text("Background writing", "后台写入")}>
-          <SettingsRow label={text("Writer model", "写入模型")} description={text("Automatic writes each conversation on the model it chatted with. You can also select an enabled model.", "自动：每段对话用它自己聊天的模型写入。也可以选择一个已启用模型。") }>
+          <SettingsRow label={text("Writer model", "写入模型")} description={text("Automatic writes each conversation on the model it chatted with. Selecting a fast model reduces background token cost.", "自动：每段对话用它自己聊天的模型写入。选择一个轻量快速模型可显著降低后台写入开销。") }>
             <SimpleSelect aria-label={text("Writer model", "写入模型")} disabled={controlsDisabled} value={writerModel} onValueChange={(value) => update("memory.writer.model", value)} options={[
               { value: "", label: text("Automatic", "自动") },
               // A saved model that has since been turned off stays visible.
@@ -201,14 +223,52 @@ export function MemorySettings() {
               ...models.map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.name} · ${model.provider}` })),
             ]} />
           </SettingsRow>
+          <SettingsRow label={text("Extraction model", "事实提取模型")} description={text("Optional lightweight model for Phase-1 fact extraction before writing. Same as writer when left empty.", "可选：仅用于第一阶段事实提取的轻量模型，留空时复用写入模型。") }>
+            <SimpleSelect aria-label={text("Extraction model", "事实提取模型")} disabled={controlsDisabled} value={extractModel} onValueChange={(value) => update("memory.writer.extract_model", value)} options={[
+              { value: "", label: text("Same as writer", "复用写入模型") },
+              ...(extractModel && !models.some((model) => `${model.provider}/${model.id}` === extractModel)
+                ? [{ value: extractModel, label: extractModel }] : []),
+              ...models.map((model) => ({ value: `${model.provider}/${model.id}`, label: `${model.name} · ${model.provider}` })),
+            ]} />
+          </SettingsRow>
           <SettingsRow label={text("Automatic writing", "自动写入")} description={text("Turn completed conversations into Topic records in the background.", "在后台把已完成对话整理为主题记录。") }>
             <Switch aria-label={text("Automatic writing", "自动写入")} disabled={controlsDisabled} checked={Boolean(draft["memory.writer.enabled"])} onCheckedChange={(value) => update("memory.writer.enabled", value)} />
+          </SettingsRow>
+          <SettingsRow label={text("Write trigger", "写入时机")} description={text("Auto captures on compaction, turn threshold, or token threshold. Compaction waits strictly until context compaction.", "自动：在压缩、达到轮次或 Token 阈值时及时写入；仅压缩：等到上下文压缩时才写。") }>
+            <SimpleSelect aria-label={text("Write trigger", "写入时机")} disabled={controlsDisabled} value={writerTrigger} onValueChange={(value) => update("memory.writer.trigger", value)} options={[
+              { value: "auto", label: text("Automatic · Prompt capture", "自动 · 及时捕获") },
+              { value: "compaction", label: text("On compaction only", "仅上下文压缩时") },
+              { value: "tokens", label: text("By token volume", "按对话 Token 量") },
+            ]} />
           </SettingsRow>
           <SettingsRow label={text("Write frequency", "写入频率")} description={text("How many tokens of conversation build up before a background write.", "累计多少 Token 的对话后进行一次后台写入。") }>
             <SimpleSelect aria-label={text("Write frequency", "写入频率")} disabled={controlsDisabled} value={String(draft["memory.writer.trigger_tokens"] ?? 16000)} onValueChange={(value) => update("memory.writer.trigger_tokens", Number(value))} options={[
               { value: "8000", label: text("More often · 8K", "更频繁 · 8K") },
               { value: "16000", label: text("Balanced · 16K", "均衡 · 16K") },
               { value: "32000", label: text("Less often · 32K", "较少 · 32K") },
+            ]} />
+          </SettingsRow>
+          <SettingsRow label={text("Idle delay before writing", "闲置多久后写入")} description={text("Minutes an untouched conversation waits before unwritten turns are flushed to memory.", "对话无人操作多少分钟后，把未写入的内容写入记忆。") }>
+            <SimpleSelect aria-label={text("Idle delay before writing", "闲置多久后写入")} disabled={controlsDisabled} value={idleMinutes} onValueChange={(value) => update("memory.writer.idle_minutes", Number(value))} options={[
+              ...(!["5", "10", "20", "60", "120"].includes(idleMinutes) ? [{ value: idleMinutes, label: `${idleMinutes} ${text("min", "分钟")}` }] : []),
+              { value: "5", label: text("5 minutes", "5 分钟") },
+              { value: "10", label: text("10 minutes", "10 分钟") },
+              { value: "20", label: text("20 minutes · Default", "20 分钟 · 默认") },
+              { value: "60", label: text("1 hour", "1 小时") },
+              { value: "120", label: text("2 hours", "2 小时") },
+            ]} />
+          </SettingsRow>
+          <SettingsRow label={text("Write imported conversations", "写入导入的对话")} description={text("Also extract memories from histories imported from Claude Code, Codex, Cursor, and other tools. Off keeps them searchable without writing to Memory.", "是否将从 Claude Code、Codex、Cursor 等工具导入的对话也写入记忆。关闭时仍可通过对话搜索查阅。") }>
+            <Switch aria-label={text("Write imported conversations", "写入导入的对话")} disabled={controlsDisabled} checked={Boolean(draft["memory.writer.imported_sessions"])} onCheckedChange={(value) => update("memory.writer.imported_sessions", value)} />
+          </SettingsRow>
+          <SettingsRow label={text("Daily organizing cap", "每日整理上限")} description={text("Maximum tokens each memory workspace may spend organizing per day (default 300K). Writing is not capped.", "每份记忆每天整理最多消耗的 Token 数（默认 30 万）；写入不受此限。") }>
+            <SimpleSelect aria-label={text("Daily organizing cap", "每日整理上限")} disabled={controlsDisabled} value={dailyOrganizeTokens} onValueChange={(value) => update("memory.organize.daily_tokens", Number(value))} options={[
+              ...(!["0", "100000", "300000", "1000000", "3000000"].includes(dailyOrganizeTokens) ? [{ value: dailyOrganizeTokens, label: text(`${dailyOrganizeTokens} tokens`, `${dailyOrganizeTokens} Token`) }] : []),
+              { value: "100000", label: text("100K tokens", "10 万 tokens") },
+              { value: "300000", label: text("300K tokens · Default", "30 万 tokens · 默认") },
+              { value: "1000000", label: text("1M tokens", "100 万 tokens") },
+              { value: "3000000", label: text("3M tokens", "300 万 tokens") },
+              { value: "0", label: text("Unlimited", "不设上限") },
             ]} />
           </SettingsRow>
           <SettingsRow label={text("Verify after writing", "写入后校验")} description={text("After each write, ask a question about what was written, look it up, and repair Memory when the answer is not found. Costs a few extra model calls per write.", "每次写入后，就刚写入的内容提一个问题并检索；找不到答案时修复记忆。每次写入会多几次模型调用。") }>
@@ -226,13 +286,34 @@ export function MemorySettings() {
               { value: "hybrid", disabled: !embeddingAvailable, label: text("Hybrid", "混合") + (embeddingMissing ? text(" (unavailable)", "（不可用）") : "") },
             ]} />
           </SettingsRow>
-          <SettingsRow label={text("Embedding model", "向量模型（Embedding）")} description={text("Required only for semantic and hybrid retrieval. Installing also adds ONNX Runtime, which runs the model.", "仅语义检索和混合检索需要该模型。安装时会一并装上运行它的 ONNX Runtime。") }>
-            {memoryStatus ? (
-              <Badge variant={embeddingMissing ? "destructive" : "success"} dot>
-                {embeddingAvailable ? text("Available", "可用") : text("Not installed", "未安装")}
-              </Badge>
-            ) : null}
-            {memoryStatus && embeddingMissing && <Button variant="elevated" type="button" onClick={installEmbedding} disabled={saving || installing}>{installing ? text("Installing…", "安装中…") : memoryStatus.embedding_size ? text(`Install · ${memoryStatus.embedding_size}`, `安装 · ${memoryStatus.embedding_size_zh || memoryStatus.embedding_size}`) : text("Install", "安装")}</Button>}
+          <SettingsRow label={text("Embedding model", "向量模型（Embedding）")} description={text("Local ONNX encoder for semantic and hybrid recall. Bilingual/CJK presets avoid English-only drift on Chinese notes.", "语义和混合检索使用的本机 ONNX 向量模型。中英双语/多语预设可避免英文模型在中文记忆上失准。") }>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {memoryStatus ? (
+                <Badge variant={embeddingMissing ? "destructive" : "success"} dot>
+                  {embeddingAvailable ? text("Available", "可用") : text("Not installed", "未安装")}
+                </Badge>
+              ) : null}
+              {embeddingAvailable && embeddingIsEnglishOnly && (
+                <Badge variant="warning">
+                  {text("English-only default", "默认仅支持英文")}
+                </Badge>
+              )}
+              <SimpleSelect
+                aria-label={text("Embedding model preset", "向量模型预设")}
+                disabled={controlsDisabled}
+                value={embeddingModel}
+                onValueChange={(value) => update("memory.retrieval.embedding_model", value)}
+                options={[
+                  { value: "", label: text("Default · all-MiniLM (EN)", "默认 · all-MiniLM（英文）") },
+                  { value: "multilingual-e5-small", label: text("multilingual-e5-small · Bilingual / CJK", "multilingual-e5-small · 多语/中文推荐") },
+                  { value: "bge-small-zh", label: text("bge-small-zh · Chinese + English", "bge-small-zh · 中英双语") },
+                  { value: "paraphrase-multilingual-minilm", label: text("paraphrase-multilingual · Compact", "paraphrase-multilingual · 轻量多语") },
+                  ...(embeddingModel && !EMBEDDING_PRESET_VALUES.has(embeddingModel)
+                    ? [{ value: embeddingModel, label: embeddingModel }] : []),
+                ]}
+              />
+              {memoryStatus && embeddingMissing && <Button variant="elevated" type="button" onClick={installEmbedding} disabled={saving || installing}>{installing ? text("Installing…", "安装中…") : memoryStatus.embedding_size ? text(`Install · ${memoryStatus.embedding_size}`, `安装 · ${memoryStatus.embedding_size_zh || memoryStatus.embedding_size}`) : text("Install", "安装")}</Button>}
+            </div>
           </SettingsRow>
           <SettingsRow label={text("Hybrid weighting", "混合权重")} description={text("How hybrid recall balances keyword and semantic matches. Automatic leans on keywords for dates, quoted phrases and names.", "混合检索中关键词与语义匹配的比重。自动：查询含日期、引号短语或人名时偏向关键词。") }>
             <SimpleSelect aria-label={text("Hybrid weighting", "混合权重")} disabled={controlsDisabled || (retrieval !== "hybrid" && retrieval !== "auto")} value={String(draft["memory.retrieval.hybrid.weighting"] ?? "auto")} onValueChange={(value) => update("memory.retrieval.hybrid.weighting", value)} options={[
@@ -251,7 +332,7 @@ export function MemorySettings() {
         </SettingsSection>
 
         <SettingsSection title={text("Project memory", "项目记忆")}>
-          <SettingsRow label={text("Project memory", "项目记忆")} description={text("A conversation in a project also reads that project's own Memory, kept in <project>/.openprogram/memory.", "项目中的对话同时读取该项目自己的记忆，存放在 <项目>/.openprogram/memory。") }>
+          <SettingsRow label={text("Project memory", "项目记忆")} description={text("A conversation in a project also reads that project's own Memory, kept in ~/.openprogram/projects/<project>/memory.", "项目中的对话同时读取该项目自己的记忆，存放在 ~/.openprogram/projects/<项目>/memory。") }>
             <Switch aria-label={text("Project memory", "项目记忆")} disabled={controlsDisabled} checked={projectMemory} onCheckedChange={(value) => update("memory.layers.project", value)} />
           </SettingsRow>
           <SettingsRow label={text("Write to project memory", "写入项目记忆")} description={text("Write what a project's conversations record into that project's Memory instead of the personal one.", "把项目对话要记下的内容写入该项目的记忆，而不是个人记忆。") }>
@@ -263,11 +344,21 @@ export function MemorySettings() {
           <SettingsRow label={text("Core Memory in every chat", "每次对话注入核心记忆")} description={text("Inject the compact Core view into each system prompt.", "把精简的核心视图加入每次系统提示词。") }>
             <Switch aria-label={text("Core Memory in every chat", "每次对话注入核心记忆")} disabled={controlsDisabled} checked={Boolean(draft["memory.core.inject"])} onCheckedChange={(value) => update("memory.core.inject", value)} />
           </SettingsRow>
+          <SettingsRow label={text("Core Memory token budget", "核心记忆 Token 预算")} description={text("Maximum stripped tokens rendered from topics/core.md into MEMORY.md (footnotes are excluded from this budget).", "从 topics/core.md 渲染进 MEMORY.md 的正文 Token 上限（来源脚注不计入预算）。") }>
+            <SimpleSelect aria-label={text("Core Memory token budget", "核心记忆 Token 预算")} disabled={controlsDisabled || !draft["memory.core.inject"]} value={coreMaxTokens} onValueChange={(value) => update("memory.core.max_tokens", Number(value))} options={[
+              ...(!["1000", "2000", "3000", "4000", "6000"].includes(coreMaxTokens) ? [{ value: coreMaxTokens, label: text(`${coreMaxTokens} tokens`, `${coreMaxTokens} Token`) }] : []),
+              { value: "1000", label: text("1,000 tokens · Compact", "1,000 tokens · 紧凑") },
+              { value: "2000", label: text("2,000 tokens · Default", "2,000 tokens · 默认") },
+              { value: "3000", label: text("3,000 tokens", "3,000 tokens") },
+              { value: "4000", label: text("4,000 tokens · Extended", "4,000 tokens · 扩展") },
+              { value: "6000", label: text("6,000 tokens · Large", "6,000 tokens · 大容量") },
+            ]} />
+          </SettingsRow>
           <SettingsRow label={text("Recent view size", "近期记忆条数")} description={text("Number of latest records retained after the next Memory write.", "下次记忆写入后保留的最新记录数量。") }>
             <SimpleSelect aria-label={text("Recent view size", "近期记忆条数")} disabled={controlsDisabled} value={String(draft["memory.recent.limit"] ?? 50)} onValueChange={(value) => update("memory.recent.limit", Number(value))} options={[25, 50, 100].map((value) => ({ value: String(value), label: `${value} ${text("records", "条记录")}` }))} />
           </SettingsRow>
           <SettingsRow label={text("Workspace", "工作区")} description={text("Current Memory data location. Runtime-managed files remain read-only.", "当前记忆数据位置；运行时管理的文件保持只读。") }>
-            {memoryStatus ? <span className={styles.pathValue}>{memoryStatus.workspace_path || "~/.openprogram/memory"}</span> : null}
+            {memoryStatus ? <span className={styles.pathValue}>{memoryStatus.workspace_path || "~/.openprogram/projects/default/memory"}</span> : null}
           </SettingsRow>
         </SettingsSection>
         <SchemaSettings group="Knowledge" title={text("Knowledge", "知识库")} description={text(

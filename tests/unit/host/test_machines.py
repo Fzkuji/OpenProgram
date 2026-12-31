@@ -268,7 +268,7 @@ def test_methods_name_their_settings_and_validate_them():
 def test_the_shell_feature_decides_which_methods_run_commands():
     """The device layer knows no feature: the shell feature maps methods to how commands run."""
     from openprogram.host.backend import SHELLS
-    assert set(SHELLS) == {"local", "ssh", "wsl", "docker", "mesh", "remote_sandbox"}
+    assert {"local", "ssh", "wsl", "docker"} <= set(SHELLS)
     assert SHELLS["ssh"].remote_files and SHELLS["ssh"].instance_scope == "machine"
     assert SHELLS["docker"].instance_scope == "conversation" and not SHELLS["docker"].remote_files
     paired = Machine("studio", "Studio", Connection("openprogram", {"url": "http://10.0.0.9:18100"}))
@@ -605,7 +605,7 @@ def test_instances_are_removed_by_label(cfg_path, monkeypatch):
     monkeypatch.setattr(docker.subprocess, "run", run)
     machines.remove_instances(machine="box")
     machines.remove_instances(conversation="s1")
-    # Only this installation's: the stable and the dev instance share one Docker.
+    # Only this installation's: two profiles share one Docker.
     home = f"label=openprogram.home={docker.home_label()}"
     assert calls == [
         ["docker", "ps", "-aq", "--filter", "label=openprogram.machine=box", "--filter", home],
@@ -866,27 +866,6 @@ def test_a_remote_file_that_is_not_utf8_keeps_its_other_bytes(remote):
     for answer in (_run("edit", file_path=path, old_string="b = 2", new_string="b = 9"), apply_patch.execute(patch)):
         assert "not valid UTF-8" in answer
     assert remote.files[path] == content
-
-
-def test_a_paired_computers_file_with_text_left_out_is_not_rewritten(monkeypatch):
-    """Its text arrives with secrets masked and undecodable bytes replaced."""
-    from openprogram.programs.tools.files import _remote as r
-
-    class Backend:
-        machine_id = "mesh:peer"
-        written = None
-
-        def read_file_result(self, _path):
-            return {"content": "key = [REDACTED]\nb = 2\n", "bytes": 60, "truncated": False}
-
-        def write_file(self, _path, content, **_condition):
-            self.written = content
-
-    backend = Backend()
-    monkeypatch.setattr(r, "_MESH_BACKEND_FACTORY", type("Var", (), {"get": staticmethod(lambda: lambda _target: backend)}))
-    r.mesh_read("mesh://peer/app/a.env", 1, 100)
-    assert "masked a part of it" in _run("edit", file_path="mesh://peer/app/a.env", old_string="b = 2", new_string="b = 9")
-    assert backend.written is None
 
 
 def test_remote_write_creates_new_files(remote):

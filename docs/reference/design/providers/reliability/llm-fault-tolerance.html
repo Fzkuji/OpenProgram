@@ -130,7 +130,7 @@
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
 <tr><th scope="row">Implemented</th><td>Classifier, retry and backoff, timeouts, shared client, keepalive, IPv4 switch, rate-limit parsing, opt-in failover, pre-content retry for Codex, OpenAI Responses and completions. The SDKs' own retries are off (<code translate="no">max_retries=0</code>); the credential layer retries and switches keys. Partial recovery: Codex only.</td></tr>
-<tr><th scope="row">Credentials</th><td>Every request goes through <code translate="no">streaming/credential_failover.py</code>: a limited or refused credential is held and the next is tried. A sole credential cools like any other; the request waits up to 60 s for it with a notice, else fails saying when it is back.</td></tr>
+<tr><th scope="row">Credentials</th><td>Every request goes through <code translate="no">streaming/credential_failover.py</code>: a refused credential is held, a limited one for that model only unless the limit is the account's, and the next is tried. A sole credential is held like any other; the request waits up to 60 s for it with a notice, else fails saying when it is back.</td></tr>
 <tr><th scope="row">Refused level, held agent</th><td>A sign-in's 400 refusing the reasoning level is no fault: the next credential that may take it is tried, and with none left the error names the levels it takes. An agent held to one credential never moves to the provider's other keys (<a href="../auth/unified-account-management.html">Provider keys and failover</a>).</td></tr>
 <tr><th scope="row">Not built</th><td>Per-request OAuth hook: Codex already resolves and refreshes the bearer per call.</td></tr>
 </tbody>

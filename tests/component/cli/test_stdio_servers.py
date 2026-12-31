@@ -126,13 +126,6 @@ def test_a_program_an_mcp_tool_starts_ends_and_the_request_is_utf8(tmp_path, ser
         assert "''" + TEXT in answer["content"][0]["text"]
 
 
-def test_fast_tools_answers_in_utf8(tmp_path) -> None:
-    script = "from openprogram.models.gateway.agents.fasttools import run; run(['mcp'])"
-    with _Peer(tmp_path, "-c", script) as peer:
-        peer.send(id=1, method="tools/call", params={"name": TEXT})
-        assert TEXT in peer.answer()["result"]["content"][0]["text"]
-
-
 def test_the_claude_plan_helper_takes_and_gives_utf8(tmp_path) -> None:
     import openprogram.models.gateway.claude_plan as package
 

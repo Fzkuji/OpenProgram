@@ -53,8 +53,7 @@ def _call(call_id, name, args):
 
 
 def test_hermes_is_looked_for_in_its_default_folder(tmp_path, monkeypatch):
-    """The import, the engine and the gateway's connector agree on it."""
-    from openprogram.models.gateway.agents import hermes as connector
+    """The import and the engine agree on it."""
     from openprogram.runtime.harnesses.hermes import client
 
     monkeypatch.setattr(hermes.Path, "home", lambda: tmp_path)
@@ -66,9 +65,9 @@ def test_hermes_is_looked_for_in_its_default_folder(tmp_path, monkeypatch):
         _hermes_store(folder).close()
         (folder / "config.yaml").write_text("model: {}\n")
         assert hermes.default_homes() == [folder]
-        assert client.hermes_home() == connector.home() == folder and client.configured()
+        assert client.hermes_home() == folder and client.configured()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "own"))
-    assert client.hermes_home() == connector.home() == hermes.home() == tmp_path / "own"
+    assert client.hermes_home() == hermes.home() == tmp_path / "own"
 
 
 def test_hermes_turns_tools_results_and_what_is_left_out(tmp_path):

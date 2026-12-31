@@ -472,6 +472,12 @@ def rest(session_id: str, minutes: float, reason: str = "", *, expected: dict | 
                     "The Goal continues by itself when the rest is over."}
 
 
+def repeated_reason_zh(raw: str) -> str:
+    """``last_reason`` of a Goal stopped by repeated failed verifications, in Chinese."""
+    count, _, detail = raw.partition(" verifications in a row failed for the same reason: ")
+    return f"连续 {count} 次验收因同一原因未通过：{detail}"
+
+
 def _resting(goal: dict, execution_id: str, now: float | None = None) -> bool:
     """Whether the turn ``execution_id`` left the Goal a rest that is not over."""
     plan = goal.get("rest")
@@ -486,19 +492,38 @@ REST_POLL_S = 5.0
 
 def _end_rest(session_id: str, execution_id: str) -> dict | None:
     """Under the lock, when the rest is over: the Goal's identity for its next turn, or
-    None when the rest no longer applies (paused, ended, edited, or a turn ran since)."""
+    None when the rest no longer applies (paused, ended, edited, or a turn ran since)
+    or goes on (other work of the conversation started meanwhile)."""
+    from openprogram.runtime.execution import default_store
+    from . import verification
     with locked(session_id):
         goal = goals.load_goal(session_id)
         if (not goal or goal.get("execution_mode") != "chat" or goal.get("status") != "active"
                 or goal.get("phase") != "resting" or goal.get("execution_id") != execution_id):
             return None
-        goal.pop("rest", None)
+        plan = goal.pop("rest", None) or {}
         goal["phase"] = "idle"
         exhausted = goals.budget_exhausted(goal)
         if exhausted:
             goal.update(status="budget_exhausted", phase="terminal", last_reason=exhausted)
+        elif "verify" in plan:
+            if plan["verify"]:
+                goal["completion_requested"] = identity(goal)
+            store = default_store()
+            verification.prepare(store, store.get_execution(execution_id), goal)
         publish(session_id, goal)
-        return identity(goal) if goal.get("status") == "active" else None
+        return identity(goal) if goal.get("status") == "active" and goal["phase"] != "resting" else None
+
+
+def _rest_over(session_id: str, execution_id: str, plan: dict) -> bool:
+    """Its time is up, or the other work a verification waits for has ended."""
+    if float(plan.get("until") or 0) <= time.time():
+        return True
+    if "verify" not in plan:
+        return False
+    from openprogram.runtime.execution import default_store
+    from . import verification
+    return not verification.others_running(default_store(), session_id, execution_id)
 
 
 def wake_after_rest(session_id: str, execution_id: str) -> bool:
@@ -520,16 +545,17 @@ def wake_after_rest(session_id: str, execution_id: str) -> bool:
                 if (not goal or goal.get("status") != "active" or goal.get("phase") != "resting"
                         or goal.get("execution_id") != execution_id):
                     return
-                left = float((goal.get("rest") or {}).get("until") or 0) - time.time()
-                if left <= 0:
-                    break
-                time.sleep(min(left, REST_POLL_S))
+                plan = goal.get("rest") or {}
+                if _rest_over(session_id, execution_id, plan):
+                    expected = _end_rest(session_id, execution_id)
+                    if expected is not None:
+                        from openprogram.runtime.execution import default_store
+                        start_next(default_store(), execution_id, expected=expected)
+                        return
+                    continue
+                time.sleep(max(0.0, min(float(plan["until"]) - time.time(), REST_POLL_S)))
                 if is_worker_stopping():
                     return
-            expected = _end_rest(session_id, execution_id)
-            if expected is not None:
-                from openprogram.runtime.execution import default_store
-                start_next(default_store(), execution_id, expected=expected)
         except Exception:
             logging.getLogger(__name__).info("Goal of %s not continued after its rest", session_id, exc_info=True)
         finally:
@@ -630,7 +656,7 @@ def budget_band(goal: dict) -> str:
     pairs = (
         (usage.get("total_tokens"), budget.get("max_tokens")),
         (usage.get("active_elapsed_s"), budget.get("max_elapsed_s")),
-        (usage.get("cost_usd") if usage.get("cost_known") else None, budget.get("max_cost_usd")),
+        (usage.get("cost_usd"), budget.get("max_cost_usd")),
     )
     for used, limit in pairs:
         try:
@@ -902,6 +928,9 @@ def verify_from_controls(session_id: str, expected: dict | None = None) -> dict:
     goal["completion_requested"] = identity(goal)
     verification.prepare(store, previous, goal)
     publish(session_id, goal)
+    if goal.get("phase") == "resting":  # other work started meanwhile: verification follows it
+        wake_after_rest(session_id, previous.execution_id)
+        return goal
     if (goal.get("verification") or {}).get("status") != "pending":
         raise goals.GoalConflictError(goal.get("last_reason") or "Goal verification is unavailable")
     start_next(store, previous.execution_id, expected=identity(goal))
@@ -1177,6 +1206,9 @@ def after_terminal(store, execution):
             # turn starts the new verification and judges nothing.
             if (goal.get("verification") or {}).get("previous_execution_id") != execution.execution_id:
                 verification.finish(store, execution, goal, request, digests)
+                if goal.get("pause_reason") == "verification_repeated":
+                    goals._emit_goal_notice(sid, f"[goal] Stopped: {goal['last_reason']}",
+                                            "[goal] 已停下：" + repeated_reason_zh(goal["last_reason"]))
                 # A limit prevents another paid turn, not acceptance of evidence
                 # produced by the last already-admitted verification turn.
                 exhausted = goals.budget_exhausted(goal)
@@ -1192,7 +1224,7 @@ def after_terminal(store, execution):
                                         f"[goal] 已因无进展暂停：连续 {idle} 个自动轮次没有调用任何工具")
         # A rest the turn asked for takes the place of the next turn. A completion
         # candidate, or a turn that ran since (a message of the person's), ends it.
-        resting = (goal.get("status") == "active" and not request.get("goal_verification")
+        resting = (goal.get("status") == "active"
                    and (goal.get("verification") or {}).get("status") != "pending"
                    and _resting(goal, execution.execution_id))
         if resting:
@@ -1314,7 +1346,7 @@ def recover_unsettled(session_id: str, goal: dict | None) -> bool:
             if goal.get("phase") == "resting":
                 # Its wake was a thread of a worker that is gone: wait out the rest here.
                 return wake_after_rest(session_id, execution.execution_id)
-            if goal.get("phase") != "idle" or user_waiting(session_id):
+            if goal.get("phase") != "idle" or user_waiting(session_id, goal.get("branch_id")):
                 # Its verification or next turn is already on the way, or the
                 # continuation is giving way to a queued message.
                 return False
@@ -1462,9 +1494,13 @@ def _resume_counted(session_id: str, execution_id: str, goal: dict, count: int) 
         from . import verification
         store = default_store()
         goal["completion_requested"] = identity(goal)
-        # May pause the Goal instead, with its own reason (work still
+        # May rest or pause the Goal instead, with its own reason (work still
         # running, an operation with an unknown result).
         verification.prepare(store, store.get_execution(execution_id), goal)
+        if goal.get("phase") == "resting":
+            publish(session_id, goal)
+            wake_after_rest(session_id, execution_id)
+            return None
     publish(session_id, goal)
     return identity(goal) if goal.get("status") == "active" else None
 
@@ -1705,7 +1741,7 @@ def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id
     the Goal's execution_id). After the grace period the marker is dropped and
     the continuation proceeds as usual.
     """
-    if not defer_for_user(session_id, USER_TURN_GRACE_S):
+    if not defer_for_user(session_id, USER_TURN_GRACE_S, (goals.load_goal(session_id) or {}).get("branch_id")):
         return False
 
     def retry():
@@ -1792,7 +1828,7 @@ def start_from_controls(session_id: str, *, source: str = "web", msg_id: str | N
                         claim=None) -> dict:
     """Start an ordinary chat as the verified caller with current session settings.
     ``claim`` is the branch taken for the request, which is the turn's when it was admitted."""
-    from openprogram.runtime.permissions.authority import local_owner_authority, restricted_mesh_peer_authority
+    from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.state.authority import normalize_authority
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
@@ -1801,7 +1837,7 @@ def start_from_controls(session_id: str, *, source: str = "web", msg_id: str | N
     from openprogram.runtime.events import emit_ws_frame
     if trusted_actor is None:
         # In-process TUI and automatic controls have no HTTP request.
-        trusted_actor = restricted_mesh_peer_authority() or local_owner_authority()
+        trusted_actor = local_owner_authority()
     authority = normalize_authority(trusted_actor)
     if not authority:
         raise ValueError("Goal turn needs a verified caller")

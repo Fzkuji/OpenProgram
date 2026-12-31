@@ -20,6 +20,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
     UserMessage,
 )
+from openprogram.models.providers.charges import charged_usd
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.failures.overflow import is_context_overflow
 from openprogram.state.disk_room import stop_without_room
@@ -348,6 +349,9 @@ async def _run_loop_with_recovery(
                     new_messages.append(msg)
                 pending_messages = []
 
+            if config.request_note is not None and (due := config.request_note(current_context.messages)):
+                await add_runtime_note(due)
+
             # Stream assistant response
             steered_response = False
             from openprogram.models.providers.structured_output import StructuredOutputGenerationError
@@ -493,7 +497,10 @@ async def _run_loop_with_recovery(
                     )
                 cost_obj = getattr(usage_obj, "cost", None)
                 cost_val = float(getattr(cost_obj, "total", 0.0) or 0.0) if cost_obj is not None else 0.0
-                env_tracker.record_usage(tokens=int(raw_tokens or 0), cost_usd=cost_val)
+                env_tracker.record_usage(
+                    tokens=int(raw_tokens or 0),
+                    cost_usd=charged_usd(getattr(message, "provider", None) or config.model.provider, cost_val),
+                )
 
             if (not steered_response and message.stop_reason == "error"
                     and is_context_overflow(message)):
@@ -751,10 +758,6 @@ async def _run_loop_with_recovery(
                 if stale_pool is not None:
                     current_context._speculative_read_pool = None
                     await stale_pool.cancel_all()
-                with contextlib.suppress(Exception):
-                    from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
-
-                    finalize_turn_bandit_feedback(current_context, final_message=message, tool_results=[])
                 ev_stream.push(AgentEventTurnEnd(message=message, tool_results=[]))
                 ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                 ev_stream.end(new_messages)
@@ -799,40 +802,11 @@ async def _run_loop_with_recovery(
                     new_messages.append(result)
 
                 if ends_the_run(execution):
-                    with contextlib.suppress(Exception):
-                        from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
-
-                        finalize_turn_bandit_feedback(
-                            current_context,
-                            final_message=message,
-                            tool_results=tool_results,
-                        )
                     ev_stream.push(AgentEventTurnEnd(message=message, tool_results=tool_results))
                     ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                     ev_stream.end(new_messages)
                     return
 
-            with contextlib.suppress(Exception):
-                from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
-
-                finalize_turn_bandit_feedback(
-                    current_context,
-                    final_message=message,
-                    tool_results=tool_results,
-                )
-            if not has_more_tool_calls and getattr(current_context, "_last_cache_hit", None) is None:
-                with contextlib.suppress(Exception):
-                    from openprogram.runtime.agent.loop.memory_cache_hook import (
-                        extract_and_persist_turn_knowledge,
-                    )
-
-                    await asyncio.to_thread(
-                        extract_and_persist_turn_knowledge,
-                        current_context,
-                        config,
-                        final_message=message,
-                        tool_results=tool_results,
-                    )
             ev_stream.push(AgentEventTurnEnd(message=message, tool_results=tool_results))
 
             if config.stop_after_tool_round and tool_results:
@@ -939,7 +913,6 @@ async def _run_loop_with_recovery(
         if follow_up_messages:
             reset_on_user_input(follow_up_messages)
             current_context._prefetch_anchor = None
-            current_context._last_cache_hit = None
             pending_messages = follow_up_messages
             continue
 

@@ -52,10 +52,6 @@ _OWN_TURNS_KEPT = 1000
 _OWN_SAVE_SECONDS = 1.0
 #: How long after a ``result`` a turn waits for the turn a message it sent mid-turn started.
 _STEER_FOLLOW_SECONDS = 120.0
-#: How often a turn waiting for the Claude app's own turn in the session looks again.
-APP_WAIT_SECONDS = 0.5
-#: How long after that turn ends the app sync is given to write it here.
-APP_SYNCED_SECONDS = 1.0
 #: How long after a ``result`` a turn that took steering watches for such a turn to begin, when
 #: Claude Code began a message after the steering (its request may have gone out before it).
 _STEER_QUIET_SECONDS = 3.0
@@ -614,33 +610,11 @@ class ClaudeTurn(HarnessTurn):
         client.pool().put(key, live)
         return live, note
 
-    def _wait_for_app(self) -> None:
-        """Wait while the Claude app or a terminal is still answering in this conversation's
-        Claude Code session.
-
-        Two processes writing one session would fork it; the message sent here goes
-        in once the other turn ends (Claude Code's registry says ``idle``,
-        ``claude_live.registry``) and the app sync has written that turn here, so
-        the handoff is planned from it. A Stop ends the wait and the turn."""
-        from openprogram.runtime.context.session_database import default_db
+    def _app_answers(self, threads: dict[str, set[str]]) -> bool:
+        """Claude Code's registry says ``busy`` of a session another ``claude`` answers in."""
         from openprogram.state.store.session.external_import.claude_live import registry
-        if self.machine is not None:
-            return  # the registry is of the sessions on this computer
-        records = handoff.read_records(default_db(), self.req.session_id, PROVIDER)
-        sessions = {str(r["thread_id"]) for r in records.values() if isinstance(r, dict) and r.get("thread_id")}
-        if not sessions:
-            return
-        waited = False
-        while not self.cancel_event.is_set():
-            ours = client.pool().pids()
-            found = registry()
-            if not any((found.get(s) or {}).get("status") == "busy" and found[s].get("pid") not in ours
-                       for s in sessions):
-                break
-            waited = True
-            self.cancel_event.wait(APP_WAIT_SECONDS)
-        if waited:
-            self.cancel_event.wait(APP_SYNCED_SECONDS)
+        ours, found = client.pool().pids(), registry()
+        return any((found.get(s) or {}).get("status") == "busy" and found[s].get("pid") not in ours for s in threads)
 
     def _failed(self, said: object, **known: Any):
         return agent_failed("Claude Code", HARNESS_ID, PROVIDER, said, model=self.model_id, machine=self.machine, **known)
@@ -675,7 +649,8 @@ class ClaudeTurn(HarnessTurn):
         self._resolve_thread_key()
         key = f"{self.req.session_id}:{self.thread_key}"
         client.pool().wait_closed(key, self.cancel_event)
-        self._wait_for_app()
+        if self.machine is None:    # the registry is of the sessions on this computer
+            self.wait_for_app(PROVIDER)
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls  # stopped before it started
         live: Optional[client.Live] = None

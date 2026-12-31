@@ -27,8 +27,7 @@ allow is denied and listed in ``denied_actions``.
 
 Which ``agy``: ``AGY_BINARY``, else ``agy`` on PATH, on the login shell's
 PATH, or in ``~/.local/bin`` (where its installer puts it), as magpie finds
-it. Only a file counts: the shell function named ``agy`` that starts it on
-OpenProgram's gateway (``models.gateway.agents.agy``) is passed over, so a
+it. Only a file counts: a shell function named ``agy`` is passed over, so a
 turn here runs on the person's own sign-in. Its first sign-in is
 interactive (``agy`` in a terminal); a run without one says so.
 """

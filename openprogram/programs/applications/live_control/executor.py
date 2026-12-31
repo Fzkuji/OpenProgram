@@ -6,6 +6,7 @@ from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass, field
 import logging
+import math
 import os
 import subprocess
 import threading
@@ -26,7 +27,7 @@ from openprogram.programs.tools.computer_use.computer_use.routing import locks
 from . import file_items, host, overlay, own_page
 from .commands import MUTATING, Command, CoordinateSpace, to_frame_pixels
 from .elements import ElementTracker, ResolvedTarget, WindowTarget, _default_active_window, mac_window
-from .frames import Frame, crop_jpeg
+from .frames import Frame
 from .killswitch import LIVE_CONTROL_EVENT_TAG
 from .macos_capture import read_refused_apps
 from .pages import Pages
@@ -77,10 +78,6 @@ class ExecResult:
     error: str | None = None
     cursor: tuple[float, float] | None = None
     annotation: dict[str, Any] | None = None
-    spoken: str | None = None
-    done_summary: str | None = None
-    inspect_rect: tuple[int, int, int, int] | None = None
-    inspect_jpeg: bytes | None = None
     observed: dict[str, Any] = field(default_factory=dict)
     needs_drive: bool = False
 
@@ -619,6 +616,13 @@ class LiveExecutor:
         return ExecResult(ok=False, via="permission", cursor=cursor, error=(
             f"refused: a permission rule of the user does not allow operating {program.name}"))
 
+    @staticmethod
+    def _travel(driver: Any, point: tuple[float, float], *, held: bool = False) -> None:
+        """Take the real pointer to ``point`` from where it is, slower while a button is down."""
+        here = driver.pointer()
+        distance = math.hypot(point[0] - here[0], point[1] - here[1])
+        driver.move(point, min(0.4, distance / 1500) if held else min(0.2, distance / 5000))
+
     def _drive_screen(self, probe: Any) -> MacScreen:
         screen = self._screen
         if not isinstance(probe, MacScreen):
@@ -926,14 +930,12 @@ class LiveExecutor:
         pending = self._epoch
         verb = cmd.verb
         if verb == "wait":
-            await asyncio.sleep(cmd.args["ms"] / 1000.0)
+            until = time.monotonic() + cmd.args["ms"] / 1000.0
+            while self._epoch == pending and not self._should_stop():
+                if (left := until - time.monotonic()) <= 0:
+                    break
+                await asyncio.sleep(min(0.05, left))
             return ExecResult(ok=True, via="wait")
-        if verb == "say":
-            return ExecResult(ok=True, via="say", spoken=cmd.args["text"])
-        if verb == "note":
-            return ExecResult(ok=True, via="note", observed={"note": cmd.args["text"]})
-        if verb == "done":
-            return ExecResult(ok=True, via="done", done_summary=cmd.args["text"])
         if verb == "annotate":
             if "ref" in cmd.args:
                 resolved = await asyncio.to_thread(self._resolve_ref_target, str(cmd.args["ref"]), frame)
@@ -952,19 +954,6 @@ class LiveExecutor:
             ann = self._make_overlay(cmd, frame, resolved=resolved)
             pt = (float(ann["x"]), float(ann["y"])) if "x" in ann and "y" in ann else None
             return ExecResult(ok=True, via="overlay", cursor=pt, annotation=ann)
-        if verb == "inspect":
-            if frame is None:
-                return ExecResult(ok=False, via="none", error="no_frame")
-            x, y = to_frame_pixels(cmd.args["x"], cmd.args["y"], frame.width, frame.height, self.space)
-            w, h = to_frame_pixels(cmd.args["w"], cmd.args["h"], frame.width, frame.height, self.space)
-            ix = max(0, min(max(0, frame.width - 1), int(round(x))))
-            iy = max(0, min(max(0, frame.height - 1), int(round(y))))
-            iw = max(1, min(max(1, frame.width - ix), int(round(w))))
-            ih = max(1, min(max(1, frame.height - iy), int(round(h))))
-            rect = (ix, iy, iw, ih)
-            cropped = crop_jpeg(frame.jpeg, rect) or frame.jpeg
-            return ExecResult(ok=True, via="inspect", inspect_rect=rect, inspect_jpeg=cropped)
-
         if verb == "page":
             return await self._page(cmd)
 
@@ -1108,7 +1097,7 @@ class LiveExecutor:
 
     def _exec_open(self, cmd: Command, _frame: Frame | None, cursor: tuple[float, float] | None,
                    epoch: int | None = None) -> ExecResult:
-        """Open an app. Only Drive mode or explicit show_app changes focus."""
+        """Open an app. Only Drive mode or an explicit show changes focus."""
         from openprogram.host._platform import front
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks, _screen_locked
@@ -1412,19 +1401,21 @@ class LiveExecutor:
                     raise _Stopped()
                 if cursor is not None and verb in ("click", "double", "move", "scroll", "drag"):
                     self._emit_cue(self.target_app or "Desktop", cursor, verb)
-                if verb == "move":
-                    assert cursor is not None
-                    driver.move(cursor)
-                elif verb in ("click", "double"):
+                if verb == "drag":
+                    start = self._map_point(cmd.args["x1"], cmd.args["y1"], frame)
+                    end = self._map_point(cmd.args["x2"], cmd.args["y2"], frame)
+                    if err := self._check_safe_target(probe, end):
+                        return ExecResult(ok=False, via="hid", error=err, cursor=start)
+                if cursor is not None and verb in ("click", "double", "move", "drag"):
+                    self._travel(driver, cursor, held="mouse" in self.held)
+                    if self._should_stop() or self._epoch != start_epoch:
+                        raise _Stopped()
+                if verb in ("click", "double"):
                     assert cursor is not None
                     button = "left" if verb == "double" else str(cmd.args["button"])
                     count = 2 if verb == "double" else int(cmd.args["count"])
                     driver.click(cursor, button, count)
                 elif verb == "drag":
-                    start = self._map_point(cmd.args["x1"], cmd.args["y1"], frame)
-                    end = self._map_point(cmd.args["x2"], cmd.args["y2"], frame)
-                    if err := self._check_safe_target(probe, end):
-                        return ExecResult(ok=False, via="hid", error=err, cursor=start)
                     driver.drag(start, end, 0.25)
                     cursor = self._last_cursor = end
                     self._emit_cue(self.target_app or "Desktop", end, verb)

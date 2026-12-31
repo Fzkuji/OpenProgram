@@ -23,7 +23,10 @@ new part is what an earlier request sent. Two checks say whether that held:
 2. **After the reply** (:func:`settle_check`). With the request intact,
    cached input that fell by more than 5% and more than 2,000 tokens since
    the previous request is put down to the cache lifetime passing
-   (``ttl``) or, inside it, to the provider (``server``). The answered
+   (``ttl``) or, inside it, to the provider (``server``). Cached input
+   that did not fall but stays far below what the previous request sent
+   means the history never enters the cache (``history_not_cached``): the
+   provider stored no prefix that ends inside it. The answered
    request then becomes the lane's baseline. A request sent again mended
    inside one attempt is checked again, so the baseline is the request the
    provider answered.
@@ -65,11 +68,12 @@ _log = logging.getLogger(__name__)
 CACHE_DROP_SHARE = 0.05
 #: … and more than this many tokens.
 CACHE_DROP_TOKENS = 2_000
+#: Cached input below this share of what the previous request sent whole
+#: means the history is not in the cache …
+HISTORY_CACHED_SHARE = 0.5
+HISTORY_NOT_CACHED = "history_not_cached"
 #: Settings checked before the units, in this order.
 SETTINGS = ("model", "cache_key", "ttl", "effort", "format", "tool_choice")
-#: Ephemeral trailing RuntimeNote appended per request by ``_permission_context_transform``.
-_RUNTIME_PERMISSION_NOTE_MARKER = "[Runtime permission setting, owner-confirmed version "
-_EPHEMERAL_TAIL_LABEL = "history:runtime_permission_note"
 #: Expected break cause for harness-driven compaction.
 EXPECTED_COMPACTION = "compaction"
 #: Expected break cause for an intentional CLM-Epoch v2 boundary commit.
@@ -113,6 +117,8 @@ class PrefixCheck:
     gap_s: Optional[float] = None
     ttl_s: float = 300.0
     previous_cache_read: Optional[int] = None
+    #: All input tokens of the previous request, cached or not.
+    previous_input: Optional[int] = None
     sent_at: float = 0.0
     family: Optional[str] = None
     session_id: Optional[str] = None
@@ -137,10 +143,6 @@ def fingerprint(request: Any) -> dict[str, Any]:
     units = [[unit.digest, unit.label, [list(row) for row in unit.sections]] if unit.sections
              else [unit.digest, unit.label] for unit in head]
     units.extend([getattr(unit, "row", None) or [unit.digest, unit.label] for unit in history])
-    if history:
-        last = history[-1]
-        if last.label.startswith("history:user") and _RUNTIME_PERMISSION_NOTE_MARKER in last.text:
-            units[-1] = [last.digest, _EPHEMERAL_TAIL_LABEL]
     settings = request.settings()
     whole = json.dumps([settings, [entry[0] for entry in units]], sort_keys=True)
     return {"units": units, "settings": settings,
@@ -155,8 +157,6 @@ def first_break(previous: dict, current: dict) -> tuple[Optional[int], Optional[
         if before.get(name) != now.get(name):
             return 0, name if name == "model" else f"setting:{name}"
     old, new = previous.get("units") or [], current.get("units") or []
-    if old and old[-1][1] == _EPHEMERAL_TAIL_LABEL and len(new) >= len(old):
-        old = old[:-1]
     same = equal_start(old, new)
     for index, (was, unit) in enumerate(zip(old[same:], new[same:]), same):
         if was[0] == unit[0]:
@@ -263,7 +263,7 @@ def _write_units(conn: Any, lane_: str, before: dict, now: dict) -> dict:
         conn.execute("INSERT INTO prefix_baseline_units (lane, part, units_json) VALUES (?, ?, ?)", (
             lane_, part,
             json.dumps(units[part * UNITS_PER_PART:(part + 1) * UNITS_PER_PART], separators=(",", ":"))))
-    return {"settings": now["settings"], "hash": now["hash"], "parts": parts}
+    return {"settings": now["settings"], "hash": now["hash"], "parts": parts, "input": now.get("input")}
 
 
 def _stored(conn: Any, where: str, value: str) -> Optional[dict]:
@@ -387,7 +387,8 @@ def check_request(request: Any, *, context: Optional[UsageContext] = None,
                    expected=expected,
                    seen_expected=announced or None,
                    gap_s=max(0.0, now - float(previous["ts"])),
-                   previous_cache_read=previous.get("cache_read"))
+                   previous_cache_read=previous.get("cache_read"),
+                   previous_input=previous["fingerprint"].get("input"))
 
 
 def settle_check(check: Optional[PrefixCheck], usage: Any, *, ledger: Any = None) -> Optional[PrefixCheck]:
@@ -401,9 +402,28 @@ def settle_check(check: Optional[PrefixCheck], usage: Any, *, ledger: Any = None
             and previous - cache_read > max(CACHE_DROP_TOKENS, previous * CACHE_DROP_SHARE)):
         late = check.gap_s is not None and check.gap_s > check.ttl_s
         check = replace(check, break_cause="ttl" if late else "server")
+    elif _history_not_cached(check, usage, cache_read):
+        check = replace(check, break_cause=HISTORY_NOT_CACHED)
+        _log.warning("the history of lane %s is not in the provider's cache: %d tokens read of the %d the "
+                     "previous request sent %.0f s before, with the prefix intact",
+                     check.lane, cache_read, check.previous_input, check.gap_s or 0.0)
     if check.lane is not None:
+        if usage is not None:
+            check.fingerprint["input"] = int(getattr(usage, "input", 0) or 0) + cache_read + int(
+                getattr(usage, "cache_write", 0) or 0)
         _keep(_ledger(ledger), check, cache_read)
     return check
+
+
+def _history_not_cached(check: PrefixCheck, usage: Any, cache_read: Optional[int]) -> bool:
+    """Whether an intact request, sent within the cache lifetime, read little
+    of what the previous one sent. A provider that reports no cache tokens at
+    all says nothing about it."""
+    sent = check.previous_input
+    return (check.break_cause is None and bool(sent) and cache_read is not None
+            and check.gap_s is not None and check.gap_s <= check.ttl_s
+            and bool(cache_read or getattr(usage, "cache_write", 0))
+            and sent - cache_read > CACHE_DROP_TOKENS and cache_read < sent * HISTORY_CACHED_SHARE)
 
 
 #: The last answered request per lane, in this worker only: what an

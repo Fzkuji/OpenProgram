@@ -17,7 +17,6 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
 @pytest.fixture
 def voice(monkeypatch):
     monkeypatch.setattr(host, "system", lambda: "darwin")
-    monkeypatch.setattr(ws, "_prepare", lambda: None)
     ex = LiveExecutor(mode="background", refused=frozenset())
     ex.programs = Mock()
     return RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=ex)
@@ -34,7 +33,7 @@ def test_batch_parallel_and_partial_failure(voice, monkeypatch):
         return {"ok": True, "app": step["app"]}
 
     monkeypatch.setattr(voice._windows, "_operate", operate)
-    result = asyncio.run(voice._handle_tool("window_steps", {"steps": [{"op": "read", "app": a} for a in "AB"]}))
+    result = asyncio.run(voice._windows.run([{"op": "read", "app": a} for a in "AB"], lambda: False))
     assert not result["ok"]
     assert result["results"] == [{"ok": True, "app": "A"}, {"ok": False, "error": "refused"}]
 
@@ -51,10 +50,10 @@ def test_same_app_order_and_modes(voice, monkeypatch):
     steps = [dict(app="Notes", op="read", window=n) for n in range(5)]
 
     async def run():
-        assert (await voice._handle_tool("window_steps", {"steps": steps}))["ok"]
+        assert (await voice._windows.run(steps, lambda: False))["ok"]
         for mode in ("dry-run", "drive"):
             voice.executor.mode = mode
-            assert not (await voice._handle_tool("window_steps", {"steps": steps[:1]}))["ok"]
+            assert not (await voice._handle_tool("look", {"apps": ["Notes"]}))["ok"]
 
     asyncio.run(run())
     assert calls == [0, 1, 2, 3, 4]
@@ -72,7 +71,7 @@ def test_barge_in_blocks_pending_action(voice, monkeypatch):
     monkeypatch.setattr(voice._windows, "_operate", operate)
 
     async def run():
-        task = asyncio.create_task(voice._handle_tool("window_steps", {"steps": [{"op": "read", "app": "A"}]}))
+        task = asyncio.create_task(voice._handle_tool("look", {"apps": ["A"], "read": True}))
         assert await asyncio.to_thread(started.wait, 2)
         await voice._handle_barge_in()
         release.set()
@@ -132,9 +131,9 @@ def test_single_click_requires_a_reference(voice):
 
     async def run():
         for line in ("click 1 2", "click -2 300"):
-            assert not (await voice._quick_step(line))["ok"]
+            assert not (await voice._handle_tool("act", {"lines": [line]}))["ok"]
         for line in ("click #1", "click #1 right", "click #1 x2"):
-            assert (await voice._quick_step(line))["ok"]
+            assert (await voice._handle_tool("act", {"lines": [line]}))["ok"]
 
     asyncio.run(run())
     assert calls == ["click #1", "click #1 right", "click #1 x2"]
@@ -167,10 +166,9 @@ def test_window_images_are_change_gated_and_never_become_desktop_input(voice, mo
         await voice._window_picture()
         assert len(sent) == 1 and "71" in sent[0][1]
         assert voice.ring.newest() is None
-        assert not (await voice._quick_step("scroll 10 10 0 20"))["ok"]
-        assert (await windows.run([{"app": "Demo", "op": "unwatch"}], lambda: False))["ok"]
-        assert not windows.watches
-        assert not (await voice._quick_step("scroll 10 10 0 20"))["ok"], "no fresh desktop image yet"
+        assert not (await voice._handle_tool("act", {"lines": ["scroll 10 10 0 20"]}))["ok"]
+        windows.watches.clear()
+        assert not (await voice._handle_tool("act", {"lines": ["scroll 10 10 0 20"]}))["ok"], "no fresh desktop image yet"
 
     asyncio.run(run())
 
@@ -211,16 +209,16 @@ def test_direct_typing_needs_a_target_and_hides_its_text(voice):
     voice.executor.execute = execute
 
     async def run():
-        assert not (await voice._quick_step('type "private"'))["ok"]
+        assert not (await voice._handle_tool("act", {"lines": ['type "private"']}))["ok"]
         voice.executor.target_app = "Notes"
-        assert (await voice._quick_step('type "private"'))["ok"]
-        assert (await voice._quick_step("press tab"))["ok"]
-        assert (await voice._quick_step("press return"))["ok"]
-        assert (await voice._quick_step("press cmd+shift+s"))["ok"]
-        assert (await voice._quick_step(r'type "private\n"'))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ['type "private"']}))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ["press tab"]}))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ["press return"]}))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ["press cmd+shift+s"]}))["ok"]
+        assert (await voice._handle_tool("act", {"lines": [r'type "private\n"']}))["ok"]
         voice.executor.pages = Mock(_tab="tab1")
-        assert (await voice._quick_step("page click e1"))["ok"]
-        assert (await voice._quick_step('page type e1 "private" submit'))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ["page click e1"]}))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ['page type e1 "private" submit']}))["ok"]
 
     asyncio.run(run())
     assert sent == ['type "private"', "press tab", "press return", "press cmd+shift+s", r'type "private\n"',
@@ -248,14 +246,14 @@ def test_discarded_page_read_cannot_select_or_cache_another_tab(voice, monkeypat
     monkeypatch.setattr(Pages, "_call", call)
 
     async def scenario():
-        assert (await voice._quick_step("page read t1"))["ok"]
-        task = asyncio.create_task(voice._quick_step("page read t2"))
+        assert (await voice._handle_tool("act", {"lines": ["page read t1"]}))["ok"]
+        task = asyncio.create_task(voice._handle_tool("act", {"lines": ["page read t2"]}))
         assert await asyncio.to_thread(reading.wait, 2)
         await voice._handle_barge_in("next")
         finish.set()
         assert (await task)["error"] == "interrupted"
-        assert not (await voice._quick_step("page more"))["ok"]
-        assert (await voice._quick_step("page press tab"))["ok"]
+        assert not (await voice._handle_tool("act", {"lines": ["page more"]}))["ok"]
+        assert (await voice._handle_tool("act", {"lines": ["page press tab"]}))["ok"]
         assert sent == ["t1"]
 
     asyncio.run(scenario())
@@ -278,6 +276,8 @@ def test_parallel_watches_have_their_own_delivered_pixels_and_refresh_after_inpu
         check()
         if target is None:
             wid = numbers[step["app"]]
+            if step.get("window", wid) != wid:
+                raise ValueError("window unavailable")
             watch = Watch(wid + 1, wid, step["app"], "org.test", time.monotonic() + 20)
             return {"ok": True, "app": watch.app, "window": wid, "_watch": watch, "status": "watch requested"}
         if step.get("op") == "input":
@@ -288,18 +288,17 @@ def test_parallel_watches_have_their_own_delivered_pixels_and_refresh_after_inpu
     monkeypatch.setattr(voice._windows, "_operate", operate)
 
     async def run():
-        out = await voice._handle_tool("window_steps", {"steps": [{"app": a, "op": "watch"} for a in numbers]})
+        out = await voice._handle_tool("look", {"apps": list(numbers)})
         assert all(r["view_sent"] for r in out["results"]) and sorted(sent) == [12, 16]
-        direct = {"app": "Notes", "op": "input", "line": "click 200 120 right"}
-        assert not (await voice._handle_tool("window_steps", {"steps": [direct]}))["ok"]
-        direct["window"] = 16
-        out = await voice._handle_tool("window_steps", {"steps": [direct]})
-        assert out["ok"] and out["results"][0]["view_sent"] and sent.count(16) == 2
-        assert out["results"][0]["effect"] == "unchanged"
-        assert out["results"][0]["input_pixels"] == [(200, 120)]
+        direct = {"app": "Notes", "lines": ["click 200 120 right"]}
+        assert not (await voice._handle_tool("act", {**direct, "window": 5}))["ok"]
+        out = await voice._handle_tool("act", {**direct, "window": 16})
+        assert out["ok"] and out["view_sent"] and sent.count(16) == 2
+        assert out["effect"] == "unchanged"
+        assert out["input_pixels"] == [(200, 120)]
         comp.click_point.assert_called_once_with(17, 16, (220, 110), button="right", count=1)
         comp._frame.return_value = (1, 2, 320, 160)
-        assert not (await voice._handle_tool("window_steps", {"steps": [direct]}))["ok"]
+        assert not (await voice._handle_tool("act", direct))["ok"]
         assert comp.click_point.call_count == 1 and voice.ring.newest() is None
 
     asyncio.run(run())
@@ -336,18 +335,6 @@ def buttons_window(monkeypatch):
     comp._perform.return_value = 0
     comp.inspect_element.side_effect = [(button, None), (replace(button, label="Done"), None)]
     return comp, buttons
-
-
-def test_press_by_label_requires_one_current_match_and_reads_back_state(voice, buttons_window):
-    comp, buttons = buttons_window
-    steps = [{"op": "press", "app": "Notes", "label": "Go"}]
-    ambiguous = asyncio.run(voice._handle_tool("window_steps", {"steps": steps}))
-    assert not ambiguous["ok"] and len(ambiguous["results"][0]["controls"]) == 2
-    comp._perform.assert_not_called()
-    buttons.pop()
-    finished = asyncio.run(voice._handle_tool("window_steps", {"steps": steps}))
-    assert finished["ok"] and "Done" in finished["results"][0]["control_after"]
-    comp._perform.assert_called_once_with(0, "AXPress")
 
 
 def test_continuous_watches_send_fast_window_while_another_is_busy(voice, monkeypatch):
@@ -401,16 +388,15 @@ def test_watched_control_readback_takes_precedence_over_static_pixels(voice, but
     monkeypatch.setattr(watch, "capture", Mock(return_value=original))
     locator = AsyncMock(side_effect=AssertionError("no retry by picture"))
     monkeypatch.setattr(voice._windows.locator, "locate", locator)
-    args = {"steps": [{"app": "Notes", "op": "input", "window": 8, "line": "click", "target": "Go"}]}
+    args = {"app": "Notes", "window": 8, "lines": ['click "Go"']}
 
     async def run():
-        duplicate = await voice._handle_tool("window_steps", args)
+        duplicate = await voice._handle_tool("act", args)
         assert not duplicate["ok"] and "unique" in duplicate["error"]
         comp._perform.assert_not_called()
         buttons.pop()
-        result = await voice._handle_tool("window_steps", args)
-        row = result["results"][0]
-        assert result["ok"] and row["locator"] == "accessibility"
+        row = await voice._handle_tool("act", args)
+        assert row["ok"] and row["locator"] == "accessibility"
         assert row["effect"] == "control_changed" and "Done" in row["control_after"]
         comp._perform.assert_called_once_with(0, "AXPress")
         locator.assert_not_awaited()
@@ -428,8 +414,8 @@ def test_repainted_window_rejects_a_pixel_input_before_dispatch(voice, buttons_w
     voice._windows.watches.add(watch)
     voice.backend = Mock(send_frame=AsyncMock())
     monkeypatch.setattr(watch, "capture", Mock(return_value=replace(frame, jpeg=b"new")))
-    args = {"steps": [{"app": "Notes", "op": "input", "window": 8, "line": "double 5 10"}]}
-    result = asyncio.run(voice._handle_tool("window_steps", args))
+    args = {"app": "Notes", "window": 8, "lines": ["double 5 10"]}
+    result = asyncio.run(voice._handle_tool("act", args))
     assert not result["ok"] and "window target changed" in result["error"]
     comp.click_point.assert_not_called()
     assert watch.delivered.jpeg == b"new"
@@ -489,8 +475,8 @@ def test_expired_watch_after_ocr_sends_no_image_or_input(voice, monkeypatch):
     monkeypatch.setattr(voice._windows, "_operate", operate)
     monkeypatch.setattr(pointing, "_read", expire)
     monkeypatch.setattr(vision, "_infer", infer)
-    args = {"steps": [{"app": "Demo", "op": "input", "window": 8, "line": "double", "target": "star"}]}
-    result = asyncio.run(voice._handle_tool("window_steps", args))
+    args = {"app": "Demo", "window": 8, "lines": ['double "star"']}
+    result = asyncio.run(voice._handle_tool("act", args))
     assert not result["ok"]
     infer.assert_not_awaited()
     operate.assert_not_called()
@@ -510,15 +496,15 @@ def test_watch_removed_while_resolving_provider_sends_no_image(voice, monkeypatc
     voice._windows.locator.model = lambda: "example/test"
 
     def find_model(_):
-        voice._windows.watches.remove(watch.app, watch.window)
+        voice._windows.watches.clear()
         return SimpleNamespace(input=["image"])
 
     send = AsyncMock(side_effect=ValueError("no network in test"))
     monkeypatch.setattr(pointing, "_read", lambda _: [])
     monkeypatch.setattr(models, "find_model_ref", find_model)
     monkeypatch.setattr(stream, "complete_simple", send)
-    args = {"steps": [{"app": "Demo", "op": "input", "window": 8, "line": "double", "target": "star"}]}
-    result = asyncio.run(voice._handle_tool("window_steps", args))
+    args = {"app": "Demo", "window": 8, "lines": ['double "star"']}
+    result = asyncio.run(voice._handle_tool("act", args))
     assert not result["ok"]
     send.assert_not_awaited()
 
@@ -532,6 +518,7 @@ def file_window(voice, buttons_window, tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from openprogram.programs.applications.live_control import file_items as files
+    from openprogram.programs.applications.live_control.frames import Frame
 
     comp, nodes = buttons_window
     comp._attr.return_value = None
@@ -555,9 +542,13 @@ def file_window(voice, buttons_window, tmp_path, monkeypatch):
                                  NSURL=SimpleNamespace(fileURLWithPath_=Path))
     monkeypatch.setitem(sys.modules, "Foundation", foundation)
 
-    def call(op, **args):
-        request = {"steps": [{"app": "Notes", "window": 8, "op": op, **args}]}
-        return asyncio.run(voice._handle_tool("window_steps", request))["results"][0]
+    monkeypatch.setattr(ws.Watch, "capture", lambda *_: Frame(b"window", 640, 300, 0, 1))
+    voice.backend = Mock(send_frame=AsyncMock())
+
+    def call(op, ref="", folder_ref=""):
+        if op == "read":
+            return asyncio.run(voice._handle_tool("look", {"apps": ["Notes"], "window": 8, "read": True}))["results"][0]
+        return asyncio.run(voice._handle_tool("act", {"app": "Notes", "lines": [f"{op} {ref} {folder_ref}"]}))
 
     def read():
         row = call("read")
@@ -592,7 +583,7 @@ def test_window_file_transfer_rejects_changed_or_interrupted_selection(file_wind
     source.write_bytes(b"replacement")
     assert not call("move_into", **left)["ok"]
     current = read()
-    voice._windows.interrupt(keep_windows=True)
+    voice._windows.interrupt()
     assert not call("move_into", **current)["ok"]
     manager.moveItemAtURL_toURL_error_.assert_not_called()
     assert source.exists() and not target.exists()
@@ -664,18 +655,7 @@ def test_background_typing_and_shortcuts_overlap_across_processes(monkeypatch):
     assert sorted(sent) == [(1, "alpha"), (1, "key"), (2, "beta"), (2, "key")]
 
 
-def test_group_steps_serializes_same_app_or_window_and_keeps_other_apps_parallel():
-    steps = [
-        {"app": "Google Chrome", "op": "watch", "window": 100},
-        {"app": "Notes", "op": "read", "window": 200},
-        {"app": "Chrome", "op": "input", "window": 100},
-        {"app": "google chrome", "op": "read"},
-    ]
-    groups = ws._group_steps(steps)
-    assert [[idx for idx, _ in group] for group in groups] == [[0, 2, 3], [1]]
-
-
-def test_watch_delivers_frame_before_following_same_app_input_in_one_batch(voice, monkeypatch):
+def test_act_follows_a_window_and_delivers_its_picture_first(voice, monkeypatch):
     from openprogram.programs.applications.live_control.frames import Frame
     from openprogram.programs.applications.live_control.window_watch import Watch
 
@@ -704,16 +684,14 @@ def test_watch_delivers_frame_before_following_same_app_input_in_one_batch(voice
     monkeypatch.setattr(voice._windows, "_operate", operate)
 
     async def run():
-        out = await voice._handle_tool("window_steps", {"steps": [
-            {"app": "Google Chrome", "op": "watch", "window": 125738},
-            {"app": "Google Chrome", "op": "input", "window": 125738, "line": "click 100 100"},
-        ]})
-        assert out["ok"], out
-        assert [r["ok"] for r in out["results"]] == [True, True]
-        assert out["results"][0]["status"] == "watching"
-        assert all(r["view_sent"] for r in out["results"])
-        assert order == [("watch", "Google Chrome"), ("deliver", 125738), ("input", 125738), ("deliver", 125738)]
-        assert comp.click_point.call_count == 1
+        # Pixels of a window the model has not seen yet are not used. What is typed needs no picture.
+        blind = await voice._handle_tool("act", {"app": "Google Chrome", "lines": ["click 100 100"]})
+        assert not blind["ok"] and blind["ran"] == 0 and blind["view_sent"]
+        assert order == [("watch", "Google Chrome"), ("deliver", 125738), ("deliver", 125738)]
+        out = await voice._handle_tool("act", {"app": "Google Chrome", "lines": ["click 100 100", 'type "a"']})
+        assert out["ok"] and out["ran"] == 2 and out["view_sent"], out
+        assert order[3:] == [("input", 125738), ("input", 125738), ("deliver", 125738)]
+        assert comp.click_point.call_count == comp.type_into.call_count == 1
 
     asyncio.run(run())
 
@@ -771,10 +749,8 @@ def test_timed_out_input_keeps_watch_busy_until_worker_exits(monkeypatch):
     async def run():
         monkeypatch.setattr(ws.asyncio, "wait_for", fast_timeout)
         try:
-            r1 = await steps.run(
-                [{"app": "Google Chrome", "op": "input", "window": watch.window, "line": "click 10 10"}],
-                lambda: False,
-            )
+            line = steps.parse("click 10 10")
+            r1 = await steps.act("Google Chrome", watch.window, [line], lambda: False, deliver_watch=None)
             assert r1["ok"] is False and "timed out" in r1["error"]
             assert entered.is_set()
             assert watch.busy is True
@@ -782,10 +758,7 @@ def test_timed_out_input_keeps_watch_busy_until_worker_exits(monkeypatch):
 
             # Deliver a fresh frame; input must still be rejected while timed-out worker runs.
             watch.delivered = Frame(b"img2", 320, 200, 1, 8, origin=(0, 0), logical_size=(320, 200))
-            r2 = await steps.run(
-                [{"app": "Google Chrome", "op": "input", "window": watch.window, "line": "click 10 10"}],
-                lambda: False,
-            )
+            r2 = await steps.act("Google Chrome", watch.window, [line], lambda: False, deliver_watch=None)
             assert r2["ok"] is False and "nothing sent" in r2["error"]
 
             # Once the worker exits, watch.busy and in-flight tracking clear cleanly.
@@ -807,18 +780,7 @@ def test_timed_out_input_keeps_watch_busy_until_worker_exits(monkeypatch):
     asyncio.run(run())
 
 
-def test_select_distinguishes_unwatched_from_pending_frame():
-    from openprogram.programs.applications.live_control.window_watch import Watch, Watches
-
-    watches = Watches()
-    with pytest.raises(ValueError, match="watch that exact window"):
-        watches.select("Google Chrome", 125738)
-    watches.add(Watch(51, 125738, "Google Chrome", "com.google.Chrome", time.monotonic() + 20))
-    with pytest.raises(ValueError, match="pending or changed"):
-        watches.select("Google Chrome", 125738)
-
-
-def test_watch_and_other_app_steps_still_run_in_parallel(voice, monkeypatch):
+def test_windows_of_two_apps_are_looked_at_in_parallel(voice, monkeypatch):
     from openprogram.programs.applications.live_control.frames import Frame
     from openprogram.programs.applications.live_control.window_watch import Watch
 
@@ -831,200 +793,181 @@ def test_watch_and_other_app_steps_still_run_in_parallel(voice, monkeypatch):
         check()
         if step.get("op") in ("watch", "read"):
             barrier.wait()
-            if step.get("op") == "watch":
-                watch = Watch(10, 101, "Google Chrome", "com.google.Chrome", time.monotonic() + 20)
-                return {"ok": True, "app": watch.app, "window": 101, "_watch": watch, "status": "watch requested"}
-            return {"ok": True, "app": step["app"]}
+            wid = 101 if step["app"] == "Notes" else 102
+            watch = Watch(wid, wid, step["app"], step["app"], time.monotonic() + 20)
+            return {"ok": True, "app": watch.app, "window": wid, "_watch": watch, "status": "watch requested"}
         return {"_frame": Frame(b"frame", 320, 200, 0, 1, origin=(0, 0), logical_size=(320, 200))}
 
     voice.backend = Mock(send_frame=send)
     monkeypatch.setattr(voice._windows, "_operate", operate)
 
     async def run():
-        out = await voice._handle_tool("window_steps", {"steps": [
-            {"app": "Google Chrome", "op": "watch"},
-            {"app": "Notes", "op": "read"},
-        ]})
+        out = await voice._handle_tool("look", {"apps": ["Google Chrome", "Notes"]})
         assert out["ok"], out
-        assert out["results"][0]["status"] == "watching" and out["results"][0]["view_sent"]
-        assert out["results"][1] == {"ok": True, "app": "Notes"}
+        assert all(row["status"] == "watching" and row["view_sent"] for row in out["results"])
 
     asyncio.run(run())
 
 
-def test_window_input_macro_runs_sequence_and_hides_typed_text(voice, monkeypatch):
-    from openprogram.programs.applications.live_control.frames import Frame
-    from openprogram.programs.applications.live_control.window_watch import Watch
+class _Canvas:
+    """Two windows whose picture and input are recorded. ``react`` runs before each input."""
 
-    props = ws.TOOL["parameters"]["properties"]["steps"]["items"]["properties"]
-    assert props["lines"]["type"] == "array"
-    assert props["lines"]["maxItems"] == ws.MAX_MACRO_STEPS
+    def __init__(self, voice, monkeypatch):
+        from openprogram.programs.applications.live_control.frames import Frame
 
-    comp = Mock()
-    comp.background_blocker.return_value = None
-    comp._frame.return_value = (120, 50, 320, 160)
-    comp._ax_window_id.side_effect = lambda window: window
-    events = []
+        self.comp, self.sent, self.react = Mock(), [], lambda pid, count: None
+        self.comp.background_blocker.return_value = None
+        self.comp._frame.return_value = (120, 50, 320, 160)
+        self.comp._ax_window_id.side_effect = lambda window: window
+        self.picture = {pid: Frame(b"start", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160)) for pid in (16, 17)}
+        voice.backend = Mock(send_frame=AsyncMock())
+        monkeypatch.setattr(voice._windows, "_operate", self.operate)
 
-    comp.click_point.side_effect = lambda *a, **kw: events.append(("click", a, kw))
-    comp.press_in.side_effect = lambda *a, **kw: events.append(("press", a, kw))
-    comp.type_into.side_effect = lambda *a, **kw: events.append(("type", a, kw))
-
-    def operate(step, target, check):
+    def operate(self, step, target, check):
         check()
         if target is None:
-            watch = Watch(17, 16, "Notes", "org.test", time.monotonic() + 20)
-            return {"ok": True, "app": watch.app, "window": 16, "_watch": watch, "status": "watch requested"}
-        if step.get("op") == "input":
-            assert step["_skip_target_changed"] in (True, False)
-            return ws.WindowSteps._input(comp, target.window, target, step["_picture"], step["_input"], check)
-        return {"_frame": Frame(b"isolated", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
-
-    async def send(_frame, **_kw):
-        return None
-
-    voice.backend = Mock(send_frame=send)
-    monkeypatch.setattr(voice._windows, "_operate", operate)
-
-    async def run():
-        assert (await voice._handle_tool("window_steps", {"steps": [{"app": "Notes", "op": "watch"}]}))["ok"]
-        out = await voice._handle_tool("window_steps", {"steps": [{
-            "app": "Notes",
-            "window": 16,
-            "op": "input",
-            "lines": ["click 200 120", "wait 10", "press cmd+a", 'type "secret-token"', "press return"],
-        }]})
-        assert out["ok"], out
-        row = out["results"][0]
-        assert row["completed_steps"] == 5
-        assert row["dispatched_steps"] == 4
-        assert row["total_steps"] == 5
-        assert [s["verb"] for s in row["step_results"]] == ["click", "wait", "press", "type", "press"]
-        assert all(s["ok"] for s in row["step_results"])
-        assert row["input_pixels"] == [(200, 120)]
-        assert "secret-token" not in str(out)
-        assert [e[0] for e in events] == ["click", "press", "type", "press"]
-        assert events[2][1][1] == "secret-token"
-
-    asyncio.run(run())
-
-
-def test_window_input_macro_prevalidates_before_dispatch(voice, monkeypatch):
-    from openprogram.programs.applications.live_control.frames import Frame
-    from openprogram.programs.applications.live_control.window_watch import Watch
-
-    dispatched = []
-
-    def operate(step, target, check):
+            pid = {"Notes": 16, "Mail": 17}[step["app"]]
+            watch = ws.Watch(pid, pid, step["app"], step["app"], time.monotonic() + 20)
+            return {"ok": True, "app": watch.app, "window": pid, "_watch": watch, "status": "watch requested"}
+        if step.get("op") == "press":
+            return {"_missing": True}
+        if step.get("op") != "input":
+            return {"_frame": self.picture[target.pid]}
+        cmd = step["_input"]
+        self.react(target.pid, len(self.sent))
         check()
-        if target is None:
-            watch = Watch(17, 16, "Notes", "org.test", time.monotonic() + 20)
-            return {"ok": True, "app": watch.app, "window": 16, "_watch": watch, "status": "watch requested"}
-        if step.get("op") == "input":
-            dispatched.append(step["_input"].verb)
-            return {"ok": True, "app": "Notes", "window": 16}
-        return {"_frame": Frame(b"isolated", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
+        if cmd.verb == "click" and ws.pointing.target_changed(
+                step["_picture"], self.picture[target.pid], cmd, "pixels", step["_touched"]):
+            raise ValueError("window target changed, inspect the new picture; nothing sent")
+        self.sent.append((target.pid, cmd.verb))
+        return ws.WindowSteps._input(self.comp, target.window, target, step["_picture"], cmd, check)
 
-    async def send(_frame, **_kw):
-        return None
 
-    voice.backend = Mock(send_frame=send)
-    monkeypatch.setattr(voice._windows, "_operate", operate)
+def test_the_lines_of_a_window_run_in_order_and_typed_text_stays_hidden(voice, monkeypatch):
+    canvas, events = _Canvas(voice, monkeypatch), []
+    voice._on_event = lambda _, data: events.append(data)
 
     async def run():
-        assert (await voice._handle_tool("window_steps", {"steps": [{"app": "Notes", "op": "watch"}]}))["ok"]
-        invalid_steps = [
-            {"app": "Notes", "window": 16, "op": "input", "line": "click 10 10", "lines": ["click 10 10"]},
-            {"app": "Notes", "window": 16, "op": "input", "lines": []},
-            {"app": "Notes", "window": 16, "op": "input", "lines": ["click 10 10"] * (ws.MAX_MACRO_STEPS + 1)},
-            {"app": "Notes", "window": 16, "op": "input", "lines": ["click 10 10", "drag 1 1 2 2"]},
-            {"app": "Notes", "window": 16, "op": "input", "lines": ["click #1"]},
-            {"app": "Notes", "window": 16, "op": "input", "lines": ["click 10 10", 'open "Mail"']},
-            {"app": "Notes", "window": 16, "op": "input", "lines": ['type "a\nb"']},
-            {"app": "Notes", "window": 16, "op": "input", "lines": ["wait 600", "wait 500"]},
-        ]
-        for bad in invalid_steps:
-            out = await voice._handle_tool("window_steps", {"steps": [bad]})
-            assert not out["ok"], bad
-        assert dispatched == []
+        assert (await voice._handle_tool("look", {"apps": ["Notes"]}))["ok"]
+        out = await voice._handle_tool("act", {"app": "Notes", "lines": [
+            "click 200 120", "wait 10", "press cmd+a", 'type "secret-token"', "press return"]})
+        assert out["ok"] and out["ran"] == 5 and out["view_sent"], out
+        assert "secret-token" not in str((out, events))
+        assert canvas.sent == [(16, verb) for verb in ("click", "press", "type", "press")]
+        assert canvas.comp.type_into.call_args.args == (16, "secret-token")
 
     asyncio.run(run())
 
 
-def test_window_input_macro_fail_fast_on_interrupt_and_window_change(voice, monkeypatch):
-    from openprogram.programs.applications.live_control.frames import Frame
-    from openprogram.programs.applications.live_control.window_watch import Watch
-
-    comp = Mock()
-    comp.background_blocker.return_value = None
-    comp._frame.return_value = (120, 50, 320, 160)
-    comp._ax_window_id.side_effect = lambda window: window
-    dispatched = []
-    skip_flags = []
-    scenario = {"mode": "interrupt"}
-
-    def operate(step, target, check):
-        check()
-        if target is None:
-            watch = Watch(17, 16, "Notes", "org.test", time.monotonic() + 20)
-            return {"ok": True, "app": watch.app, "window": 16, "_watch": watch, "status": "watch requested"}
-        if step.get("op") == "input":
-            cmd = step["_input"]
-            skip_flags.append(bool(step.get("_skip_target_changed")))
-            if scenario["mode"] == "interrupt" and len(dispatched) == 1:
-                voice._windows.interrupt(keep_windows=True)
-                check()
-            elif scenario["mode"] == "window_move" and len(dispatched) == 1:
-                comp._frame.return_value = (999, 50, 320, 160)
-            res = ws.WindowSteps._input(comp, target.window, target, step["_picture"], cmd, check)
-            dispatched.append(cmd.verb)
-            return res
-        return {"_frame": Frame(b"isolated", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
-
-    async def send(_frame, **_kw):
-        return None
-
-    voice.backend = Mock(send_frame=send)
-    monkeypatch.setattr(voice._windows, "_operate", operate)
+def test_a_line_that_cannot_be_read_sends_nothing_of_its_batch(voice, monkeypatch):
+    canvas = _Canvas(voice, monkeypatch)
 
     async def run():
-        assert (await voice._handle_tool("window_steps", {"steps": [{"app": "Notes", "op": "watch"}]}))["ok"]
-        # Interrupt after step 0: steps 1 and 2 are skipped, never dispatched.
-        out = await voice._handle_tool("window_steps", {"steps": [{
-            "app": "Notes",
-            "window": 16,
-            "op": "input",
-            "lines": ["click 100 80", 'type "hello"', "press return"],
-        }]})
-        assert not out["ok"]
-        row = out["results"][0]
-        assert row["failed_step"] == 1
-        assert row["dispatched_steps"] == 1
-        assert row["completed_steps"] == 1
-        assert row["step_results"][0]["ok"] is True
-        assert row["step_results"][1]["ok"] is False and "interrupted" in row["step_results"][1]["error"]
-        assert row["step_results"][2].get("skipped") is True
-        assert dispatched == ["click"]
-        assert "inspect" in row["status"]
-
-        # Refresh frame, test window move before step 2 (click): skips pixel diff after mutation
-        # but STILL rejects because window geometry changed.
-        dispatched.clear()
-        skip_flags.clear()
-        scenario["mode"] = "window_move"
-        await voice._window_picture()
-        out2 = await voice._handle_tool("window_steps", {"steps": [{
-            "app": "Notes",
-            "window": 16,
-            "op": "input",
-            "lines": ["click 100 80", "click 120 90", "press return"],
-        }]})
-        assert not out2["ok"]
-        row2 = out2["results"][0]
-        assert row2["failed_step"] == 1
-        assert row2["dispatched_steps"] == 1
-        assert row2["step_results"][2].get("skipped") is True
-        assert skip_flags == [False, True]
-        assert comp.click_point.call_count == 2  # only step 0 of each macro dispatched
+        assert (await voice._handle_tool("look", {"apps": ["Notes"]}))["ok"]
+        for lines in (None, [], ["press a"] * 9, ["click 10 10", "drag 1 1 2"], ["click #1"], ["click 10 10", 'open "Mail"'],
+                      ['type "a\nb"'], ["press a", ""]):
+            out = await voice._handle_tool("act", {"app": "Notes", "lines": lines})
+            assert not out["ok"] and out["ran"] == 0, lines
+        assert canvas.sent == []
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("event", ["speech", "moved", "repainted"])
+def test_a_batch_stops_when_the_user_speaks_or_the_window_changes(voice, monkeypatch, event):
+    canvas = _Canvas(voice, monkeypatch)
+
+    def react(pid, count):
+        if count != 1:
+            return
+        if event == "speech":
+            voice._windows.interrupt()
+        elif event == "moved":
+            canvas.comp._frame.return_value = (999, 50, 320, 160)
+        else:
+            canvas.picture[pid] = replace(canvas.picture[pid], jpeg=b"another view")
+
+    canvas.react = react
+
+    async def run():
+        assert (await voice._handle_tool("look", {"apps": ["Notes"]}))["ok"]
+        out = await voice._handle_tool("act", {"app": "Notes", "lines": ["click 100 80", "click 300 200", "press return"]})
+        assert not out["ok"] and (out["ran"], out["line"]) == (1, 2), out
+        assert canvas.comp.click_point.call_count == 1 and not canvas.comp.press_in.called
+
+    asyncio.run(run())
+
+
+def test_calls_for_two_apps_run_at_the_same_time_and_one_app_keeps_its_order(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.realtime import LiveEvent
+
+    canvas, meet = _Canvas(voice, monkeypatch), threading.Barrier(2, timeout=2)
+    results = {}
+    done = asyncio.Event()
+
+    def react(pid, count):
+        if count < 2:
+            meet.wait()  # reached only by both windows together
+
+    async def result(call_id, output, *, respond=True):
+        results[call_id] = output
+        if len(results) == 3:
+            done.set()
+
+    canvas.react = react
+    voice.backend.send_tool_result, voice.backend.is_tool_cancelled = result, lambda _: False
+
+    async def run():
+        assert (await voice._handle_tool("look", {"apps": ["Notes", "Mail"]}))["ok"]
+        for call_id, app, line in (("a", "Notes", "drag 20 20 200 90"), ("b", "Mail", "drag 20 20 200 90"),
+                                   ("c", "Mail", "press return")):
+            voice._tool_q.put_nowait(LiveEvent("tool_call", call_id=call_id, name="act",
+                                               arguments={"app": app, "lines": [line]}))
+        voice.paused.set()
+        pump = asyncio.create_task(voice._tool_pump())
+        try:
+            await asyncio.wait_for(done.wait(), 5)
+        finally:
+            pump.cancel()
+        assert all(out["ok"] for out in results.values()), results
+        assert sorted(canvas.sent[:2]) == [(16, "drag"), (17, "drag")] and canvas.sent[2] == (17, "press")
+
+    asyncio.run(run())
+
+
+def test_a_second_call_for_an_app_waits_when_the_first_has_begun_to_follow_its_window(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.realtime import LiveEvent
+
+    canvas, results = _Canvas(voice, monkeypatch), {}
+    started, release = threading.Event(), threading.Event()
+
+    def react(pid, count):
+        started.set()
+        assert release.wait(2)
+
+    async def result(call_id, output, *, respond=True):
+        results[call_id] = output
+
+    canvas.react = react
+    voice.backend.send_tool_result, voice.backend.is_tool_cancelled = result, lambda _: False
+
+    def call(call_id, line):
+        voice._tool_q.put_nowait(LiveEvent("tool_call", call_id=call_id, name="act", arguments={"app": "Mail", "lines": [line]}))
+
+    async def run():
+        pump = asyncio.create_task(voice._tool_pump())
+        call("a", "press tab")
+        assert await asyncio.to_thread(started.wait, 2)
+        call("b", 'type "x"')
+        for _ in range(20):
+            await asyncio.sleep(0)
+        running = list(voice._calls)
+        release.set()
+        await asyncio.wait(running, timeout=5)
+        while len(results) < 2 and not pump.done():
+            await asyncio.to_thread(release.wait, 0)
+        pump.cancel()
+        assert len(running) == 1 and results["a"]["ok"] and results["b"]["ok"], results
+        assert canvas.sent == [(17, "press"), (17, "type")]
+
+    asyncio.run(asyncio.wait_for(run(), 10))

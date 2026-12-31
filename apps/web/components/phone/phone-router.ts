@@ -23,7 +23,6 @@
 import { useEffect, useState } from "react";
 import type { Router } from "framework7/types";
 
-import { callMobile } from "@/lib/mobile/bridge";
 
 /** The View's router once it is up. */
 let router: Router.Router | null = null;
@@ -201,23 +200,8 @@ export function attachRouter(next: Router.Router): void {
   // compositor, whatever the main thread is doing.
   const r = next as unknown as { animate: (...args: unknown[]) => void };
   const animate = r.animate.bind(next);
-  // The native tab bar (TelegramShell.swift) turns with the page, not
-  // after it: the View's Back changes the address only once it has played.
-  let turning: string | null = null;
-  const turn = () => {
-    if (turning === null) return;
-    callMobile("route", { url: turning });
-    turning = null;
-  };
-  next.on("routeChange", (route: Router.Route) => {
-    turning = route.url;
-    // A push takes it when its slide starts; any other turn has it now.
-    queueMicrotask(turn);
-  });
   r.animate = (...args: unknown[]) => {
     if (args[2] !== "forward") { animate(...args); return; }
-    const url = turning;
-    turning = null;
     const page = (args[1] as ArrayLike<HTMLElement>)[0];
     // Off to the right the page is not painted, and its first frame of the
     // slide would wait for that: it is painted in place, all but clear,
@@ -225,7 +209,6 @@ export function attachRouter(next: Router.Router): void {
     page?.classList.add("phone-page-drawing");
     whenDrawn(page, () => {
       page?.classList.remove("phone-page-drawing");
-      if (url !== null) callMobile("route", { url });
       animate(...args);
     });
   };

@@ -135,5 +135,6 @@ def test_a_page_is_the_same_whether_its_writer_is_open_or_gone(tmp_path, opened,
     pages.append(opened(root, protocol))
     for page in pages:
         page.pop("run_seq", None)
+        page.pop("waiting_messages")  # Its revision grows with each look.
         (page.get("window") or {}).pop("revision", None)  # Counts the views of this process.
     assert pages[0] == pages[1] and len(pages[0].get("turns") or pages[0]["messages"]) > 5

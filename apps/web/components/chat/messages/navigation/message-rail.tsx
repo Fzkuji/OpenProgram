@@ -374,6 +374,10 @@ export function MessageRail({
       ?? (area?.parentElement?.querySelector('[class*="inputArea"]') as HTMLElement | null)
       ?? document.querySelector('[class*="inputArea"]');
     if (!rail || !area || !ia) return;
+    let lastMaxHeight = "";
+    let lastAreaH = -1;
+    let lastIaH = -1;
+    let lastRailH = -1;
     const syncFade = () => {
       rail.classList.toggle("fade-top", rail.scrollTop > 1);
       rail.classList.toggle(
@@ -386,11 +390,35 @@ export function MessageRail({
       const iaTop = ia.getBoundingClientRect().top;
       const center = ar.top + ar.height * 0.45; // .msg-rail-anchor 的 sticky 位置
       const half = Math.min(center - ar.top - 16, iaTop - 12 - center);
-      rail.style.maxHeight = `${Math.max(120, Math.round(half * 2))}px`;
+      const nextMax = `${Math.max(120, Math.round(half * 2))}px`;
+      if (nextMax !== lastMaxHeight) {
+        lastMaxHeight = nextMax;
+        rail.style.maxHeight = nextMax;
+      }
       syncFade();
     };
     fit();
-    const ro = new ResizeObserver(fit);
+    const ro = new ResizeObserver((entries) => {
+      // Width-only resizes of the chat area (e.g. sidebar dragging) do not
+      // change vertical geometry; skip fit()/syncFade() forced layout reads.
+      let heightChanged = !entries || entries.length === 0;
+      for (const entry of entries ?? []) {
+        const h = entry.contentRect?.height;
+        if (typeof h !== "number") {
+          heightChanged = true;
+          continue;
+        }
+        if (entry.target === area) {
+          if (lastAreaH < 0 || Math.abs(h - lastAreaH) > 0.5) { lastAreaH = h; heightChanged = true; }
+        } else if (entry.target === ia) {
+          if (lastIaH < 0 || Math.abs(h - lastIaH) > 0.5) { lastIaH = h; heightChanged = true; }
+        } else if (entry.target === rail) {
+          if (lastRailH < 0 || Math.abs(h - lastRailH) > 0.5) { lastRailH = h; heightChanged = true; }
+        }
+      }
+      if (!heightChanged) return;
+      fit();
+    });
     ro.observe(area);
     ro.observe(ia);
     ro.observe(rail);

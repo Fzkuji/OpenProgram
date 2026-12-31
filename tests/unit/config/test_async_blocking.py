@@ -141,7 +141,7 @@ async def route(session_id):
     await store.list_traces_async()
     await asyncio.to_thread(store.list_traces)
     await asyncio.to_thread(lambda: get_trace_store().list_traces())
-    get_prompt_rollout_manager().set_rollout()
+    get_dlp_engine().set_policy()
     get_metrics_registry().count()
 
 def in_a_thread():
@@ -150,7 +150,7 @@ def in_a_thread():
     assert sorted(check.hits(source)) == [
         (3, "store default_db"), (3, "store default_db.get_session"),
         (4, "store get_trace_store"), (5, "store get_trace_store.list_traces"),
-        (9, "store get_prompt_rollout_manager"), (9, "store get_prompt_rollout_manager.set_rollout")]
+        (9, "store get_dlp_engine"), (9, "store get_dlp_engine.set_policy")]
 
 
 def test_an_import_counts_when_the_start_does_not_load_the_module() -> None:

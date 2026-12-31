@@ -356,13 +356,11 @@ def cost_of(executions: list[str]) -> dict | None:
     try:
         from openprogram.models.usage import default_ledger
 
-        rows = default_ledger.query(execution_ids=list(dict.fromkeys(executions)))
+        row = default_ledger.charged(execution_ids=list(dict.fromkeys(executions)))
     except Exception:  # noqa: BLE001 - counted again with the next batch
         _log.info("research cost not read", exc_info=True)
         return None
-    row = rows[0] if rows else None
-    return {"cost_usd": float(row.cost_total) if row else 0.0, "cost_known": bool(row.cost_known) if row else True,
-            "tokens": int(row.total_tokens) if row else 0}
+    return {"cost_usd": row.cost_total, "cost_known": row.cost_known, "tokens": row.total_tokens}
 
 
 # ── refusing tools while the report is written ───────────────────────────

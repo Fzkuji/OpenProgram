@@ -20,7 +20,6 @@ from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
     SchemaMigration,
-    configured_relational_dialect,
     open_relational_store,
 )
 
@@ -100,7 +99,6 @@ _MIGRATIONS = (
         version=1,
         description="create OAuth 2.1 clients, codes, and token tables",
         sql_sqlite=_SQL_V1,
-        sql_postgres=_SQL_V1,
     ),
 )
 
@@ -250,7 +248,6 @@ class OAuth21Store:
     ) -> None:
         self._lock = threading.RLock()
         self._consent_challenges: "OrderedDict[str, tuple[float, dict[str, Any]]]" = OrderedDict()
-        self.dialect = configured_relational_dialect() if store is None else store.dialect
         resolved = db_path or (get_state_dir() / "auth" / "mcp_oauth21.db")
         self.db_path = resolved
         if store is not None:

@@ -148,7 +148,6 @@ test("a reconnect after a lost ack leaves one user row", () => {
   pendingSend("local1", "R1");
   clearPendingUserText(SID);
   settleSendsOnDisconnect();
-  assert.equal(row("local1").errorReason, "disconnected");
   applyReadToView(SID, [user0, { id: "u1", role: "user", content: "hello", status: "done", timestamp: 6, clientRequestId: "R1" }]);
   assert.deepEqual(order(), ["u0", "u1"]);
 });
@@ -171,7 +170,7 @@ test("a notice survives a read after its row, and leaves with that row", () => {
 });
 
 test("a read or update naming a steer's command settles it", () => {
-  const queue = { id: "q", text: "s", steerCommand: { command_id: "CMD" }, createdAt: 0 };
+  const queue = { id: "q", text: "s", steerCommand: { command_id: "CMD" }, queuedAt: 0, request: { requestId: "r", branchId: null, outcome: "unsent" } };
   useSendQueue.setState({ queues: { [SID]: [queue] } });
   applyReadToView(SID, [user0, { id: "st", role: "user", content: "s", status: "done", timestamp: 9, clientRequestId: "CMD" }]);
   assert.deepEqual(useSendQueue.getState().queues[SID] ?? [], []);
@@ -235,7 +234,7 @@ test("a published terminal frame writes no row", () => {
 test("a rejected Stop clears its overlay, the row returns to running and later text appears", () => {
   openReply();
   update([{ kind: "row_patch", turnId: "u1", rowId: "u1_reply", fields: { status: "running" } }]);
-  store().setRunningTaskFor(SID, { session_id: SID, msg_id: "u1", execution_id: "e1", status_version: 1 }, "never");
+  store().setRunningTaskFor(SID, { session_id: SID, msg_id: "u1", execution_id: "e1", status_version: 1 });
   store().applyLocalChange(SID, stopOverlay("u1_reply", [{ until_command_rejected: "C1" }]));
   assert.equal(row("u1_reply").status, "cancelled");
   assert.equal(row("u1_reply").status, "cancelled");
@@ -272,13 +271,11 @@ test("a drawn row keeps one object until something changes", () => {
   assert.equal(store().rowsByView[SID].u0.siblingIndex, undefined);
 });
 
-test("a send refused before its ack shows why on its own row and mints no reply", () => {
+test("a send refused before its ack leaves the transcript and mints no reply", () => {
   pendingSend("local1", "R1");
   applyChatWsMessage({ type: "chat_response", data: { type: "error", session_id: SID, msg_id: "fresh", content: "Model is disabled", client_request_id: "R1" } });
-  assert.equal(row("local1").status, "error");
-  assert.equal(row("local1").errorDetail, "Model is disabled");
   assert.equal(row("fresh_reply"), undefined);
-  assert.deepEqual(order(), ["u0", "local1"]);
+  assert.deepEqual(order(), ["u0"]);
 });
 
 test("a local row without a server copy keeps its kind and anchor", () => {
@@ -296,7 +293,7 @@ for (const [name, ending, rows] of [
   ["a no-op of /compact", { type: "compaction_finished", no_op: true, user_initiated: true }, 1],
 ]) {
   test(`a turn's own compaction ending in ${name} names the step only while it lasts`, () => {
-    store().setRunningTaskFor(SID, { msg_id: "m1", execution_id: "e1" }, "never");
+    store().setRunningTaskFor(SID, { msg_id: "m1", execution_id: "e1" });
     handleChatResponse({ session_id: SID, type: "compaction_started" });
     // The run indicator names the step; no transcript row is added for it.
     assert.equal(store().runningTasks[SID].phase, "compact");
@@ -304,7 +301,7 @@ for (const [name, ending, rows] of [
     handleChatResponse({ session_id: SID, ...ending });
     assert.equal(store().runningTasks[SID].phase, undefined);
     assert.equal(order().filter((id) => id.startsWith("compaction_")).length, rows);
-    store().setRunningTaskFor(SID, null, "never");
+    store().setRunningTaskFor(SID, null);
   });
 }
 

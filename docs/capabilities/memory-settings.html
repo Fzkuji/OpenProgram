@@ -6,20 +6,25 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Writer model</strong></th><td>Writes and organizes Memory. <strong>Automatic</strong>: each conversation is written on the model it chatted with; organizing uses the last used model, then the default Agent's.</td></tr>
-<tr><th scope="row"><strong>Automatic writing</strong></th><td>Turns finished conversation into Topic records</td></tr>
-<tr><th scope="row"><strong>Write frequency</strong></th><td>About 8K, 16K or 32K tokens gather before a write</td></tr>
-<tr><th scope="row"><strong>Verify after writing</strong></th><td>Asks about one fact just recorded, looks it up in a copy of Memory, repairs Topics if not found. Off by default: at least three more model calls per write, three more per repair.</td></tr>
+<tr><th scope="row"><strong>Writer model</strong></th><td>Writes and organizes Memory (<code translate="no">memory.writer.model</code>). <strong>Automatic</strong>: each conversation is written on the model it chatted with; organizing uses the last used model, then the default Agent's. Selecting a fast model reduces background token cost.</td></tr>
+<tr><th scope="row"><strong>Extraction model</strong></th><td>Optional lightweight model (<code translate="no">memory.writer.extract_model</code>) used only for Phase-1 fact extraction before writing. Empty reuses the writer model.</td></tr>
+<tr><th scope="row"><strong>Automatic writing</strong></th><td>Turns finished conversations into Topic records (<code translate="no">memory.writer.enabled</code>).</td></tr>
+<tr><th scope="row"><strong>Write trigger</strong></th><td><code translate="no">memory.writer.trigger</code>: <strong>Automatic</strong> (default) captures on compaction, turn threshold, or token threshold; <strong>On compaction only</strong> waits strictly for context compaction; <strong>By token volume</strong> writes whenever the frequency threshold gathers.</td></tr>
+<tr><th scope="row"><strong>Write frequency</strong></th><td>About 8K, 16K or 32K tokens gather before a write (<code translate="no">memory.writer.trigger_tokens</code>).</td></tr>
+<tr><th scope="row"><strong>Idle delay before writing</strong></th><td>Minutes an untouched conversation waits before unwritten turns are flushed (<code translate="no">memory.writer.idle_minutes</code>, default 20).</td></tr>
+<tr><th scope="row"><strong>Write imported conversations</strong></th><td>Also extract memories from conversations imported from Claude Code, Codex, Cursor, and other tools (<code translate="no">memory.writer.imported_sessions</code>, off by default). Off keeps imported chats searchable via <code translate="no">search_sessions</code> without writing them to Memory.</td></tr>
+<tr><th scope="row"><strong>Daily organizing cap</strong></th><td>Maximum tokens each memory workspace may spend organizing per day (<code translate="no">memory.organize.daily_tokens</code>, default 300,000; 0 disables the cap).</td></tr>
+<tr><th scope="row"><strong>Verify after writing</strong></th><td>Asks about one fact just recorded, looks it up in a copy of Memory, repairs Topics if not found (<code translate="no">memory.writer.verify</code>). Off by default: at least three more model calls per write, three more per repair.</td></tr>
 </tbody>
 </table>
-<p id="daily-token-cap">Each memory (your personal one, each project's, each Agent's) spends at most 3,000,000 tokens a day organizing. A memory that reaches it waits for the next day and picks up where it stopped; the others carry on, and writing is never limited. Change it with <code translate="no">openprogram config set memory.organize.daily_tokens &lt;tokens&gt;</code>; 0 turns the cap off.</p>
+<p id="daily-token-cap">Each memory (your personal one, each project's, each Agent's) spends at most 300,000 tokens a day organizing by default. A memory that reaches it waits for the next day and picks up where it stopped; the others carry on, and writing is never limited. Change it in Settings or with <code translate="no">openprogram config set memory.organize.daily_tokens &lt;tokens&gt;</code>; 0 turns the cap off.</p>
 <p class="note"><code translate="no">openprogram memory status</code> reports these under <code translate="no">verification</code>: passed, repaired, unrepaired, errors and the latest.</p>
 <h2 id="recall">Recall</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Recall method</strong></th><td><strong>Auto</strong> (default): activates Hybrid when local embeddings are available, otherwise falls back to BM25 + CJK tokenization. <strong>Agent</strong>: adds nothing automatically, the model reads with its tools. <strong>Keyword</strong>: BM25. <strong>Semantic</strong>: embeddings. <strong>Hybrid</strong>: both, merged.</td></tr>
-<tr><th scope="row"><strong>Embedding model</strong></th><td>Optional local ONNX preset (<code translate="no">multilingual-e5-small</code>, <code translate="no">bge-small-zh</code>, <code translate="no">paraphrase-multilingual-minilm</code>), Hugging Face repo ID, or local directory via <code translate="no">memory.retrieval.embedding_model</code>. Empty uses the default encoder.</td></tr>
+<tr><th scope="row"><strong>Recall method</strong></th><td><strong>Auto</strong> (default): activates Hybrid when local embeddings are available, otherwise falls back to BM25 + CJK tokenization. <strong>Agent</strong>: adds nothing automatically, the model reads with its tools. <strong>Keyword</strong>: BM25. <strong>Semantic</strong>: embeddings. <strong>Hybrid</strong>: both, merged with calibrated rank fusion.</td></tr>
+<tr><th scope="row"><strong>Embedding model</strong></th><td>Select a local ONNX preset in Settings (<code translate="no">memory.retrieval.embedding_model</code>): default <code translate="no">all-MiniLM-L6-v2</code> (English-only; Settings shows a warning badge when active), <code translate="no">multilingual-e5-small</code> (recommended for bilingual/CJK notes), <code translate="no">bge-small-zh</code>, <code translate="no">paraphrase-multilingual-minilm</code>, or any Hugging Face repo ID / local ONNX directory via config.</td></tr>
 <tr><th scope="row"><strong>Hybrid weighting</strong></th><td><strong>Keyword first</strong> 70/30, <strong>Balanced</strong> 50/50, <strong>Semantic first</strong> 30/70. <strong>Automatic</strong> leans on keywords when a message has a date, quoted phrase or name, otherwise balances. Hybrid only.</td></tr>
 <tr><th scope="row"><strong>Favour well-matched Topics</strong></th><td>Ranks a Topic higher when several paragraphs match. On by default. Hybrid only.</td></tr>
 <tr><th scope="row"><strong>Recall depth</strong></th><td>Most records added to a turn: 3, 5, 8 or 10</td></tr>
@@ -47,8 +52,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Core Memory in every chat</strong></th><td>Adds the compact Core view to every system prompt</td></tr>
-<tr><th scope="row"><strong>Recent view size</strong></th><td>How many latest records the Recent view keeps</td></tr>
+<tr><th scope="row"><strong>Core Memory in every chat</strong></th><td>Adds the compact Core view to every system prompt (<code translate="no">memory.core.inject</code>).</td></tr>
+<tr><th scope="row"><strong>Core Memory token budget</strong></th><td>Maximum stripped tokens rendered from <code translate="no">topics/core.md</code> into <code translate="no">MEMORY.md</code> (<code translate="no">memory.core.max_tokens</code>, default 2,000). Citation footnotes are excluded from this budget, and pinned Core items render first.</td></tr>
+<tr><th scope="row"><strong>Recent view size</strong></th><td>How many latest records the Recent view keeps (<code translate="no">memory.recent.limit</code>).</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="memory.html">Read and edit Memory</a></p>

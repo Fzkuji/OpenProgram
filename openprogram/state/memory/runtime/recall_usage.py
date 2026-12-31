@@ -13,15 +13,13 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import re
 import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from openprogram.host._platform.atomic_file import atomic_write_text
-
+from .._io import atomic_write
 from ..workspace_layout import ensure_runtime_dir, runtime_dir
 
 logger = logging.getLogger(__name__)
@@ -182,12 +180,7 @@ def _save(memory_dir: Path | str, payload: dict[str, Any]) -> None:
         ensure_ascii=False,
         indent=2,
     ) + "\n"
-    atomic_write_text(path, rendered)
-    if os.name != "nt":
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+    atomic_write(path, rendered, mode=0o600)
 
 
 def record_recalls(
@@ -465,6 +458,9 @@ def classify_usage(
 
     tree = read_topic_tree(topics_root)
     first_seen_days = first_seen.load(root)
+    # A block without a count says nothing about its use until the counting itself has run that long.
+    began = min(filter(None, (_parse_dt(one.get("first_recalled_at")) for one in blocks_meta.values())), default=None)
+    counted_long = began is not None and (ref - began).total_seconds() >= stale_days * 86_400
     scope_set = (
         {_normalize_topic_path(p) for p in topic_paths}
         if topic_paths is not None else None
@@ -501,9 +497,14 @@ def classify_usage(
             continue
         if not in_scope:
             continue
+        # ``topics/core.md`` is always injected into the system prompt and is
+        # rarely matched by per-turn search; never classify core standing rules
+        # as stale for having zero search hits.
+        if tpath == "topics/core.md":
+            continue
         age_days = _unit_age_days(unit, first_seen_days, ref)
         never_used_and_old = (
-            hits == 0 and citations == 0
+            counted_long and hits == 0 and citations == 0
             and age_days is not None and age_days >= stale_days
         )
         long_dormant = (
@@ -523,16 +524,13 @@ def classify_usage(
                 "citations": citations,
                 "age_days": staleness,
                 "last_recalled_at": str(entry.get("last_recalled_at") or ""),
-                "in_core": tpath == "topics/core.md",
+                "in_core": False,
             })
-            # Stale core blocks carry cleanup priority during organize.
-            topic_scores[tpath] = topic_scores.get(tpath, 0.0) + (
-                0.35 if tpath == "topics/core.md" else 0.1
-            )
+            topic_scores[tpath] = topic_scores.get(tpath, 0.0) + 0.1
 
     hot_blocks.sort(key=lambda item: (-item["utility"], item["topic"], item["memory_id"]))
     stale_blocks.sort(
-        key=lambda item: (not item["in_core"], -item["age_days"], item["topic"], item["memory_id"])
+        key=lambda item: (-item["age_days"], item["topic"], item["memory_id"])
     )
     return {
         "hot_blocks": hot_blocks,
@@ -572,8 +570,9 @@ def format_usage_guidance(
             )
     if stale:
         lines.append(
-            f"Stale / never cited (older than {stale_days} days with zero recent use — "
-            "demote out of `topics/core.md` into a subject Topic, or delete if obsolete):"
+            f"Stale subject-topic blocks (older than {stale_days} days with zero recent "
+            "recalls or explicit reads — consolidate or delete if obsolete; never remove "
+            "standing rules in `topics/core.md` solely for low search hits):"
         )
         for item in stale:
             last = (

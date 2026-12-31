@@ -4,7 +4,6 @@ import copy
 import hashlib
 import logging
 import os
-import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -14,11 +13,17 @@ from openprogram.host._platform.language import Both
 from openprogram.host._platform.processes import process_alive
 
 from ..markdown import TopicFormatError, read_checked_tree, read_topic_tree
-from ..markdown.parser import read_topic_text
-from ..runtime import memory_guide
 from .block_views import BlockViewsMixin
 from .config import MemoryConfig
 from .patching import apply_memory_changes
+from . import structure_view
+from .structure_view import (
+    DERIVED_DIRS,
+    PREVIEW_BUDGET,
+    TOPIC_SPLIT_BYTES,
+    _paragraph_lines,
+    _topic_size_note,
+)
 from .topic_normalization import TopicNormalizationMixin
 from .transaction import (
     BatchCommit,
@@ -41,21 +46,6 @@ from ..workspace_layout import (
 )
 
 _log = logging.getLogger(__name__)
-
-
-#: A Topic file past this size holds several subjects and is split into
-#: a directory of them; the structure listing says so beside the file.
-TOPIC_SPLIT_BYTES = 16_000
-
-
-def _topic_size_note(relative: Path, text: str) -> str:
-    """`` (12 KB)`` beside a Topic path, with the split instruction past the limit."""
-    size = len(text.encode("utf-8"))
-    note = f"  ({max(1, round(size / 1000))} KB"
-    if size > TOPIC_SPLIT_BYTES and relative.name != "core.md":
-        target = relative.with_suffix("").as_posix() + "/"
-        note += f" — over {TOPIC_SPLIT_BYTES // 1000} KB: split into {target}"
-    return note + ")"
 
 
 #: A stage is named for the process that made it, so a stage whose process
@@ -102,7 +92,6 @@ class MemoryWorkspace(
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         _remove_orphaned_stages()
         self.stage_dir = Path(tempfile.mkdtemp(prefix=f"{_STAGE_PREFIX}{os.getpid()}-"))
-        self.pending: dict[str, dict[str, Any]] = {}
         self.config = config or MemoryConfig()
         self._allowed_new_source_refs = (
             None
@@ -164,11 +153,13 @@ class MemoryWorkspace(
             root_file = self.memory_dir / name
             if root_file.exists():
                 shutil.copy2(root_file, self.stage_dir / root_file.name)
-        runtime = runtime_dir(self.memory_dir) / "runtime.json"
-        staged_runtime = self.stage_dir / runtime.parent.name / "runtime.json"
-        staged_runtime.parent.mkdir(parents=True, exist_ok=True)
-        if runtime.exists():
-            shutil.copy2(runtime, staged_runtime)
+        rt_src = runtime_dir(self.memory_dir)
+        staged_rt = self.stage_dir / rt_src.name
+        staged_rt.mkdir(parents=True, exist_ok=True)
+        for name in ("runtime.json", "core-pins.json"):
+            src_file = rt_src / name
+            if src_file.exists():
+                shutil.copy2(src_file, staged_rt / name)
         # What each committed file held when the stage was copied, so a
         # write that ends later can tell what moved underneath it.
         self._base_files = workspace_files(self.memory_dir)
@@ -455,23 +446,34 @@ class MemoryWorkspace(
         self._base_files = current
 
     def check_edits(self, baseline: tuple[Any, ...] | None) -> str | None:
-        """Run the commit's checks on a copy of the stage, installing nothing.
+        """Run the commit's checks on the stage without copying the workspace to ``/tmp``.
 
-        Returns the first problem, or None when the staged edits would
-        commit. The Write and Edit tools call it after every change so a
-        writer hears about a broken rule while it can still fix it, instead
-        of losing the whole turn when it ends.
+        Snapshots only the staged Topic files that normalization or link
+        rewriting mutates (typically 1-2 files) and restores their exact bytes
+        on exit, preserving identical strict validation semantics at O(edited
+        files) cost instead of copying the entire workspace on every tool call.
         """
         if baseline is None or not self._stage_usable:
             return None
         before_units, before_block_ids, _topics = baseline
-        probe_dir = Path(tempfile.mkdtemp(prefix=f"{TEMPORARY_PREFIX}check-"))
+        probe = copy.copy(self)
+        probe.outside = set(self.outside)
+        probe._outside_base = set(getattr(self, "_outside_base", self.outside))
+
+        topics_dir = self.stage_dir / "topics"
+        snapshots: dict[Path, bytes | None] = {}
+
+        def _snapshot(path: Path) -> None:
+            resolved = path.resolve()
+            if resolved in snapshots:
+                return
+            snapshots[resolved] = resolved.read_bytes() if resolved.is_file() else None
+
+        probe._before_probe_write = _snapshot
         try:
-            shutil.copytree(self.stage_dir, probe_dir, dirs_exist_ok=True)
-            self._refuse_outside_edits(probe_dir)
-            probe = copy.copy(self)
-            probe.stage_dir = probe_dir
-            preserve_creation_order(probe, before_units)
+            probe._refuse_outside_edits(probe.stage_dir)
+            for rel in probe._written_paths(probe.stage_dir):
+                _snapshot(topics_dir / rel)
             probe._normalize_topic_edits(before_block_ids, before_units)
             probe._validate_topic_contract(before_units)
             probe._transaction_source_refs = self._allowed_new_source_refs
@@ -479,7 +481,15 @@ class MemoryWorkspace(
         except Exception as exc:  # noqa: BLE001 - any failure is the answer
             return f"{type(exc).__name__}: {exc}"
         finally:
-            shutil.rmtree(probe_dir, ignore_errors=True)
+            for path, original in snapshots.items():
+                try:
+                    if original is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.is_file() or path.read_bytes() != original:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(original)
+                except OSError:
+                    _log.debug("failed restoring checked stage file %s", path, exc_info=True)
         return None
 
     def stage_is_dirty(self) -> bool:
@@ -651,143 +661,15 @@ class MemoryWorkspace(
         return result
 
     def structure(self, focus: str = "") -> str:
-        """List the workspace, with the paragraphs of the files ``focus`` is about.
-
-        A bare path list tells the writer nothing about what a file already
-        holds, so it reads every file before editing any of them; listing
-        every paragraph of every file costs as much as the memory is large,
-        and the writer pays it again on each of its steps. So every Topic
-        file is listed with its size, and only the files most like
-        ``focus`` (the conversation being written) show their headings and
-        block IDs, up to :data:`PREVIEW_BUDGET` characters. The rest are a
-        Read or Grep away. The Runtime's derived files (the timeline) are
-        one line: the writer never edits them.
-        """
-        lines = []
-        topics = self.stage_dir / "topics"
-        derived: dict[str, int] = {}
-        files: list[tuple[str, str, str]] = []
-        for path in sorted(self.stage_dir.rglob("*")):
-            if not path.is_file():
-                continue
-            relative = path.relative_to(self.stage_dir)
-            if is_internal_path(relative):
-                continue
-            if relative.as_posix() == memory_guide.GUIDE_FILE:
-                # The map's budget, where the agents keeping it look.
-                map_text, _core = memory_guide.split(
-                    read_topic_text(path, lossy=True))
-                lines.append(relative.as_posix() + memory_guide.map_size_note(
-                    self.memory_dir, len(map_text.encode("utf-8"))))
-                continue
-            if relative.parts[0] in DERIVED_DIRS and len(relative.parts) > 1:
-                derived[relative.parts[0]] = derived.get(relative.parts[0], 0) + 1
-                continue
-            if path.suffix != ".md" or topics not in path.parents:
-                lines.append(relative.as_posix())
-                continue
-            text = read_topic_text(path, lossy=True)
-            if self.is_outside(path.relative_to(topics).as_posix()):
-                # Read it for what it says; it is not ours to change.
-                lines.append(
-                    relative.as_posix() + "  (written outside OpenProgram: "
-                    "read-only. Read and mention it, but do not edit or "
-                    "delete it, and do not link to its paragraphs; the Move "
-                    "tool may file it into the folder it belongs in)"
-                )
-                continue
-            files.append((relative.as_posix(), relative.as_posix() + _topic_size_note(relative, text), text))
-        for name, count in sorted(derived.items()):
-            lines.append(f"{name}/  ({count} files the Runtime derives from Topics; never edit)")
-        shown = _previewed(files, focus)
-        hidden = 0
-        for key, label, text in files:
-            lines.append(label)
-            if key in shown:
-                lines.extend(_paragraph_lines(text))
-            else:
-                hidden += 1
-        if hidden and shown:
-            lines.append("")
-            lines.append(
-                f"Paragraphs are listed for the {len(shown)} Topic files closest to "
-                f"this conversation; Read or Grep the other {hidden} before you "
-                "edit or link to them."
-            )
-        from . import filing
-
-        misfiled = filing.problems(topics, set(getattr(self, "outside", ())))
-        if misfiled:
-            lines.append("")
-            lines.append("Filing problems (fix each with the Move tool):")
-            lines.extend(f"- {line}" for line in misfiled)
-        return "\n".join(lines) or "(empty workspace)"
-
-
-#: Workspace folders the Runtime writes from Topics, listed as one line.
-DERIVED_DIRS = frozenset({"timeline"})
-#: How many characters of paragraph previews the structure carries.
-PREVIEW_BUDGET = 16_000
-
-
-def _paragraph_lines(text: str) -> list[str]:
-    """A Topic file's block IDs, each with its heading and opening words."""
-    lines = []
-    heading = ""
-    for line in text.splitlines():
-        if line.startswith("#"):
-            heading = line.strip()
-            continue
-        block = re.search(r"\s\^([A-Za-z0-9-]+)\s*$", line)
-        if not block:
-            continue
-        summary = re.sub(r"\[\^[^]]+\]", "", line[: block.start()])
-        summary = " ".join(summary.split())
-        if len(summary) > 90:
-            summary = summary[:87] + "..."
-        lines.append(
-            f"    ^{block.group(1)}"
-            + (f"  [{heading.lstrip('# ')}]" if heading else "")
-            + f"  {summary}"
+        """List the workspace, with the paragraphs of the files ``focus`` is about."""
+        return structure_view.render_structure(
+            self, focus=focus, preview_budget=PREVIEW_BUDGET,
         )
-        heading = ""
-    return lines
 
 
 def _previewed(files: list[tuple[str, str, str]], focus: str) -> set[str]:
-    """The files whose paragraphs fit :data:`PREVIEW_BUDGET`: all of them
-    when they fit, else the files ``focus`` names by path (an organize
-    pass's own files), then the ones it ranks first by BM25 (none without
-    a focus)."""
-    sizes = {key: sum(len(line) + 1 for line in _paragraph_lines(text)) for key, _, text in files}
-    if sum(sizes.values()) <= PREVIEW_BUDGET:
-        return set(sizes)
-    if not focus.strip():
-        return set()
-    from ..retrieval.bm25 import bm25plus_scores, tokenize
-
-    query = tokenize(focus)
-    corpus = [tokenize(key + " " + text) for key, _, text in files]
-    if not query or not any(corpus):
-        return set()
-    scores = bm25plus_scores(corpus, query)
-    # BM25+ scores every file above zero; only a file sharing a word with
-    # the conversation is about it.
-    words = set(query)
-    named = [i for i, (key, _, _) in enumerate(files) if key in focus]
-    order = named + sorted(
-        (i for i in range(len(files)) if i not in named and words & set(corpus[i])),
-        key=lambda i: -scores[i],
-    )
-    shown: set[str] = set()
-    used = 0
-    for index in order:
-        key = files[index][0]
-        if used + sizes[key] > PREVIEW_BUDGET:
-            continue
-        shown.add(key)
-        used += sizes[key]
-    return shown
+    """Compatibility delegate honoring monkeypatched ``workspace.PREVIEW_BUDGET``."""
+    return structure_view._previewed(files, focus, preview_budget=PREVIEW_BUDGET)
 
 
 def own_block_ids(units: list[Any]) -> set[str]:

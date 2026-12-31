@@ -149,21 +149,37 @@ class MemoryBM25Index:
         refresh_index: bool = True,
         recency_half_life_days: float | None = None,
         wait: float | None = None,
+        context_terms: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """The events that match ``query`` best, with how each score came about.
 
         ``wait`` limits how long new files are read before the search begins.
+        ``context_terms`` carries optional enrichment terms from recent prior
+        turns for short/anaphoric follow-ups without diluting primary coverage.
         """
         window = time_window(date_from, date_to)
         if refresh_index:
             self.refresh(wait)
         index = self.index
-        asked = _chosen(search_terms(query))
+        primary_asked = search_terms(query)
+        extra_terms = [
+            term for term in dict.fromkeys(
+                t for raw in (context_terms or ()) for t in content_terms(str(raw))
+            )
+            if term not in set(primary_asked)
+        ]
+        asked = _chosen([*primary_asked, *extra_terms])
         if index is None or not asked:
             return []
         half_life = self._recency_half_life_days if recency_half_life_days is None else recency_half_life_days
         where, values = limits(path_prefix_of(path_prefix) if path_prefix else "", window)
         names = set(content_terms(query))
+        if extra_terms:
+            return index.ask(lambda db: _ranked(
+                db, asked, names, set(_DATE_RE.findall(query)) if rerank else set(), where, values,
+                max(1, min(int(top_k), 50)), rerank, half_life,
+                context_names=set(extra_terms),
+            ))
         return index.ask(lambda db: _ranked(
             db, asked, names, set(_DATE_RE.findall(query)) if rerank else set(), where, values,
             max(1, min(int(top_k), 50)), rerank, half_life))
@@ -193,6 +209,8 @@ def limits(prefix: str, window: tuple[date | None, date | None] | None) -> tuple
 def _ranked(
     db: sqlite3.Connection, asked: Sequence[str], names: set[str], days: set[str], where: str, values: dict[str, Any],
     top_k: int, rerank: bool, half_life: float | None,
+    *,
+    context_names: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     if where:
         total, words = db.execute(f"SELECT count(*), sum(length) FROM event WHERE {where}", values).fetchone()
@@ -201,6 +219,7 @@ def _ranked(
     if not total:
         return []
     average = words / total or 1.0
+    extra_names = set(context_names or ())
 
     counts: dict[str, int] = {}
     unread: list[str] = []
@@ -225,10 +244,11 @@ def _ranked(
             continue
         counts[term] = len(found)
         idf = math.log((total + 1) / len(found))
+        term_weight = 0.65 if (term in extra_names and term not in names) else 1.0
         entries[term] = held = {}
         for event, frequency, in_content, in_place, length, has_refs in found:
             norm = _K1 * (1 - _B + _B * length / average)
-            raw[event] = raw.get(event, 0.0) + idf * (_DELTA + frequency * (_K1 + 1) / (norm + frequency))
+            raw[event] = raw.get(event, 0.0) + term_weight * idf * (_DELTA + frequency * (_K1 + 1) / (norm + frequency))
             held[event] = in_content, in_place
             cited[event] = has_refs
     dated: set[int] = set()
@@ -275,6 +295,12 @@ def _ranked(
             "SELECT 1 FROM words WHERE words MATCH ? AND rowid=?", (f'"{term}"', event)).fetchone()}
     weights = {term: math.log(1 + total / count) for term, count in counts.items() if term in names}
     whole = sum(weights.values())
+    all_names = names | extra_names
+    enriched_weights = (
+        {term: math.log(1 + total / count) for term, count in counts.items() if term in all_names}
+        if extra_names else {}
+    )
+    enriched_whole = sum(enriched_weights.values())
     results = []
     for event, *_place in placed:
         final, added = scores[event]
@@ -289,6 +315,14 @@ def _ranked(
         if ages.get(event):
             reasons.append(f"recency={ages[event]:.3f}")
         covered = sum(weight for term, weight in weights.items() if event in entries[term])
+        primary_cov = (covered / whole) if whole else 0.0
+        coverage = primary_cov
+        if extra_names and enriched_whole:
+            matched_enriched = [term for term in enriched_weights if event in entries[term]]
+            min_hits = 1 if len(enriched_weights) <= 1 else 2
+            if len(matched_enriched) >= min_hits:
+                enriched_cov = sum(enriched_weights[term] for term in matched_enriched) / enriched_whole
+                coverage = max(coverage, enriched_cov)
         results.append({
             **asdict(event_of(db.execute(f"SELECT {EVENT} FROM event WHERE id=?", (event,)).fetchone())),
             "bm25_score": round(raw[event], 6),
@@ -298,7 +332,7 @@ def _ranked(
             # The share of the message's content words the event holds, the rare ones counting more. BM25+ gives every
             # event a floor for every word and the final score is relative to the best one, so neither says whether an
             # event is about the message at all. A word no event holds is left out: nothing could match it.
-            "coverage": round(covered / whole, 4) if whole else 0.0,
+            "coverage": round(coverage, 4),
             "rule_features": reasons,
         })
     return results

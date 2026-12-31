@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { usePhoneViewport } from "../../lib/layout/phone.ts";
 import { translateText } from "../../lib/i18n/index.ts";
+import { setRailSizing } from "../../lib/tabs/canvas/rail-motion.ts";
 
 // --rail-collapsed-w in app/styles/design/layout.css, from the same parts:
 // a square row (--ui-list-h), the card's padding (--rail-card-pad) and the
@@ -430,6 +431,7 @@ export function useResizableRail({
   const [snappedState, setSnappedState] = useState(false);
   const [gliding, setGliding] = useState(false);
   const glide = useRef(0);
+  const [motionToken] = useState(() => Symbol("rail-sizing"));
   const cancelDragRaf = useCallback(() => {
     if (!dragRafRef.current) return;
     window.cancelAnimationFrame(dragRafRef.current);
@@ -439,8 +441,9 @@ export function useResizableRail({
     if (!glide.current) return;
     window.cancelAnimationFrame(glide.current);
     glide.current = 0;
+    if (!dragRef.current) setRailSizing(motionToken, false);
     setGliding(false);
-  }, []);
+  }, [motionToken]);
 
   const setHandleSnapped = useCallback((next: boolean) => {
     snappedRef.current = next;
@@ -461,9 +464,10 @@ export function useResizableRail({
     dragRef.current = null;
     stopGlide();
     cancelDragRaf();
+    setRailSizing(motionToken, false);
     snappedRef.current = false;
     handleRef.current?.removeAttribute?.("data-snapped");
-  }, [stopGlide, cancelDragRaf]);
+  }, [stopGlide, cancelDragRaf, motionToken]);
 
   useLayoutEffect(() => {
     if (!resizing) {
@@ -472,12 +476,14 @@ export function useResizableRail({
     }
   }, [resizing]);
 
-  const applyLiveWidth = useCallback((w: number, snapped: boolean) => {
+  const applyLiveWidth = useCallback((w: number, snapped: boolean, syncAria = false) => {
     const shell = shellRef.current;
     if (shell) shell.style.width = `${w}px`;
-    const handle = handleRef.current;
-    if (handle && typeof handle.setAttribute === "function" && storageKey) {
-      handle.setAttribute("aria-valuenow", String(w));
+    if (syncAria) {
+      const handle = handleRef.current;
+      if (handle && typeof handle.setAttribute === "function" && storageKey) {
+        handle.setAttribute("aria-valuenow", String(w));
+      }
     }
     setHandleSnapped(snapped);
   }, [storageKey, setHandleSnapped]);
@@ -499,11 +505,14 @@ export function useResizableRail({
         lastRawWidth: shownWidth,
         snappedWidth: initialSnap,
       };
+      // Signal active sizing before the first width frame so the chat viewport
+      // enables data-width-settling and off-screen work pauses on frame 0.
+      setRailSizing(motionToken, true);
       // Never light up the blue snap indicator on bare pointerdown before dragging.
       setHandleSnapped(false);
       setResizing(true);
     },
-    [shownWidth, open, storageKey, stopGlide, cancelDragRaf, setHandleSnapped],
+    [shownWidth, open, storageKey, stopGlide, cancelDragRaf, setHandleSnapped, motionToken],
   );
 
   const finishResize = useCallback(() => {
@@ -513,7 +522,7 @@ export function useResizableRail({
     const finalWidth = shellRef.current ? liveWidthRef.current : widthRef.current;
     if (wasDragging) {
       if (shellRef.current) {
-        applyLiveWidth(finalWidth, false);
+        applyLiveWidth(finalWidth, false, true);
         widthRef.current = finalWidth;
         setWidth(finalWidth);
       } else {
@@ -523,8 +532,9 @@ export function useResizableRail({
     } else {
       setHandleSnapped(false);
     }
+    setRailSizing(motionToken, false);
     setResizing(false);
-  }, [storageKey, defaultWidth, cancelDragRaf, applyLiveWidth, setHandleSnapped]);
+  }, [storageKey, defaultWidth, cancelDragRaf, applyLiveWidth, setHandleSnapped, motionToken]);
 
   const resetWidth = useCallback(() => {
     if (!storageKey || !open) return;
@@ -540,24 +550,26 @@ export function useResizableRail({
       return;
     }
     const started = performance.now();
+    setRailSizing(motionToken, true);
     setGliding(true);
     const step = () => {
       const progress = Math.min(1, (performance.now() - started) / RESET_MS);
       const next = Math.round(from + (defaultWidth - from) * easeOut(progress));
       liveWidthRef.current = next;
       if (shellRef.current) {
-        applyLiveWidth(next, false);
+        applyLiveWidth(next, false, progress >= 1);
       } else {
         setWidth(next);
       }
       if (progress < 1) { glide.current = window.requestAnimationFrame(step); return; }
       glide.current = 0;
       widthRef.current = defaultWidth;
+      setRailSizing(motionToken, false);
       setWidth(defaultWidth);
       setGliding(false);
     };
     glide.current = window.requestAnimationFrame(step);
-  }, [defaultWidth, open, stopGlide, cancelDragRaf, applyLiveWidth, setHandleSnapped, storageKey]);
+  }, [defaultWidth, open, stopGlide, cancelDragRaf, applyLiveWidth, setHandleSnapped, storageKey, motionToken]);
 
   const onKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -607,8 +619,9 @@ export function useResizableRail({
         cancelDragRaf();
         dragRef.current = null;
         liveWidthRef.current = drag.startWidth;
-        if (shellRef.current) applyLiveWidth(drag.startWidth, false);
+        if (shellRef.current) applyLiveWidth(drag.startWidth, false, true);
         else setHandleSnapped(false);
+        setRailSizing(motionToken, false);
         setResizing(false);
         setWidth(drag.startWidth);
         collapseRef.current();
@@ -649,7 +662,7 @@ export function useResizableRail({
         });
       }
     },
-    [direction, minWidth, finishResize, storageKey, cancelDragRaf, applyLiveWidth, setHandleSnapped],
+    [direction, minWidth, finishResize, storageKey, cancelDragRaf, applyLiveWidth, setHandleSnapped, motionToken],
   );
 
   // While the width follows a drag or a glide, what is laid out at the open
@@ -660,8 +673,9 @@ export function useResizableRail({
   const [restWidth, setRestWidth] = useState(shownWidth);
   if (!sizing && restWidth !== shownWidth) setRestWidth(shownWidth);
   useLayoutEffect(() => {
+    setRailSizing(motionToken, sizing && open);
     if (!sizing) liveWidthRef.current = shownWidth;
-  }, [sizing, shownWidth]);
+  }, [sizing, open, shownWidth, motionToken]);
 
   const pace = windowWidth !== null && windowWidth <= FLOATING_WINDOW_WIDTH ? FLOATING_PACE : DOCKED_PACE;
   const move = `${pace.duration}ms ${pace.easing}`;

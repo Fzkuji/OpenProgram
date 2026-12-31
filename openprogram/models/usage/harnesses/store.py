@@ -46,27 +46,6 @@ CREATE TABLE IF NOT EXISTS quota (
     agent TEXT PRIMARY KEY, observed_at REAL NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT);
 """,
-        sql_postgres="""
-CREATE TABLE IF NOT EXISTS files (
-    path TEXT PRIMARY KEY, agent TEXT NOT NULL, size BIGINT, mtime_ns BIGINT,
-    "offset" BIGINT, guard TEXT, state TEXT);
-CREATE TABLE IF NOT EXISTS calls (
-    agent TEXT NOT NULL, key TEXT NOT NULL, session TEXT, ts DOUBLE PRECISION NOT NULL,
-    model TEXT NOT NULL, speed TEXT NOT NULL DEFAULT '', client TEXT,
-    input BIGINT NOT NULL DEFAULT 0, cache_read BIGINT NOT NULL DEFAULT 0,
-    cache_write BIGINT NOT NULL DEFAULT 0, cache_write_1h BIGINT NOT NULL DEFAULT 0,
-    output BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (agent, key));
-CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
-CREATE INDEX IF NOT EXISTS calls_session ON calls(agent, session);
-CREATE TABLE IF NOT EXISTS sessions (
-    agent TEXT NOT NULL, id TEXT NOT NULL, name TEXT, first_prompt TEXT,
-    cwd TEXT, branch TEXT, client TEXT, path TEXT,
-    PRIMARY KEY (agent, id));
-CREATE TABLE IF NOT EXISTS quota (
-    agent TEXT PRIMARY KEY, observed_at DOUBLE PRECISION NOT NULL, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT);
-""",
     ),
 )
 
@@ -128,10 +107,6 @@ class _HarnessConnAdapter:
     def __init__(self, store: Any) -> None:
         self._store = store
         self._tx_cm: Any = None
-
-    @property
-    def dialect(self) -> str:
-        return str(getattr(self._store, "dialect", "sqlite"))
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
         return self._store.execute(sql, params)
@@ -213,19 +188,17 @@ class Store:
         return out
 
     def apply(self, conn: Any, batch: Batch, path: str, mark: FileMark, state: dict) -> None:
-        min_fn = "LEAST" if getattr(conn, "dialect", "sqlite") == "postgres" else "min"
-        max_fn = "GREATEST" if getattr(conn, "dialect", "sqlite") == "postgres" else "max"
-        calls_sql = f"""INSERT INTO calls (agent, key, session, ts, model, speed, client, input,
+        calls_sql = """INSERT INTO calls (agent, key, session, ts, model, speed, client, input,
                    cache_read, cache_write, cache_write_1h, output)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(agent, key) DO UPDATE SET
-                   ts = {min_fn}(calls.ts, excluded.ts),
+                   ts = min(calls.ts, excluded.ts),
                    model = excluded.model,
-                   input = {max_fn}(calls.input, excluded.input),
-                   cache_read = {max_fn}(calls.cache_read, excluded.cache_read),
-                   cache_write = {max_fn}(calls.cache_write, excluded.cache_write),
-                   cache_write_1h = {max_fn}(calls.cache_write_1h, excluded.cache_write_1h),
-                   output = {max_fn}(calls.output, excluded.output)"""
+                   input = max(calls.input, excluded.input),
+                   cache_read = max(calls.cache_read, excluded.cache_read),
+                   cache_write = max(calls.cache_write, excluded.cache_write),
+                   cache_write_1h = max(calls.cache_write_1h, excluded.cache_write_1h),
+                   output = max(calls.output, excluded.output)"""
         with conn:
             conn.executemany(
                 calls_sql,

@@ -8,6 +8,7 @@ import pytest
 
 from openprogram.interfaces.sdk import ApprovalRequest, AsyncOpenProgram, AsyncTurn, CommandRejected, Question, TurnFailed, TurnRefused
 from openprogram.interfaces.sdk.connection import Connection
+from openprogram.runtime.execution.control.command_schema import CancelCommand, command_frame
 from tests.support.live_worker import Call, Hold, Say
 from tests.support.wire_frames import check_frame, definitions_of
 
@@ -275,7 +276,9 @@ def test_a_stop_over_http(worker, recorded):
     async def scenario(op):
         turn = await op.session().send("wait")
         await _held(worker)
-        await op.executions.cancel(turn.execution_id, expected_version=turn._version)
+        await turn._connection.http("POST", "/api/execution/cancel", command_frame(
+            CancelCommand, command_id="http-stop", execution_id=turn.execution_id,
+            expected_version=turn._version, payload={}))
         await turn.result()
 
     _run(worker, scenario)

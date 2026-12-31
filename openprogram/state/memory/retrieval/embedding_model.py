@@ -62,6 +62,8 @@ class EmbeddingModelSpec:
     query_prefix: str = ""
     passage_prefix: str = ""
     multilingual: bool = False
+    min_similarity: float = 0.45
+    score_margin: float = 0.10
     local_dir: Path | None = None
 
 
@@ -73,6 +75,8 @@ DEFAULT_MODEL_SPEC = EmbeddingModelSpec(
     max_seq_length=MAX_SEQ_LENGTH,
     pooling="mean",
     multilingual=False,
+    min_similarity=0.45,
+    score_margin=0.10,
 )
 
 #: Built-in local ONNX presets. Multilingual/bilingual presets can be selected
@@ -88,6 +92,8 @@ EMBEDDING_MODEL_PRESETS: dict[str, EmbeddingModelSpec] = {
         query_prefix="query: ",
         passage_prefix="passage: ",
         multilingual=True,
+        min_similarity=0.88,
+        score_margin=0.03,
     ),
     "bge-small-zh": EmbeddingModelSpec(
         alias="bge-small-zh",
@@ -98,6 +104,8 @@ EMBEDDING_MODEL_PRESETS: dict[str, EmbeddingModelSpec] = {
         query_prefix="为这个句子生成表示以用于检索相关文章：",
         passage_prefix="",
         multilingual=True,
+        min_similarity=0.55,
+        score_margin=0.08,
     ),
     "paraphrase-multilingual-minilm": EmbeddingModelSpec(
         alias="paraphrase-multilingual-minilm",
@@ -106,6 +114,8 @@ EMBEDDING_MODEL_PRESETS: dict[str, EmbeddingModelSpec] = {
         max_seq_length=128,
         pooling="mean",
         multilingual=True,
+        min_similarity=0.48,
+        score_margin=0.10,
     ),
 }
 
@@ -175,6 +185,17 @@ def _looks_multilingual(name: str) -> bool:
     return any(hint in lowered for hint in _MULTILINGUAL_HINTS)
 
 
+def _calibrated_thresholds(name: str) -> tuple[float, float]:
+    lowered = name.lower()
+    if "e5" in lowered:
+        return 0.88, 0.03
+    if "bge" in lowered:
+        return 0.55, 0.08
+    if "paraphrase-multilingual" in lowered:
+        return 0.48, 0.10
+    return 0.45, 0.10
+
+
 def resolve_model_spec(configured: str | None = None) -> EmbeddingModelSpec:
     """Resolve a preset alias, HF repo ID, or local ONNX directory path."""
     raw = configured_model_id() if configured is None else str(configured).strip()
@@ -190,6 +211,7 @@ def resolve_model_spec(configured: str | None = None) -> EmbeddingModelSpec:
         or expanded.is_absolute()
         or raw.startswith(("~", "./", "../", ".\\", "..\\"))
     )
+    min_sim, margin = _calibrated_thresholds(raw)
     if looks_like_path:
         return EmbeddingModelSpec(
             alias=expanded.name or raw,
@@ -199,6 +221,8 @@ def resolve_model_spec(configured: str | None = None) -> EmbeddingModelSpec:
             query_prefix="query: " if "e5" in lowered else "",
             passage_prefix="passage: " if "e5" in lowered else "",
             multilingual=_looks_multilingual(raw),
+            min_similarity=min_sim,
+            score_margin=margin,
             local_dir=expanded.resolve(),
         )
     return EmbeddingModelSpec(
@@ -209,6 +233,8 @@ def resolve_model_spec(configured: str | None = None) -> EmbeddingModelSpec:
         query_prefix="query: " if "e5" in lowered else "",
         passage_prefix="passage: " if "e5" in lowered else "",
         multilingual=_looks_multilingual(raw),
+        min_similarity=min_sim,
+        score_margin=margin,
     )
 
 
@@ -397,6 +423,8 @@ class OnnxEncoder:
         self.model_id = active.model_id
         self.model_name = active.model_id
         self.multilingual = active.multilingual
+        self.min_similarity = active.min_similarity
+        self.score_margin = active.score_margin
         self.pooling = active.pooling
         self.query_prefix = active.query_prefix
         self.passage_prefix = active.passage_prefix

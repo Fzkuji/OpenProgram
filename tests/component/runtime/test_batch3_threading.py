@@ -1,34 +1,8 @@
-"""Component tests for Batch 3 multi-threaded ShadowGitStore locking and EventBus dispatch."""
+"""EventBus dispatch from a worker thread, and the limits of shell hooks."""
 from __future__ import annotations
 
 import asyncio
 import threading
-from concurrent.futures import ThreadPoolExecutor
-
-
-def test_shadow_git_concurrent_commits_serialized(tmp_path, monkeypatch):
-    from openprogram.state.store.shadow_git import store as sg
-
-    monkeypatch.setattr(sg, "_shadow_root", lambda: tmp_path / "shadow")
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    store = sg.ShadowGitStore(str(proj))
-
-    results = []
-
-    def worker(i: int):
-        f = proj / f"f{i}.txt"
-        f.write_text(f"hello {i}\n", encoding="utf-8")
-        sha = store.commit_turn(f"turn-{i:08d}", [str(f)], f"edit {i}")
-        results.append(sha)
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(worker, i) for i in range(6)]
-        for fut in futures:
-            fut.result()
-
-    assert len(results) == 6
-    assert all(isinstance(sha, str) and len(sha) >= 7 for sha in results)
 
 
 def test_event_bus_worker_thread_async_dispatch_and_hook_limits():

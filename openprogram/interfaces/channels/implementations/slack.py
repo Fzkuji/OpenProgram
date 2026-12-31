@@ -212,6 +212,7 @@ class SlackChannel(Channel):
                            "`openprogram channels accounts login slack`", tag)
                 return
             raise
+        self.connected()
         try:
             is_connected = getattr(client, "is_connected", None)
             next_check = time.monotonic() + self.LIVENESS_CHECK_INTERVAL_SECONDS

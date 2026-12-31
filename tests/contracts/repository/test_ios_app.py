@@ -36,6 +36,13 @@ def _patch(module: str) -> str:
     return (IOS / f"TelegramKit/Patches/Modules/{module}.patch").read_text(encoding="utf-8")
 
 
+def test_telegrams_source_is_not_kept_here() -> None:
+    """vendor-telegram-ui.sh makes all of Sources from the commit in UPSTREAM."""
+    kept = subprocess.run(["git", "ls-files", "apps/mobile/ios/TelegramKit/Sources"], cwd=ROOT,
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+    assert kept == []
+
+
 def test_the_projects_show_no_contacts() -> None:
     """Neither of Telegram's chat list screens reads the contacts it lists
     below a few chats, and neither opens New Message, a list of contacts."""

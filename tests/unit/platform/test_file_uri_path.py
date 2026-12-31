@@ -37,13 +37,6 @@ def test_a_page_on_this_computer_opens_by_its_uri(tmp_path, monkeypatch) -> None
     assert read == [str(page)]
 
 
-def test_a_workspace_uri_with_escapes_is_a_folder(tmp_path) -> None:
-    from openprogram.models.gateway.agents.fasttools.session import as_dir
-    folder = tmp_path / "my project"
-    folder.mkdir()
-    assert as_dir({"uri": folder.as_uri()}) == str(folder)
-
-
 def test_an_image_is_read_by_its_uri(tmp_path) -> None:
     from types import SimpleNamespace
     from openprogram.models.gateway.mcp.vision import image_source
@@ -74,8 +67,6 @@ _NAMES = ["C#proj", "100%25 done", "a%20b"] + (["what?"] if os.name != "nt" else
 def test_a_path_behind_file_without_escapes_is_the_path(tmp_path, name) -> None:
     from types import SimpleNamespace
 
-    from openprogram.models.gateway.agents.fasttools.session import as_dir
-    from openprogram.models.gateway.mcp.artifacts import Caller
     from openprogram.models.gateway.mcp.vision import image_source
     folder = tmp_path / name
     folder.mkdir()
@@ -84,11 +75,8 @@ def test_a_path_behind_file_without_escapes_is_the_path(tmp_path, name) -> None:
     picture = folder / f"{name}.png"
     picture.write_bytes(b"\x89PNG\r\n\x1a\n")
     call = SimpleNamespace(local=True)
-    for uri in [*_unescaped(folder), folder.as_uri()]:
-        assert as_dir(uri) == str(folder), uri
     for uri in [*_unescaped(picture), picture.as_uri()]:
         assert image_source(call, uri, "t").startswith("data:image/png;base64,"), uri
-        assert Caller().read_local(uri, 100) == picture.read_bytes(), uri
 
 
 def test_a_uri_escaped_but_for_the_hash_is_read_whole(tmp_path) -> None:

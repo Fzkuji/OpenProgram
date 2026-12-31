@@ -172,9 +172,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">阶段</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">1. 提取</th><td>写入模型上的一次调用，不带工具、不带工作区结构：一段简短说明加上带 ref 的对话，回复 JSON <code translate="no">{"facts": [{"fact", "refs"}]}</code>。用量 <code translate="no">call_label</code> 和历史阶段都是 <code translate="no">extract</code>。</td></tr>
+<tr><th scope="row">1. 提取</th><td>在 <code translate="no">memory.writer.extract_model</code>（未设置时回退到写入模型）上的一次调用，不带工具、不带工作区结构：一段简短说明加上带 ref 的对话，回复 JSON <code translate="no">{"facts": [{"fact", "refs", "scope"}]}</code>，其中 <code translate="no">scope</code> 为 <code translate="no">"project"</code> 或 <code translate="no">"personal"</code>。用量 <code translate="no">call_label</code> 和历史阶段都是 <code translate="no">extract</code>。</td></tr>
 <tr><th scope="row">无可保留</th><td>空列表就像写入器拒写一样结束这一批：打上标记，不调用工作区，也没有可校验的内容</td></tr>
-<tr><th scope="row">2. 整合</th><td>写入运行拿到这些事实，后面跟着完整对话，所以仍能精确引用，也能纠正提取的偏差</td></tr>
+<tr><th scope="row">2. 整合</th><td>写入运行拿到这些事实，后面跟着完整对话，所以仍能精确引用，也能纠正提取的偏差。当项目对话同时提取出项目级和个人级事实时，两个子集分别路由到对应层，避免把个人偏好混入项目记忆。写入器除暂存文件工具外，也可使用结构化 <code translate="no">ApplyRecords</code> 变更工具。</td></tr>
 <tr><th scope="row">回复读不懂</th><td>包在代码块或句子里的 JSON 照样读出；其他情况这一批原样进入第 2 阶段。调用本身失败则这次写入失败，按任何写入失败分类。</td></tr>
 </tbody>
 </table>
@@ -265,9 +265,9 @@
 <thead><tr><th scope="col">地图超预算</th><th scope="col">提示词里显示什么（<code translate="no">fit_map</code>）</th></tr></thead>
 <tbody>
 <tr><th scope="row">预算</th><td>6,000 字节减去 OpenProgram 之外写的文件列表。<a href="#project-memory">两层</a>时两份地图共用：项目的先放，个人的放进剩下的部分；剩余不足 1,500 字节时换成指向 <code translate="no">personal:MEMORY.md</code> 的一行</td></tr>
-<tr><th scope="row">整节保留</th><td>每个 <code translate="no">##</code> 小节放得下就整节保留，最近活跃的优先：活跃度是 <code translate="no">recent_events.jsonl</code> 里对该节提到的文件的最新改动；没被改动过的小节按文件顺序</td></tr>
+<tr><th scope="row">整节保留</th><td>每个 <code translate="no">##</code> 小节放得下就整节保留，按 <code translate="no">recent_events.jsonl</code> 中对该节所提及文件的最新改动确定性排序；未改过的小节保持文件顺序。<code translate="no">fit_map()</code> 不依赖易变的召回计数，使提示词前缀在轮次间保持缓存稳定。</td></tr>
 <tr><th scope="row">太长的小节</th><td>显示标题和开头几行，接着是“… (the rest of this section is in MEMORY.md)”</td></tr>
-<tr><th scope="row">省略的</th><td>在结尾一行列出名字，模型知道去打开 <code translate="no">MEMORY.md</code></td></tr>
+<tr><th scope="row">省略的</th><td>在结尾一行列出名字，模型知道去打开 <code translate="no">MEMORY.md</code>。<code translate="no">memory_guide.map_stats()</code> 向 API、Web 界面与 CLI 报告 <code translate="no">map_bytes</code>、<code translate="no">budget_bytes</code>、<code translate="no">truncated</code> 与 <code translate="no">dropped_sections</code>。</td></tr>
 <tr><th scope="row">同样输入，同样文本</th><td>结果确定，所以在地图或最近改动变化之前，提示词缓存一直有效</td></tr>
 </tbody>
 </table>
@@ -277,10 +277,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">来源</th><td><code translate="no">topics/core.md</code>，普通主题文件；没有根 <code translate="no">core.md</code></td></tr>
-<tr><th scope="row">预算</th><td>2,000 Token（<code translate="no">tiktoken</code> <code translate="no">o200k_base</code>）。只限制渲染，不拒绝写入。</td></tr>
-<tr><th scope="row">选取</th><td>按文件顺序直到下一段放不下；移动段落是普通编辑</td></tr>
-<tr><th scope="row">遗漏</th><td>仍有索引可检索；渲染报告用掉的 Token 和遗漏的 block ID</td></tr>
+<tr><th scope="row">来源</th><td><code translate="no">topics/core.md</code>，普通主题文件；没有根 <code translate="no">core.md</code>。因为每次会话都会直接注入而非按需召回，它豁免陈旧衰减。</td></tr>
+<tr><th scope="row">预算</th><td>通过 <code translate="no">memory.core.max_tokens</code> 配置（默认 2,000 Token，使用 <code translate="no">tiktoken</code> <code translate="no">o200k_base</code> 在去除证据脚注后的注入文本上计量）。只限制渲染，不拒绝写入。</td></tr>
+<tr><th scope="row">选取</th><td>显式置顶的块（存放在运行目录的 <code translate="no">core-pins.json</code>，经 Web 界面或 <code translate="no">POST /api/memory/core/pin</code> 管理）优先渲染，其余块按文件顺序排列直到下一段放不下。</td></tr>
+<tr><th scope="row">遗漏</th><td>仍有索引可检索；<code translate="no">CoreBlock</code> 向 <code translate="no">GET /api/memory/core</code>、Web 界面与 <code translate="no">openprogram memory core</code> 报告去脚注后的注入 Token、源文件 Token、置顶 ID 与被裁掉的块 ID。</td></tr>
 <tr><th scope="row">在提示词里</th><td>去掉证据脚注（<code translate="no">[^e-…]</code> 及其定义）：模型需要的是事实，事实依据的消息留在文件里，供 <code translate="no">memory_get</code> 读取</td></tr>
 </tbody>
 </table>
@@ -302,8 +302,8 @@
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">每个会话</th><td>各层的 <code translate="no">MEMORY.md</code>，项目在前：地图合起来按<a href="#the-memory-map">整节</a>放进 6,000 字节，每层核心段完整但不带脚注。<code translate="no">memory.core.inject</code> 可关闭。</td></tr>
-<tr><th scope="row">每个回合</th><td><code translate="no">search</code> 对该消息的结果，通过<a href="#recall">门槛</a>的至多 <code translate="no">memory.retrieval.top_k</code> 段（默认 5），共 2,500 字节以内</td></tr>
-<tr><th scope="row">按需</th><td><code translate="no">memory_*</code> 工具</td></tr>
+<tr><th scope="row">每个回合</th><td>对消息执行 <code translate="no">search</code>（短追问如“预算怎么说？”会在查询前结合近期对话上下文补全），通过<a href="#recall">门槛</a>的至多 <code translate="no">memory.retrieval.top_k</code> 段（默认 5），共 2,500 字节以内</td></tr>
+<tr><th scope="row">按需</th><td>常驻工具 <code translate="no">memory_search</code>、<code translate="no">memory_get</code>、<code translate="no">memory_update</code>，以及原生 <code translate="no">search_sessions</code>、<code translate="no">list_sessions</code> 和 <code translate="no">read_conversation</code> 用于原始聊天回溯</td></tr>
 </tbody>
 </table>
 <p class="note">前两项包在 <code translate="no">&lt;memory-context&gt;</code> 里，避免召回的事实被当作用户此刻的发言。</p>
@@ -367,7 +367,8 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead><tr><th scope="col">混合步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">候选</th><td>每个后端取所需命中数的五倍</td></tr>
-<tr><th scope="row">融合</th><td>Reciprocal Rank Fusion，<code translate="no">1 / (60 + rank)</code>，因为 BM25 和余弦没有共同尺度。单后端命中保留该名次；<code translate="no">matched_by</code> 标明后端。</td></tr>
+<tr><th scope="row">融合</th><td>带余弦相似度门槛和 BM25 分数归一化的校准加权融合，避免弱语义命中压过强词法匹配；<code translate="no">matched_by</code> 标明后端，<code translate="no">inspect.search(..., explain=True)</code> 向 Web 界面 Recall 测试面板和 <code translate="no">openprogram memory recall --explain</code> 暴露各项分数与过滤原因。</td></tr>
+<tr><th scope="row">中日韩编码器保护</th><td>当查询包含中日韩字符且当前嵌入模型仅支持英文（如 <code translate="no">all-minilm</code>）时，混合检索自动跳过失配的向量信号并改用 BM25 + 中日韩分词，防止无关向量命中混入。使用多语预设（<code translate="no">multilingual-e5-small</code>、<code translate="no">bge-small-zh</code>、<code translate="no">paraphrase-multilingual-minilm</code>）时对中日韩查询启用完整混合打分。</td></tr>
 <tr><th scope="row"><code translate="no">memory.retrieval.hybrid.weighting</code></th><td>Embedding 占比：<code translate="no">keyword</code> 0.3、<code translate="no">balanced</code> 0.5、<code translate="no">semantic</code> 0.7；<code translate="no">auto</code>（默认）含日期、引号短语或小写词后的大写名字时 0.3，否则 0.5</td></tr>
 <tr><th scope="row"><code translate="no">memory.retrieval.hybrid.file_boost</code></th><td>默认开启。按文件占融合总分的比例抬升其最佳命中，至多最高分的五分之一，避免别处一句碰巧的话排到前面。</td></tr>
 </tbody>
@@ -436,10 +437,11 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">用途</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">memory_search</code></th><td>按语义找段落及其聊天链接（<code translate="no">top_k</code> 至多 10，<code translate="no">path_prefix</code>）。<code translate="no">exact</code>：逐行查字面字符串，Agent 检索下的唯一模式。</td></tr>
-<tr><th scope="row"><code translate="no">memory_get</code></th><td>无路径：内容、分层、写入器健康。有路径：文件、章节或带脚注的块。<code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>：该消息及前后回合。</td></tr>
-<tr><th scope="row"><code translate="no">memory_update</code></th><td>创建、更新、删除或移动记录，<code translate="no">layer</code> 选项目或个人；用于用户要求立刻记住的内容或可见的错误。引用 <code translate="no">sources</code>，否则引用当前用户消息。</td></tr>
-<tr><th scope="row">仅写入器</th><td>暂存副本上的 Read、Write、Edit、Move、Delete、Grep、Glob，别的都没有。Read 一次可读多个文件（<code translate="no">file_paths</code>），Edit 一次可跨文件做多处修改（<code translate="no">edits</code>，要么全部生效要么都不生效）：每次调用都会重发整个运行的上下文，调用越少越省。没有“保存”工具：记录是写入器的事。</td></tr>
+<tr><th scope="row"><code translate="no">memory_search</code></th><td>常驻工具。按语义找段落及其聊天链接（<code translate="no">top_k</code> 至多 10，<code translate="no">path_prefix</code>，并支持按 <code translate="no">layer</code> 过滤 <code translate="no">project</code> 或 <code translate="no">personal</code>）。<code translate="no">exact</code>：逐行查字面字符串，Agent 检索下的唯一模式。</td></tr>
+<tr><th scope="row"><code translate="no">memory_get</code></th><td>常驻工具。无路径：精简且有上限的内容概览、分层与写入器健康。有路径：文件、章节或带脚注的块（显式读取 Topic 会向 <code translate="no">recall-usage.json</code> 记录使用引用）。<code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>：该消息及前后回合。</td></tr>
+<tr><th scope="row"><code translate="no">memory_update</code></th><td>常驻工具。同时支持轻量简写（<code translate="no">remember</code> / <code translate="no">content</code>、可选 <code translate="no">topic_path</code>、默认 <code translate="no">undated</code> 的 <code translate="no">time</code>、<code translate="no">forget_id</code> 与显式 <code translate="no">layer</code> / <code translate="no">scope</code>）以及结构化 <code translate="no">memory_changes[]</code> 批次（创建、更新、删除、移动）。即使项目记忆为空，显式 <code translate="no">layer="personal"</code> 也会严格写入个人层。</td></tr>
+<tr><th scope="row"><code translate="no">search_sessions</code>、<code translate="no">list_sessions</code>、<code translate="no">read_conversation</code></th><td>基于 <code translate="no">search.sqlite</code> 的常驻历史检索工具，用无损原始记录补足提炼后的记忆：<code translate="no">search_sessions</code> 默认跳过工具输出噪声，<code translate="no">list_sessions</code> 按项目或 Agent 浏览近期会话，<code translate="no">read_conversation(find=..., around_message_id=...)</code> 直接跳转到匹配轮次及前后上下文。</td></tr>
+<tr><th scope="row">仅写入器</th><td>暂存副本上的 Read、Write、Edit、Move、Delete、Grep、Glob 与 <code translate="no">ApplyRecords</code>，别的都没有。Read 一次可读多个文件（<code translate="no">file_paths</code>），Edit 一次可跨文件做多处修改（<code translate="no">edits</code>，要么全部生效要么都不生效）：每次调用都会重发整个运行的上下文，调用越少越省。</td></tr>
 </tbody>
 </table>
 <p>写入器没有 shell，照 Claude Code 的记忆工具：查看、创建、替换、插入、删除、重命名，只限记忆目录。有 shell 时，迷路的写入器在 <code translate="no">~/Projects</code> 里 grep 自己的报错。</p>
@@ -603,9 +605,9 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row">每次写入一份步数预算</th><td>一次写入和它的修复、重做轮次共用写入器的步数上限 <code translate="no">MemoryConfig.max_turns</code>（20）。写入本身可用全部；之后每轮用剩下的，至少 3 步；用完就不再开新轮。修复后仍是同一个问题的轮次不再重复。</td></tr>
 <tr><th scope="row">预算用完</th><td>修改仍不通过时抛出 <code translate="no">COMMIT_REJECTED</code>：什么也不安装，回合不打标记，每一轮都记在运行历史里。为什么只给一份：过去每一轮都拿到完整的步数和提示，实测一批两条消息的写入跑了七轮、每轮都到 20 步上限，约 140 步。</td></tr>
 <tr><th scope="row">先提取</th><td>没有值得保留内容的批次只花一次不带工具和工作区的短调用（<code translate="no">call_label</code> 为 <code translate="no">extract</code>，运行历史里阶段为 <code translate="no">extract</code>）；见<a href="#two-phases">两个阶段</a></td></tr>
-<tr><th scope="row">每份记忆的整理上限（<code translate="no">budget.py</code>）</th><td><code translate="no">memory.organize.daily_tokens</code>，默认 300,000，0 为关闭；用 <code translate="no">openprogram config set</code> 设置，设置页不显示。每份记忆（个人、每个项目、每个 Agent）各算各的：读它自己的 <code translate="no">agent-history.jsonl</code>，累加本地当天 <code translate="no">organize*</code> 和 <code translate="no">regroup</code> 阶段的输入加输出 Token，失败的运行也记 Token。</td></tr>
+<tr><th scope="row">每份记忆的整理上限（<code translate="no">budget.py</code>）</th><td><code translate="no">memory.organize.daily_tokens</code>，默认 300,000，0 为关闭；可在设置页或通过 <code translate="no">openprogram config set</code> 配置。每份记忆（个人、每个项目、每个 Agent）各算各的：读它自己的 <code translate="no">agent-history.jsonl</code>，累加本地当天 <code translate="no">organize*</code> 和 <code translate="no">regroup</code> 阶段的输入加输出 Token，失败的运行也记 Token。</td></tr>
 <tr><th scope="row">到达上限</th><td>阈值触发的整理返回 <code translate="no">capped</code>，计数不清零；整理到一半用完，剩下的文件留在 <code translate="no">organize_pending</code>，下次排最前；夜间的归类和拆分也在每一步前检查。只停这一份记忆，别的照常。</td></tr>
-<tr><th scope="row">为什么只限整理</th><td>写入每次有一份步数预算、一次一批，量随对话走；停掉写入不省钱，只是推迟。没有边界的是整理：故障时它会一遍遍重跑，出故障的日子测得 55M 到 85M，其中大头是整理。按记忆分开算，一个忙的项目到顶不会拖住其他记忆。正常一天整理用得不到 1M，3M 留足余量。</td></tr>
+<tr><th scope="row">为什么只限整理</th><td>写入每次有一份步数预算、一次一批，量随对话走；停掉写入不省钱，只是推迟。没有边界的是整理：故障时它会一遍遍重跑，出故障的日子测得 55M 到 85M，其中大头是整理。按记忆分开算，一个忙的项目到顶不会拖住其他记忆。正常一天的整理远低于 300,000 Token。</td></tr>
 <tr><th scope="row">运行历史</th><td>运行目录里的 <code translate="no">agent-history.jsonl</code>：每次运行记 <code translate="no">ts</code>、<code translate="no">stage</code>、<code translate="no">model</code>、<code translate="no">input_tokens</code>、<code translate="no">output_tokens</code>、<code translate="no">steps</code>、<code translate="no">stop_reason</code> 和每次工具调用，提示词截到 4,000 字符；超过 20 MB 移到 <code translate="no">.1</code>。用量事件把阶段记在 <code translate="no">call_label</code> 里。</td></tr>
 <tr><th scope="row">模型评测</th><td><code translate="no">scripts/benchmarks/memory_models.py --models …</code> 或 <code translate="no">--enabled</code>：把固定的对话（一条偏好、一个决定、一段闲聊）通过真实的两阶段写入器写进一份全新的记忆。事实写入、闲聊不写、BM25 能召回每条事实、每次写入（各轮合计）不超过 12 步和 120K Token，模型才算通过；任何模型不通过就退出码 1。依赖新模型前先跑它。</td></tr>
 </tbody>
@@ -623,7 +625,6 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">system_prompt(tier=)</code></th><td>会话开始；返回已包好的文本</td></tr>
 <tr><th scope="row"><code translate="no">search(query, session_id=, tier=)</code></th><td>每个回合之前；返回已包好的文本</td></tr>
 <tr><th scope="row"><code translate="no">write(messages, session_id=, force=)</code></th><td>每个回合之后，以及会话边界</td></tr>
-<tr><th scope="row"><code translate="no">extract_before_discard(messages)</code></th><td>上下文压缩之前。不存任何东西：说明将丢弃的消息里什么该进摘要。</td></tr>
 <tr><th scope="row"><code translate="no">reorganize(**kwargs)</code></th><td>每晚</td></tr>
 </tbody>
 </table>
@@ -648,7 +649,8 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">backend.py</code></th><td><code translate="no">MemoryBackend</code>，约定</td></tr>
 <tr><th scope="row"><code translate="no">local_backend.py</code></th><td><code translate="no">LocalMemoryBackend</code>，随产品提供的实现</td></tr>
 <tr><th scope="row"><code translate="no">__init__.py</code></th><td><code translate="no">get_backend()</code>、<code translate="no">set_backend()</code></td></tr>
-<tr><th scope="row"><code translate="no">store.py</code></th><td>记忆位置；旧布局迁移</td></tr>
+<tr><th scope="row"><code translate="no">store.py</code>、<code translate="no">store_migrations.py</code></th><td>记忆位置；旧布局与直接引用聊天的迁移</td></tr>
+<tr><th scope="row"><code translate="no">_io.py</code></th><td>带严格权限的公共原子 JSON/文件写入辅助函数</td></tr>
 <tr><th scope="row"><code translate="no">workspace_layout.py</code></th><td>Runtime 在工作区内占用的名称</td></tr>
 <tr><th scope="row"><code translate="no">chat_references.py</code></th><td>引用、链接、可引用范围、摘录</td></tr>
 <tr><th scope="row"><code translate="no">references.py</code></th><td>当前 Topic 块的只读引用</td></tr>
@@ -665,7 +667,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">retrieval/</code></th><td><code translate="no">index.py</code> 和 <code translate="no">words.py</code>（<a href="#search-index">检索索引</a>）、BM25、embedding、<code translate="no">fusion.py</code>、<code translate="no">layers.py</code></td></tr>
 <tr><th scope="row"><code translate="no">markdown/</code></th><td>Topic 格式</td></tr>
 <tr><th scope="row"><code translate="no">prompts/</code></th><td>给写入器的提示</td></tr>
-<tr><th scope="row"><code translate="no">runtime/</code></th><td>节点标记、阈值、派生视图、写入器状态</td></tr>
+<tr><th scope="row"><code translate="no">runtime/</code></th><td>节点标记、阈值、派生视图、<code translate="no">core_pins.py</code>、写入器状态</td></tr>
 <tr><th scope="row"><code translate="no">writer_agent.py</code></th><td>写入器结果类型；Runtime 注册写入器的钩子</td></tr>
 </tbody>
 </table>
@@ -708,8 +710,6 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row">正文里提到被移动的文件</th><td>笔记里“见 acme-applications.md”这样的句子不是链接，保留旧名；只有链接和地图跟着移动</td></tr>
 <tr><th scope="row">用模型验证分组</th><td>决定分组的 agent 运行由脚本化 agent 的测试覆盖；代码判断不了分组对不对，只能判断没有违反规则</td></tr>
 <tr><th scope="row">模型评测里的整理</th><td><code translate="no">memory_models.py</code> 只检查写入和召回；新模型上的整理没有测量</td></tr>
-<tr><th scope="row">重排 <code translate="no">topics/core.md</code></th><td>超预算后到达的段落可检索但不渲染；夜间任务不了解预算</td></tr>
-<tr><th scope="row">渲染报告</th><td>无人读取，超预算只能靠读文件发现</td></tr>
 <tr><th scope="row">分词器</th><td>预算是近似值：<code translate="no">o200k_base</code> 不是每个模型的分词器</td></tr>
 <tr><th scope="row">按权限层脱敏核心段</th><td><code translate="no">system_prompt</code> 接受 <code translate="no">tier</code>，但渲染相同的 <code translate="no">MEMORY.md</code></td></tr>
 </tbody>

@@ -100,7 +100,7 @@
 </table>
 <ul>
 <li>协调属于执行控制。服务器和 JobRunner 可调用同一幂等入口，但不各自决策。UI 孤儿清理只修复派生投影。<code translate="no">Goal.after_terminal</code> 只为当前版本提交续跑。</li>
-<li>客户端发送队列中的消息优先：客户端上报后，续跑最多让步 15 秒，其间用户轮次的准入在 Goal 锁下取代续跑。</li>
+<li>Worker <a href="../../ui/turn-lifecycle/send-queue-reliability.zh.html#waiting-messages">为该分支保存</a>的消息优先。自己保存队列的客户端上报后，续跑最多让步 15 秒，其间用户轮次的准入在 Goal 锁下取代续跑。</li>
 <li>临时故障用持久重试时间和有界退避，不做空转模型调用。持续故障保留待恢复记录，显示错误及重试、暂停和结束。</li>
 </ul>
 </details>
@@ -214,11 +214,11 @@
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">创建时</th><td>保留目标，提取可验证需求，只在歧义影响范围时才询问。每个需求都有证据检查点。简单任务可不用 Todo；编辑 Todo 绝不移除需求。</td></tr>
-<tr><th scope="row">进入 <code translate="no">verifying</code></th><td>worker 提交候选，或必需 Todo 全部完成但未验证。普通轮次不运行判官。先检查修订、必需 Todo、子任务和相关未知副作用。完成文本不是事实。</td></tr>
+<tr><th scope="row">进入 <code translate="no">verifying</code></th><td>worker 提交候选，或必需 Todo 全部完成但未验证。普通轮次不运行判官。先检查修订、必需 Todo、子任务和相关未知副作用。本对话的其他执行还在运行时，Goal 休息（<code translate="no">phase: resting</code>），等它们结束后重新提交候选。Goal 启动的后台程序不阻止验收；验收者会收到它们的列表，并判断目标是否需要它们的结果。完成文本不是事实。</td></tr>
 <tr><th scope="row">审查</th><td>独立只读轮次对每项需求返回 met、unmet 或 unknown 及证据。确定性需求读测试回执、文件版本和运行状态；语义需求用模型审查。测试遵循普通审批和预算。缺证据则回到工作。</td></tr>
 <tr><th scope="row">提交</th><td>仅限当前 <code translate="no">goal_id</code>、修订和已验证结果版本。重新检查证据和控制版本。受控产物用版本或摘要；外部事实保留时间和回执。</td></tr>
 <tr><th scope="row">之后</th><td>只代表验证时成立。不监控、不重开。人工豁免必须是带原因的显式修订。验收也可能出错。</td></tr>
-<tr><th scope="row">无进展</th><td>按结果和证据判断，不看工具次数。没有工具调用的自动轮次会让下一个提示带警告；连续第二次则以 <code translate="no">stalled</code> 停止（<code translate="no">IDLE_ROUND_LIMIT</code> 为 2）。</td></tr>
+<tr><th scope="row">无进展</th><td>按结果和证据判断，不看工具次数。没有工具调用的自动轮次会让下一个提示带警告；连续第二次则以 <code translate="no">stalled</code> 停止（<code translate="no">IDLE_ROUND_LIMIT</code> 为 2）。验收未通过时记录缺少什么；下一次验收说明缺的是否仍是同一项，连续第三次以 <code translate="no">stalled</code> 停止并写明原因（<code translate="no">SAME_REASON_LIMIT</code> 为 3）。验收回答不是完整评估时只重新验收，适用同一上限。</td></tr>
 <tr><th scope="row"><code translate="no">blocked</code></th><td>同一真实阻塞在至少三个 Goal 轮次中重复，且没有独立工作</td></tr>
 <tr><th scope="row">等待</th><td>有存活句柄时等待，不做空转模型轮次。持久等待保存 <code translate="no">work_id</code>、修订、句柄、观察版本和消费键。通知仅在意图为 run、版本匹配且无当前执行时准入一次。对账在最早的等待截止时间和运行表变化时醒来，处理到期或可恢复的等待。暂停、取消或修订使唤醒失效但保留结果。查询超时不代表操作已停止。</td></tr>
 </tbody>
@@ -232,9 +232,9 @@
 <tr><th scope="row">流</th><td>累计用量推进每次尝试的水位。持久写入后才更新投影。临时失败用同一键重试。迟到回执仍归原 Goal。</td></tr>
 <tr><th scope="row">显示</th><td>token 和价格分开存；价格变化不改历史。估算、已知值和未知项分开显示：“已知 $0.42；另有 1 个请求用量未知。”</td></tr>
 <tr><th scope="row">活动时间</th><td>来自持久的开始和停止记录，不含暂停和停机。丢失的执行者保留最后心跳，显示下限和未知区间。迟到用量不重启计时。无法验证的显式时间限制会停止准入。</td></tr>
-<tr><th scope="row">预算</th><td>默认无限。设有硬费用预算时，未知价格或用量会暂停付费准入并说明原因。可计算时预留最大金额；否则不承诺防超支。账本重载后、恢复和验收前重新检查。</td></tr>
-<tr><th scope="row">后台 Job</th><td>Goal 身份在真实调用方准入时保存，启动时恢复。跨会话调用保留调用方来源，不建跨会话父级。Goal 和 Job 在 <code translate="no">usage.db</code> 共享开始和结算事务；回执保存 Job 预留，重启后可重建计量。未知 token 和费用分别预留；部分数据只记下限。过期未启动的预留不能分发；已启动的请求不释放。硬预算只接受审计过的限制、显式价格和服务等级。</td></tr>
-<tr><th scope="row">外部引擎</th><td>按回合或子 Job 绑定的 Goal 身份检查真实预算。设置了令牌、费用或时长上限时，<a href="../../integrations/harness-engines.zh.html#capabilities">外部引擎</a>在派发前拒绝任务。无上限时，Goal 保留原生请求小计并将总用量标为未知。以后若增加令牌或费用上限，过往用量仍然未知时会拒绝新请求。</td></tr>
+<tr><th scope="row">预算</th><td>默认无限。费用预算只计实际花费：订阅覆盖的调用计为零，未知价格显示为未知，不会因此停止。可计算时预留最大金额；否则不承诺防超支。账本重载后、恢复和验收前重新检查。</td></tr>
+<tr><th scope="row">后台 Job</th><td>Goal 身份在真实调用方准入时保存，启动时恢复。跨会话调用保留调用方来源，不建跨会话父级。Goal 和 Job 在 <code translate="no">usage.db</code> 共享开始和结算事务；回执保存 Job 预留，重启后可重建计量。未知 token 和费用分别预留；部分数据只记下限。过期未启动的预留不能分发；已启动的请求不释放。token 硬预算只接受审计过的限制。</td></tr>
+<tr><th scope="row">外部引擎</th><td>按回合或子 Job 绑定的 Goal 身份检查真实预算。设置了令牌或时长上限时，<a href="../../integrations/harness-engines.zh.html#capabilities">外部引擎</a>在派发前拒绝任务。费用上限不会拒绝，因为外部引擎的费用未知。Goal 保留原生请求小计并将总用量标为未知。以后若增加令牌上限，过往用量仍然未知时会拒绝新请求。</td></tr>
 <tr><th scope="row">暂停过的轮次</th><td>为等待回答或审批而暂停、之后继续的回复是同一条回复。它的记录统计整个轮次的每个模型请求和 token，暂停前后都算。费用和 Goal 的总量来自每个请求结束时写入账本的回执，所以不会重复计费。</td></tr>
 </tbody>
 </table>
@@ -285,7 +285,7 @@
 <tr><th scope="row">这里不续跑</th><td>用户停止的轮次保持停止。被重启打断的轮次按<a href="#restart-contract">自动恢复</a>处理。Goal 预算用完时等待调高上限。不是人输入的 Goal（always-on、check-in、定时、交接）由它的 Agent 在唤醒时重启，受该 Agent 的每日预算约束。</td></tr>
 <tr><th scope="row">等待</th><td>先 5 秒，再 30 秒，再 2 分钟；模型服务要求的重试时间更长时按它来。等待只存在进程内存里：重启后下一次读取 Goal 会重新开始等待。失败次数随 Goal 保存。</td></tr>
 <tr><th scope="row">下一轮</th><td>就是完成一轮之后本来会开始的那一轮：沿用失败轮次的请求信封和分支，使用续跑提示，排队中的用户消息优先。等待期间 Goal 被继续、修改或结束时，不启动任何轮次。</td></tr>
-<tr><th scope="row">验收轮次失败</th><td>同一个完成候选从失败的轮次重新提交，下一轮直接验收，不重做工作。暂时无法验收时（还有工作在跑、有结果未知的操作），Goal 以该原因暂停。失败轮次的通知重复到达时，不做任何判定。</td></tr>
+<tr><th scope="row">验收轮次失败</th><td>同一个完成候选从失败的轮次重新提交，下一轮直接验收，不重做工作。本对话还有其他工作在运行时，Goal 先休息；有结果未知的操作时，以该原因暂停。失败轮次的通知重复到达时，不做任何判定。</td></tr>
 </tbody>
 </table>
 <p class="note">Codex 在线程空闲时续跑活动的 Goal，控制面设为 <code translate="no">usage_limited</code> 或 <code translate="no">budget_limited</code> 后停止。Claude Code 在临时错误后保留 Goal，遇到无法恢复的认证、余额、无法压缩的溢出或模型错误时清除它。</p>

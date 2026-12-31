@@ -820,7 +820,9 @@ class _Fold:
         if not session.first:
             first = next((turn for turn in session.turns if not is_control(turn)), None)
             self.opening = first.user_text if first is not None else ""
+        explicit = titles.get("custom") or titles.get("ai") or titles.get("summary") or ""
         session.title = _pick_title(titles, self.opening)
+        session.title_is_fallback = not explicit
         if session.turns and is_control(session.turns[-1]):
             return replace(session, turns=session.turns[:-1])
         return session

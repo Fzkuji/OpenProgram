@@ -49,7 +49,7 @@ function startTurn(sid, msgId, executionId) {
     { id: msgId, role: "user", rowKind: "user", content: "go", status: "done" },
     { id: `${msgId}_reply`, role: "assistant", rowKind: "assistant", content: "", status: "running" },
   ]);
-  useSessionStore.getState().setRunningTaskFor(sid, { session_id: sid, msg_id: msgId, execution_id: executionId }, "never");
+  useSessionStore.getState().setRunningTaskFor(sid, { session_id: sid, msg_id: msgId, execution_id: executionId });
 }
 
 test("an error frame for the running turn frees the session", async () => {
@@ -74,7 +74,7 @@ test("a late error after the reply settled changes nothing", async () => {
   startTurn("s_done", "m3", "e3");
   rows.patchRow("s_done", "m3_reply", { status: "done" });
   response("s_done", { type: "result", msg_id: "m3", content: "ok" });
-  useSessionStore.getState().setRunningTaskFor("s_done", { session_id: "s_done", msg_id: "m3", execution_id: "e3" }, "never");
+  useSessionStore.getState().setRunningTaskFor("s_done", { session_id: "s_done", msg_id: "m3", execution_id: "e3" });
   response("s_done", { type: "error", msg_id: "m3", content: "compaction failed" });
   await settle();
   assert.equal(rows.readRow("s_done", "m3_reply").status, "done");

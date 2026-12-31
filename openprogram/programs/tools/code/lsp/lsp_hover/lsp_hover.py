@@ -5,11 +5,7 @@ from typing import Any
 
 from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
-from openprogram.programs.tools.code.lsp.shared import (
-    mesh_lsp_query,
-    prepare,
-    resolve_position,
-)
+from openprogram.programs.tools.code.lsp.shared import prepare, resolve_position
 
 
 def _format_hover_contents(contents: Any) -> str:
@@ -30,9 +26,6 @@ def _hover_impl(
     column: int | None = None,
     symbol: str = "",
 ) -> str:
-    mesh_res = mesh_lsp_query("hover", file, line=line, column=column or 1)
-    if mesh_res is not None:
-        return mesh_res
     file = drive_path(file)
     server, uri, error = prepare(file)
     if error:

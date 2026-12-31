@@ -12,7 +12,7 @@ import logging
 import os
 from collections.abc import Iterator
 
-from openprogram.host._platform.language import Both
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.facts import host as host_facts
 from openprogram.state.files.search_scope import SKIPPED_FOLDERS
@@ -105,7 +105,22 @@ def put_away(worktree: Worktree) -> bool:
 
 
 def told(worktree: Worktree) -> str:
-    """A sentence about them for who removed the worktree, or ``""``."""
+    """What was left of the worktree, for who removed it: its commits, and what Git ignored. ``""`` for nothing."""
+    parts = [part for part in (_told_commits(worktree), _told_results(worktree)) if part]
+    return Both(" ".join(parts), "".join(chinese_of(part) for part in parts)) if parts else ""
+
+
+def _told_commits(worktree: Worktree) -> str:
+    if not worktree.discarded_commits:
+        return ""
+    last = worktree.discarded_commits[0][:12]
+    return Both(f"Its commits were merged nowhere. The last one, {last}, stays reachable for 30 days: "
+                f"`git branch <name> {last}` in {worktree.source_repo} brings them back.",
+                f"它的提交没有合并到任何地方。最后一个提交 {last} 会保留 30 天：在 {worktree.source_repo} 中运行 "
+                f"`git branch <名称> {last}` 可以找回。")
+
+
+def _told_results(worktree: Worktree) -> str:
     if not worktree.results:
         return ""
     def listed(names: list[str]) -> tuple[str, str]:

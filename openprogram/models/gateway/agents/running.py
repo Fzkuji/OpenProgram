@@ -26,8 +26,6 @@ app (:func:`runs_script`): it outlives a quit by design.
 Whether a command runs (:func:`any_running`) can't be asked on Windows, so
 there anything may run: every caller is the advice an agent needs after a
 change ("restart Codex"), which a Windows answering no would drop silently.
-A desktop app that writes its settings back while it runs is looked up by
-its executable's name there (:func:`win_pids`), to refuse a change it would undo.
 """
 from __future__ import annotations
 
@@ -176,13 +174,6 @@ def any_running(*patterns: str) -> bool:
     return any(running(pattern) for pattern in patterns)
 
 
-def win_pids(*exes: str) -> list[int]:
-    """Windows: the ids of the processes whose executable is one of ``exes``,
-    case aside, in order. A process that can't be read is left out, so none
-    found is no proof that nothing runs."""
-    return sorted({proc.pid for exe in exes for proc in win_procs(exe)})
-
-
 # What is the app's own process (magpie runsScript, appProcs)
 
 def runs_script(cmd: str, exe: str = "") -> bool:
@@ -258,23 +249,14 @@ class Restartable:
 #: The agents whose desktop app their row restarts, by id. Claude Desktop on
 #: Windows is claude.exe from Squirrel's %LOCALAPPDATA%\AnthropicClaude (a
 #: stub beside app-<version>\claude.exe) or its MSIX, never Claude Code's
-#: claude.exe elsewhere; WorkBuddy is WorkBuddy.exe, never WorkBuddy AI's
-#: (whose Windows build wasn't to hand: no Restart there); OpenMausBot reads
-#: its engines once at start; PI-Desktop's window lists its providers once at
-#: start (its Windows build wasn't to hand: no Restart there); Antigravity's per-user
+#: claude.exe elsewhere; Antigravity's per-user
 #: Programs\antigravity\Antigravity.exe. ``codex-app`` is the Codex app's own
 #: reopen after its error page (``codex_app.relaunch_app``, magpie
-#: codex_app.go), on macOS only. The editors (VS Code and its builds), OpenBot
-#: and NewMax are none of them: they read their settings again as they run.
+#: codex_app.go), on macOS only.
 RESTART_APPS: dict[str, Restartable] = {
     "claude_desktop": Restartable("claude.exe", lambda image: _win_base(image, "claude.exe") and (
         _win_has(image, "\\AnthropicClaude\\") or _win_has(image, "\\WindowsApps\\Claude_")
         or _win_has(image, "\\WindowsApps\\AnthropicPBC.Claude_"))),
-    "workbuddy": Restartable("WorkBuddy.exe", lambda image: _win_base(image, "WorkBuddy.exe")
-                             and not _win_has(image, "WorkBuddy AI") and not _win_has(image, "WorkBuddy-AI")),
-    "workbuddy-ai": Restartable(),
-    "pi_desktop": Restartable(),
-    "openmausbot": Restartable("OpenMausBot.exe", lambda image: _win_base(image, "OpenMausBot.exe")),
     "antigravity": Restartable("Antigravity.exe", lambda image: _win_base(image, "Antigravity.exe")
                                and _win_has(image, "\\antigravity\\")),
     "codex-app": Restartable(),
@@ -285,19 +267,15 @@ RESTART_APPS: dict[str, Restartable] = {
 
 def _quit_done(agent: Any) -> None:
     """What runs once the agent's app has quit and before it opens again
-    (magpie ``appQuitDone``): its own ``Agent.after_quit`` (OpenMausBot's
-    bots moved to the engine as it is now), and for the Codex app its
-    projects carried to its other accounts while it can't write over them
+    (magpie ``appQuitDone``): for the Codex app its projects carried to its
+    other accounts while it can't write over them
     (``codex_app.app_quit_done``). A failure is logged; the app still opens."""
     import logging
     from ..codex import app as codex_app
-    for run in (getattr(agent, "after_quit", None), lambda: codex_app.app_quit_done(agent.id)):
-        if run is None:
-            continue
-        try:
-            run()
-        except Exception:  # noqa: BLE001 - one hook's failure keeps the app from opening no more
-            logging.getLogger(__name__).exception("after-quit of %s", agent.id)
+    try:
+        codex_app.app_quit_done(agent.id)
+    except Exception:  # noqa: BLE001 - a failure must not keep the app from opening
+        logging.getLogger(__name__).exception("after-quit of %s", agent.id)
 
 
 # Windows' processes (magpie winProc); the Win32 calls are winproc.py's
@@ -406,6 +384,40 @@ def find_app(app: App, *, fresh: bool = False) -> Optional[AppRun]:
             up = max(seconds for seconds, _ in found)
             return AppRun(bundle, exe, time.time() - up)
     return None
+
+
+def app_pids(agent_id: str) -> list[int]:
+    """The main processes of every copy of an agent's desktop app running now (its builds, and one on
+    a folder of its own too): while there is one, its files are its to write. Raises ``OSError`` or
+    ``subprocess.SubprocessError`` where that can't be told."""
+    if agent_id == "claude_desktop":
+        from .claude_desktop import APP
+        apps: tuple[App, ...] = (APP,)
+    else:
+        from .desktop_apps import apps_of
+        apps = apps_of(agent_id)
+    if sys.platform == "win32":
+        spec = RESTART_APPS.get(agent_id)
+        found = win_procs(spec.win_exe) if spec is not None and spec.win is not None else [
+            proc for app in apps if app.win for proc in win_procs(app.win.rpartition("/")[2])]
+        return [proc.pid for proc in found
+                if (spec is None or spec.win is None or spec.win(proc.image)) and not runs_script(proc.cmd, proc.image)]
+    if sys.platform == "darwin":
+        programs = [str(exe) for app in apps for bundle in app_bundles(app) if (exe := _executable(bundle)) is not None]
+    else:
+        programs = [f"{folder}/{app.linux_exe}" for app in apps if app.linux_exe for folder in app.linux_dirs]
+    pids = []
+    for program in programs:
+        # macOS leaves out what this process was started from, unless ``-a`` asks for it.
+        out = subprocess.run(["pgrep", "-alf" if sys.platform == "darwin" else "-af", "^" + re.escape(program) + "( |$)"],
+                             capture_output=True, text=True, timeout=10)
+        if out.returncode > 1:      # 1: none runs; above it, pgrep itself failed
+            raise subprocess.SubprocessError(out.stderr.strip() or "pgrep failed")
+        for line in out.stdout.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if pid.isdigit() and " --type=" not in command and not runs_script(command, program):
+                pids.append(int(pid))
+    return pids
 
 
 def _find(agent: Any, *, fresh: bool = False) -> Optional[AppRun]:

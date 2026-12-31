@@ -171,7 +171,7 @@ class Backend:
                         data["session_id"] = session
             return frames
         if action in ("framework_interface_register", "set_window_hidden", "mark_session_read",
-                      "set_attended", "reminder_shown", "webtab_register", "predict_next_prompt"):
+                      "set_attended", "webtab_register", "predict_next_prompt"):
             return []
         if action == "project_folder_size":
             return [{"type": "project_folder_size_result", "data": {

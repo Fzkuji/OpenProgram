@@ -19,11 +19,13 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { FilePathMenuContent } from "@/components/files/file-path-menu";
+import { chatFilesHere } from "@/lib/files/files-here";
 import { absRawFileUrl, useCurrentProject } from "@/lib/files/files-shared";
-import { lookupFilePaths } from "@/lib/files/file-path-lookup";
+import { lookupPathTargets } from "@/lib/files/file-path-lookup";
 import { placeEnd } from "@/lib/files/file-place";
 import { openLocalFile } from "@/lib/files/open-local-file";
 import { codeSpanPath, fileName, imageSrcPath, linkHrefPath, localPathHref, locationLine, mediaKindForPath, type MediaKind } from "@/lib/files/prose-file-paths";
+import { canRevealFiles, openFolderInFileManager } from "@/lib/files/reveal-file";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 
@@ -68,11 +70,17 @@ export function proseCandidates(root: ParentNode): Candidate[] {
   return found;
 }
 
-/** Turn a confirmed candidate into a file link. A markdown link keeps its
- *  text and loses its address, so no path of it reaches the browser; a
- *  code span is wrapped, keeping its code look. `line` is where an editor
- *  opens the file, `section` what the viewer shows of it. */
-export function markFileLink(element: HTMLElement, absolutePath: string, line?: number, section?: string): void {
+/** Turn a confirmed candidate into a file or folder link. A markdown link
+ *  keeps its text and loses its address, so no path of it reaches the
+ *  browser; a code span is wrapped, keeping its code look. `line` is where
+ *  an editor opens the file, `section` what the viewer shows of it. */
+export function markFileLink(
+  element: HTMLElement,
+  absolutePath: string,
+  line?: number,
+  section?: string,
+  kind: "file" | "folder" = "file",
+): void {
   const link = element.tagName === "A" ? element : element.ownerDocument.createElement("a");
   if (link !== element) {
     element.replaceWith(link);
@@ -81,6 +89,8 @@ export function markFileLink(element: HTMLElement, absolutePath: string, line?: 
   link.removeAttribute("href");
   link.classList.add(LINK);
   link.dataset.filePath = absolutePath;
+  if (kind === "folder") link.dataset.fileKind = "folder";
+  else delete link.dataset.fileKind;
   if (line) link.dataset.fileLine = String(line);
   if (section) link.dataset.fileSection = section;
   link.setAttribute("role", "link");
@@ -166,6 +176,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
   const project = useCurrentProject({ sessionId: sessionId ?? null, chatKey: null });
   const ref = useRef<HTMLElement>(null);
   const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [menuKind, setMenuKind] = useState<"file" | "folder">("file");
   const [menuLine, setMenuLine] = useState<number | undefined>(undefined);
   const [menuSection, setMenuSection] = useState<string | undefined>(undefined);
 
@@ -178,17 +189,18 @@ export function ProseFileLinks({ sessionId, settled, children }: {
       frame = 0;
       const found = proseCandidates(root);
       if (!found.length) return;
-      void lookupFilePaths(sessionId, found.map(item => item.path)).then(answers => {
+      void lookupPathTargets(sessionId, found.map(item => item.path)).then(answers => {
         if (!live) return;
+        const canOpenFolders = chatFilesHere(sessionId) && canRevealFiles();
         for (const { element, path, line, section } of found) {
-          const file = answers.get(path);
+          const match = answers.get(path);
           if (!element.isConnected) continue;
           if (element.tagName === "IMG") {
             const img = element as HTMLImageElement;
-            if (file) {
-              const kind = mediaKindForPath(file);
-              if (kind) markFileMedia(img, file, sessionId, kind, text("Preview", "预览"));
-              else markFileImage(img, file, sessionId);
+            if (match?.kind === "file") {
+              const kind = mediaKindForPath(match.path);
+              if (kind) markFileMedia(img, match.path, sessionId, kind, text("Preview", "预览"));
+              else markFileImage(img, match.path, sessionId);
             } else if (img.hasAttribute("data-local-src") || mediaKindForPath(path)) {
               const fallback = element.ownerDocument.createElement("span");
               fallback.className = "md-local-img-missing";
@@ -197,8 +209,12 @@ export function ProseFileLinks({ sessionId, settled, children }: {
               fallback.textContent = img.getAttribute("alt") || path;
               img.replaceWith(fallback);
             }
-          } else if (file) {
-            markFileLink(element, file, line, section);
+          } else if (match?.kind === "file") {
+            markFileLink(element, match.path, line, section);
+          } else if (match?.kind === "folder") {
+            if (canOpenFolders || (element.tagName === "A" && localPathHref(element.getAttribute("href") ?? ""))) {
+              markFileLink(element, match.path, undefined, undefined, "folder");
+            }
           }
         }
       });
@@ -213,24 +229,37 @@ export function ProseFileLinks({ sessionId, settled, children }: {
 
   const open = (path: string, section?: string) => { if (sessionId) openLocalFile(path, sessionId, project, false, section); };
 
+  const openFolder = async (path: string) => {
+    if (!sessionId) return;
+    if (!chatFilesHere(sessionId) || !canRevealFiles()) {
+      showToast(text("Folders can only be opened in the desktop app on this computer.", "只能在本地电脑的桌面应用中打开文件夹。"), { tone: "error" });
+      return;
+    }
+    if (!(await openFolderInFileManager(path, sessionId))) {
+      showToast(text("Couldn't open this folder.", "无法打开该文件夹。"), { tone: "error" });
+    }
+  };
+
   const onClick = (event: MouseEvent) => {
     const link = fileLinkAt(event.target);
     if (link) {
       event.preventDefault();
-      open(link.dataset.filePath!, link.dataset.fileSection);
+      if (link.dataset.fileKind === "folder") void openFolder(link.dataset.filePath!);
+      else open(link.dataset.filePath!, link.dataset.fileSection);
       return;
     }
     const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>(".md-rendered a[href]") : null;
-    // Only a link that can name nothing but a local file is held back; a
-    // bare one (`docs.example.ai`) not confirmed as a file stays a link.
+    // Only a link that can name nothing but a local path is held back; a
+    // bare one (`docs.example.ai`) not confirmed as a file or folder stays a link.
     const href = anchor?.getAttribute("href") ?? "";
     const path = anchor ? localPathHref(href) : null;
     if (!anchor || !path) return;
     event.preventDefault();
     if (!sessionId) return;
-    void lookupFilePaths(sessionId, [path]).then(answers => {
-      const file = answers.get(path);
-      if (file) open(file, placeOf(href));
+    void lookupPathTargets(sessionId, [path]).then(answers => {
+      const match = answers.get(path);
+      if (match?.kind === "file") open(match.path, placeOf(href));
+      else if (match?.kind === "folder") void openFolder(match.path);
       else showToast(text("This file isn't available.", "该文件不可用。"), { tone: "error" });
     });
   };
@@ -238,14 +267,16 @@ export function ProseFileLinks({ sessionId, settled, children }: {
     const link = event.key === "Enter" ? fileLinkAt(event.target) : null;
     if (!link) return;
     event.preventDefault();
-    open(link.dataset.filePath!, link.dataset.fileSection);
+    if (link.dataset.fileKind === "folder") void openFolder(link.dataset.filePath!);
+    else open(link.dataset.filePath!, link.dataset.fileSection);
   };
   // The menu is enabled only for a right-click (or the menu key) on a
-  // file link, so everywhere else the reply keeps the browser's own menu
-  // and a file card inside it keeps its own.
+  // file or folder link, so everywhere else the reply keeps the browser's
+  // own menu and a file card inside it keeps its own.
   const showMenuFor = (target: EventTarget | null) => {
     const link = fileMenuTargetAt(target);
     setMenuPath(link?.dataset.filePath ?? null);
+    setMenuKind(link?.dataset.fileKind === "folder" ? "folder" : "file");
     setMenuLine(Number(link?.dataset.fileLine) || undefined);
     setMenuSection(link?.dataset.fileSection);
   };
@@ -272,7 +303,14 @@ export function ProseFileLinks({ sessionId, settled, children }: {
         {children}
       </ContextMenuTrigger>
       {menuPath ? (
-        <FilePathMenuContent path={menuPath} line={menuLine} sessionId={sessionId} project={project} onOpen={() => open(menuPath, menuSection)} />
+        <FilePathMenuContent
+          path={menuPath}
+          kind={menuKind}
+          line={menuLine}
+          sessionId={sessionId}
+          project={project}
+          onOpen={menuKind === "folder" ? () => void openFolder(menuPath) : () => open(menuPath, menuSection)}
+        />
       ) : null}
     </ContextMenu>
   );

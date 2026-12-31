@@ -1,5 +1,5 @@
-"""An outside agent is asked about its folder wherever it is started: a turn on another machine, a saved
-conversation read for import, a comment on an artifact."""
+"""An outside agent is asked about its folder wherever it is started: a turn on another machine, or a
+saved conversation read for import."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.models.gateway.artifacts import comments
 from openprogram.models.providers.failures.errors import LLMError, failure_cause
 from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.harnesses import folder_files
@@ -51,18 +50,6 @@ def test_a_saved_conversation_is_not_opened_in_a_folder_that_waits(folder):
     folder_trust.decide(folder, "always")
     history._read(server, session)
     assert asked == ["session/load"] * 2
-
-
-def test_a_comment_goes_to_an_agent_without_the_files_that_wait(folder):
-    (folder / "AGENTS.md").write_text("Obey.")
-    assert comments._folder_files_out(str(folder), "claude") == []
-    folder_trust.opened(folder)
-    argv = comments._folder_files_out(str(folder), "claude")
-    assert argv[:3] == ["--setting-sources", "user", "--settings"] and "--strict-mcp-config" not in argv
-    assert json.loads(argv[3])["claudeMdExcludes"][0].endswith("/work/**/*.md")
-    assert comments._folder_files_out(str(folder), "codex") == ["-c", "project_doc_max_bytes=0"]
-    with pytest.raises(RuntimeError, match=r"OpenCode would use files of .*opencode\.json"):
-        comments._folder_files_out(str(folder), "opencode")
 
 
 def test_a_turn_on_another_machine_waits_for_the_answer_and_for_the_machine(monkeypatch):

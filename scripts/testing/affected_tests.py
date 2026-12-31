@@ -239,7 +239,6 @@ class PythonGraph:
     modules: dict[str, str]  # dotted name -> path
     imports: dict[str, set[str]]  # path -> imported paths
     references: dict[str, set[str]]  # path -> non-Python repository paths it names
-    imports_docs_site: set[str]
 
     @cached_property
     def importers(self) -> dict[str, set[str]]:
@@ -262,7 +261,6 @@ def build_python_graph(root: Path, files: Iterable[str], *, workers: int = 1) ->
     modules = {module_name(path): path for path in python_files}
     imports: dict[str, set[str]] = {path: set() for path in sorted(python_files)}
     references: dict[str, set[str]] = {}
-    docs_site_users: set[str] = set()
 
     @cache
     def resolve(name: str) -> str | None:
@@ -281,10 +279,7 @@ def build_python_graph(root: Path, files: Iterable[str], *, workers: int = 1) ->
         targets.discard(path)
         imports[path] = targets
         references[path] = set(facts.paths) - python_files
-        if any(name.startswith("scripts.docs_site") for name in names) or any(
-                name == "scripts/docs_site" or name.startswith("scripts/docs_site/") for name in facts.paths):
-            docs_site_users.add(path)
-    return PythonGraph(modules, imports, references, docs_site_users)
+    return PythonGraph(modules, imports, references)
 
 
 # --------------------------------------------------------------- web graph
@@ -403,7 +398,7 @@ def _imported_by_cli(root: Path, files: Iterable[str], known: set[str], imports:
 
 _CLI_TEST_FILE = re.compile(r"\.test\.(?:ts|tsx|js|jsx|mjs|cjs)$")
 _CLI_FULL_NAMES = {"package.json", "package-lock.json", ".npmrc"}
-_CLI_FULL_PREFIXES = ("build.", "tsconfig.", "vitest.", "vite.config.", "esbuild.", "tests/setup", "tests/keyHarness.", "tests/renderToFrame.")
+_CLI_FULL_PREFIXES = ("build.", "tsconfig.", "vitest.", "vite.config.", "esbuild.", "tests/keyHarness.", "tests/renderToFrame.")
 
 
 def is_cli_test(path: str) -> bool:
@@ -625,7 +620,7 @@ MOBILE_SURFACE_PREFIXES = (
     "apps/mobile/",
     MOBILE_TEST_PREFIX,
     "openprogram/interfaces/send_refusal.py",
-    "openprogram/interfaces/server/auth.py",
+    "openprogram/interfaces/server/owner_auth.py",
     "openprogram/interfaces/server/device_access.py",
     "openprogram/interfaces/server/websocket_actions/chat/",
     "openprogram/interfaces/server/websocket_actions/permissions.py",
@@ -666,33 +661,52 @@ SCOPED_HEAVY_TESTS: dict[str, tuple[str, ...]] = {
 
 
 # Contract test domains: default local runs execute only contracts relevant to
-# changed paths. Pass --slow/--full to run all 64 contracts.
+# changed paths. Pass --slow/--full to run them all. Every path named in this
+# file has to exist: tests/contracts/repository/test_repository_layout.py.
 CONTRACT_PREFIXES: dict[str, tuple[str, ...]] = {
     "tests/contracts/agent/": (
         "openprogram/runtime/agent/",
         "openprogram/runtime/execution/",
-        "openprogram/runtime/turns/",
+        "openprogram/runtime/conversation/turn_runtime/",
         "openprogram/models/",
     ),
     "tests/contracts/context/": ("openprogram/runtime/context/",),
     "tests/contracts/core/": (
         "openprogram/interfaces/server/",
-        "openprogram/worker/",
+        "openprogram/operations/worker/",
         "openprogram/runtime/conversation/",
         "openprogram/state/",
     ),
     "tests/contracts/execution/": ("openprogram/runtime/execution/",),
-    "tests/contracts/providers/": ("openprogram/models/", "openprogram/providers/"),
-    "tests/contracts/sdk/": ("openprogram/sdk/", "openprogram/interfaces/"),
+    "tests/contracts/providers/": ("openprogram/models/",),
+    "tests/contracts/sdk/": ("openprogram/interfaces/",),
     "tests/contracts/security/": (
         "openprogram/host/sandbox/",
         "openprogram/runtime/permissions/",
         "openprogram/models/auth/",
-        "openprogram/interfaces/server/auth.py",
-        "openprogram/security/",
+        "openprogram/interfaces/server/owner_auth.py",
+        "openprogram/host/security/",
+        "openprogram/runtime/security/",
     ),
 }
+# The files a contract reads, where they are not those of its folder above.
 REPOSITORY_CONTRACT_SCOPES: dict[str, tuple[str, ...]] = {
+    # These read every module of the package.
+    "tests/contracts/agent/test_app_window_users.py": ("openprogram/",),
+    "tests/contracts/agent/test_core_boundary.py": ("openprogram/",),
+    "tests/contracts/core/test_process_launch_boundary.py": ("openprogram/",),
+    "tests/contracts/core/test_reply_parts_readers.py": ("openprogram/",),
+    "tests/contracts/core/test_startup_boundary.py": ("openprogram/",),
+    "tests/contracts/security/test_runtime_http_inventory.py": ("openprogram/",),
+    "tests/contracts/security/test_browser_password_store.py": (
+        "openprogram/", "apps/", "scripts/", "examples/", "website/",
+    ),
+    "tests/contracts/security/test_keychain_boundary.py": (
+        "openprogram/", "apps/desktop/", "apps/cli/", "apps/web/", "scripts/",
+    ),
+    "tests/contracts/security/test_signing_search_list.py": (
+        "openprogram/", "apps/", "scripts/", "examples/", "website/", ".github/",
+    ),
     "tests/contracts/repository/test_ios_app.py": ("apps/mobile/",),
     "tests/contracts/repository/test_apps_layout.py": ("apps/",),
     "tests/contracts/repository/test_ci_test_layers.py": (".github/", "scripts/testing/", "tests/"),
@@ -700,24 +714,36 @@ REPOSITORY_CONTRACT_SCOPES: dict[str, tuple[str, ...]] = {
         "scripts/testing/affected_tests.py",
         "scripts/testing/source_facts.py",
     ),
-    "tests/contracts/repository/test_ruff_gate.py": ("pyproject.toml", "ruff.toml", "scripts/testing/"),
+    "tests/contracts/repository/test_ruff_gate.py": ("pyproject.toml", "scripts/testing/"),
     "tests/contracts/repository/test_test_layout.py": ("tests/",),
-    "tests/contracts/repository/test_mcp_package_layout.py": ("openprogram/programs/mcp/",),
-    "tests/contracts/repository/test_programs_four_layer_layout.py": ("openprogram/programs/",),
+    "tests/contracts/repository/test_mcp_package_layout.py": (
+        "openprogram/extensions/mcp/",
+        "openprogram/interfaces/mcp_server/",
+    ),
+    "tests/contracts/repository/test_programs_four_layer_layout.py": ("openprogram/",),
     "tests/contracts/repository/test_program_imports.py": ("openprogram/programs/",),
     "tests/contracts/repository/test_auth_credentials_layout.py": ("openprogram/models/auth/",),
     "tests/contracts/repository/test_state_directory_classified.py": ("openprogram/state/",),
     "tests/contracts/repository/test_state_models_below_programs.py": ("openprogram/state/", "openprogram/models/"),
     "tests/contracts/repository/test_models_state_below_runtime.py": ("openprogram/state/", "openprogram/models/"),
     "tests/contracts/repository/test_host_below_runtime.py": ("openprogram/host/",),
-    "tests/contracts/repository/test_runtime_layering.py": ("openprogram/runtime/",),
-    "tests/contracts/repository/test_core_interface_imports.py": ("openprogram/interfaces/",),
-    "tests/contracts/repository/test_examples_import_current_modules.py": ("examples/",),
-    "tests/contracts/repository/test_agent_activation_results.py": ("openprogram/runtime/agent/",),
+    "tests/contracts/repository/test_runtime_layering.py": ("openprogram/runtime/", "openprogram/state/"),
+    "tests/contracts/repository/test_core_interface_imports.py": ("openprogram/",),
+    "tests/contracts/repository/test_examples_import_current_modules.py": ("examples/", "openprogram/"),
+    "tests/contracts/repository/test_agent_activation_results.py": ("openprogram/",),
     "tests/contracts/repository/test_app_attachment.py": ("apps/desktop/", "openprogram/interfaces/"),
-    "tests/contracts/repository/test_windows_environment_lists.py": ("openprogram/host/", "scripts/"),
-    "tests/contracts/repository/test_shared_configuration.py": ("openprogram/state/settings.py", "pyproject.toml"),
-    "tests/contracts/repository/test_terms.py": ("docs/",),
+    "tests/contracts/repository/test_windows_environment_lists.py": ("openprogram/", "scripts/", "tests/"),
+    "tests/contracts/repository/test_shared_configuration.py": (
+        "openprogram/state/store/project/",
+        "openprogram/state/user/config.py",
+        "tests/",
+    ),
+    "tests/contracts/repository/test_terms.py": (
+        "openprogram/",
+        "apps/",
+        "docs/reference/design/ui/reader-language.html",
+        "scripts/docs_site/reference_zh.json",
+    ),
     "tests/contracts/repository/test_imports_resolve.py": ("openprogram/",),
     "tests/contracts/repository/test_layer_order.py": ("openprogram/",),
     "tests/contracts/repository/test_layer_internals.py": ("openprogram/",),
@@ -743,6 +769,15 @@ REPOSITORY_CONTRACT_SCOPES: dict[str, tuple[str, ...]] = {
         "uv.lock",
     ),
 }
+
+
+#: The tests that read the whole of ``docs/`` as it is and so name none of its pages.
+READ_EVERY_PAGE = frozenset({
+    "tests/unit/config/test_docs_information_architecture.py",
+    "tests/unit/config/test_messages_name_this_systems_commands.py",
+    "tests/unit/config/test_no_retired_accounts.py",
+    "tests/unit/config/test_site_address.py",
+})
 
 
 def _contract_relevant(test: str, changed: list[str], *, include_slow: bool = False) -> bool:
@@ -887,14 +922,14 @@ def select(
                 f"deferred {deferred} integration/heavy test(s) outside changed scope; pass --slow or --full to include"
             )
 
-        if docs_changes:
-            for test in test_files:
-                references = graph.references.get(test, ())
-                if test in graph.imports_docs_site or any(
-                    reference == "docs" or reference.startswith("docs/")
-                    for reference in references
-                ):
-                    selection.add_python(test, "reads docs/ or uses scripts.docs_site")
+        # What a page says is checked by scripts.docs_site.check; beside it run the
+        # tests that read the changed pages, not those that write pages of their own.
+        for test in test_files if docs_changes else ():
+            page = next((path for path in docs_changes if test in READ_EVERY_PAGE or any(
+                names(reference, path) or names(reference, path.replace(".zh.html", ".html"))
+                for reference in graph.references.get(test, ()))), None)
+            if page and not _scoped_out(test, changed, include_slow=include_slow):
+                selection.add_python(test, f"reads {page}")
 
         if include_contracts:
             skipped_contracts = 0
@@ -1005,7 +1040,7 @@ def _beside(path: str, folders: dict[str, list[str]]) -> list[str]:
 
 
 LINT_RATCHET = "scripts/lint/ratchet.mjs"  # relative to apps/web
-_LINTED_WEB = tuple(f"{WEB_ROOT}/{directory}/" for directory in ("app", "pages", "components", "lib", "src"))
+_LINTED_WEB = tuple(f"{WEB_ROOT}/{directory}/" for directory in ("app", "components", "lib"))
 _LINT_RULE_FILES = (f"{WEB_ROOT}/scripts/lint/", f"{WEB_ROOT}/eslint.config.mjs", f"{WEB_ROOT}/package.json")
 PERF = "scripts/testing/perf/"
 WORK_BUDGETS = f"{WEB_TESTS}/perf/perf-budgets.json"
@@ -1017,8 +1052,8 @@ _PAGE_WORK_FILES = (WORK_BUDGETS, f"{PERF}work_check.py", f"{PERF}page_work.py",
                     f"{WEB_ROOT}/package.json", "package-lock.json")
 #: Worker startup and hot-path modules measured by ``scripts.testing.perf worker``.
 _WORKER_WORK_PATHS = (
-    "openprogram/worker/",
-    "openprogram/interfaces/server/app.py",
+    "openprogram/operations/worker/",
+    "openprogram/interfaces/server/server.py",
     "openprogram/interfaces/server/server_runtime/",
     "openprogram/interfaces/server/routes/sessions",
     "openprogram/interfaces/server/websocket_actions/chat/",
@@ -1033,7 +1068,7 @@ _WORKER_WORK_PATHS = (
 _PAGE_WORK_PATHS = (
     f"{WEB_ROOT}/app/",
     f"{WEB_ROOT}/lib/chat/",
-    f"{WEB_ROOT}/lib/sessions/",
+    f"{WEB_ROOT}/lib/session-store/",
     f"{WEB_ROOT}/lib/keybindings/",
     "openprogram/state/user/keybinding_actions.json",
 )

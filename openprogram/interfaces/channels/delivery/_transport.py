@@ -138,7 +138,7 @@ MAX_CHARS: dict[str, int] = {
 }
 
 # 渲染后的平台硬上限 — HTML escape / 标签会让 telegram 的渲染结果超出
-# 原始长度, 超限的 chunk 在 _render_pieces 里递归对半再切.
+# 原始长度, 超限的 chunk 在 _fitting_pieces 里递归对半再切.
 HARD_CAPS: dict[str, int] = {
     "telegram": 4096,
     "discord":  2000,
@@ -187,6 +187,11 @@ class SendResult:
     # has none of the message.
     connect_failed: bool = False
     retry_after: float = 0.0
+    # The markdown pieces the platform certainly does not have; they can be
+    # sent again without repeating anything.
+    unsent: tuple[str, ...] = ()
+    # Not sent yet: :mod:`._outbox` holds it until the platform can be reached.
+    kept: bool = False
 
     def __bool__(self) -> bool:
         return self.ok
@@ -236,19 +241,20 @@ def post_message(
     limit = MAX_CHARS.get(platform, 1800)
     thread_kw = _thread_kwargs(platform, thread_id)
     last: SendResult = SendResult.fail("unknown", "no chunks sent")
-    delivered_a_piece = False
     # 先摘掉再切: 切开的 visual 块每段都会各渲染出一句提示.
-    for chunk in _chunk(_format.drop_visuals(text), limit):
-        for piece in _render_pieces(platform, chunk):
-            last = _send_with_retry(
-                f"{platform}:{account_id}",
-                lambda p=piece: sender(account_id, target, p, **thread_kw),
-            )
-            if not last.ok:
-                # The platform has the earlier pieces, so sending the whole
-                # text again would repeat them.
-                return replace(last, connect_failed=False) if delivered_a_piece else last
-            delivered_a_piece = True
+    pieces = [piece for chunk in _chunk(_format.drop_visuals(text), limit)
+              for piece in _fitting_pieces(platform, chunk)]
+    for position, piece in enumerate(pieces):
+        rendered = _format.render(platform, piece)
+        last = _send_with_retry(
+            f"{platform}:{account_id}",
+            lambda p=rendered: sender(account_id, target, p, **thread_kw),
+        )
+        if not last.ok:
+            unsent = tuple(pieces[position:]) if last.connect_failed or last.error_kind == "rate_limit" else ()
+            # The platform has the earlier pieces, so sending the whole
+            # text again would repeat them.
+            return replace(last, connect_failed=last.connect_failed and position == 0, unsent=unsent)
     return last
 
 
@@ -346,7 +352,7 @@ def split_for_edit(platform: str, text: str, marker: str = "") -> tuple[str, str
     """
     limit = MAX_CHARS.get(platform, 1800)
     text = _format.drop_visuals(text)
-    if len(text) <= limit and len(_render_pieces(platform, text)) == 1:
+    if len(text) <= limit and len(_fitting_pieces(platform, text)) == 1:
         return text, ""
     cap = HARD_CAPS.get(platform)
     budget = limit - len(marker) - _FENCE_CLOSE_ROOM
@@ -411,18 +417,17 @@ def _chunk(text: str, limit: int) -> list[str]:
     return chunks
 
 
-def _render_pieces(platform: str, chunk: str) -> list[str]:
-    """渲染一个原始 chunk; 渲染结果超平台硬上限时在一半附近再切, 递归
-    直到放得下 (escape 是逐字符的, 减半原文约等于减半渲染结果)."""
-    rendered = _format.render(platform, chunk)
+def _fitting_pieces(platform: str, chunk: str) -> list[str]:
+    """一个原始 chunk 切成渲染后放得进平台硬上限的几段: 超限时在一半附近
+    再切, 递归直到放得下 (escape 是逐字符的, 减半原文约等于减半渲染结果)."""
     cap = HARD_CAPS.get(platform)
-    if cap is None or len(rendered) <= cap or len(chunk) <= 1:
-        return [rendered]
+    if cap is None or len(chunk) <= 1 or len(_format.render(platform, chunk)) <= cap:
+        return [chunk]
     mid = len(chunk) // 2
     head, tail = _cut_at_line(chunk, mid)
     if not head or not tail or len(head) >= len(chunk) or len(tail) >= len(chunk):
         head, tail = chunk[:mid], chunk[mid:]
-    return _render_pieces(platform, head) + _render_pieces(platform, tail)
+    return _fitting_pieces(platform, head) + _fitting_pieces(platform, tail)
 
 
 def _send_with_retry(tag: str, op: Callable[[], SendResult]) -> SendResult:

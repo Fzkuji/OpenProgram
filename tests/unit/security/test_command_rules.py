@@ -40,7 +40,16 @@ def asks(command: str, *allow: str, shell: str | None = None) -> bool:
     "echo a #;\nsh x", "echo {a,b};sh x", "! sh x", "echo \uff02 ; sh x ; echo \uff02",
     "git log --outpu=x", "git diff --ext", "git log -c", "rg --pre=./x a", "git log $X", "sort --outp=a b",
     "uniq a b", "date -s 2020", "test -v 'a[$(sh x)]'",
-    "cd .. && git status", "ls > a",
+    "cd .. && git status", "ls > a", "printf -v 'a[$(sh x)]' b",
+    "sed -i '' s/a/b/ f", "sed -n 'w x' f", "sed 's/a/b/w x' f", "sed 's/a/sh x/e' f", "sed -n p f -i", "sed -f x f", 'sed "$X" f',
+    "sed 's/[[:a:]/]/g;p;s,x,/w evil,' f", "sed '1e sh x' f", "sed -e p -e 'w x' f", "sed -n",
+    "awk '{print > \"x\"}' f", "awk '{print | \"sh\"}' f", "awk 'BEGIN{system(\"x\")}'", "awk 'BEGIN{f=\"sys\" \"tem\"; @f(\"x\")}'",
+    "awk '/\"/ {print \"x\" > \"f\"}' f", "awk -f x f", "awk -i inplace 1 f", "awk $X f",
+    "find . -delete", "find . -name '*.py' -exec sh x ';'", "find . -fprint x", "find . -name *.py *",
+    "ls | xargs rm", "ls | xargs -I{} sh -c {}", "ls | xargs sort", "xargs rg x", "sort -uo x a", "tree -o x", "tree -R",
+    "git branch x", "git stash", "git remote add a b", "git tag v1", "git grep -Ox a", "git -C .. status", "git -C . -C .. status",
+    "cd sub && git -C .. status", "date 0101", "sort {},-ox}", "uniq a*", "awk 'BEGIN{getline x < \"/a/key\"; print x}'",
+    "sed '" + " " * 9000 + "w' f",
 ])
 def test_a_text_that_may_write_or_start_something_asks(command):
     if "\uff02" in command:
@@ -59,6 +68,11 @@ def test_reading_is_only_the_named_program_on_this_computer(command):
 @pytest.mark.parametrize("command", [
     "ls -la", "cd sub && git status --short; git log -3 --oneline | head -n 5", "cat a.py 2>/dev/null", 'grep -rn "a b" $HOME/x',
     "rg -n --glob='*.py' x", "git show HEAD:a.py",
+    "sed -n '1,5p' a", "sed -n 10,20p a.py b.py", "cat a | sed 's/a/b/g; /^$/d'", r"sed -E 's#[^a-z]+(x|y)\(#\1#g' f", "sed -ne '/^def /,/^$/{p;}' f",
+    "jq . a.json", "jq -r '.a[] | select(.b > 1)' a.json", "awk '{print $1}' f", "awk -F: 'NR>=5 && NR<=9 {print $2, $3}' f",
+    "find . -name '*.py' -not -path './x/*' -mtime -7 | xargs grep -n foo", "find . -type f | xargs -n 5 wc -l | sort -rn | head",
+    "sort -t, -k2,2n a | uniq -c", "tree -L 2 -I node_modules", "diff -u a b", "test -f a && cat a", "date +%F",
+    "git branch -a", "git stash list", "git remote -v", "git -C . status --short", "git --no-pager log -3", "git grep -in foo",
 ])
 def test_a_text_that_only_reads_is_not_asked_about(command):
     assert not asks(command)
@@ -99,6 +113,12 @@ def test_every_command_needs_its_own_rule():
     ("rm *.tmp", ["bash(rm [*].tmp)"]),
     ("python - <<E\nprint(1)\nE", ["bash(python - <<E\nprint\\(1\\)\nE)"]),
     ("rm -rf ~", []),
+    ("python3 tools/x.py --a 1", ["bash(python3 tools/x.py:*)"]),
+    ("./run.sh a", ["bash(./run.sh:*)"]),
+    ("'/a b/.venv/bin/python' -m pytest tests/x", ["bash('/a b/.venv/bin/python' -m pytest:*)"]),
+    ("python3 -c 'print(1)'", ["bash(python3 -c 'print\\(1\\)')"]),
+    ("npx tsc --noEmit", ["bash(npx tsc:*)"]),
+    ("python3 'a b.py c' d", ["bash(python3 'a b.py c' d)"]),
 ])
 def test_a_yes_is_kept_for_the_commands_that_ask(command, rules):
     assert kept_rules("bash", {"command": command}) == rules
@@ -108,6 +128,7 @@ def test_a_yes_is_kept_for_the_commands_that_ask(command, rules):
 
 @pytest.mark.parametrize("approved,later", [
     ("rm -r './*'", "rm -r ./*"), ("rm *.tmp", "rm -r a x.tmp"), ("python '$X'", "python $X"), ("python a.py < x", "python a.py < y"),
+    ("python a.py", "python b.py"), ("./run.sh a", "/tmp/run.sh a"),
     ("sh -s <<E\necho a\nE", "sh -s <<E\nmake b\nE"), ("python -", "echo evil | python -"),
 ])
 def test_a_kept_rule_covers_no_other_text(approved, later):

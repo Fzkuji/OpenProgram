@@ -300,6 +300,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   const availableWidthRef = useRef<number | null>(null);
   const siblingCountRef = useRef<number>(-1);
   const lastPhoneRef = useRef(phone);
+  const lastAppliedPlanKeyRef = useRef<string>("");
   const overflowBadgeRef = useRef<HTMLSpanElement>(null);
   const overflowListenersRef = useRef<Set<() => void>>(new Set());
   const [overflowSource] = useState(() => ({
@@ -342,6 +343,10 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       activeIndex,
       activeIsCompound,
     );
+    const planKey = `${plan.density}|${plan.overflowIndices.join(",")}|${stripEntries.map((entry) => entry.id).join(",")}|${flow.children.length}`;
+    if (planKey === lastAppliedPlanKeyRef.current) return;
+    lastAppliedPlanKeyRef.current = planKey;
+
     if (flow.getAttribute("data-tab-density") !== plan.density) {
       flow.setAttribute("data-tab-density", plan.density);
     }
@@ -394,7 +399,11 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   useEffect(() => {
     const strip = stripRef.current;
     if (!strip || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    let lastWidth = -1;
+    const observer = new ResizeObserver((entries) => {
+      const w = entries?.[entries.length - 1]?.contentRect?.width;
+      if (typeof w === "number" && lastWidth >= 0 && Math.abs(w - lastWidth) <= 0.5) return;
+      if (typeof w === "number") lastWidth = w;
       syncStripLayoutRef.current(true);
     });
     observer.observe(strip);

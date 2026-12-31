@@ -1,5 +1,7 @@
 """Real Agent update pause and fresh planning after a tool contract change."""
 
+import time
+
 from tests.component.agent.execution.test_agent_continuation_real import _chat, _wait
 from tests.component.agent.execution import test_agent_continuation_real as _test_agent_continuation_real
 
@@ -19,6 +21,7 @@ def test_exact_update_replans(real_agent_chat, tmp_path, monkeypatch, elapsed, e
     from openprogram.operations.self_update.control.maintenance import enter_maintenance
     from openprogram.operations.self_update.control.maintenance import leave_maintenance
     from openprogram.runtime.jobs.runner import JobRunner
+    from tests.component.self_update.control.test_restart import _ask_for_a_checkpoint
     from tests.unit.self_update.test_store import _request
 
     monkeypatch.setattr("openprogram.host.worker.lock.is_held_by", lambda _pid: True)
@@ -47,11 +50,13 @@ def test_exact_update_replans(real_agent_chat, tmp_path, monkeypatch, elapsed, e
     updates.create(_request())
     updates.transition("su_test", UpdatePhase.BUILDING)
     updates.transition("su_test", UpdatePhase.READY)
+    updates.transition("su_test", UpdatePhase.ACTIVATING)
+    _ask_for_a_checkpoint(updates)
     runner = JobRunner(max_workers=1)
     monkeypatch.setattr('openprogram.runtime.jobs.runner.shared._runner', runner)
     try:
         assert runner._execution_store is h.store
-        enter_maintenance("su_test")
+        enter_maintenance("su_test", deadline=time.time() + 60)
         restart.reconcile(runner)
         h.provider.release.set()
         _wait(lambda: h.store.get_execution(ex.execution_id).status.value == "paused")
@@ -113,7 +118,6 @@ def test_exact_update_replans(real_agent_chat, tmp_path, monkeypatch, elapsed, e
             agent_id=config["agent_id"],
             pre_update_evidence=(config_evidence(config),),
         )
-        import time
         monkeypatch.setattr(policy, "time", time.time)
         updates.create(req, continuation_config=config)
         updates.transition("su_second", UpdatePhase.ABORTED)

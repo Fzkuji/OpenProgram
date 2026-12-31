@@ -256,8 +256,6 @@ def test_one_connection_s_requests_share_reads_too(repo: Path, monkeypatch) -> N
     monkeypatch.setattr(server, "_ws_connections", [])
     monkeypatch.setattr(server, "_discover_functions", lambda: [])
     monkeypatch.setattr(server, "_get_provider_info", lambda: {})
-    monkeypatch.setattr(
-        "openprogram.operations.self_update.verification.ui_checks.permits_ws_command", lambda ws, cmd: True)
     reads, looked, answer = _blocked_status(monkeypatch)
     ids = [str(uuid.uuid4()) for _ in range(5)]
 
@@ -363,7 +361,7 @@ def test_a_switch_does_not_wait_for_the_folder_s_reads(repo: Path, monkeypatch) 
 # --- a conversation's worktrees ------------------------------------------------
 
 
-def test_a_worktree_s_summary_reads_in_three_commands_without_the_index_lock(repo: Path, monkeypatch) -> None:
+def test_a_worktree_s_summary_reads_in_one_command_until_it_has_a_commit(repo: Path, monkeypatch) -> None:
     from openprogram.state.worktree import manager
     from openprogram.state.worktree.types import Worktree, WorktreeStatus
 
@@ -380,7 +378,11 @@ def test_a_worktree_s_summary_reads_in_three_commands_without_the_index_lock(rep
     summary = manager.WorktreeManager().summarize(row)
     assert summary["dirty"] is True and summary["commits"] == 0 and summary["exists"] is True
     assert summary["files"] == ["a.txt", "new file é.txt", "pkg/moved.txt"]
-    assert len(seen) == 3
+    assert len(seen) == 1
+    _git(repo, "commit", "-qm", "work")
+    summary = manager.WorktreeManager().summarize(row)
+    assert summary["commits"] == 1 and summary["files"] == ["a.txt", "new file é.txt", "pkg/moved.txt"]
+    assert len(seen) == 4
     assert all("--no-optional-locks" in args for args in seen if "rev-list" not in args)
 
 

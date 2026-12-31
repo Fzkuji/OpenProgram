@@ -116,20 +116,8 @@ trap 'exit 143' TERM
 cd "$repo_root"
 npm run prepare:runtime --workspace apps/desktop
 npm run icon:check --workspace apps/desktop
-if [[ -n "${OPENPROGRAM_SELF_UPDATE_ELECTRON_DIST:-}" ]]; then
-  [[ "$OPENPROGRAM_SELF_UPDATE_ELECTRON_DIST" == /* && \
-      -f "$OPENPROGRAM_SELF_UPDATE_ELECTRON_DIST" && \
-      ! -L "$OPENPROGRAM_SELF_UPDATE_ELECTRON_DIST" ]] || {
-    printf 'invalid trusted Electron distribution\n' >&2
-    exit 1
-  }
-  npm exec --workspace apps/desktop -- electron-builder \
-    --dir --mac --publish never --config.mac.identity=- --config.directories.output="$package_dir" \
-    "--config.electronDist=$OPENPROGRAM_SELF_UPDATE_ELECTRON_DIST"
-else
-  npm exec --workspace apps/desktop -- electron-builder \
-    --dir --mac --publish never --config.mac.identity=- --config.directories.output="$package_dir"
-fi
+npm exec --workspace apps/desktop -- electron-builder \
+  --dir --mac --publish never --config.mac.identity=- --config.directories.output="$package_dir"
 
 app_list="$work_dir/apps.txt"
 find "$package_dir" -type d -name OpenProgram.app -prune -print >"$app_list"
@@ -139,12 +127,6 @@ app_count="$(wc -l <"$app_list" | tr -d ' ')"
   exit 1
 }
 built_app="$(sed -n '1p' "$app_list")"
-# The next self-update diffs against this commit to rebuild only what changed.
-source_revision="$(git -C "$repo_root" rev-parse --verify HEAD)"
-if [[ -n "$(git -C "$repo_root" status --porcelain --untracked-files=no)" ]]; then
-  source_revision="$source_revision-dirty"
-fi
-printf '%s\n' "$source_revision" >"$built_app/Contents/Resources/openprogram-source-revision"
 OPENPROGRAM_SMOKE_PORT="${OPENPROGRAM_SMOKE_PORT:-}" \
   bash "$repo_root/scripts/release/smoke-packaged-runtime.sh" mac "$package_dir"
 if [[ "$replace_output" == 1 ]]; then

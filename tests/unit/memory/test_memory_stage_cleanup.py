@@ -224,5 +224,5 @@ def test_saving_state_leaves_no_temporary_behind(tmp_path):
     assert all(str(os.getpid()) in name for name in names)
     assert list(store.path.parent.glob("*.tmp")) == []
     if os.name != "nt":
-        assert store.path.stat().st_mode & 0o777 == 0o644
+        assert store.path.stat().st_mode & 0o777 == 0o600
     assert store.load().local_tokens == 2

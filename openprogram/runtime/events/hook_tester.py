@@ -30,9 +30,9 @@ from openprogram.runtime.events.hook_handlers import (
     make_http_gate,
     make_prompt_gate,
 )
+from openprogram.runtime.events.hook_match import matches_condition
 from openprogram.runtime.events.hook_protocol import get_hook_directives, merge_hook_directives
 from openprogram.runtime.events.registry import EVENTS
-from openprogram.runtime.events.rule_engine import matches_condition
 from openprogram.runtime.events.shell_hooks import (
     DEFAULT_SHELL_TIMEOUT_S,
     PROJECT_HOOKS_RELPATH,

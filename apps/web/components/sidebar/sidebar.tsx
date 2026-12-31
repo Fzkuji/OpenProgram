@@ -509,7 +509,6 @@ export const Sidebar = memo(function Sidebar() {
                 sections, so labels stay 16px below what precedes them. */}
             <div id="convList" ref={convListRef} className={styles.list + " @container relative isolate flex flex-col px-[8px] pb-[8px]"} data-wide-list={columns > 0}
               onClick={(event) => detailClickRef.current?.(event.nativeEvent)}
-              style={{ "--list-columns": columns } as React.CSSProperties}
             >
               <HoverTrack
                 containerRef={convListRef}

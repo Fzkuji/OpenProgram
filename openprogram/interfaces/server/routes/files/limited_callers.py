@@ -7,9 +7,8 @@ limited caller gets the folders of the projects and the files of the
 conversation it names. The home project counts as none of them, since the
 person's whole home folder is under it.
 
-Of the keys only one with every scope reaches these routes (``owner_auth``);
-a paired computer comes by ``MeshCoordinator.handle_forwarded_http``. The
-WebSocket's file actions name a project and a path inside it, and
+Of the keys only one with every scope reaches these routes (``owner_auth``).
+The WebSocket's file actions name a project and a path inside it, and
 ``rbac.authorize_ws_action`` refuses the home project there.
 """
 from __future__ import annotations

@@ -1,12 +1,10 @@
 /** What a task that starts when something happens waits for, in a line. */
+import { channelName } from "../../lib/chat/transcript/channel-speaker.ts";
 import type { EventKind, TaskEvent } from "./event-task-model";
 
-type Text = (en: string, zh: string) => string;
+export { channelName };
 
-const CHANNEL_NAMES: Record<string, [string, string]> = {
-  telegram: ["Telegram", "Telegram"], wechat: ["WeChat", "微信"], discord: ["Discord", "Discord"], slack: ["Slack", "Slack"],
-};
-export const channelName = (channel: string, text: Text) => text(...(CHANNEL_NAMES[channel] ?? [channel, channel]));
+type Text = (en: string, zh: string) => string;
 
 /** What a task waits for, in a line: the schedule column of the list. */
 export function eventWords(event: TaskEvent | undefined, text: Text): string {

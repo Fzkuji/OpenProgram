@@ -102,7 +102,7 @@
 <tr><th scope="row">函数子进程</th><td>自己写运行状态。步骤写进对话的记录，它启动的子 Agent 经父进程交给 Worker（<code translate="no">runtime/execution/worker_calls.py</code>）</td></tr>
 <tr><th scope="row">定时运行</th><td>任务的那一轮在自己的进程里跑。它启动的子 Agent 同样交给 Worker。Worker 接受的停止立即写入行中，再由一个请求告诉该进程，由它交给自己的轮次</td></tr>
 <tr><th scope="row"><code translate="no">worker.lock</code></th><td>持有者就是 Worker：领取排队的 Job，接管上一个 Worker 留下的内容。已激活的运行在租约中写明所属进程的编号和启动时间。没有心跳，进程退出时操作系统释放锁</td></tr>
-<tr><th scope="row"><code translate="no">jobs.json</code>、<code translate="no">notices.json</code>、<code translate="no">inbox.json</code></th><td>对话的文档。目录记录哪些对话有这些文档、哪些还有事要做，所以启动和每次检查都不打开其他对话</td></tr>
+<tr><th scope="row"><code translate="no">jobs.json</code>、<code translate="no">notices.json</code>、<code translate="no">inbox.json</code>、<code translate="no">waiting.json</code></th><td>对话的文档。目录记录哪些对话有这些文档、哪些还有事要做，所以启动和每次检查都不打开其他对话</td></tr>
 <tr><th scope="row"><code translate="no">usage.db</code> 结算</th><td>事件先提交，预留后结算。启动时结算事件已存在的预留，不重复计数</td></tr>
 </tbody>
 </table>

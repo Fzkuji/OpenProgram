@@ -92,8 +92,9 @@ test('machine icons reserve green for running sessions and animate monochrome lo
   assert.match(icon, /data-machine-running=\{activeRun \? "" : undefined\}/);
   // Per-logo optically centered offline slashes + rounded Windows panes + 1:1 Ionicons Tux feet.
   assert.match(logo, /maskUnits="userSpaceOnUse"/);
+  assert.match(logo, /const MAC_OPTICAL_TRANSFORM = "translate\(0 -1\)";/);
   assert.match(logo, /windows: \[3\.0, 3\.0, 21\.0, 21\.0\]/);
-  assert.match(logo, /macos:\s+\[3\.5, 5\.5, 20\.5, 22\.5\]/);
+  assert.match(logo, /macos:\s+\[3\.5, 4\.5, 20\.5, 21\.5\]/);
   assert.match(logo, /linux:\s+\[3\.7, 5\.7, 20\.7, 22\.7\]/);
   assert.match(logo, /rx="1\.8" ry="1\.8"/);
   // Each logo swings within the same limits on every platform: the leaf 12 degrees to either side, one pane

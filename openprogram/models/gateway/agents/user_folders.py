@@ -45,10 +45,6 @@ def user_folder(kind: str, home: Optional[Path] = None) -> Path:
     return home / kind
 
 
-def downloads(home: Optional[Path] = None) -> Path:
-    return user_folder(DOWNLOADS, home)
-
-
 def xdg_user_dir(home: Path, kind: str) -> str:
     """``kind``'s folder from user-dirs.dirs, as xdg-user-dir reads it: a
     quoted ``"$HOME/…"`` or absolute path, the last line for it winning. A

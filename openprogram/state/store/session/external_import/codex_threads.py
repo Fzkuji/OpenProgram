@@ -395,6 +395,21 @@ def _match_project_by_path(
     return best
 
 
+def _clean_codex_title(raw: str) -> str:
+    """Strip Codex's ``# Files mentioned/pasted by the user:`` preamble from thread titles."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    from .timeparse import _FILES_PREAMBLE_HEADER_RE, fallback_title, strip_title_file_scaffolding
+
+    if _FILES_PREAMBLE_HEADER_RE.match(cleaned):
+        body = strip_title_file_scaffolding(cleaned)
+        if not body:
+            return ""
+        return fallback_title(body)
+    return cleaned
+
+
 def _resolve_title(
     thread_id: str,
     state_name: str,
@@ -403,17 +418,18 @@ def _resolve_title(
     catalog_entry: Optional[dict[str, object]],
 ) -> str:
     """Resolve the canonical display title Codex shows for a thread."""
-    cat_title = str(catalog_entry.get("display_title") or "").strip() if catalog_entry else ""
+    cat_title = _clean_codex_title(str(catalog_entry.get("display_title") or "")) if catalog_entry else ""
     if catalog_entry and catalog_entry.get("pending_observed_title") and cat_title:
         return cat_title
-    if state_name:
-        return state_name
-    idx_title = (index_titles.get(thread_id) or "").strip()
+    clean_state_name = _clean_codex_title(state_name)
+    if clean_state_name:
+        return clean_state_name
+    idx_title = _clean_codex_title(index_titles.get(thread_id) or "")
     if idx_title:
         return idx_title
     if cat_title:
         return cat_title
-    return state_title
+    return _clean_codex_title(state_title)
 
 
 def _extract_assignments(global_state: dict[str, object]) -> tuple[dict[str, str], set[str], dict[str, str], dict[str, str]]:
@@ -483,12 +499,13 @@ def canonical_titles(home: Path) -> dict[str, str]:
     catalog_rows = _read_codex_catalog(home)
     titles: dict[str, str] = {}
     for tid, entry in catalog_rows.items():
-        cat_title = str(entry.get("display_title") or "").strip()
+        cat_title = _clean_codex_title(str(entry.get("display_title") or ""))
         if cat_title:
             titles[tid] = cat_title
     for tid, idx_title in index_titles.items():
-        if idx_title:
-            titles[tid] = idx_title
+        cleaned_idx = _clean_codex_title(idx_title)
+        if cleaned_idx:
+            titles[tid] = cleaned_idx
     db = state_db(home)
     if db is not None:
         try:

@@ -197,6 +197,41 @@ def test_a_conversation_synced_from_hermes_goes_on_in_its_session(hermes):
     assert record["own_turns"] == [second] and first != second
 
 
+def test_a_message_waits_for_the_turn_a_terminal_has_running(hermes, monkeypatch):
+    """One left open by a terminal that is gone is not waited for."""
+    from openprogram.models.gateway.agents import running
+    from openprogram.runtime.harnesses import handoff, turn
+    _saved_session(hermes)
+
+    def write(role, content):
+        with sqlite3.connect(hermes.home / "state.db") as con:
+            con.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+                        (SAVED, role, content, time.time()))
+
+    write("user", "asked in the terminal")
+    handoff.write_record(hermes.sessions, "s1", "hermes-harness", "main", {"thread_id": SAVED, "shared": True, "at": 1})
+    monkeypatch.setattr(turn, "APP_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(turn, "APP_SYNCED_SECONDS", 0.0)
+    looked = []
+
+    def list_running(_pattern):
+        assert not hermes.log("in", "session/prompt")
+        looked.append(1)
+        if len(looked) == 3:
+            write("assistant", "done there")
+        return [(5.0, "/usr/bin/python3 /opt/bin/hermes chat")]
+
+    monkeypatch.setattr(running, "list_running", list_running)
+    hermes.script([[_chunk("agent_message_chunk", "8")], [_chunk("agent_message_chunk", "9")]])
+    assert _run(_request("and 4+4?"))[0][0] == "8" and len(looked) == 3
+    [record] = _records(hermes).values()
+    assert record["own_turns"] == _turn_ids(hermes, SAVED)[-1:]
+
+    write("user", "asked again")
+    monkeypatch.setattr(running, "list_running", lambda _pattern: [(5.0, "/opt/bin/hermes acp")])
+    assert _run(_request("and 5+4?", msg="m2"))[0][0] == "9"
+
+
 def test_a_session_hermes_does_not_have_starts_another_with_a_handoff(hermes):
     from openprogram.runtime.harnesses import handoff
     handoff.write_record(hermes.sessions, "s1", "hermes-harness", "main",

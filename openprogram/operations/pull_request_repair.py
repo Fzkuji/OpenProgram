@@ -4,7 +4,7 @@ It serves a merge request on GitLab the same way: its checks are the jobs of
 its newest pipeline, and a job that failed for a reason of the runner starts
 nothing. The person switches this on for one pull request, from a conversation.
 While the pull request is open the control plane reads its checks through ``gh``
-(``ForgeControlPlaneService.poll_active_bindings``). When checks of its newest
+(``ControlPlaneDaemons._look_forge``). When checks of its newest
 commit have failed, that conversation gets a turn that names them: the agent
 reads their logs, corrects the cause and pushes. Claude Code's "auto-fix CI"
 works the same way.
@@ -321,7 +321,7 @@ def _check(binding: Mapping[str, Any]) -> None:
     try:
         run = get_pr_watchdog_service().evaluate_and_heal(
             str(binding["watchdog_run_id"]), ci_fetcher=checks, repair_callback=repair,
-            verifier_fn=lambda _run: {"passed": True}, auto_wire_forge=False,
+            verifier_fn=lambda _run: {"passed": True},
         )
     except _Busy:
         seen.update(waiting="conversation", logs_of=pull["head"], logs=job_logs)

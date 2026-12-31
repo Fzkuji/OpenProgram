@@ -63,12 +63,12 @@
 </details>
 
 <h3 id="prose-paths">回复里的路径</h3>
-<p>回复只是提到的文件，比如 <code translate="no">`exports/plan.pptx`</code> 或 <code translate="no">[plan](/Users/me/exports/plan.pptx:3)</code>，是指向该文件的链接。点击后在对话旁的预览里打开：Office 文件进文档编辑器，PDF 进 PDF 查看器，网页按网页打开。</p>
+<p>回复只是提到的文件或目录，比如 <code translate="no">`exports/plan.pptx`</code>、<code translate="no">[plan](/Users/me/exports/plan.pptx:3)</code> 或 <code translate="no">[exports](/Users/me/exports)</code>，是指向该路径的链接。点击文件会在对话旁的预览里打开（Office 文件进文档编辑器，PDF 进 PDF 查看器，网页按网页打开）；点击目录会直接打开本机文件管理器窗口（Finder、资源管理器或文件管理器）并进入该目录。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">候选</th><td>已落定回复里的行内代码和 markdown 链接目标（不看代码块，流式输出时不看）。形状像路径的字符串：含目录分隔符，或是带扩展名的文件名；绝对路径、<code translate="no">~</code> 或相对路径；去掉 <code translate="no">:12</code>、<code translate="no">#L12</code> 后缀。命令、网址和指向应用自身页面的链接（<code translate="no">/s/…</code>、<code translate="no">/settings</code>）不算</td></tr>
-<tr><th scope="row">由 Worker 确认</th><td><code translate="no">GET /api/file-paths</code> 回答哪些候选是文件：绝对路径和 <code translate="no">~</code> 路径按 <code translate="no">readable_roots</code> 检查，相对路径先接到对话的工作目录上。只有确认过的路径才变成链接，所以长得像文件名的代码不会成为死链接</td></tr>
+<tr><th scope="row">候选</th><td>已落定回复里的行内代码和 markdown 链接目标（不看代码块，流式输出时不看）。形状像路径的字符串：含目录分隔符（包含目录末尾斜杠），或是带扩展名的文件名；绝对路径、<code translate="no">~</code> 或相对路径；去掉 <code translate="no">:12</code>、<code translate="no">#L12</code> 后缀。命令、单独根目录、网址和指向应用自身页面的链接（<code translate="no">/s/…</code>、<code translate="no">/settings</code>）不算</td></tr>
+<tr><th scope="row">由 Worker 确认</th><td><code translate="no">GET /api/file-paths</code> 回答哪些候选是文件（<code translate="no">files</code>）、哪些是目录（<code translate="no">folders</code>）：绝对路径和 <code translate="no">~</code> 路径按 <code translate="no">readable_roots</code> 检查，相对路径先接到对话的工作目录上。只有确认过的路径才变成链接，所以长得像文件名的代码不会成为死链接</td></tr>
 <tr><th scope="row">开销</th><td>屏幕上所有回复的候选，每个对话合成一次请求（每次最多 64 条，只做 <code translate="no">stat</code>）；答案保留五分钟（不存在的文件二十秒，因为智能体可能还在生成）。文字先画出来，从不等待</td></tr>
 <tr><th scope="row">不是路由</th><td>只可能是本地路径的 markdown 链接（不是应用页面的 <code translate="no">/…</code>、<code translate="no">~/</code>、<code translate="no">./</code>、<code translate="no">../</code>、<code translate="no">file://</code>、盘符）在外壳路由之前被拦下，否则路由会把 <code translate="no">/Users/…</code> 当成页面。尚未确认的链接在点击时再查；文件不在时会提示。不带前缀的目标（<code translate="no">notes/plan.md</code>，或省略了协议的网址 <code translate="no">docs.example.ai</code>）要等确认后才变成文件链接，之前点击保持链接原本的行为</td></tr>
 <tr><th scope="row">路径里有空格</th><td>指向根目录、<code translate="no">~/</code>、<code translate="no">file://</code> 或盘符路径、且路径里有空格的链接（<code translate="no">[deck](/Users/me/ICDM 2026/deck.pptx)</code>）仍然是链接；按 CommonMark，空格会截断目标，整段变成纯文本。模型就是这样写路径的。网址仍按原规则（<code translate="no">lib/markdown/spaced-path-links.ts</code>）</td></tr>
@@ -82,8 +82,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">菜单项</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">打开预览</th><td>即点击的动作；卡片上的文件这里无法显示时不出现</td></tr>
-<tr><th scope="row">复制 ›</th><td>绝对路径、相对路径（相对对话的项目，项目外不可用）、文件名</td></tr>
+<tr><th scope="row">打开预览 / 在 Finder 中打开</th><td>即点击的动作：文件打开预览（卡片上的文件这里无法显示时不出现）；目录在 Worker 运行于本机时经 <code translate="no">POST /api/folder-open</code> 直接在 Finder、资源管理器或文件管理器窗口中打开</td></tr>
+<tr><th scope="row">复制 ›</th><td>绝对路径、相对路径（相对对话的项目，项目外不可用）、文件名（或文件夹名称）</td></tr>
 <tr><th scope="row">在 Finder 中显示</th><td>按平台为资源管理器或文件管理器，经 <code translate="no">POST /api/file-reveal</code>；仅当 Worker 在本机运行</td></tr>
 <tr><th scope="row">在<em>编辑器</em>中打开</th><td>用当前使用的代码编辑器打开，定位到回复写出的行（<code translate="no">app.py:12</code>）。桌面应用在安装文件夹和 <code translate="no">PATH</code> 中查找已安装的编辑器（VS Code 及基于它的编辑器、Zed、JetBrains IDE、Visual Studio、Sublime Text、Notepad++ 等）。页面只发送编辑器的 id，不发送程序或参数；程序不经 shell 启动，所以脚本只显示、不运行</td></tr>
 <tr><th scope="row">用其他编辑器打开 ›</th><td>安装了多个时出现。选中的编辑器此后就是当前使用的编辑器，保存在桌面应用数据文件夹的 <code translate="no">editor-prefs.json</code> 里</td></tr>
@@ -135,7 +135,7 @@
 <tr><th scope="row">边界</th><td>进程内 Python，不受管理 shell 命令的 <code translate="no">openprogram/host/sandbox/</code> 约束。路径检查就是全部边界</td></tr>
 <tr><th scope="row">为什么用工具</th><td><code translate="no">MEDIA:</code> 行在提取失败时会泄露给用户。工具能报告文件不存在。提到本轮没有修改过的路径不会发送</td></tr>
 <tr><th scope="row">本轮没有附上的标记</th><td>不上传任何文件。标记是模型也能写的文本，所以频道用本轮附上的文件（<code translate="no">send_file</code> 调用和本轮产出的文件）核对标记路径。本轮最终文本里这样的标记已经是文件名；在那之前流式发出的文本里的，改写成不带路径的中文说明</td></tr>
-<tr><th scope="row"><code translate="no">post_file</code> 不支持或失败</th><td>标记改写成带路径的中文说明，失败写日志。可点击链接需要外部可访问的网页地址</td></tr>
+<tr><th scope="row"><code translate="no">post_file</code> 不支持或失败</th><td>标记改写成带路径的中文说明，失败写日志。平台连不上时，文件<a href="../../channels/design.zh.html#outbox">留存，稍后发出</a>，不写说明。可点击链接需要外部可访问的网页地址</td></tr>
 </tbody>
 </table>
 
@@ -198,7 +198,8 @@
 <tr><th scope="row"><code translate="no">GET /api/archive-list</code></th><td>从 zip 中央目录或 tar 头读取条目，最多 5000 项，截断时标记</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/archive-member</code></th><td>单个成员，最大 32 MB，响应头同 <code translate="no">/api/file-raw</code>。名称只在压缩包索引中查找，<code translate="no">../</code> 够不到任何东西</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/file-reveal</code></th><td>同样检查后在 Worker 的文件管理器中选中路径。从不打开或运行文件；用默认应用打开由桌面应用负责，它自己检查文件（<a href="#file-menu">文件菜单</a>）</td></tr>
-<tr><th scope="row"><code translate="no">GET /api/file-paths</code></th><td>多个 <code translate="no">path</code> 参数，最多 64 个；每个映射到它在 <code translate="no">readable_roots</code> 内指向的绝对文件，否则为 <code translate="no">null</code>，不区分不存在、是文件夹还是在根目录外。相对路径接到对话的工作目录上。只做 <code translate="no">stat</code></td></tr>
+<tr><th scope="row"><code translate="no">POST /api/folder-open</code></th><td>在文件管理器窗口中直接打开 <code translate="no">readable_roots</code> 内的已存在目录（Finder、资源管理器或 <code translate="no">xdg-open</code>）。拒绝普通文件和不存在的路径；在 macOS 上，应用包与文档包回退到在 Finder 中显示，避免点击目录启动应用程序或脚本包</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/file-paths</code></th><td>多个 <code translate="no">path</code> 参数，最多 64 个；返回 <code translate="no">files</code>（普通文件）和 <code translate="no">folders</code>（目录），各自映射到其在 <code translate="no">readable_roots</code> 内的绝对路径，否则为 <code translate="no">null</code>，不区分不存在还是在根目录外。相对路径接到对话的工作目录上。只做 <code translate="no">stat</code></td></tr>
 <tr><th scope="row">事件循环</th><td><code translate="no">/api/file-paths</code>、<code translate="no">/api/file-search</code> 和 <code translate="no">/api/file-resolve</code> 要在会话锁下找对话的工作目录，搜索还要遍历文件夹。找目录这一步在该会话通道的工作线程里运行，轮次占着会话时只推迟这些请求，不卡住 Worker。搜索随后遍历文件夹，在通道外的普通工作线程里做，所以遍历大文件夹时输入 @ 提及，不会让同一对话的发送或停止排在后面</td></tr>
 </tbody>
 </table>

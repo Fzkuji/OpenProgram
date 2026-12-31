@@ -220,7 +220,6 @@ def test_watch_capture_recovers_blank_occluded_steam_helper_and_respects_cooldow
 
 def test_deliver_window_and_observe_never_send_blank_frame(monkeypatch):
     monkeypatch.setattr(host, "system", lambda: "darwin")
-    monkeypatch.setattr(ws, "_prepare", lambda: None)
     backend = SimpleNamespace(send_frame=AsyncMock())
     ex = LiveExecutor(mode="background", refused=frozenset())
     ex.programs = Mock()
@@ -253,9 +252,8 @@ def test_deliver_window_and_observe_never_send_blank_frame(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_observe_or_operate_reports_blank_error_for_watch(monkeypatch):
+def test_look_reports_blank_error_for_watch(monkeypatch):
     monkeypatch.setattr(host, "system", lambda: "darwin")
-    monkeypatch.setattr(ws, "_prepare", lambda: None)
     ex = LiveExecutor(mode="background", refused=frozenset())
     ex.programs = Mock()
     voice = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=ex)
@@ -267,7 +265,7 @@ def test_observe_or_operate_reports_blank_error_for_watch(monkeypatch):
         raise macos_capture.BlankCaptureError("background window rendered blank/black while covered by other windows")
 
     monkeypatch.setattr(voice._windows, "_operate", operate)
-    out = asyncio.run(voice._handle_tool("window_steps", {"steps": [{"app": "Steam", "op": "watch"}]}))
+    out = asyncio.run(voice._handle_tool("look", {"apps": ["Steam"]}))
     assert out["ok"] is False
     assert "blank/black" in out["error"]
     assert out["results"][0]["ok"] is False
@@ -290,8 +288,8 @@ def test_screen_stream_ignores_blank_occluded_window_picture(monkeypatch):
     assert macos_capture.is_blank_frame(captured[0]) is False
 
 
-def test_vision_timeout_is_20s_and_interrupt_cancels_immediately(monkeypatch):
-    assert vision.LOCATE_TIMEOUT_S == 20.0
+def test_vision_timeout_is_4s_and_interrupt_cancels_immediately(monkeypatch):
+    assert vision.LOCATE_TIMEOUT_S == 4.0
     frame = Frame(b"synthetic", 800, 400, 0, 1)
     monkeypatch.setattr(pointing, "_read", lambda _: [])
 
@@ -305,9 +303,9 @@ def test_vision_timeout_is_20s_and_interrupt_cancels_immediately(monkeypatch):
     monkeypatch.setattr(vision.asyncio, "timeout", spy_timeout)
     monkeypatch.setattr(vision, "_infer", AsyncMock(return_value=[[100, 100]]))
     locator = vision.Locator(lambda: "example/test")
-    found = asyncio.run(locator.locate({"line": "click", "target": "Sign in"}, frame))
+    found = asyncio.run(locator.locate(pointing.parse_input('click "Sign in"'), frame))
     assert not isinstance(found, Rejected)
-    assert recorded_timeouts == [20.0]
+    assert recorded_timeouts == [4.0]
 
     async def slow_interrupt():
         started = asyncio.Event()
@@ -317,7 +315,7 @@ def test_vision_timeout_is_20s_and_interrupt_cancels_immediately(monkeypatch):
             await asyncio.Event().wait()
 
         monkeypatch.setattr(vision, "_infer", hang)
-        task = asyncio.create_task(locator.locate({"line": "click", "target": "Sign in"}, frame))
+        task = asyncio.create_task(locator.locate(pointing.parse_input('click "Sign in"'), frame))
         await started.wait()
         t0 = time.monotonic()
         locator.interrupt()

@@ -237,15 +237,6 @@ def test_publish_ignores_a_violation_that_is_not_shipping(publishable: Path) -> 
 # --------------------------------------------------------- deploy and build
 
 
-def test_deploy_reports_docs_problems_and_quarantines_the_build() -> None:
-    script = (ROOT / "scripts/local-instances/refresh-dev-instance.sh").read_text(encoding="utf-8")
-    report = script.index('-m scripts.docs_site.check --base "$last_revision" --report-only')
-    assert script.index("scripts/git-hooks/install.sh") < report
-    assert report < script.index("export OPENPROGRAM_DOCS_FORMAT=quarantine")
-    assert script.index("export OPENPROGRAM_DOCS_FORMAT=quarantine") < script.index("stage-release-assets.sh")
-    subprocess.run(["bash", "-n", str(ROOT / "scripts/local-instances/refresh-dev-instance.sh")], check=True)
-
-
 def test_self_update_builds_docs_in_quarantine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, str] = {}
 
@@ -265,15 +256,6 @@ def test_self_update_builds_docs_in_quarantine(tmp_path: Path, monkeypatch: pyte
 
 
 # --------------------------------------------------------------- selector
-
-
-@pytest.mark.slow
-def test_the_real_repository_runs_contracts_for_a_web_only_change() -> None:
-    selection = select(["apps/web/lib/utils.ts"], ROOT)
-
-    contracts = [path for path in selection.python_tests if path.startswith("tests/contracts/")]
-    assert len(contracts) >= 20
-    assert selection.docs_check == ["apps/web/lib/utils.ts"]
 
 
 @pytest.mark.parametrize(

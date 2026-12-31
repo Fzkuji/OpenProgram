@@ -187,6 +187,55 @@ async function mounted(check, { controlState = "active", connected = true } = {}
   }
 }
 
+// ---- The browser's ⋮ menu (browser-controls.tsx BrowserMenu) -----------
+// Built separately: its radix dropdown is swapped for one that renders every
+// row, its router and tab store record what a row does, and CSS-module
+// classes keep their names so the menu can find its pane. It is built before the
+// first test: a build still running when the tests so far are over loses its directory.
+const menuBundle = join(dir, "browser-menu.mjs");
+await build({
+  absWorkingDir: webPath,
+  stdin: { contents: `
+    export { BrowserMenu } from "./components/center-tabs/browser/toolbar/browser-controls";
+    export { showBookmarksBar, setShowBookmarksBar, consumeBrowserImportRequest } from "./lib/browser/browser-prefs";
+  `, resolveDir: webPath },
+  bundle: true, format: "esm", jsx: "automatic", outfile: menuBundle,
+  packages: "external", platform: "node", tsconfig: join(webPath, "tsconfig.json"),
+  loader: { ".css": "empty" },
+  plugins: [{ name: "browser-menu-services", setup(b) {
+    const stub = (filter, path) => b.onResolve({ filter }, () => ({ path, namespace: "menu-stubs" }));
+    stub(/\.module\.css$/, "css-module");
+    stub(/^@\/components\/ui\/dropdown-menu$/, "dropdown");
+    stub(/^next\/navigation$/, "next-nav");
+    stub(/^@\/lib\/nav\/use-app-router$/, "app-router");
+    stub(/^@\/lib\/tabs\/center-tabs-store$/, "tabs");
+    stub(/^@\/components\/solar-icons$/, "solar");
+    stub(/^@\/lib\/desktop\/desktop-bridge$/, "bridge");
+    const sources = {
+      "css-module": "export default new Proxy({}, { get: (_, key) => typeof key === 'string' ? key : undefined });",
+      dropdown: `
+        import { createElement as h } from "react";
+        const pass = ({ children }) => h("div", null, children);
+        export const DropdownMenu = pass;
+        export const DropdownMenuTrigger = ({ children }) => children;
+        export const DropdownMenuContent = ({ children }) => h("div", { role: "menu" }, children);
+        export const DropdownMenuItem = ({ children, onSelect, disabled }) =>
+          h("div", { role: "menuitem", "aria-disabled": disabled ? "true" : undefined, onClick: () => { if (!disabled) onSelect?.(); } }, children);
+        export const DropdownMenuSeparator = () => h("hr");
+        export const DropdownMenuSub = pass;
+        export const DropdownMenuSubTrigger = pass;
+        export const DropdownMenuSubContent = pass;`,
+      "app-router": "export const useAppRouter = () => ({ push: (href) => globalThis.menuCalls.push(['push', href]), replace() {} });",
+      "next-nav": "export const useRouter = () => ({ push: (href) => globalThis.menuCalls.push(['push', href]), replace() {} }); export const usePathname = () => '/chat';",
+      tabs: "const state = { openBuiltinTab: (page) => globalThis.menuCalls.push(['builtin', page]) }; export const useCenterTabs = Object.assign((selector) => selector(state), { getState: () => state });",
+      bridge: "export const desktopBridge = () => globalThis.window?.openprogramDesktop ?? null;",
+      solar: "import { createElement as h } from 'react'; export const SolarIcon = ({ name }) => h('i', { 'data-glyph': name });",
+    };
+    b.onLoad({ filter: /.*/, namespace: "menu-stubs" }, (args) => ({ contents: sources[args.path], resolveDir: webPath }));
+  }}],
+});
+const { BrowserMenu, showBookmarksBar, setShowBookmarksBar, consumeBrowserImportRequest } = await import(pathToFileURL(menuBundle));
+
 test("compact control buttons keep takeover labels on title and aria-label instead of wrapping text", async () => {
   await mounted(host => {
     assert.equal(host.firstElementChild?.getAttribute("data-compact"), "true");
@@ -338,54 +387,6 @@ test("child pointer and keyboard do not fold; cancel does not toggle; expanded r
     assert.equal(labeledButton(host, "I will operate"), undefined);
   });
 });
-
-// ---- The browser's ⋮ menu (browser-controls.tsx BrowserMenu) -----------
-// Built separately: its radix dropdown is swapped for one that renders every
-// row, its router and tab store record what a row does, and CSS-module
-// classes keep their names so the menu can find its pane.
-const menuBundle = join(dir, "browser-menu.mjs");
-await build({
-  absWorkingDir: webPath,
-  stdin: { contents: `
-    export { BrowserMenu } from "./components/center-tabs/browser/toolbar/browser-controls";
-    export { showBookmarksBar, setShowBookmarksBar, consumeBrowserImportRequest } from "./lib/browser/browser-prefs";
-  `, resolveDir: webPath },
-  bundle: true, format: "esm", jsx: "automatic", outfile: menuBundle,
-  packages: "external", platform: "node", tsconfig: join(webPath, "tsconfig.json"),
-  loader: { ".css": "empty" },
-  plugins: [{ name: "browser-menu-services", setup(b) {
-    const stub = (filter, path) => b.onResolve({ filter }, () => ({ path, namespace: "menu-stubs" }));
-    stub(/\.module\.css$/, "css-module");
-    stub(/^@\/components\/ui\/dropdown-menu$/, "dropdown");
-    stub(/^next\/navigation$/, "next-nav");
-    stub(/^@\/lib\/nav\/use-app-router$/, "app-router");
-    stub(/^@\/lib\/tabs\/center-tabs-store$/, "tabs");
-    stub(/^@\/components\/solar-icons$/, "solar");
-    stub(/^@\/lib\/desktop\/desktop-bridge$/, "bridge");
-    const sources = {
-      "css-module": "export default new Proxy({}, { get: (_, key) => typeof key === 'string' ? key : undefined });",
-      dropdown: `
-        import { createElement as h } from "react";
-        const pass = ({ children }) => h("div", null, children);
-        export const DropdownMenu = pass;
-        export const DropdownMenuTrigger = ({ children }) => children;
-        export const DropdownMenuContent = ({ children }) => h("div", { role: "menu" }, children);
-        export const DropdownMenuItem = ({ children, onSelect, disabled }) =>
-          h("div", { role: "menuitem", "aria-disabled": disabled ? "true" : undefined, onClick: () => { if (!disabled) onSelect?.(); } }, children);
-        export const DropdownMenuSeparator = () => h("hr");
-        export const DropdownMenuSub = pass;
-        export const DropdownMenuSubTrigger = pass;
-        export const DropdownMenuSubContent = pass;`,
-      "app-router": "export const useAppRouter = () => ({ push: (href) => globalThis.menuCalls.push(['push', href]), replace() {} });",
-      "next-nav": "export const useRouter = () => ({ push: (href) => globalThis.menuCalls.push(['push', href]), replace() {} }); export const usePathname = () => '/chat';",
-      tabs: "const state = { openBuiltinTab: (page) => globalThis.menuCalls.push(['builtin', page]) }; export const useCenterTabs = Object.assign((selector) => selector(state), { getState: () => state });",
-      bridge: "export const desktopBridge = () => globalThis.window?.openprogramDesktop ?? null;",
-      solar: "import { createElement as h } from 'react'; export const SolarIcon = ({ name }) => h('i', { 'data-glyph': name });",
-    };
-    b.onLoad({ filter: /.*/, namespace: "menu-stubs" }, (args) => ({ contents: sources[args.path], resolveDir: webPath }));
-  }}],
-});
-const { BrowserMenu, showBookmarksBar, setShowBookmarksBar, consumeBrowserImportRequest } = await import(pathToFileURL(menuBundle));
 
 function browserMenuActions() {
   const used = [];

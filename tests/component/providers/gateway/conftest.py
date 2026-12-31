@@ -61,10 +61,3 @@ def models(monkeypatch):
     def use(rows):
         monkeypatch.setattr(conversion, "enabled_model_refs", lambda: [dict(row) for row in rows])
     return use
-
-
-def keyed_base(agent_id: str, protocol: str = "openai-chat") -> str:
-    """The base URL an agent that sends no key is given (``Agent.path_keyed``)."""
-    from openprogram.models.gateway.address import PROTOCOL_PATHS
-    from openprogram.models.gateway.keys import path_key, token_for
-    return f"http://127.0.0.1:18100/gateway/agent/{path_key(token_for(agent_id))}{PROTOCOL_PATHS[protocol]}"

@@ -78,7 +78,7 @@ def execute(file_path: str, content: str | None = None,
     from openprogram.runtime.permissions.approvals.file_state import fingerprint, write_checked_atomic
     from . import _remote
     from .changing import THIS_COMPUTER, Change, Refused, as_bytes, carry_out
-    place = _remote.place(file_path)
+    place = _remote.place()
     publish = None
     encoding_note = ""
     shown = file_path

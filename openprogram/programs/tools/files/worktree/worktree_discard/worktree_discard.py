@@ -15,12 +15,15 @@ from openprogram.state.worktree.manager import WorktreeError, get_manager
     name="worktree_discard",
     description=(
         "Throw away a worktree without merging. By default refuses to "
-        "drop uncommitted work — pass force=True to discard anyway. "
+        "drop uncommitted work and commits that are merged nowhere — "
+        "pass force=True to discard anyway; the last such commit is then "
+        "reported and stays reachable for 30 days. "
         "Files Git ignores in the worktree go to the trash.\n"
         "\n"
         "Args:\n"
         "  worktree_id: id from worktree_create / worktree_list.\n"
-        "  force: drop uncommitted / untracked changes too. Default false.\n"
+        "  force: drop uncommitted / untracked changes and unmerged "
+        "commits too. Default false.\n"
         "  delete_branch: delete the branch after removing the "
         "worktree dir. Default true — discard semantics is 'I don't "
         "want this work anywhere'."

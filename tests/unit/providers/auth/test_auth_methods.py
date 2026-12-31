@@ -18,7 +18,6 @@ from openprogram.models.auth.methods import (
     ApiKeyPasteMethod,
     CliImportMethod,
     PkceConfig, PkceLoginMethod,
-    SsoStubMethod,
 )
 from openprogram.models.auth.methods.cli_import import CliImportConfig, _walk, _normalize_expires
 from openprogram.models.auth.methods.pkce_oauth import _generate_pkce, _ask_manual_paste
@@ -294,18 +293,6 @@ def test_cli_import_bad_json_raises(tmp_path: Path):
     m = CliImportMethod("p", cfg)
     with pytest.raises(RuntimeError):
         asyncio.run(m.run(FakeUi()))
-
-
-# ---- SSO stub --------------------------------------------------------------
-
-def test_sso_stub_raises_not_implemented():
-    m = SsoStubMethod("enterprise")
-    with pytest.raises(NotImplementedError):
-        asyncio.run(m.run(FakeUi()))
-    # But the instance is usable — method_id and provider_id work so
-    # provider plugins can still advertise "we support SSO".
-    assert m.method_id == "sso"
-    assert m.provider_id == "enterprise"
 
 
 def test_manual_callback_rejects_another_attempt_without_echoing_secrets():

@@ -1,10 +1,10 @@
 """A caller with less than the owner's access never acts with the owner's.
 
-An API key, another scoped identity and any speaker the server does not know
+A client that signed in over OAuth and any speaker the server does not know
 are limited (``rbac.limited_access``). What they start runs with their own
 authority (``caller.authority_of``), and what tells of the whole computer is
-not answered to them. The owner's page, a paired device, a paired computer and
-local agents with the gateway key go on as before.
+not answered to them. The owner's page, a paired device and local agents with the
+gateway key go on as before.
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ from openprogram.interfaces.server.rbac import (
     WS_ADMIN_ACTIONS,
     WS_CHANNEL_MANAGE_ACTIONS,
     authorize_ws_action,
-    caller_tenant,
     limited_access,
 )
 from openprogram.interfaces.server.websocket_actions.index import MODULE_OF
@@ -107,19 +106,6 @@ def test_a_message_of_nobody_is_refused(turn_authority):
     assert refused.value.code == "unauthorized"
 
 
-@pytest.mark.parametrize("as_owner, tier", [(False, "paired"), (True, "owner")])
-def test_a_paired_computer_has_what_the_owner_gave_it(turn_authority, as_owner, tier):
-    from openprogram.interfaces.server.remote_machines.mesh_bridge import _CaptureWS
-    from openprogram.runtime.permissions.authority import release_mesh_peer, serve_mesh_peer
-
-    sink = _CaptureWS(peer_node_id="n1", peer_permissions=("send_messages",)).scope["state"]["authority"]
-    serving = serve_mesh_peer("n1", "Laptop", as_owner=as_owner)
-    try:
-        assert turn_authority(sink)["authority_tier"] == tier
-    finally:
-        release_mesh_peer(serving)
-
-
 @pytest.mark.parametrize("authority, limited", [
     (OWNER, False), (KEY, True), ({**KEY, "scopes": ["*"], "authority_tier": "owner"}, True),
     ({**OWNER, "speaker_kind": "something new"}, True), (None, True),
@@ -136,7 +122,7 @@ UNNAMED = set("""
 acknowledge_user_error changes_since chat client_language close_view execution.cancel execution.continue execution.fork
 execution.pause execution.replay execution.retry execution.steer execution.step execution.wait.answer
 execution.wait.decline get_running_sessions get_security_posture get_settings list_agents list_harnesses
-list_models list_permission_presets list_user_errors mark_session_read mark_sessions_read private_chats_open reminder_shown
+list_models list_permission_presets list_user_errors mark_session_read mark_sessions_read private_chats_open
 replay_frames review_agent_cancel review_agent_wait revision.approve revision.draft.create
 revision.draft.discard revision.draft.get revision.draft.replace revision.publish revision.validate
 set_window_hidden subscribe_sessions
@@ -236,14 +222,6 @@ def test_a_job_is_answered_as_its_conversation_is(monkeypatch):
     assert authorize_ws_action(scope, "get_job", cmd=cmd)[0] is False
 
 
-def test_a_paired_computer_still_lists_and_searches():
-    from openprogram.interfaces.server.remote_machines.mesh_bridge import _CaptureWS
-
-    scope = _CaptureWS(peer_node_id="n1", peer_permissions=("read_projects",)).scope
-    for action in ("list_projects", "search_messages", "get_running_sessions"):
-        assert authorize_ws_action(scope, action, cmd={"action": action}) == (True, None)
-
-
 def test_live_frames_reach_the_owner_and_the_workspace_they_are_of():
     from openprogram.interfaces.server.server_runtime.broadcasts import _ws_allows_broadcast
 
@@ -256,14 +234,6 @@ def test_live_frames_reach_the_owner_and_the_workspace_they_are_of():
         (_WS(None), "s", "default", False), (SimpleNamespace(), "s", "default", False),
     ):
         assert _ws_allows_broadcast(ws, {}, session_id, workspace) is heard, (ws, session_id, workspace)
-
-
-def test_routes_tell_the_owner_from_a_tenant_in_one_way():
-    assert caller_tenant(OWNER) == ("default", None, True, OWNER["principal_id"])
-    assert caller_tenant({**KEY, "workspace_id": " ws ", "org_id": "org"}) == ("ws", "org", False, "user/script")
-    assert caller_tenant({**KEY, "scopes": ["*"]})[2] is True
-    assert caller_tenant({**OWNER, "speaker_kind": "something new"})[2] is False
-    assert caller_tenant(None)[2] is False
 
 
 def test_a_limited_key_changes_nothing_the_owners_turns_go_by(monkeypatch):
@@ -477,9 +447,7 @@ TAKES_THE_OWNER = {
     "interfaces/cli/print_mode/print_turn.py": "the CLI is the owner's",
     "interfaces/cli/repl/turn.py": "the CLI is the owner's",
     "interfaces/acp/server.py": "an editor of the owner starts it",
-    f"{S}/caller.py": "a paired computer that may act as the owner",
     f"{S}/owner_auth.py": "makes the owner's sign-in",
-    f"{S}/server.py": "a turn a paired computer sends",
     f"{S}/routes/chat.py": "default of a run started inside the process",
     f"{S}/routes/chat_branches.py": "default of a fork started inside the process",
     f"{S}/routes/execution/scheduler.py": "a task runs as the owner; only the owner's tier makes one",

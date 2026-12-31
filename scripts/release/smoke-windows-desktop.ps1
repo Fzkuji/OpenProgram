@@ -63,7 +63,7 @@ function Test-Healthy {
     }
 }
 
-# The stable App's DevTools port (apps/desktop/main/instance.js).
+# The stable App's DevTools port (apps/desktop/main.js).
 $DebugPort = 9223
 
 function Get-AppPages {

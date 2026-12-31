@@ -51,7 +51,7 @@ def is_worker_draining() -> bool:
 
 
 def reset_worker_drain(*, clear_fleet_worker_id: bool = False) -> None:
-    """Clear worker draining latches across runner, turn admission, tunnels & PTYs."""
+    """Clear worker draining latches across the runner and turn admission."""
     import logging
 
     global _ACTIVE_FLEET_WORKER_ID
@@ -66,22 +66,10 @@ def reset_worker_drain(*, clear_fleet_worker_id: bool = False) -> None:
         reset_worker_shutdown()
     except Exception:
         log.debug("reset_worker_shutdown skipped", exc_info=True)
-    try:
-        from openprogram.operations.mesh.port_tunnel import set_port_tunnel_draining
-
-        set_port_tunnel_draining(False)
-    except Exception:
-        log.debug("set_port_tunnel_draining(False) skipped", exc_info=True)
-    try:
-        from openprogram.operations.mesh.pty_bridge import set_pty_draining
-
-        set_pty_draining(False)
-    except Exception:
-        log.debug("set_pty_draining(False) skipped", exc_info=True)
 
 
 def begin_worker_drain(fleet_worker_id: str | None = None) -> None:
-    """Enter graceful drain mode and advertise draining state across server, fleet & mesh admissions."""
+    """Enter graceful drain mode and advertise draining state across the server and the fleet."""
     import logging
 
     log = logging.getLogger(__name__)
@@ -95,18 +83,6 @@ def begin_worker_drain(fleet_worker_id: str | None = None) -> None:
         set_worker_draining(True)
     except Exception:
         log.debug("set_worker_draining(True) skipped", exc_info=True)
-    try:
-        from openprogram.operations.mesh.port_tunnel import set_port_tunnel_draining
-
-        set_port_tunnel_draining(True)
-    except Exception:
-        log.debug("set_port_tunnel_draining(True) skipped", exc_info=True)
-    try:
-        from openprogram.operations.mesh.pty_bridge import set_pty_draining
-
-        set_pty_draining(True)
-    except Exception:
-        log.debug("set_pty_draining(True) skipped", exc_info=True)
     for cb in callbacks:
         try:
             cb()  # type: ignore[operator]
@@ -121,32 +97,16 @@ def begin_worker_drain(fleet_worker_id: str | None = None) -> None:
             worker_print(f"worker fleet drain mark failed: {exc}")
 
 
-def _snapshot_active_work() -> tuple[int, int, int]:
+def _active_turns() -> int:
     import logging
 
-    log = logging.getLogger(__name__)
-    turns = 0
-    tunnels = 0
-    ptys = 0
     try:
         from openprogram.runtime.conversation.run_control import active_turn_count
 
-        turns = int(active_turn_count())
+        return int(active_turn_count())
     except Exception:
-        log.debug("active_turn_count check skipped during drain", exc_info=True)
-    try:
-        from openprogram.operations.mesh.port_tunnel import active_tunnel_session_count
-
-        tunnels = int(active_tunnel_session_count())
-    except Exception:
-        log.debug("active_tunnel_session_count check skipped during drain", exc_info=True)
-    try:
-        from openprogram.operations.mesh.pty_bridge import active_pty_session_count
-
-        ptys = int(active_pty_session_count())
-    except Exception:
-        log.debug("active_pty_session_count check skipped during drain", exc_info=True)
-    return turns, tunnels, ptys
+        logging.getLogger(__name__).debug("active_turn_count check skipped during drain", exc_info=True)
+        return 0
 
 
 def drain_active_work(
@@ -155,7 +115,7 @@ def drain_active_work(
     default_timeout_s: float = 15.0,
     fleet_worker_id: str | None = None,
 ) -> dict[str, object]:
-    """Wait up to ``OPENPROGRAM_DRAIN_TIMEOUT_S`` for active turns, tunnels & PTYs to complete."""
+    """Wait up to ``OPENPROGRAM_DRAIN_TIMEOUT_S`` for active turns to complete."""
     begin_worker_drain(fleet_worker_id=fleet_worker_id)
     if timeout_s is None:
         raw_env = os.environ.get("OPENPROGRAM_DRAIN_TIMEOUT_S", "").strip()
@@ -169,19 +129,17 @@ def drain_active_work(
 
     started = time.monotonic()
     deadline = started + budget
-    turns, tunnels, ptys = _snapshot_active_work()
-    while (turns > 0 or tunnels > 0 or ptys > 0) and time.monotonic() < deadline:
+    turns = _active_turns()
+    while turns > 0 and time.monotonic() < deadline:
         time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
-        turns, tunnels, ptys = _snapshot_active_work()
+        turns = _active_turns()
 
     elapsed = round(max(0.0, time.monotonic() - started), 3)
     return {
         "draining": True,
-        "drained": (turns == 0 and tunnels == 0 and ptys == 0),
+        "drained": turns == 0,
         "elapsed_s": elapsed,
         "remaining_turns": turns,
-        "remaining_tunnels": tunnels,
-        "remaining_ptys": ptys,
     }
 
 
@@ -222,7 +180,7 @@ class _ChannelSupervisor:
 
     Accounts change while the worker runs: an account linked after start
     (``openprogram channels setup``, the Web UI's QR login) must start
-    receiving without a worker restart, a re-login replaces a stopped
+    receiving without a worker restart, a re-login replaces the
     adapter, and a disabled or removed account stops. ``sync`` reconciles
     the running set with the account files; a watcher thread calls it when
     they change and keeps the running marks the status endpoint reads.
@@ -313,10 +271,11 @@ class _ChannelSupervisor:
                     stamp = 0.0
                 current = self._running.get(label)
                 if current is not None:
-                    thread, _own_stop, old_stamp = current
+                    _thread, old_stop, old_stamp = current
                     # A stopped adapter (expired login) restarts only after
-                    # new credentials arrive, not in a loop.
-                    if self._live(label, thread) or stamp == old_stamp:
+                    # new credentials arrive, not in a loop; a running one
+                    # that has the old credentials makes way for one with the new.
+                    if stamp == old_stamp:
                         continue
                 try:
                     ch = build_channel(channel, account_id)
@@ -335,6 +294,8 @@ class _ChannelSupervisor:
                     daemon=True,
                     name=f"channel-{channel}-{account_id}",
                 )
+                if current is not None:
+                    old_stop.set()
                 _heartbeats.clear_stop(channel, account_id)
                 thread.start()
                 self._running[label] = (thread, own_stop, stamp)
@@ -407,6 +368,9 @@ class _ChannelSupervisor:
                     self.mark_running()
             finally:
                 unsubscribe()
+
+        from openprogram.interfaces.channels.delivery import _outbox
+        _outbox.serve(self.stop)
 
         # Mark the adapters the first sync started, so a status query right
         # after startup already sees them.
@@ -1329,11 +1293,9 @@ def run_foreground() -> int:
     except Exception as exc:  # noqa: BLE001
         worker_print(f"event bridges failed to install: {exc}")
 
-    # Local WAL trace analytics (always on) + optional OpenTelemetry export.
+    # Optional OpenTelemetry export.
     try:
-        from openprogram.operations.telemetry import install_telemetry, install_trace_analytics
-        if install_trace_analytics():
-            worker_print("local trace analytics running")
+        from openprogram.operations.telemetry import install_telemetry
         if install_telemetry():
             worker_print("OpenTelemetry export running")
     except Exception as exc:  # noqa: BLE001
@@ -1368,28 +1330,13 @@ def run_foreground() -> int:
         threading.Thread(target=_start_programs_watcher, daemon=True, name="programs-watcher-start").start()
         try:
             from openprogram.operations.worker.idle_reaper import start_idle_reaper
-            from openprogram.runtime.permissions.approvals.escalation import (
-                install_approval_wait_hooks,
-            )
 
-            install_approval_wait_hooks()
             start_idle_reaper()
             subsystems.record("idle_reaper", subsystems.RUNNING)
             worker_print("idle reaper running")
         except Exception as exc:  # noqa: BLE001
             subsystems.record("idle_reaper", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
             worker_print(f"idle reaper failed to start: {exc}")
-
-        try:
-            from openprogram.runtime.events.webhooks import install_webhook_bus_bridge
-
-            install_webhook_bus_bridge()
-            start_webhook_worker()
-            subsystems.record("webhook_worker", subsystems.RUNNING)
-            worker_print("webhook delivery worker running")
-        except Exception as exc:  # noqa: BLE001
-            subsystems.record("webhook_worker", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
-            worker_print(f"webhook delivery worker failed to start: {exc}")
 
         try:
             from openprogram.operations.worker.config_reloader import get_config_reloader
@@ -1436,7 +1383,7 @@ def run_foreground() -> int:
             fleet_reg = get_worker_registry()
             node = fleet_reg.register(
                 worker_id=f"worker-{os.getpid()}",
-                capabilities=("workflows", "swarms", "sessions", "webhooks"),
+                capabilities=("sessions",),
             )
             fleet_worker_id = node.worker_id
             with _DRAIN_STATE_LOCK:
@@ -1482,21 +1429,12 @@ def run_foreground() -> int:
                 )
                 return _make_default_batch_executor(auth)
 
-            try:
-                _install_prompt_rollout_port()
-            except Exception as _pr_exc:  # noqa: BLE001
-                worker_print(f"prompt rollout port registration skipped: {_pr_exc}")
-
-            async def _swarm_task_executor(spec: Any, ctx: dict[str, Any]):
-                return await execute_swarm_task_with_context(spec, ctx)
-
             cp_daemons = start_control_plane_daemons(
                 worker_id=fleet_worker_id or f"worker-{os.getpid()}",
-                swarm_executor=_swarm_task_executor,
                 batch_executor_factory=_batch_exec_factory,
             )
             subsystems.record("control_plane_daemons", subsystems.RUNNING)
-            worker_print("control-plane daemons running (workflows/timers/swarms/batches/router)")
+            worker_print("control-plane daemons running (batches/pull request repair/router)")
         except Exception as exc:  # noqa: BLE001
             subsystems.record("control_plane_daemons", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
             worker_print(f"control-plane daemons failed to start: {exc}")
@@ -1548,9 +1486,7 @@ def run_foreground() -> int:
         if float(drain_summary.get("elapsed_s") or 0.0) > 0.0:
             worker_print(
                 f"drain finished ({drain_summary['elapsed_s']}s): "
-                f"turns={drain_summary['remaining_turns']} "
-                f"tunnels={drain_summary['remaining_tunnels']} "
-                f"ptys={drain_summary['remaining_ptys']}"
+                f"turns={drain_summary['remaining_turns']}"
             )
         from openprogram.runtime.execution.recovery.restart import prepare_shutdown
         try:
@@ -1587,11 +1523,9 @@ def run_foreground() -> int:
         from openprogram.operations.worker.control_plane_daemons import stop_control_plane_daemons
         from openprogram.operations.worker.idle_reaper import stop_idle_reaper
         from openprogram.runtime.conversation.run_control import begin_worker_shutdown
-        from openprogram.runtime.events.webhooks import uninstall_webhook_bus_bridge
 
         begin_worker_shutdown()
         uninstall_cross_worker_broadcast_bridge()
-        uninstall_webhook_bus_bridge()
 
         def _deregister_fleet() -> None:
             if fleet_worker_id is None:
@@ -1630,7 +1564,6 @@ def run_foreground() -> int:
                 ("control-plane", lambda: stop_control_plane_daemons(timeout_s=1.5)),
                 ("idle-reaper", lambda: stop_idle_reaper(timeout_s=1.0)),
                 ("fleet-deregister", _deregister_fleet),
-                ("webhook-worker", lambda: stop_webhook_worker(timeout_s=1.0)),
                 ("gateway-restore", _restore_gateway_agents),
             ],
             timeout_s=2.0,
@@ -1638,12 +1571,8 @@ def run_foreground() -> int:
         server_port_free = _stop_web_server_and_wait_port_free(port, timeout=6.0)
         shutdown_job_runner()
         _flush_durable_state_before_unlock()
-        from openprogram.operations.telemetry import (
-            shutdown_telemetry,
-            shutdown_trace_analytics,
-        )
+        from openprogram.operations.telemetry import shutdown_telemetry
         shutdown_telemetry()
-        shutdown_trace_analytics()
         from openprogram.host._platform.changes import stop_watching
         stop_watching()
         _utility_host("stop")
@@ -1659,450 +1588,3 @@ def run_foreground() -> int:
     return 0
 
 
-class _PromptRolloutPortAdapter:
-    """Adapter exposing ``PromptRolloutManager`` through runtime's ``PromptRolloutPort`` protocol."""
-
-    def __init__(self, manager: Any) -> None:
-        self._manager = manager
-
-    def resolve_variant(
-        self,
-        prompt_name: str,
-        *,
-        workspace_id: str | None = None,
-        sticky_key: str | None = None,
-    ) -> dict[str, Any] | None:
-        return self._manager.resolve_version(
-            prompt_name,
-            workspace_id=workspace_id,
-            sticky_key=sticky_key,
-        )
-
-    def record_outcome(
-        self,
-        prompt_name: str,
-        version: int,
-        *,
-        ok: bool,
-        latency_ms: float = 0.0,
-        workspace_id: str | None = None,
-    ) -> dict[str, Any] | None:
-        return self._manager.record_outcome(
-            prompt_name,
-            version,
-            ok=ok,
-            latency_ms=latency_ms,
-            workspace_id=workspace_id,
-        )
-
-
-def _install_prompt_rollout_port(manager: Any | None = None) -> _PromptRolloutPortAdapter:
-    """Wire operations ``PromptRolloutManager`` into runtime's ``PromptRolloutPort`` registry."""
-    from openprogram.operations.telemetry.prompt_rollouts import get_prompt_rollout_manager
-    from openprogram.runtime.context.prompt_assembly.rollout_port import register_prompt_rollout_port
-
-    adapter = _PromptRolloutPortAdapter(manager or get_prompt_rollout_manager())
-    register_prompt_rollout_port(adapter)
-    return adapter
-
-
-async def execute_swarm_task_with_context(spec: Any, ctx: dict[str, Any]):
-    """Execute one distributed swarm DAG task with worktree isolation, budget caps, and cancellation."""
-    import asyncio as _asyncio
-    import json as _json
-    from openprogram.interfaces.server.routes.openai_compatible import (
-        TurnRun,
-        _agent_ids,
-        _new_conversation,
-        _start,
-        resolve_target,
-        usage,
-    )
-    from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import SwarmTaskOutcome
-    from openprogram.runtime.execution.run_control import cancel_execution
-    from openprogram.state.authority import build_worker_authority
-    from openprogram.state.store.session.conversation_work import run_for_conversation
-
-    worker_id = str(ctx.get("worker_id") or "")
-    is_cancelled = ctx.get("is_cancelled")
-    if callable(is_cancelled) and is_cancelled():
-        return SwarmTaskOutcome(
-            task_id=spec.task_id,
-            status="cancelled",
-            error="swarm cancelled before task start",
-            worker_id=worker_id,
-        )
-
-    worktree_branch = getattr(spec, "worktree_branch", None)
-    max_budget = getattr(spec, "max_budget_usd", None)
-    if max_budget is not None and float(max_budget) <= 0.0:
-        return SwarmTaskOutcome(
-            task_id=spec.task_id,
-            status="failed",
-            error="task max_budget_usd <= 0",
-            worker_id=worker_id,
-            worktree_branch=worktree_branch,
-        )
-
-    auth = build_worker_authority(
-        ctx.get("authority") if isinstance(ctx.get("authority"), dict) else None,
-        workspace_id=ctx.get("workspace_id") or "default",
-        org_id=ctx.get("org_id"),
-        fallback_principal=f"system:swarm:{ctx.get('swarm_id') or 'worker'}",
-    )
-
-    placement_dec = ctx.get("placement_decision")
-    if isinstance(placement_dec, dict) and not placement_dec.get("is_local", True):
-        target_nid = str(placement_dec.get("node_id") or "").strip()
-        if target_nid:
-            import logging as _logging
-            from pathlib import Path as _Path
-            from openprogram.operations.mesh.coordinator import get_mesh_coordinator
-            from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
-            from openprogram.operations.mesh.workspace_sync import reconcile_sync_pair_remote
-            from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
-
-            raw_auth = ctx.get("authority")
-            if isinstance(raw_auth, dict):
-                a_tier = str(raw_auth.get("authority_tier") or "").strip().lower()
-                a_kind = str(raw_auth.get("speaker_kind") or "").strip().lower()
-                a_spid = str(raw_auth.get("speaker_id") or "").strip()
-                if (
-                    a_tier != "owner"
-                    or a_kind in SCOPED_SPEAKER_KINDS
-                    or (a_spid and a_spid != LOCAL_OWNER_SPEAKER and not a_spid.startswith("system:swarm:"))
-                ):
-                    return SwarmTaskOutcome(
-                        task_id=spec.task_id,
-                        status="failed",
-                        error=f"authority denied remote swarm execution on {target_nid!r}",
-                        worker_id=worker_id,
-                        worktree_branch=None,
-                    )
-
-            _swarm_log = _logging.getLogger(__name__)
-            coord = get_mesh_coordinator()
-            st = coord.store()
-            peer = await _asyncio.to_thread(st.get_peer, target_nid)
-            if peer is None or peer.status == "revoked" or await _asyncio.to_thread(st.is_revoked, target_nid):
-                return SwarmTaskOutcome(
-                    task_id=spec.task_id,
-                    status="failed",
-                    error=f"remote swarm target peer unavailable or revoked: {target_nid!r}",
-                    worker_id=worker_id,
-                    worktree_branch=None,
-                )
-            if "send_messages" not in peer.permissions:
-                return SwarmTaskOutcome(
-                    task_id=spec.task_id,
-                    status="failed",
-                    error=f"remote swarm peer {target_nid!r} lacks send_messages permission",
-                    worker_id=worker_id,
-                    worktree_branch=None,
-                )
-
-            proj_id = str(ctx.get("project_id") or "default")
-            source_repo = str(ctx.get("source_repo") or "").strip()
-            pair = await _asyncio.to_thread(st.get_sync_pair_for_peer_project, proj_id, target_nid)
-            if pair is not None and source_repo:
-                pair_root = str(pair.get("local_root") or "").strip()
-                if pair_root and await _asyncio.to_thread(
-                    lambda: _Path(pair_root).resolve() != _Path(source_repo).resolve()
-                ):
-                    pair = None
-            if worktree_branch and source_repo and (pair is None or not pair.get("pair_id")):
-                return SwarmTaskOutcome(
-                    task_id=spec.task_id,
-                    status="failed",
-                    error=f"remote swarm task requires active workspace sync pair for source_repo on {target_nid!r}",
-                    worker_id=worker_id,
-                    worktree_branch=None,
-                )
-            if pair is not None and pair.get("pair_id"):
-                try:
-                    await reconcile_sync_pair_remote(coord, str(pair["pair_id"]))
-                except Exception as _sync_exc:  # noqa: BLE001
-                    _swarm_log.debug("pre-task swarm workspace push skipped: %s", _sync_exc)
-
-            role = str(getattr(spec, "role", "worker") or "worker")
-            skills = tuple(getattr(spec, "required_skills", ()) or ())
-            deps_json = _json.dumps(ctx.get("dependency_outputs") or {}, default=str)
-            header_lines = [f"[Swarm Role: {role}]", f"[Remote Target Node: {target_nid}]"]
-            if skills:
-                header_lines.append(f"[Required Skills: {', '.join(str(s) for s in skills)}]")
-            if max_budget is not None:
-                header_lines.append(f"[Task Budget Cap USD: {float(max_budget):.4f}]")
-            remote_prompt = "\n".join(header_lines) + f"\n\n{spec.prompt}\n\nDependency outputs: {deps_json}"
-            remote_sid = f"swarm_{ctx.get('swarm_id') or 'run'}_{spec.task_id}"
-
-            remote_tokens = 0
-            remote_cost = 0.0
-
-            def _on_remote_frame(_doc: dict[str, Any]) -> None:
-                nonlocal remote_tokens, remote_cost
-                if callable(is_cancelled) and is_cancelled():
-                    raise RuntimeError("swarm cancelled during remote task execution")
-                if isinstance(_doc, dict) and _doc.get("frame_type") == "done":
-                    pl = _doc.get("payload") or {}
-                    us = pl.get("usage") if isinstance(pl, dict) else None
-                    if isinstance(us, dict):
-                        remote_tokens = max(remote_tokens, int(us.get("total_tokens") or 0))
-                        remote_cost = max(remote_cost, float(us.get("cost_usd") or 0.0))
-
-            try:
-                turn_res = await get_mesh_turn_stream_broker().dispatch_streaming_turn(
-                    coord,
-                    session_id=remote_sid,
-                    content=remote_prompt,
-                    target_node_id=target_nid,
-                    project_id=proj_id,
-                    on_frame=_on_remote_frame,
-                )
-            except Exception as exc:  # noqa: BLE001
-                if callable(is_cancelled) and is_cancelled():
-                    return SwarmTaskOutcome(
-                        task_id=spec.task_id,
-                        status="cancelled",
-                        error="swarm cancelled during remote task execution",
-                        worker_id=f"mesh:{target_nid}",
-                        worktree_branch=None,
-                    )
-                return SwarmTaskOutcome(
-                    task_id=spec.task_id,
-                    status="failed",
-                    error=f"remote_swarm_exec_failed ({target_nid}): {type(exc).__name__}: {exc}",
-                    worker_id=f"mesh:{target_nid}",
-                    worktree_branch=None,
-                )
-
-            synced_worktree_branch: str | None = None
-            if pair is not None and pair.get("pair_id"):
-                try:
-                    await reconcile_sync_pair_remote(coord, str(pair["pair_id"]))
-                except Exception as _pull_exc:  # noqa: BLE001
-                    _swarm_log.debug("post-task swarm workspace pull skipped: %s", _pull_exc)
-                if worktree_branch:
-                    try:
-                        bundle_res = await coord.sync_project_git_bundle(
-                            peer_node_id=target_nid,
-                            remote_project_id=str(pair.get("remote_project_id") or proj_id),
-                            local_project_id=proj_id,
-                            target_branch=str(worktree_branch),
-                            timeout_s=20.0,
-                        )
-                        if isinstance(bundle_res, dict) and (
-                            bundle_res.get("imported") or bundle_res.get("branch") or bundle_res.get("target_branch")
-                        ):
-                            synced_worktree_branch = str(
-                                bundle_res.get("target_branch") or bundle_res.get("branch") or worktree_branch
-                            )
-                    except Exception as _bundle_exc:  # noqa: BLE001
-                        _swarm_log.debug("post-task swarm git-bundle sync skipped: %s", _bundle_exc)
-
-            reply_out = str(turn_res.get("reply_text") or "")
-            if remote_tokens <= 0:
-                us_res = turn_res.get("usage") if isinstance(turn_res, dict) else None
-                if isinstance(us_res, dict):
-                    remote_tokens = int(us_res.get("total_tokens") or 0)
-                    remote_cost = max(remote_cost, float(us_res.get("cost_usd") or 0.0))
-                if remote_tokens <= 0:
-                    remote_tokens = max(1, (len(remote_prompt) + len(reply_out)) // 4)
-            if remote_cost <= 0.0 and remote_tokens > 0:
-                remote_cost = round(remote_tokens * 0.000005, 6)
-
-            return SwarmTaskOutcome(
-                task_id=spec.task_id,
-                status="completed",
-                output=reply_out,
-                tokens_used=remote_tokens,
-                cost_usd=remote_cost,
-                worker_id=f"mesh:{target_nid}",
-                worktree_branch=synced_worktree_branch,
-            )
-
-    requested_model = getattr(spec, "agent_id", None) or getattr(spec, "model", None)
-    if not requested_model:
-        try:
-            avail_agents = await _asyncio.to_thread(_agent_ids)
-        except Exception:  # noqa: BLE001
-            avail_agents = []
-        requested_model = avail_agents[0] if avail_agents else None
-
-    agent_id, conv_id = await run_for_conversation(
-        None, lambda m, c: resolve_target(m, c, actor=auth), requested_model, None
-    )
-    sid = conv_id or await _asyncio.to_thread(lambda: _new_conversation(agent_id, authority=auth))
-
-    worktree_path: str | None = None
-    created_wt_id: str | None = None
-    source_repo = ctx.get("source_repo")
-    if source_repo:
-        try:
-            from openprogram.state.worktree.manager import get_manager as _get_worktree_manager
-
-            wt = await _asyncio.to_thread(
-                _get_worktree_manager().create_worktree,
-                str(source_repo),
-                branch_name=worktree_branch,
-                base_ref=str(ctx.get("base_ref") or "HEAD"),
-                label=f"swarm-{ctx.get('swarm_id') or 'run'}-{spec.task_id}",
-                parent_session=sid,
-            )
-            worktree_branch = wt.branch_name
-            worktree_path = str(wt.worktree_path)
-            created_wt_id = wt.id
-        except Exception as exc:  # noqa: BLE001
-            return SwarmTaskOutcome(
-                task_id=spec.task_id,
-                status="failed",
-                error=f"worktree_setup_failed: {exc}",
-                worker_id=worker_id,
-                worktree_branch=worktree_branch,
-            )
-
-    def _cleanup_unused_worktree() -> None:
-        if not created_wt_id:
-            return
-        try:
-            from openprogram.state.worktree.manager import get_manager as _get_worktree_manager
-
-            _get_worktree_manager().discard_worktree(created_wt_id)
-        except Exception as _wt_exc:  # noqa: BLE001
-            import logging as _logging
-
-            _logging.getLogger(__name__).debug("unused worktree cleanup skipped: %s", _wt_exc)
-
-    role = str(getattr(spec, "role", "worker") or "worker")
-    skills = tuple(getattr(spec, "required_skills", ()) or ())
-    deps_json = _json.dumps(ctx.get("dependency_outputs") or {}, default=str)
-    header_lines = [f"[Swarm Role: {role}]"]
-    if skills:
-        header_lines.append(f"[Required Skills: {', '.join(str(s) for s in skills)}]")
-    if worktree_path:
-        header_lines.append(f"[Isolated Worktree: {worktree_path} (branch {worktree_branch})]")
-    if max_budget is not None:
-        header_lines.append(f"[Task Budget Cap USD: {float(max_budget):.4f}]")
-    prompt_text = "\n".join(header_lines) + f"\n\n{spec.prompt}\n\nDependency outputs: {deps_json}"
-
-    run = TurnRun(sid)
-    try:
-        if callable(is_cancelled) and is_cancelled():
-            await _asyncio.to_thread(_cleanup_unused_worktree)
-            return SwarmTaskOutcome(
-                task_id=spec.task_id,
-                status="cancelled",
-                error="swarm cancelled before execution",
-                worker_id=worker_id,
-                worktree_branch=worktree_branch,
-            )
-        try:
-            run.execution_id = await run_for_conversation(
-                sid,
-                lambda r, a, t, au: _start(r, a, t, au),
-                run,
-                agent_id,
-                prompt_text,
-                auth,
-            )
-        except Exception:
-            await _asyncio.to_thread(_cleanup_unused_worktree)
-            raise
-        result = None
-        async for kind, val in run.events():
-            if callable(is_cancelled) and is_cancelled():
-                try:
-                    await _asyncio.to_thread(cancel_execution, run.execution_id)
-                except Exception as _cancel_exc:  # noqa: BLE001
-                    import logging as _logging
-
-                    _logging.getLogger(__name__).debug(
-                        "cancel of the swarm turn failed for %s: %s", sid, _cancel_exc
-                    )
-                return SwarmTaskOutcome(
-                    task_id=spec.task_id,
-                    status="cancelled",
-                    error="swarm cancelled during task execution",
-                    worker_id=worker_id,
-                    worktree_branch=worktree_branch,
-                )
-            if kind == "done":
-                result = val
-        u = usage(result)
-        raw_usage = getattr(result, "usage", None)
-        raw_cost = 0.0
-        if isinstance(raw_usage, dict):
-            raw_cost = float(
-                raw_usage.get("cost_usd")
-                or raw_usage.get("cost_total")
-                or raw_usage.get("total_cost_usd")
-                or 0.0
-            )
-        cost_usd = raw_cost if raw_cost > 0.0 else float(u.get("cost_usd", 0.0) or 0.0)
-        tokens_used = int(u.get("total_tokens", 0) or 0)
-        err = getattr(result, "error", None)
-        if err is None and max_budget is not None and cost_usd > float(max_budget):
-            return SwarmTaskOutcome(
-                task_id=spec.task_id,
-                status="failed",
-                output=getattr(result, "final_text", "") or "",
-                error=f"task budget exceeded: ${cost_usd:.4f} > ${float(max_budget):.4f}",
-                cost_usd=cost_usd,
-                tokens_used=tokens_used,
-                worker_id=worker_id,
-                worktree_branch=worktree_branch,
-            )
-        return SwarmTaskOutcome(
-            task_id=spec.task_id,
-            status="completed" if err is None else "failed",
-            output=getattr(result, "final_text", "") or "",
-            error=str(err) if err is not None else None,
-            cost_usd=cost_usd,
-            tokens_used=tokens_used,
-            worker_id=worker_id,
-            worktree_branch=worktree_branch,
-        )
-    finally:
-        run.leave()
-
-
-_WH_WORKER_LOCK = threading.Lock()
-_WH_WORKER = None
-
-
-def get_webhook_worker_status() -> dict[str, object]:
-    """Return status of the background webhook delivery worker."""
-    with _WH_WORKER_LOCK:
-        if _WH_WORKER is None:
-            return {"running": False, "cycles": 0, "delivered_total": 0}
-        return _WH_WORKER.status()
-
-
-def start_webhook_worker(*, poll_interval_s: float = 5.0, lock_adapter=None):
-    """Start (or return existing) background WebhookDeliveryWorker."""
-    from openprogram.runtime.events.webhooks import (
-        WebhookDeliveryWorker,
-        WebhookDispatcher,
-        get_webhook_store,
-    )
-
-    global _WH_WORKER
-    with _WH_WORKER_LOCK:
-        if _WH_WORKER is None:
-            store = get_webhook_store()
-            _WH_WORKER = WebhookDeliveryWorker(
-                store,
-                WebhookDispatcher(store),
-                poll_interval_s=poll_interval_s,
-                lock_adapter=lock_adapter,
-            )
-        _WH_WORKER.start()
-        return _WH_WORKER
-
-
-def stop_webhook_worker(*, timeout_s: float = 1.0) -> None:
-    global _WH_WORKER
-    with _WH_WORKER_LOCK:
-        worker = _WH_WORKER
-        _WH_WORKER = None
-    if worker is not None:
-        worker.stop(timeout_s=timeout_s)

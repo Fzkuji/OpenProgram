@@ -114,3 +114,13 @@ def test_the_boundary_is_neither_stored_nor_marked_where_no_breakpoint_is_read()
     assert [bool(block.cache_control) for block in marked] == [True, True]
     assert "cache_boundary" not in message.model_dump()["content"][0]
     assert apply_cache_policy(Request(messages=[message]), "openai").messages[0] is message
+
+
+def test_a_runtime_note_does_not_take_the_named_content_from_the_message():
+    from openprogram.models.providers.types import UserMessage
+    from openprogram.runtime.context.content import add_to_messages
+
+    asked = UserMessage(content="Is it new?", timestamp=0)
+    note = UserMessage(content="mode is bypass", synthetic_note=True, timestamp=0)
+    sent = add_to_messages(Context({"paper": PAPER}), [asked, note])
+    assert PAPER in sent[0].content[0].text and sent[1] is note

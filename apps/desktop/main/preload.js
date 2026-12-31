@@ -206,22 +206,13 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     write: (id, chunk) => ipcRenderer.invoke("pane-recording:write", id, chunk),
     close: (id, discard) => ipcRenderer.invoke("pane-recording:close", id, discard),
   },
-  selfUpdateCapture: (nonce) => ipcRenderer.invoke("self-update:ui-capture", nonce),
-  selfUpdateReopen: {
-    getState: () => ipcRenderer.invoke("self-update:reopen-state"),
-    sessionLoaded: (sessionId) => ipcRenderer.invoke("self-update:session-loaded", sessionId),
-    onState: (callback) => {
-      const listener = (_event, state) => callback(state);
-      ipcRenderer.on("self-update:reopen-state", listener);
-      return () => ipcRenderer.removeListener("self-update:reopen-state", listener);
-    },
-  },
   // Electron removed the renderer's legacy File.path property. This is the
   // supported path boundary for a File explicitly selected or dropped by
   // the user; it does not expose general filesystem access to the renderer.
   getPathForFile: (file) => webUtils.getPathForFile(file),
   openExternal: (url) => ipcRenderer.send("desktop:open-external", url),
   openFileInDefaultApp: (filePath) => ipcRenderer.invoke("files:open-default", filePath),
+  pickFolder: (start) => ipcRenderer.invoke("files:pick-folder", start),
   // The code editors installed on this computer; `open` takes a file, at a
   // line where one is known, or a folder.
   editors: {
@@ -404,7 +395,6 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     sounds: () => ipcRenderer.invoke("attention:sounds"),
     previewSound: (sound) => ipcRenderer.invoke("attention:preview-sound", sound),
     onPrefs: (cb) => fanOut("attention:prefs", cb),
-    notify: (request) => ipcRenderer.send("attention:notify", request),
     reportBusy: (busy) => ipcRenderer.send("attention:busy", Boolean(busy)),
     reportWaiting: (count) => ipcRenderer.send("attention:waiting", Number(count) || 0),
     onOpenSession: (cb) => fanOut("attention:open-session", cb),

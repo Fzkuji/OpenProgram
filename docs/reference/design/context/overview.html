@@ -33,7 +33,7 @@
   <li class="flow-end"><strong>Provider</strong><p class="refused">Context overflow: reactive compaction, one retry</p></li>
 </ol>
 </figure>
-<p class="note">The DAG render is the only pipeline. A render failure fails the turn visibly. Auxiliary calls (summarization, memory sleep, branch summary, mixture-of-agents) bypass <code translate="no">engine.prepare</code> and build a minimal <code translate="no">Context</code>: a system prompt and one user message, no tools.</p>
+<p class="note">The DAG render is the only pipeline. A render failure fails the turn visibly. Auxiliary calls (summarization, memory sleep, branch summary) bypass <code translate="no">engine.prepare</code> and build a minimal <code translate="no">Context</code>: a system prompt and one user message, no tools.</p>
 
 <details>
 <summary>What <code translate="no">engine.prepare</code> does</summary>

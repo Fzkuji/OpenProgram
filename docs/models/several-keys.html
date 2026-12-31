@@ -63,7 +63,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">The row says</th><th scope="col">What happens, and the fix</th></tr></thead>
 <tbody>
-<tr><th scope="row">Back at 14:32</th><td>Rate limited: skipped until then, then used again by itself</td></tr>
+<tr><th scope="row">gemini-2.5-pro paused until 14:32</th><td>The limit or quota of this one model is used up: the key is skipped for it until then and still answers for the other models</td></tr>
+<tr><th scope="row">Back at 14:32</th><td>The whole account is rate limited: skipped until then, then used again by itself</td></tr>
 <tr><th scope="row">Out of quota</th><td>Skipped until the quota resets. <strong>Top up</strong> on the provider's card opens this row</td></tr>
 <tr><th scope="row">Invalid key</th><td>The provider refused it. <strong>Replace</strong> pastes a new key into the same row, keeping its name and place</td></tr>
 <tr><th scope="row">Sign in again</th><td>The sign-in expired. <strong>Sign in again</strong> renews the same row</td></tr>

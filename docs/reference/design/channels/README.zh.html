@@ -1,7 +1,8 @@
 <title>渠道</title>
 <meta name="description" content="消息如何在聊天平台和 agent 之间流转，以及各渠道设计文档的位置。">
 <h1>渠道</h1>
-<p>在 Telegram、Discord、Slack 或个人微信上发给机器人的消息会为绑定的 agent 开始一个回合，回复回到同一会话。渠道运行在后台 worker 中。不需要公网 webhook：所有适配器都向外连接（Telegram 长轮询、Discord Gateway、Slack Socket Mode、微信 iLink 长轮询）。</p>
+<p>在 Telegram、Discord、Slack、个人微信、飞书 / Lark 或钉钉上发给机器人的消息会为绑定的 agent 开始一个回合，回复回到同一会话。渠道运行在后台 worker 中。不需要公网 webhook：所有适配器都向外连接（Telegram 长轮询、Discord Gateway、Slack Socket Mode、微信 iLink 长轮询、飞书长连接、钉钉 Stream 模式）。</p>
+<p>平台连不上时，回复先留存，恢复后发出（<a href="design.zh.html#outbox">待发消息</a>）。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">作用</th></tr></thead>
 <tbody>

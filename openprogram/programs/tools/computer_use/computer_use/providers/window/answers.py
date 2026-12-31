@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
@@ -62,6 +63,8 @@ def _clip_text(clip, *, transcribe: bool, language: str = "auto") -> str:
 class _Run:
     """What the steps of one call leave for the state read after them."""
     full: bool = False
+    # What wait(text) read last, while no step has run since: the state after the steps is that read.
+    seen: Any = None
 
 
 class _Partial(Exception):

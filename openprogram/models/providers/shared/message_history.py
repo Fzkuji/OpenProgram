@@ -68,9 +68,14 @@ def is_user(message: Any) -> bool:
     return (message.get("role") if isinstance(message, dict) else getattr(message, "role", None)) == "user"
 
 
+def is_from_someone(message: Any) -> bool:
+    """A user-role message that is not a runtime note."""
+    return is_user(message) and not getattr(message, "synthetic_note", False)
+
+
 def needs_validation(message: Any) -> bool:
     """Whether a message is not one of the request's own types yet."""
     return not isinstance(message, (UserMessage, AssistantMessage, ToolResultMessage))
 
 
-__all__ = ["MESSAGES", "history", "is_user", "known_messages", "message_bytes", "needs_validation"]
+__all__ = ["MESSAGES", "history", "is_from_someone", "is_user", "known_messages", "message_bytes", "needs_validation"]

@@ -6,8 +6,7 @@
  * 两块内容堆在同一个 section:
  *
  *   1. Accounts: 已配置的 (platform, account_id) 列表 + status badge +
- *      add (token paste) + delete. WeChat 现在仍要走 CLI 扫码 (前端
- *      QR 渲染未做, 指引用户 `openprogram channels accounts login wechat`).
+ *      add (凭据表单由 worker 给出, 微信扫码) + delete.
  *
  *   2. Bindings: (channel, account_id, peer?) → agent 路由表 + add/remove.
  *
@@ -33,7 +32,7 @@ import { BindingsList } from "./bindings-list";
 import { GROUP_PLATFORMS } from "./types";
 import type {
   ChannelAccessAccount, ChannelAccount, ChannelBinding,
-  ChannelHealthStatus, StatusMap,
+  ChannelForms, ChannelHealthStatus, StatusMap,
 } from "./types";
 
 const NO_ACCOUNTS: ChannelAccount[] = [];
@@ -81,7 +80,7 @@ export function ChannelsSection() {
   const { t, text } = useTranslation();
   // Kept across visits and read as Settings opens: the lists show at once
   // and refresh behind.
-  const accountsData = useSettingsData<{ accounts?: ChannelAccount[] }>(CHANNEL_ACCOUNTS_URL);
+  const accountsData = useSettingsData<{ accounts?: ChannelAccount[]; forms?: ChannelForms }>(CHANNEL_ACCOUNTS_URL);
   const bindingsData = useSettingsData<{ bindings?: ChannelBinding[] }>(CHANNEL_BINDINGS_URL);
   const accessData = useSettingsData<{ accounts?: ChannelAccessAccount[] }>(CHANNEL_ACCESS_URL);
   const accounts = accountsData?.accounts ?? NO_ACCOUNTS;
@@ -152,17 +151,6 @@ export function ChannelsSection() {
     if (accountsRef.current.length === 0) return;
     return refreshStatuses(accountsRef.current);
   });
-  // "reconnecting" 到点自己失效, 没有事件: 到点再读一次.
-  useEffect(() => {
-    const waits = Object.values(statuses)
-      .map((s) => s.recheck_in)
-      .filter((n): n is number => typeof n === "number");
-    if (waits.length === 0 || accounts.length === 0) return;
-    const handle = setTimeout(() => {
-      void refreshStatuses(accounts);
-    }, (Math.min(...waits) + 0.5) * 1000);
-    return () => clearTimeout(handle);
-  }, [statuses, accounts, refreshStatuses]);
 
   const accessAccounts = accessData?.accounts ?? [];
   const hasGroupPlatforms = accessAccounts.some((account) => GROUP_PLATFORMS.includes(account.channel));
@@ -172,12 +160,12 @@ export function ChannelsSection() {
       title={t("settings.tab.channels")}
       description={hasGroupPlatforms
         ? text(
-            "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat. Four steps: add a bot account, approve senders, allow group members, then route them to an agent.",
-            "让 Agent 在 Telegram / Discord / Slack / WeChat 上收发消息。共四步：添加 bot 账号、批准发送者、配置群聊权限，再把他们路由到 Agent。",
+            "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat / Feishu / DingTalk. Four steps: add a bot account, approve senders, allow group members, then route them to an agent.",
+            "让 Agent 在 Telegram / Discord / Slack / 微信 / 飞书 / 钉钉上收发消息。共四步：添加 bot 账号、批准发送者、配置群聊权限，再把他们路由到 Agent。",
           )
         : text(
-            "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat. Three steps: add a bot account, approve senders, then route them to an agent.",
-            "让 Agent 在 Telegram / Discord / Slack / WeChat 上收发消息。共三步：添加 bot 账号、批准发送者，再把他们路由到 Agent。",
+            "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat / Feishu / DingTalk. Three steps: add a bot account, approve senders, then route them to an agent.",
+            "让 Agent 在 Telegram / Discord / Slack / 微信 / 飞书 / 钉钉上收发消息。共三步：添加 bot 账号、批准发送者，再把他们路由到 Agent。",
           )}
       bodyClassName={styles.channelsPage}
     >
@@ -186,6 +174,7 @@ export function ChannelsSection() {
             <div className="flex flex-col gap-[12px]">
               <AccountsList
                 accounts={accounts}
+                forms={accountsData.forms ?? {}}
                 statuses={statuses}
                 onChange={reload}
               />

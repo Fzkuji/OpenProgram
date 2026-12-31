@@ -7,20 +7,15 @@ const user = (id, content, status, timestamp = now) => ({ id, role: "user", cont
 
 test("a send the load holds is replaced by the loaded turn", () => {
   const loaded = user("u1", "hello", "done", now + 800);
-  assert.deepEqual(settlePendingSends([loaded, user("pending_1", "hello", "pending")], undefined), [loaded]);
-  assert.deepEqual(settlePendingSends([loaded, user("pending_1", "hello", "error")], undefined), [loaded]);
+  assert.deepEqual(settlePendingSends([loaded, user("pending_1", "hello", "pending")], "pending_1"), [loaded]);
 });
 
-test("a send without its ACK that the load lacks reads not sent; the one in flight keeps waiting", () => {
-  const [lost] = settlePendingSends([user("pending_1", "hello", "pending")], "pending_2");
-  assert.equal(lost.status, "error");
-  assert.equal(lost.errorReason, "not_sent");
+test("the send in flight keeps its row; the row of one that has ended goes", () => {
   const waiting = user("pending_2", "hello", "pending");
-  assert.deepEqual(settlePendingSends([waiting], "pending_2"), [waiting]);
+  assert.deepEqual(settlePendingSends([user("pending_1", "hello", "pending"), waiting], "pending_2"), [waiting]);
 });
 
-test("an earlier turn with the same words does not stand in for a failed send", () => {
-  const earlier = user("u0", "ok", "done", now - 60_000);
-  const failed = user("pending_1", "ok", "error");
-  assert.deepEqual(settlePendingSends([earlier, failed], undefined), [earlier, failed]);
+test("an earlier turn with the same words does not stand in for the send in flight", () => {
+  const rows = [user("u0", "ok", "done", now - 60_000), user("pending_1", "ok", "pending")];
+  assert.deepEqual(settlePendingSends(rows, "pending_1"), rows);
 });

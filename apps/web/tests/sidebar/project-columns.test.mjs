@@ -48,6 +48,51 @@ test('recordGrid walks visual columns in row-aligned squares mode', () => {
   assert.equal(columns.beside('d', -1), 'b');
 });
 
+test('removing pinned cards or loose chats compacts left and never leaves a centered or blank leading column', () => {
+  // Loose pinned chats pinned to col 0 placed project `a` in col 1; once loose chats
+  // are unpinned, `a` must shift into col 0 instead of floating in the middle of 3 columns.
+  const columns = new ProjectColumns();
+  assert.deepEqual(
+    columns.arrange('__pinned__/3', 3, [
+      { id: 'chats', height: 90, column: 0 },
+      { id: 'a', height: 220 },
+    ]),
+    [['chats'], ['a'], []],
+  );
+  assert.deepEqual(columns.arrange('__pinned__/3', 3, cards({ a: 220 })), [['a'], [], []]);
+  const stored = columns.toStore();
+  assert.equal(JSON.parse(stored)['__pinned__/3'].a, 0);
+
+  // Re-pinning loose chats at col 0 rebalances `a` back into col 1 instead of stacking in col 0.
+  assert.deepEqual(
+    columns.arrange('__pinned__/3', 3, [
+      { id: 'chats', height: 90, column: 0 },
+      { id: 'a', height: 220 },
+    ]),
+    [['chats'], ['a'], []],
+  );
+
+  // Stored middle-only or interior-gap placements heal immediately on reload too.
+  assert.deepEqual(
+    new ProjectColumns('{"__pinned__/3":{"chats":0,"a":1}}').arrange('__pinned__/3', 3, cards({ a: 220 })),
+    [['a'], [], []],
+  );
+  assert.deepEqual(
+    new ProjectColumns('{"__pinned__/3":{"a":0,"b":2}}').arrange('__pinned__/3', 3, cards({ a: 150, b: 150 })),
+    [['a'], ['b'], []],
+  );
+  // Empty column alongside stacked columns rebalances across all available columns.
+  assert.deepEqual(
+    new ProjectColumns('{"__pinned__/3":{"a":1,"b":1,"c":2,"d":2}}').arrange('__pinned__/3', 3, cards({ a: 100, b: 100, c: 100, d: 100 })),
+    [['a', 'd'], ['b'], ['c']],
+  );
+  // Dragging to reorder in a 2-card 3-column section keeps both cards side-by-side from col 0.
+  const two = new ProjectColumns();
+  two.arrange('__pinned__/3', 3, cards({ a: 100, b: 100 }));
+  two.stand('a', 'b');
+  assert.deepEqual(two.arrange('__pinned__/3', 3, cards({ b: 100, a: 100 })), [['b'], ['a'], []]);
+});
+
 test('two projects that are active by turns do not change places', () => {
   const placed = steadyRecency();
   assert.equal(placed('a', 1000), 1000);

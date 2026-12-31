@@ -15,8 +15,6 @@ assert.equal(browserUserAgent(electron), browser);
 assert.equal(browserUserAgent(browser), browser, "a UA without the App's token is left alone");
 assert.match(browserUserAgent(electron), /Electron\/45\.2\.1/, "Electron stays");
 
-const development = electron.replace("openprogram-desktop/0.9.8", "OpenProgramDev/0.9.8");
-assert.equal(browserUserAgent(development), browser, "the development App's name is dropped too");
 
 let set = null;
 const session = { getUserAgent: () => electron, setUserAgent: (value) => { set = value; } };

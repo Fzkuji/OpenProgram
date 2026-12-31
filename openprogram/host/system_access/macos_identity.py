@@ -113,19 +113,12 @@ def desktop_app_bundle(
             if info.get("bundle_id", "").startswith(_BUNDLE_PREFIX):
                 return bundle
     active = profile if profile is not None else _active_profile_name(environ)
-    if active == "dev":
-        names = ("OpenProgram Dev.app",)
-    elif active is None:
-        names = ("OpenProgram.app",)
-    else:
+    if active is not None:
         return None
     for directory in (Path("/Applications"), Path.home() / "Applications"):
-        for app_name in names:
-            candidate = directory / app_name
-            if candidate.is_dir():
-                info = bundle_info(candidate)
-                if info.get("bundle_id", "").startswith(_BUNDLE_PREFIX):
-                    return candidate
+        candidate = directory / "OpenProgram.app"
+        if candidate.is_dir() and bundle_info(candidate).get("bundle_id", "").startswith(_BUNDLE_PREFIX):
+            return candidate
     return None
 
 

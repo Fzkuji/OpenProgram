@@ -5,9 +5,14 @@ from openprogram.programs._host.runtime import function
 from openprogram.programs._authoring.helpers import current_session_id
 
 _DESC = (
-    "Read a branch transcript (turns & tool calls) or check an agent `execution_id` result/status. "
-    "Defaults to current session; find IDs via `list_agents`."
+    "Read a branch transcript or agent `execution_id` result (defaults to current session; "
+    "find IDs via `search_sessions`, `list_sessions`, or `list_agents`). "
+    "Pass `around_message_id` or `find` to jump to a match with surrounding turns."
 )
+
+_JUMP_LEAD_TURNS = 3
+_JUMP_TRAIL_TURNS = 4
+_FOLDED_RESULT_CHARS = 220
 
 
 @function(
@@ -22,6 +27,8 @@ def read_conversation(
     end_turn: int = 0,
     include_function_calls: bool = True,
     max_chars: int = 60000,
+    find: str = "",
+    around_message_id: str = "",
 ) -> str:
     """Render a session branch as readable text.
 
@@ -32,6 +39,8 @@ def read_conversation(
         end_turn: 1-based end (0 = last; -1 = last).
         include_function_calls: Include tool calls (default true).
         max_chars: Max output chars.
+        find: Jump to the first turn containing this phrase (±3–4 turns).
+        around_message_id: Jump to this message ID with ±3–4 surrounding turns.
     """
     return _read_conversation_impl(
         session_id=session_id,
@@ -40,6 +49,116 @@ def read_conversation(
         end_turn=end_turn,
         include_function_calls=include_function_calls,
         max_chars=max_chars,
+        find=find,
+        around_message_id=around_message_id,
+    )
+
+
+def _msg_text(msg: dict) -> str:
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(b.get("text") or "") for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
+
+
+def _fold_tool_output(rendered: str) -> str:
+    """Fold long multi-line tool result blocks when jumping via ``find`` / ``around_message_id``."""
+    out: list[str] = []
+    lines = rendered.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line == "    result:":
+            j = i + 1
+            body: list[str] = []
+            while j < len(lines) and lines[j].startswith("      "):
+                body.append(lines[j][6:])
+                j += 1
+            joined = " ".join(" ".join(body).split())
+            if len(joined) > _FOLDED_RESULT_CHARS or len(body) > 3:
+                clipped = joined[:_FOLDED_RESULT_CHARS].rstrip() + "…" if len(joined) > _FOLDED_RESULT_CHARS else joined
+                out.append(f"    result: {clipped} (folded; re-read with start_turn/end_turn for full tool output)")
+            else:
+                out.append(line)
+                out.extend(lines[i + 1:j])
+            i = j
+            continue
+        out.append(line)
+        i += 1
+    return "\n".join(out) + ("\n" if rendered.endswith("\n") else "")
+
+
+def _locate_jump_turn(
+    store,
+    sid: str,
+    head: str,
+    *,
+    around_message_id: str,
+    find: str,
+    include_function_calls: bool,
+) -> tuple[int | None, int, str | None]:
+    """Return ``(1-based match_idx, total_turns, error_message)``."""
+    branch = store.get_branch(sid, head or None) or []
+    total = len(branch)
+    if not total:
+        return None, 0, f"[transcript] session {sid} has no messages on this branch."
+
+    if around_message_id:
+        wanted = around_message_id.strip()
+        for idx, msg in enumerate(branch, 1):
+            if str(msg.get("id") or "") == wanted:
+                return idx, total, None
+        # Tool calls hang off their caller turn; resolve caller onto the branch.
+        for msg in store.get_messages(sid) or []:
+            if str(msg.get("id") or "") == wanted and msg.get("caller"):
+                caller = str(msg["caller"])
+                for idx, turn in enumerate(branch, 1):
+                    if str(turn.get("id") or "") == caller:
+                        return idx, total, None
+        return None, total, (
+            f"[read_conversation] message {wanted!r} was not found on the active branch "
+            f"of session {sid} ({total} turns)."
+        )
+
+    needle = " ".join(find.split()).casefold()
+    for idx, msg in enumerate(branch, 1):
+        if needle in " ".join(_msg_text(msg).split()).casefold():
+            return idx, total, None
+
+    if include_function_calls:
+        from openprogram.state.store.session.reading import parts as reply_parts
+
+        calls_by_caller: dict[str, list[dict]] = {}
+        for msg in store.get_messages(sid) or []:
+            if msg.get("role") == "tool" and msg.get("caller"):
+                calls_by_caller.setdefault(str(msg["caller"]), []).append(msg)
+        for idx, msg in enumerate(branch, 1):
+            for cv in reply_parts.calls_of(msg):
+                blob = " ".join((
+                    str(cv.name or ""),
+                    reply_parts.input_text(cv.seen_input),
+                    str(cv.seen_output or ""),
+                )).casefold()
+                if needle in blob:
+                    return idx, total, None
+            for call in calls_by_caller.get(str(msg.get("id") or ""), []):
+                cv = reply_parts.call_of(call)
+                blob = " ".join((
+                    str(cv.name or call.get("function") or ""),
+                    reply_parts.input_text(cv.seen_input),
+                    str(cv.seen_output or ""),
+                    _msg_text(call),
+                )).casefold()
+                if needle in blob:
+                    return idx, total, None
+
+    return None, total, (
+        f"[read_conversation] no turn in session {sid} matched {find!r} ({total} turns)."
     )
 
 
@@ -50,6 +169,8 @@ def _read_conversation_impl(
     end_turn: int = 0,
     include_function_calls: bool = True,
     max_chars: int = 60000,
+    find: str = "",
+    around_message_id: str = "",
 ) -> str:
     raw_sid = (session_id or "").strip()
     explicit_head = (head_id or "").strip()
@@ -128,16 +249,44 @@ def _read_conversation_impl(
         violation = session_read_violation(store, sid)
         if violation:
             return "[read_conversation error] " + violation
-        return render_session_transcript(
+        jump_prefix = ""
+        resolved_start = int(start_turn)
+        resolved_end = int(end_turn)
+        want_around = (around_message_id or "").strip()
+        want_find = (find or "").strip()
+        jumped = False
+        if (want_around or want_find) and resolved_start == 0 and resolved_end == 0:
+            match_idx, total, notice = _locate_jump_turn(
+                store,
+                sid,
+                head,
+                around_message_id=want_around,
+                find=want_find,
+                include_function_calls=bool(include_function_calls),
+            )
+            if notice is not None or match_idx is None:
+                return notice or f"[read_conversation] no match in session {sid}."
+            resolved_start = max(1, match_idx - _JUMP_LEAD_TURNS)
+            resolved_end = min(total, match_idx + _JUMP_TRAIL_TURNS)
+            jumped = True
+            label = f"message {want_around}" if want_around else f"phrase {want_find!r}"
+            jump_prefix = (
+                f"[matched {label} at turn {match_idx} of {total}; "
+                f"showing turns {resolved_start}-{resolved_end}]\n"
+            )
+        rendered = render_session_transcript(
             sid,
             head_id=head or None,
-            start_turn=int(start_turn),
-            end_turn=int(end_turn),
+            start_turn=resolved_start,
+            end_turn=resolved_end,
             include_function_calls=bool(include_function_calls),
             max_chars=max(1_000, int(max_chars)),
             on_consumed=consume_sources,
             store=store,
         )
+        if jumped and include_function_calls:
+            rendered = _fold_tool_output(rendered)
+        return jump_prefix + rendered
     except Exception as e:  # noqa: BLE001 — tool results report, never raise
         return f"[read_conversation error] {type(e).__name__}: {e}"
 

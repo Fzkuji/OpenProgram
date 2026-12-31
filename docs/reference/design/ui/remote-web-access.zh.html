@@ -91,7 +91,6 @@
 <tr><th scope="row">原生 HTTP、SSE、WebSocket</th><td><code translate="no">Authorization: Bearer &lt;token&gt;</code></td><td>只认请求头；查询参数里的令牌不被读取。Worker 重启后，已打开的终端在重连时改用新令牌，前提是监听端已用这个令牌通过质询</td></tr>
 <tr><th scope="row">已配对的浏览器</th><td>Cookie <code translate="no">openprogram_device_&lt;16hex&gt;</code> = <code translate="no">opd1.&lt;设备 id&gt;.&lt;密钥&gt;</code></td><td>属性同所有者 cookie，另加 400 天的 <code translate="no">Max-Age</code>；设备闲置 30 天后服务器忘掉它</td></tr>
 <tr><th scope="row">已配对的原生客户端</th><td><code translate="no">Authorization: Bearer opd1.…</code></td><td>Bearer 规则同所有者令牌</td></tr>
-<tr><th scope="row">手机 App 的 WebSocket</th><td>子协议 <code translate="no">APP_SUBPROTOCOL</code> 和 <code translate="no">APP_BEARER_PREFIX</code> + <code translate="no">opd1.…</code></td><td>只认 <code translate="no">Origin: openprogram://app</code> 且没有 <code translate="no">Authorization</code> 头的握手，因为 App 里的页面没法给 WebSocket 设请求头；按那个 Bearer 处理，服务器只回 <code translate="no">APP_SUBPROTOCOL</code>（<a href="../distribution/mobile-app.zh.html">手机 App</a>）</td></tr>
 </tbody>
 </table>
 <ul>
@@ -226,7 +225,7 @@
 <tr><th scope="row">5</th><td>附加 <code translate="no">owner_authority(principal)</code>，然后进入路由、SSE 生成器或 <code translate="no">websocket.accept</code></td><td></td></tr>
 </tbody>
 </table>
-<p class="note">WebSocket 失败是 HTTP 升级被拒，不会先接受再发关闭帧。challenge 格式错误或版本不符：<code translate="no">400 invalid_challenge</code>。带 <code translate="no">x-openprogram-ui-check</code> 的 HTTP：<code translate="no">409 ui_verification_active</code>。非回环启动配置无效：不监听。</p>
+<p class="note">WebSocket 失败是 HTTP 升级被拒，不会先接受再发关闭帧。challenge 格式错误或版本不符：<code translate="no">400 invalid_challenge</code>。非回环启动配置无效：不监听。</p>
 
 <h3 id="public-routes">无需所有者凭据可达</h3>
 <table class="stack fixed">
@@ -241,8 +240,7 @@
 <tr><th scope="row"><code translate="no">GET /healthz</code></th><td>只有 <code translate="no">{"status":"ok"}</code>；详情在需认证的 <code translate="no">/api/diagnostics</code></td></tr>
 <tr><th scope="row"><code translate="no">POST /hooks/&lt;id&gt;</code></th><td>Scheduler webhook，由任务自己的密钥保护</td></tr>
 <tr><th scope="row"><code translate="no">/gateway/**</code></th><td>给外部智能体的模型网关：bearer 或 <code translate="no">x-api-key</code> 带网关密钥、智能体专属密钥、owner 令牌或已配对设备的凭据（Gemini 路径上也可用 <code translate="no">x-goog-api-key</code> 或 <code translate="no">?key=</code>），或带着智能体专属密钥的地址（<code translate="no">/gateway/agent/&lt;id&gt;.&lt;mac&gt;/</code>）。网关密钥打不开别的路径（<a href="../integrations/model-gateway.zh.html">模型网关</a>）</td></tr>
-<tr><th scope="row">不带密钥的 <code translate="no">/gateway/**</code></th><td>仅限本机、不经转发：Obsidian 窗口（<code translate="no">app://obsidian.md</code>，按 CORS 应答）访问 <code translate="no">/gateway/agent/obsidian/</code>；已连接的 Muse Code 不带 <code translate="no">Origin</code> 请求 <code translate="no">/muse-code/models</code>；<code translate="no">/gateway/artifacts/</code> 下的 artifact 页面及其运行时调用，沙箱带来的 <code translate="no">Origin: null</code> 被去掉，页面令牌由路由检查。任何地方：带 <code translate="no">t=</code> 令牌 GET <code translate="no">/gateway/mcp/openprogram/image/files/</code> 下生成的图片</td></tr>
-<tr><th scope="row"><code translate="no">/gateway/shared/**</code>、分享页面的 <code translate="no">GET /gateway/artifacts/_blob/&lt;id&gt;</code></th><td>任何地方，包括经转发：主人分享的页面、它的链接页、沙箱框架、访客登录、会话、数据和名字调用（<code translate="no">GET</code>、<code translate="no">HEAD</code>、<code translate="no">POST</code>、<code translate="no">PATCH</code>）以及房间连接；框架的 <code translate="no">Origin: null</code> 被去掉，其他网站的 Origin 被拒。每次调用带该分享自己的会话令牌，只能按规则访问这个页面的数据，别的都打不开；资源只在页面分享期间可读（<a href="../integrations/model-gateway.html">模型网关</a>，分享）</td></tr>
+<tr><th scope="row">不带密钥的 <code translate="no">/gateway/**</code></th><td>任何地方：带 <code translate="no">t=</code> 令牌 GET <code translate="no">/gateway/mcp/openprogram/image/files/</code> 下生成的图片</td></tr>
 <tr><th scope="row"><code translate="no">GET /application-assets/…</code></th><td>沙箱模块导入，<code translate="no">Origin: null</code>；只读一棵不可变 UI 树；仍校验 Host</td></tr>
 <tr><th scope="row">Office 主机</th><td>启用时由 <code translate="no">office_editor</code> 应用提供；拒绝 WebSocket</td></tr>
 </tbody>

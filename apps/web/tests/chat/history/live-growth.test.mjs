@@ -15,6 +15,7 @@ await build({ absWorkingDir: root, stdin: { contents: `
 export {seedWholeRead,loadOlderSessionHistory} from './lib/runtime-bridge/session/session-history-loader';
 export {applyTranscriptUpdate} from './lib/runtime-bridge/session/transcript-updates';
 export {applyReadToView} from './lib/chat/transcript/apply-read';
+export {setPendingUserText,clearPendingUserText} from './lib/chat/send/pending-user-text';
 export { setSocket } from './lib/net/ws/socket';
 export {useSessionStore} from './lib/session-store';
 export {useSessionHistory} from './lib/chat/history/session-history';
@@ -34,7 +35,7 @@ class Socket extends EventTarget {
 globalThis.WebSocket = Socket;
 const {
   seedWholeRead, loadOlderSessionHistory, applyTranscriptUpdate, applyReadToView, setSocket, useSessionStore,
-  useSessionHistory, queueTextFrame, flushTextFrames, subscribeRowText,
+  useSessionHistory, queueTextFrame, flushTextFrames, subscribeRowText, setPendingUserText, clearPendingUserText,
 } = await import(pathToFileURL(join(dir, "test.mjs")));
 const LIMIT = 6 * 25;
 const turn = (n, fields = {}) => ({ id: `t${n}`, rows: [
@@ -114,9 +115,11 @@ test("a reply still running stays drawn after its turn left, keeps its text, and
 
 test("a send not answered yet stays at the end while turns leave", async () => {
   const { grow } = open("send");
+  setPendingUserText("send", "Hello", Date.now(), { messageId: "mine", requestId: "r" });
   useSessionStore.getState().applyLocalChange("send", { kind: "local_append", row: { id: "mine", role: "user", rowKind: "user", content: "Hello", status: "pending" } });
   await grow(200);
   assert.equal(order("send").at(-1), "mine");
+  clearPendingUserText("send");
 });
 
 test("a streamed word writes one row and tells only its readers", async () => {

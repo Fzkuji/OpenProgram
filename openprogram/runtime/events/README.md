@@ -31,13 +31,11 @@ bus does not know webui.
 - **`cursor_hooks.py`** — Cursor's hook format: the events of its ``hooks.json``, the input its commands read and their answers
 - **`event_log.py`** — Event log
 - **`hook_handlers.py`** — Hooks that are not shell commands: an HTTP endpoint, a model judgment, or a read-only verifier subagent
+- **`hook_match.py`** — The ``when`` conditions of a configured hook: predicates over an event's fields
 - **`hook_protocol.py`** — Bidirectional Claude-Code JSON hook protocol helpers
 - **`registry.py`** — Central event registry
-- **`rule_engine.py`** — Declarative proactive rule engine for the typed EventBus
 - **`shell_hooks.py`** — Config-driven shell subscribers (Claude Code hooks exit-code protocol)
 - **`tool_gate.py`** — tool.before gate
-- **`triggers.py`** — Declarative inbound webhook trigger rules with signature verification and idempotency
 - **`turn_performance.py`** — Numeric observations of owned Agent attempts for the Worker's local performance log
-- **`webhooks.py`** — Outbound HMAC-signed webhook subscriptions, SSRF validation, retries, and SQLite DLQ
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

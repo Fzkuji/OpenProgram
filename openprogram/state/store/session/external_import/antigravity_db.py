@@ -574,8 +574,13 @@ def summaries(home: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+#: What each database had archived when it was last read.
+_archived_last: dict[Path, set[str]] = {}
+
+
 def archived_ids(home: Path) -> set[str]:
-    """The conversations the person archived in Antigravity (``conversations_fts.archived = 1``)."""
+    """The conversations the person archived in Antigravity (``conversations_fts.archived = 1``); while
+    the app holds its database, those it had before."""
     db_path = Path(home) / "conversation_summaries.db"
     key = _db_stat_key(db_path)
     hit = _lru_get(_archived_cache, key)
@@ -583,7 +588,7 @@ def archived_ids(home: Path) -> set[str]:
         return set(hit)
     con = _connect(db_path)
     if con is None:
-        return set()
+        return set(_archived_last.get(db_path, ())) if db_path.exists() else set()
     try:
         have = {row[1] for row in con.execute("PRAGMA table_info(conversations_fts)")}
         if not {"conversation_id", "archived"} <= have:
@@ -592,9 +597,10 @@ def archived_ids(home: Path) -> set[str]:
         rows = con.execute("SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1").fetchall()
         found = {str(row[0]) for row in rows if row[0]}
         _lru_put(_archived_cache, key, set(found), _SUMMARIES_CACHE_MAX)
+        _archived_last[db_path] = set(found)
         return found
     except sqlite3.Error:
-        return set()
+        return set(_archived_last.get(db_path, ()))
     finally:
         con.close()
 
@@ -660,6 +666,9 @@ _EFFORT_DISPLAY_ALIASES = {
     "extra high": "xhigh",
     "max": "max",
 }
+_MODEL_ID_ALIASES: dict[str, str] = {
+    "gemini-4-helium": "gemini-helium",
+}
 _DISPLAY_NAME_ALIASES: dict[str, str] = {
     "gemini neon": "gemini-4-neon",
     "gemini 4 neon": "gemini-4-neon",
@@ -697,6 +706,13 @@ def _normalize_display_effort(raw: str) -> Optional[str]:
     return _EFFORT_DISPLAY_ALIASES.get(key)
 
 
+def _canonical_model_id(raw_id: str) -> str:
+    cleaned = str(raw_id or "").strip()
+    if not cleaned:
+        return ""
+    return _MODEL_ID_ALIASES.get(cleaned.lower(), cleaned)
+
+
 def _canonical_base_from_name(raw_name: str) -> str:
     cleaned = " ".join(str(raw_name or "").strip().split())
     if not cleaned:
@@ -705,8 +721,8 @@ def _canonical_base_from_name(raw_name: str) -> str:
     if lowered in _DISPLAY_NAME_ALIASES:
         return _DISPLAY_NAME_ALIASES[lowered]
     if " " not in cleaned:
-        return cleaned
-    return re.sub(r"[^a-z0-9]+", "-", lowered).strip("-") or cleaned
+        return _canonical_model_id(cleaned)
+    return _canonical_model_id(re.sub(r"[^a-z0-9]+", "-", lowered).strip("-") or cleaned)
 
 
 def parse_model_selection(raw_model: str = "", raw_label: str = "") -> tuple[str, Optional[str]]:
@@ -756,9 +772,10 @@ def parse_model_selection(raw_model: str = "", raw_label: str = "") -> tuple[str
             model_base, model_effort = parsed_base, parsed_eff
         else:
             b, e = split_effort_model(model_str)
-            model_base = b[:-7] if b.endswith("-tiered") else b
+            model_base = _canonical_model_id(b[:-7] if b.endswith("-tiered") else b)
             model_effort = e
 
+    label_base = _canonical_model_id(label_base)
     if label_base.startswith("gemini-pro-orchestrator"):
         return label_base, None
     return (model_base or label_base), (model_effort or label_effort)

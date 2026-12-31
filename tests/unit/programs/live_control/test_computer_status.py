@@ -76,10 +76,10 @@ def test_read_pages_in_full_while_a_task_runs_without_navigating():
 
     async def run():
         for line in ("page tabs", "page read t1", 'page find "item"', "page more"):
-            result = await voice._handle_tool("quick_step", {"line": line})
+            result = await voice._handle_tool("act", {"lines": [line]})
             assert result["ok"] and result["page"] == part
         for line in ("page back", "page reload", 'page open "https://example.test"', "page click e1"):
-            assert not (await voice._handle_tool("quick_step", {"line": line}))["ok"]
+            assert not (await voice._handle_tool("act", {"lines": [line]}))["ok"]
         assert execute.await_count == 4
 
     asyncio.run(run())
@@ -99,13 +99,14 @@ def test_late_page_read_cannot_release_a_hold_for_a_new_utterance():
             return ExecResult(ok=True, via="page", observed={"page": "old content"})
 
         voice.executor.execute = read
-        task = asyncio.create_task(voice._handle_tool("quick_step", {"line": "page read"}))
+        task = asyncio.create_task(voice._handle_tool("act", {"lines": ["page read"]}))
         await entered.wait()
         voice._undecided = True
         await voice._handle_barge_in("new")
         voice._user_speaking = False
         finish.set()
-        assert await task == {"ok": False, "error": "interrupted", "mode": "background"}
+        result = await task
+        assert not result["ok"] and result["error"] == "interrupted" and "page" not in result
         assert "realtime.dealt_with" not in events
 
     asyncio.run(scenario())
@@ -137,7 +138,7 @@ def test_inactive_app_window_can_be_on_this_desktop(monkeypatch):
     comp.windows_elsewhere.assert_not_called()
 
 
-def test_show_app_uses_the_executor_and_reports_only_observed_outcomes(monkeypatch):
+def test_show_uses_the_executor_and_reports_only_observed_outcomes(monkeypatch):
     monkeypatch.setattr(status.host, "system", lambda: "darwin")
     executor = LiveExecutor(mode="background")
     voice = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=executor)
@@ -149,29 +150,29 @@ def test_show_app_uses_the_executor_and_reports_only_observed_outcomes(monkeypat
     ])
 
     async def scenario():
-        for args in ({}, {"app": ""}, {"app": 5}, {"app": "Steam", "pid": 4}, {"app": "/tmp/test.app"}):
-            assert not (await voice._handle_tool("show_app", args))["ok"]
+        for line in ("show", 'show ""', 'show "pid:4"', 'show "/tmp/test.app"'):
+            assert not (await voice._handle_tool("act", {"lines": [line]}))["ok"]
         executor.mode = "dry-run"
-        assert not (await voice._handle_tool("show_app", {"app": "Steam"}))["ok"]
+        assert not (await voice._handle_tool("act", {"lines": ['show "Steam"']}))["ok"]
         executor.mode = "background"
         monkeypatch.setattr(status.host, "system", lambda: "linux")
-        assert not (await voice._handle_tool("show_app", {"app": "Steam"}))["ok"]
+        assert not (await voice._handle_tool("act", {"lines": ['show "Steam"']}))["ok"]
         executor.execute.assert_not_awaited()
         monkeypatch.setattr(status.host, "system", lambda: "darwin")
-        shown = await voice._handle_tool("show_app", {"app": "Google Chrome"})
+        shown = await voice._handle_tool("act", {"lines": ['show "Google Chrome"']})
         assert shown["ok"] and shown["active"] and shown["visible"]
         assert executor.execute.await_args.args[0].args == {"app": "Google Chrome", "foreground": True}
         executor.set_mode("drive", drive_consent=True)
-        refused = await voice._handle_tool("show_app", {"app": "Steam"})
+        refused = await voice._handle_tool("act", {"lines": ['show "Steam"']})
         assert not refused["ok"] and refused["error"] == "application unavailable or refused"
-        hidden = await voice._handle_tool("show_app", {"app": "Notes"})
+        hidden = await voice._handle_tool("act", {"lines": ['show "Notes"']})
         assert not hidden["ok"] and "visible foreground" in hidden["error"]
         executor.set_mode("background")
-        opened = await voice._handle_tool("quick_step", {"line": 'open "Notes"'})
+        opened = await voice._handle_tool("act", {"lines": ['open "Notes"']})
         assert opened["ok"] and not opened["active"]
         assert not executor.execute.await_args.args[0].args.get("foreground")
         voice.pause()
-        assert not (await voice._handle_tool("show_app", {"app": "Steam"}))["ok"]
+        assert not (await voice._handle_tool("act", {"lines": ['show "Steam"']}))["ok"]
         assert executor.execute.await_count == 4
 
     asyncio.run(scenario())

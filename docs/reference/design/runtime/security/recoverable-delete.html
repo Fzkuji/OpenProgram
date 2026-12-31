@@ -1,5 +1,5 @@
 <title>Recoverable delete</title>
-<meta name="description" content="How deletions by agent commands go to a per-run trash on this computer, in Docker containers, on SSH hosts and on paired mesh computers, what is not caught, and how long the trash is kept.">
+<meta name="description" content="How deletions by agent commands go to a per-run trash on this computer, in Docker containers, on SSH hosts and on paired computers, what is not caught, and how long the trash is kept.">
 <h1>Recoverable delete</h1>
 
 <svg class="fig-wide" viewBox="0 0 680 200" aria-label="A delete command in a turn, a scheduled task or a background run passes the shim, which moves the file into that run's trash on the machine where the file was; openprogram trash list and restore read it back.">
@@ -39,13 +39,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Machine</th><th scope="col">How</th></tr></thead>
 <tbody>
-<tr><th scope="row">This computer</th><td>A PATH folder with <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> (Python), and <code translate="no">find</code> and <code translate="no">git</code> (shell that only starts Python for <code translate="no">-delete</code> and <code translate="no">clean</code>); <code translate="no">sitecustomize</code> for Python, which puts the folder OpenProgram is installed in on the module search path only while it loads; a Node preload that also updates ES module exports</td></tr>
+<tr><th scope="row">This computer</th><td>A PATH folder with <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> (Python), and <code translate="no">find</code> and <code translate="no">git</code> (shell that only starts Python for <code translate="no">-delete</code> and <code translate="no">clean</code>); <code translate="no">sitecustomize</code> for Python, which puts the folder OpenProgram is installed in on the module search path only while it loads; a Node preload that also updates ES module exports. The preload renames files into the trash itself; Python starts only where that is impossible, such as across file systems</td></tr>
 <tr><th scope="row">Docker container</th><td>The command is prefixed with a POSIX shell prelude that installs <code translate="no">remote_delete.sh</code> once per version. The trash is a folder of this computer mounted at its own path, so it outlives the container and lists with the local trash.</td></tr>
 <tr><th scope="row">SSH host</th><td>The same prelude; the trash is <code translate="no">$HOME/.openprogram/trash</code> on the host. <code translate="no">openprogram trash list --machine</code> and <code translate="no">restore --machine</code> run through the SSH backend.</td></tr>
-<tr><th scope="row">Paired mesh computer</th><td>The request names the owner, run and origin of the deletion. The computer's OpenProgram starts the command with the shims it uses for its own agents and keeps the files under <code translate="no">trash/mesh-&lt;session&gt;/&lt;turn&gt;</code> of its own trash; <code translate="no">origin.json</code> there holds the sender's node id.</td></tr>
+<tr><th scope="row">Paired computer</th><td>A command sent there with <code translate="no">device</code> belongs to no turn of that computer, so nothing is bound and it deletes for good. An Agent working there is bound as on this computer, with that computer's own trash.</td></tr>
 </tbody>
 </table>
-<p class="note">The prelude needs <code translate="no">sh</code>, <code translate="no">cat</code>, <code translate="no">mv</code>, <code translate="no">od</code> and <code translate="no">awk</code>. Python and Node on the remote side call the shim's <code translate="no">rm</code> and <code translate="no">rmdir</code>.</p>
+<p class="note">The prelude needs <code translate="no">sh</code>, <code translate="no">cat</code>, <code translate="no">mv</code>, <code translate="no">od</code> and <code translate="no">awk</code>. Python on the remote side calls the shim's <code translate="no">rm</code> and <code translate="no">rmdir</code>, and Node where a rename does not do.</p>
 <p class="note">On Windows the folder on PATH, <code translate="no">shims/bin</code>, holds read-only shortcuts such as <code translate="no">rm.lnk</code>, and the scripts are in <code translate="no">shims/commands</code>. MSYS and Cygwin programs follow such a shortcut as a symbolic link, so Git Bash and the shells it starts reach the scripts.</p>
 <p class="note">PowerShell, <code translate="no">cmd</code> and other native programs pass over the shortcuts and reach the real commands; a script file named <code translate="no">git</code> would be opened as a document there. <code translate="no">PATHEXT</code> of the command leaves out <code translate="no">.LNK</code>, or native programs would open the shortcuts.</p>
 
@@ -76,7 +76,6 @@
 <tr><th scope="row">Quoted paths in remote git clean</th><td>The shell shim refuses them instead of guessing; this computer decodes them</td></tr>
 <tr><th scope="row">fish or csh as SSH login shell</th><td>The prelude is POSIX shell</td></tr>
 <tr><th scope="row">One-shot <code translate="no">docker run</code></th><td>Only conversation containers get the trash mount</td></tr>
-<tr><th scope="row">Remote sandboxes</th><td>The service runs the command in a machine that ends with the sandbox, so no trash is kept there</td></tr>
 </tbody>
 </table>
 <p class="note">The Sandbox cannot close these gaps. Seatbelt and bubblewrap allow or deny <code translate="no">unlink</code> by path; denying it breaks git locks, editors and build tools, and allowing it keeps nothing. seccomp sees no paths.</p>
@@ -109,7 +108,7 @@
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>30. A run folder goes once nothing was written to it for that long; 0 keeps it.</td></tr>
-<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>5120. Oldest runs go first while the trash is larger; 0 is no limit. The run starting now is never removed.</td></tr>
+<tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>5120. While what is older than 24 hours takes more, a run that alone exceeds the limit goes first, then the oldest; 0 is no limit. A run of the last 24 hours is never removed for its size.</td></tr>
 <tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>false. When on, commands delete for good.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram trash clean</code></th><td>Applies both limits now</td></tr>
 </tbody>

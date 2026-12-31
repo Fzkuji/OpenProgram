@@ -45,13 +45,6 @@ async def changes_since(ws, cmd: dict):
         "complete": missed is not None, "changes": missed or []}}))
 
 
-async def reminder_shown(ws, cmd: dict):
-    """The desktop App showed a reminder's or report's system notification itself."""
-    from openprogram.runtime.scheduler import reminders
-
-    reminders.shown(str(cmd.get("id") or ""))
-
-
 def _ready_windows():
     runtime_facts.load_programs()
     from openprogram.programs._host.ui import windows
@@ -76,5 +69,4 @@ ACTIONS = {
     'client_language': client_language.changed,
     'framework_interface_register': register_window,
     'framework_interface_result': result,
-    'reminder_shown': reminder_shown,
 }

@@ -22,7 +22,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
-from openprogram.host._platform.process_ownership import run_with_deadline
+from .._io import atomic_write, run_git
 from ..workspace_layout import ensure_runtime_dir
 
 logger = logging.getLogger(__name__)
@@ -51,11 +51,16 @@ def _added_on(memory_dir: Path, topic_path: str) -> str | None:
     if not (memory_dir / ".git").exists():
         return None
     try:
-        output = run_with_deadline(
-            ["git", "--literal-pathspecs", "log", "--diff-filter=A",
-             # Git reads pathspecs with forward slashes on Windows too.
-             "--format=%cs", "--", "topics/" + str(topic_path).replace("\\", "/")],
-            cwd=memory_dir, text=True, encoding="utf-8", errors="replace", timeout=15,
+        output = run_git(
+            memory_dir,
+            "--literal-pathspecs",
+            "log",
+            "--diff-filter=A",
+            # Git reads pathspecs with forward slashes on Windows too.
+            "--format=%cs",
+            "--",
+            "topics/" + str(topic_path).replace("\\", "/"),
+            timeout_s=15.0,
             check=True,
         ).stdout
     except (OSError, subprocess.SubprocessError):
@@ -84,12 +89,11 @@ def dates(memory_dir: Path, units: Iterable[Any]) -> dict[str, str]:
             day = _added_on(memory_dir, topic_path) or today
             for memory_id in ids:
                 known[memory_id] = day
-        from openprogram.host._platform.atomic_file import atomic_write_text
-
-        atomic_write_text(
+        atomic_write(
             _path(memory_dir),
             json.dumps({"version": 1, "days": dict(sorted(known.items()))},
                        indent=2, ensure_ascii=False),
+            mode=0o600,
         )
         return known
     except Exception as exc:  # noqa: BLE001 - a view never fails a write
@@ -113,12 +117,11 @@ def carry(memory_dir: Path, renamed: dict[str, str]) -> None:
         if not added:
             return
         known.update(added)
-        from openprogram.host._platform.atomic_file import atomic_write_text
-
-        atomic_write_text(
+        atomic_write(
             _path(memory_dir),
             json.dumps({"version": 1, "days": dict(sorted(known.items()))},
                        indent=2, ensure_ascii=False),
+            mode=0o600,
         )
     except Exception as exc:  # noqa: BLE001 - a view never fails a write
         logger.debug("memory: first-seen days not carried: %s", exc)

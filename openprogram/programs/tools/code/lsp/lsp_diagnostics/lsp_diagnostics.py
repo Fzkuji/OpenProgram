@@ -8,7 +8,6 @@ from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import (
     MAX_DIAGNOSTICS,
     display_column,
-    mesh_lsp_query,
     prepare,
     truncate,
 )
@@ -19,9 +18,6 @@ _SEVERITY = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 def _diagnostics_impl(file: str) -> str:
     """The tool's body, callable as plain Python (the @function wrapper
     below is the LLM-facing dispatch surface)."""
-    mesh_res = mesh_lsp_query("diagnostics", file)
-    if mesh_res is not None:
-        return mesh_res
     file = drive_path(file)
     server, uri, error = prepare(file)
     if error:

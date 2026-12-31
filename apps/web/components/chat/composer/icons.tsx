@@ -82,6 +82,12 @@ export const UnattendedIcon = forwardRef<AnimatedNavIconHandle, IconProps & { on
   },
 );
 
+export const PrivateChatIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
+  function PrivateChatIcon({ size = 16 }, ref) {
+    return <SolarIcon ref={ref} fit="fill" name="ghost" size={size} />;
+  },
+);
+
 // Send glyph — paper plane, grown on the send button's hover via ref like the
 // row's other glyphs (controlled): it does not glide. `.actionBtn svg` keeps it filled with currentColor.
 export const SendIcon = forwardRef<AnimatedNavIconHandle>(function SendIcon(_props, ref) {

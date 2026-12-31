@@ -13,7 +13,7 @@ from openprogram.models.gateway import dashscope as gw_ds, key_scope, media, rea
 from openprogram.models.gateway.conversion import GatewayError
 from openprogram.programs.applications.live_control.frames import Frame
 from openprogram.programs.applications.live_control.realtime import (
-    TOOLS,
+    realtime_tools_for_mode,
     GatewayRealtimeBackend,
     LiveEvent,
     RealtimeLiveSession,
@@ -21,6 +21,8 @@ from openprogram.programs.applications.live_control.realtime import (
 from openprogram.programs.applications.live_control.executor import LiveExecutor
 from openprogram.programs.applications.live_control.frames import FrameRing
 from openprogram.programs.applications.live_control.session import LiveControlError
+
+TOOLS = realtime_tools_for_mode("background")
 
 
 class _FakeUpstream:
@@ -221,8 +223,8 @@ def test_tool_calls_from_output_item_done_only_not_function_call_arguments_done(
         await up.incoming.put(json.dumps({
             "type": "response.function_call_arguments.done",
             "call_id": "call_1",
-            "name": "quick_step",
-            "arguments": json.dumps({"line": "scroll 10 20 0 100"}),
+            "name": "act",
+            "arguments": json.dumps({"lines": ["scroll 10 20 0 100"]}),
         }))
         await up.incoming.put(json.dumps({
             "type": "response.output_item.done",
@@ -239,8 +241,8 @@ def test_tool_calls_from_output_item_done_only_not_function_call_arguments_done(
                 "id": "item_fc_1",
                 "type": "function_call",
                 "call_id": "call_1",
-                "name": "quick_step",
-                "arguments": json.dumps({"line": "scroll 10 20 0 100"}),
+                "name": "act",
+                "arguments": json.dumps({"lines": ["scroll 10 20 0 100"]}),
             },
         }))
         await up.incoming.put("__CLOSE__")
@@ -249,8 +251,8 @@ def test_tool_calls_from_output_item_done_only_not_function_call_arguments_done(
         tool_evs = [ev for ev in evs if ev.kind == "tool_call"]
         assert len(tool_evs) == 1
         assert tool_evs[0].call_id == "call_1"
-        assert tool_evs[0].name == "quick_step"
-        assert tool_evs[0].arguments == {"line": "scroll 10 20 0 100"}
+        assert tool_evs[0].name == "act"
+        assert tool_evs[0].arguments == {"lines": ["scroll 10 20 0 100"]}
         assert tool_evs[0].item_id == "item_fc_1"
         assert tool_evs[0].role == "assistant"
         assert evs[-1].kind == "closed"
@@ -820,8 +822,8 @@ def test_a_click_from_an_earlier_response_never_moves_to_a_new_window(monkeypatc
         await voice.says({"type": "response.created"})
         await view(11, "Installer")
         await voice.says({"type": "response.output_item.done", "item": {
-            "type": "function_call", "call_id": "old", "name": "quick_step",
-            "arguments": json.dumps({"line": "double 540 156"})}},
+            "type": "function_call", "call_id": "old", "name": "act",
+            "arguments": json.dumps({"lines": ["double 540 156"]})}},
             {"type": "response.done", "response": {"status": "completed"}})
         while "old" not in voice.outputs():
             await _flush_loop()
@@ -832,7 +834,7 @@ def test_a_click_from_an_earlier_response_never_moves_to_a_new_window(monkeypatc
     voice.run(scenario)
 
 
-def test_quick_step_finds_labels_and_both_drag_ends_in_one_picture(monkeypatch):
+def test_act_finds_labels_and_both_drag_ends_in_one_picture(monkeypatch):
     from openprogram.programs.applications.live_control.executor import ExecResult
     from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
 
@@ -849,7 +851,7 @@ def test_quick_step_finds_labels_and_both_drag_ends_in_one_picture(monkeypatch):
         return ExecResult(ok=True, via="test")
 
     async def step(line):
-        return await rt._handle_tool("quick_step", {"line": line})
+        return await rt._handle_tool("act", {"lines": [line]})
 
     async def run():
         rt.executor.execute = execute
@@ -872,7 +874,7 @@ def test_run_task_is_answered_only_when_the_work_has_ended(monkeypatch):
         # The words are written down after the call, and are what is handed over.
         await voice.says({"type": "input_audio_buffer.speech_started", "item_id": "u1"},
                          {"type": "input_audio_buffer.speech_stopped", "item_id": "u1"})
-        await voice.calls("job", "run_task", prompt="open a mail")
+        await voice.calls("job", "task", action="start", prompt="open a mail")
         assert voice.asked == []
         await voice.says({"type": "conversation.item.input_audio_transcription.completed", "item_id": "u1",
                           "transcript": "Write a mail to Ann."})
@@ -893,8 +895,8 @@ def test_a_second_request_steers_and_is_answered_at_once(monkeypatch):
     voice = _Voice(monkeypatch, answers=[("started", ""), ("steered", "")])
 
     async def scenario():
-        await voice.calls("job", "run_task", prompt="write a mail")
-        await voice.calls("more", "run_task", prompt="to Ann")
+        await voice.calls("job", "task", action="start", prompt="write a mail")
+        await voice.calls("more", "task", action="start", prompt="to Ann")
         assert [call for _, call in voice.asked] == ["job", "more"]
         assert voice.outputs() == {
             "more": {"status": "steered", "note": "Your current task has the update. No new outcome yet. Answer any independent question with a direct tool."}}
@@ -907,8 +909,8 @@ def test_another_tool_is_answered_while_the_work_goes_on(monkeypatch):
     voice = _Voice(monkeypatch)
 
     async def scenario():
-        await voice.calls("job", "run_task", prompt="write a mail")
-        await voice.calls("step", "quick_step", line='open "Mail"')
+        await voice.calls("job", "task", action="start", prompt="write a mail")
+        await voice.calls("step", "act", lines=['open "Mail"'])
         assert "task in progress" in voice.outputs()["step"]["error"]
         assert voice.creates() == 1
         await voice.answered()
@@ -923,7 +925,7 @@ def test_progress_is_told_and_does_not_make_the_model_speak(monkeypatch):
     voice = _Voice(monkeypatch)
 
     async def scenario():
-        await voice.calls("job", "run_task", prompt="write a mail")
+        await voice.calls("job", "task", action="start", prompt="write a mail")
         await asyncio.to_thread(voice.rt.progress, "Opening Mail")
         await _flush_loop()
         assert voice.texts() == ["[BACKEND] Opening Mail"] and voice.creates() == 0
@@ -935,7 +937,7 @@ def test_a_result_for_a_call_of_a_lost_connection_is_told_in_a_message(monkeypat
     voice = _Voice(monkeypatch)
 
     async def scenario():
-        await voice.calls("job", "run_task", prompt="write a mail")
+        await voice.calls("job", "task", action="start", prompt="write a mail")
         await voice.says("__CLOSE__")
         while voice.rt._conn_gen == 0:
             await asyncio.sleep(0)
@@ -967,7 +969,7 @@ def test_a_late_stop_ends_the_work_and_not_the_newer_request(monkeypatch):
         await voice.says(*_speech("u1"), *_speech("u2"), _words("u1", "Stop."))
         assert [item for kind, item in told if kind == "realtime.late_stop"] == ["u1"] and commands == []
         await voice.says(_words("u2", "Open notes."))
-        await voice.calls("job", "run_task", prompt="open notes")
+        await voice.calls("job", "task", action="start", prompt="open notes")
         assert voice.asked == [("Open notes.", "job")]
 
     voice.run(scenario)
@@ -988,7 +990,7 @@ def test_a_late_stop_leaves_a_newer_observation_in_flight(monkeypatch):
 
     async def scenario():
         await voice.says(*_speech("u1"), *_speech("u2"), _words("u2", "Read this page."))
-        await voice.calls("page", "quick_step", line="page read")
+        await voice.calls("page", "act", lines=["page read"])
         await reading.wait()
         await voice.says(_words("u1", "Stop."))
         finish.set()
@@ -1010,7 +1012,7 @@ def test_words_that_were_dealt_with_are_not_in_the_next_request(monkeypatch):
         await voice.answered()
         assert told.count("realtime.dealt_with") == 2
         await voice.says(*_speech("u3"), _words("u3", "Open notes."))
-        await voice.calls("job", "run_task", prompt="open notes")
+        await voice.calls("job", "task", action="start", prompt="open notes")
         assert voice.asked == [("Open notes.", "job")]
         await voice.answered()
         assert told.count("realtime.dealt_with") == 2  # it was for the work
@@ -1116,7 +1118,7 @@ def test_handoff_and_reconnect_each_use_one_copy_of_recent_speech(monkeypatch):
     voice.run(scenario)
 
 
-def test_a_quick_step_is_one_small_line_and_works_only_when_its_effect_is_seen(monkeypatch):
+def test_act_works_only_when_its_effect_is_seen(monkeypatch):
     from openprogram.programs.applications.live_control import realtime
     from openprogram.programs.applications.live_control.executor import ExecResult
 
@@ -1136,7 +1138,7 @@ def test_a_quick_step_is_one_small_line_and_works_only_when_its_effect_is_seen(m
         rt.executor.execute = execute
 
         async def step(line):
-            return await rt._handle_tool("quick_step", {"line": line})
+            return await rt._handle_tool("act", {"lines": [line]})
 
         for line in ("click 1 1", 'type "x"', "page click e1", 'open "Mail"\nscroll 1 1 0 9', ""):
             assert (await step(line))["ok"] is False
@@ -1210,22 +1212,21 @@ def test_the_wait_the_service_names_is_kept():
 def test_an_independent_observation_returns_before_a_running_task(monkeypatch):
     voice = _Voice(monkeypatch)
 
-    async def read(steps, stopped):
+    async def read(steps, stopped, **_):
         assert not stopped()
-        assert steps == [{"app": "Steam", "op": "read"}]
-        return {"ok": True, "results": [{"app": "Steam", "window": 3}]}
+        assert steps == [{"app": "Steam", "op": "watch"}, {"app": "Steam", "op": "read"}]
+        return {"ok": True, "results": [{"app": "Steam", "window": 3, "ok": True}]}
 
     monkeypatch.setattr(voice.rt._windows, "run", read)
 
     async def scenario():
-        await voice.calls("job", "run_task", prompt="Review the file")
-        await voice.calls("check", "window_steps", steps=[{"app": "Steam", "op": "read"}])
+        await voice.calls("job", "task", action="start", prompt="Review the file")
+        await voice.calls("check", "look", apps=["Steam"], read=True)
         assert voice.outputs()["check"]["ok"], voice.outputs()
         assert voice.outputs()["check"]["results"][0]["window"] == 3
         assert voice.creates() == 1
         await voice.answered()
-        await voice.calls("mixed", "window_steps", steps=[{"app": "Steam", "op": "read"},
-                                                            {"app": "Notes", "op": "press", "ref": "x"}])
+        await voice.calls("mixed", "act", app="Notes", lines=["click 0123abcd"])
         assert not voice.outputs()["mixed"]["ok"]
         assert voice.asked == [("Review the file", "job")]
         assert "job" not in voice.outputs()
@@ -1244,12 +1245,12 @@ def test_later_speech_cannot_be_attached_to_an_earlier_pending_turn(monkeypatch)
 
     async def scenario():
         await voice.says(*_speech("u1"))
-        await voice.calls("old", "run_task", prompt="first task")
+        await voice.calls("old", "task", action="start", prompt="first task")
         assert voice.rt._awaiting_transcript
         await voice.says(*_speech("u2"), _words("u2", "只检查日历。"))
         assert "interrupted" in voice.outputs()["old"]["error"] and not voice.asked
         await voice.says(_words("u1", "整理文稿。"))
-        await voice.calls("new", "run_task", prompt="check calendar")
+        await voice.calls("new", "task", action="start", prompt="check calendar")
         assert voice.asked == [("只检查日历。", "new")]
 
     voice.run(scenario)
@@ -1270,7 +1271,7 @@ def test_stop_during_the_picture_before_scroll_prevents_dispatch(monkeypatch):
     voice.rt.executor.execute = forbidden
 
     async def scenario():
-        await voice.calls("scroll", "quick_step", line="scroll 3 5 0 100")
+        await voice.calls("scroll", "act", lines=["scroll 3 5 0 100"])
         await taking.wait()
         await voice.says(*_speech("u1"), _words("u1", "停。"))
         release.set()
@@ -1292,7 +1293,7 @@ def test_complete_call_can_run_before_response_done_but_only_once(monkeypatch):
 
     async def scenario():
         item = {"type": "response.output_item.done", "item": {
-            "type": "function_call", "call_id": "call1", "name": "manage_tasks", "arguments": '{"action":"list"}'}}
+            "type": "function_call", "call_id": "call1", "name": "task", "arguments": '{"action":"list"}'}}
         await voice.says({"type": "response.created"},
                          {"type": "response.function_call_arguments.delta", "call_id": "call1", "delta": '{"action":'})
         assert not seen
@@ -1301,7 +1302,7 @@ def test_complete_call_can_run_before_response_done_but_only_once(monkeypatch):
         await voice.says(item, {"type": "response.done", "response": {"status": "completed"}})
         assert seen == [{"action": "list"}]
         assert voice.creates() == 1
-        await voice.calls("another", "manage_tasks", action="list")
+        await voice.calls("another", "task", action="list")
         assert voice.creates() == 2 and voice.outputs()["another"]["ok"]
 
     voice.run(scenario)
@@ -1350,7 +1351,7 @@ def test_scroll_binds_the_first_picture_delivered_while_capture_waits(monkeypatc
     voice.rt._picture, voice.rt.executor.execute = picture, execute
 
     async def scenario():
-        await voice.rt._handle_tool("quick_step", {"line": "scroll 40 60 0 100"})
+        await voice.rt._handle_tool("act", {"lines": ["scroll 40 60 0 100"]})
         assert points == [(-480, 70)]
 
     asyncio.run(scenario())
@@ -1393,7 +1394,6 @@ def test_a_window_input_belongs_to_the_set_of_frames_at_response_start(monkeypat
     def operate(step, watch, check):
         if step.get("op") == "input":
             calls.append(step)
-            raise AssertionError("unexpected input")
         return {"_frame": watch.delivered}
 
     monkeypatch.setattr(rt._windows, "_operate", operate)
@@ -1406,13 +1406,14 @@ def test_a_window_input_belongs_to_the_set_of_frames_at_response_start(monkeypat
         assert set(dict(rt.backend._shown_source.windows)) == {11, 22}
         await voice.says({"type": "response.created"})
         await rt._deliver_window(watches[0], Frame(b"replacement", 100, 100, 0, 0), lambda: False)
-        args = {"steps": [{"app": "Demo", "window": 11, "op": "input", "line": "click 10 10"}]}
+        args = {"app": "Demo", "window": 11, "lines": ["click 10 10"]}
         await voice.says({"type": "response.output_item.done", "item": {
-            "type": "function_call", "call_id": "old", "name": "window_steps", "arguments": json.dumps(args)}},
+            "type": "function_call", "call_id": "old", "name": "act", "arguments": json.dumps(args)}},
             {"type": "response.done", "response": {"status": "completed"}})
         while "old" not in voice.outputs():
             await _flush_loop()
-        assert not calls and "picture changed" in voice.outputs()["old"]["error"]
+        # Dispatch compares the window with the picture this response saw, not with the one that came meanwhile.
+        assert [step["_picture"].jpeg for step in calls] == [b"initial"]
 
     voice.run(scenario)
 
@@ -1449,7 +1450,7 @@ def test_silent_reply_after_tool_result_reconnects_without_replaying_input(monke
         assert len(voice.ups) == 1  # Idle listening is not a pending answer.
         frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
         assert await voice.rt._show_screen(frame.seq)
-        await voice.calls("first", "quick_step", line="click 90 80")
+        await voice.calls("first", "act", lines=["click 90 80"])
         while not voice.creates():
             await asyncio.sleep(0)
         assert voice.outputs()["first"]["ok"]
@@ -1556,7 +1557,7 @@ def test_user_interrupt_and_running_tool_do_not_start_a_silent_reply_reconnect(m
         voice.rt.executor.execute = execute
         frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
         assert await voice.rt._show_screen(frame.seq)
-        await voice.calls("once", "quick_step", line="click 10 20")
+        await voice.calls("once", "act", lines=["click 10 20"])
         await started.wait()
         await advance(1.0)
         assert len(voice.ups) == 1
@@ -1614,7 +1615,7 @@ def test_drop_between_click_and_picture_does_not_send_arguments_on_reconnect(mon
         monkeypatch.setattr(voice.rt, "_fresh_view", picture)
         frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
         assert await voice.rt._show_screen(frame.seq)
-        await voice.calls("once", "quick_step", line="click 90 80")
+        await voice.calls("once", "act", lines=["click 90 80"])
         await checking.wait()
         await voice.says("__CLOSE__")
         while "realtime.reconnected" not in events:
@@ -1643,8 +1644,8 @@ def test_interrupted_response_never_contributes_text_or_clicks_to_a_new_response
     async def output(response_id, call_id, line):
         await voice.says({"type": "response.output_text.delta", "response_id": response_id, "delta": call_id},
                          {"type": "response.output_item.done", "response_id": response_id, "item": {
-                             "type": "function_call", "status": "completed", "name": "quick_step",
-                             "call_id": call_id, "arguments": json.dumps({"line": line})}})
+                             "type": "function_call", "status": "completed", "name": "act",
+                             "call_id": call_id, "arguments": json.dumps({"lines": [line]})}})
 
     async def scenario():
         voice.rt.executor.execute = execute
@@ -1674,24 +1675,22 @@ def test_background_control_receipt_survives_silent_reply_without_content(monkey
     voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append(kind))
     monkeypatch.setattr(GatewayRealtimeBackend, "REPLY_STALL_S", 0.8)
 
-    async def operate(steps, stopped):
+    async def operate(app, window, steps, stopped, **_):
         sent.extend(steps)
-        return {"ok": True, "results": [{"ok": True, "window": 1, "status": "private result"}]}
+        return {"ok": True, "ran": 1, "app": app, "window": 1, "status": "private result"}
 
     async def scenario():
         advance = _reply_clock(monkeypatch)
-        monkeypatch.setattr(voice.rt._windows, "run", operate)
-        step = {"op": operation, "app": "Demo", "ref": "private-ref"}
-        if operation == "fill":
-            step["text"] = "private input"
-        await voice.calls("once", "window_steps", steps=[step])
+        monkeypatch.setattr(voice.rt._windows, "act", operate)
+        line = "click 0123abcd" if operation == "press" else 'fill 0123abcd "private input"'
+        await voice.calls("once", "act", app="Demo", lines=[line])
         assert voice.outputs()["once"]["ok"]
         await advance(1.0)
         while "realtime.reconnected" not in events:
             await asyncio.sleep(0)
         fresh = voice.ups[-1].sent
         assert f"window {operation}" in fresh[0]["session"]["instructions"]
-        assert all(value not in json.dumps(fresh) for value in ("private-ref", "private result", "private input"))
-        assert sent == [step]
+        assert all(value not in json.dumps(fresh) for value in ("0123abcd", "private result", "private input"))
+        assert [step["op"] for step in sent] == [operation]
 
     voice.run(scenario)

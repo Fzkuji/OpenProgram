@@ -14,6 +14,7 @@ import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
 import { useAppActivity, type AppActivity } from "@/lib/chat/run/app-activity";
 import { isCompacting } from "@/lib/chat/run/run-operation";
+import { isLive } from "@/lib/chat/transcript/model/row-status";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
 import { AGO, watchNow } from "@/lib/clock/use-now";
 import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
@@ -50,8 +51,10 @@ const ALSO_IN: Record<string, string> = {
   codex: "ChatGPT", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
   antigravity: "Antigravity", cursor: "Cursor", hermes: "Hermes",
 };
-/** How often a running chat's details are read again. */
-const REFRESH_MS = 2000;
+/** How often a running chat's details are read again. One whose reply this
+ *  page holds says from that reply what it is doing, so it asks less often. */
+const REFRESH_MS = 5000;
+const REFRESH_HELD_MS = 10_000;
 const FOLDED_KEY = "openprogram.sidebar-detail-folded";
 let foldedNow: boolean | null = null;
 const foldListeners = new Set<() => void>();
@@ -194,6 +197,21 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
   );
 });
 
+/** What the reply being written in this page's rows is doing; "" when the page
+ *  holds none, as for a chat that was never opened here. */
+function heldDoing(
+  state: Pick<ReturnType<typeof useSessionStore.getState>, "messageOrder" | "rowsByView">,
+  id: string,
+  compacting: boolean,
+  preparing: readonly ToolPreparingEntry[],
+  text: Text,
+): string {
+  const last = state.rowsByView[id]?.[state.messageOrder[id]?.at(-1) ?? ""];
+  if (last?.role !== "assistant" || !isLive(last.status)) return "";
+  const blocks = last.blocks ?? [];
+  return doingWords(doingOf(blocks, { retry: last.retryStatus, compacting, preparing: filterUnreconciledPreparing(preparing, blocks) }), text);
+}
+
 /** What a running chat is doing: `now` is its answer's, `activity` what the
  *  app it is answered in tells. Nothing when what runs is on another branch. */
 function doingIn(
@@ -239,24 +257,26 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   // What the list knows shows at once; the rest follows, and is kept for the next look.
   // A page that has just loaded draws the kept list before it is connected: it asks once it is.
   const connected = useSessionStore((s) => s.wsStatus === "open");
+  const preparing = useSessionToolPreparing(id, state === "working");
+  const held = useSessionStore((s) => state === "working" ? heldDoing(s, id, isCompacting(task), preparing, text) : "");
   const { data } = useQuery({
-    queryKey: ["session-glance", id, conv?.updated_at, state],
+    // Read again when a turn begins, ends or asks; between those, by the interval.
+    queryKey: ["session-glance", id, running ? task?.started_at : conv?.updated_at, state],
     queryFn: () => wsRequest<Glance>("get_session_glance", { session_id: id }, "session_glance",
       (reply) => reply.session_id === id, 8000, { requestId: true }),
     placeholderData: (previous, query) => query?.queryKey[1] === id ? keepPreviousData(previous) : undefined,
-    refetchInterval: running ? REFRESH_MS : false,
+    refetchInterval: running ? held ? REFRESH_HELD_MS : REFRESH_MS : false,
     enabled: connected,
     staleTime: (query) => running || !query.state.data ? 0 : 60_000,
     retry: false,
   });
-  const preparing = useSessionToolPreparing(id, state === "working");
   const model = useModelName(conv);
   const started = running ? task?.started_at ?? data?.started_at ?? activity?.since : undefined;
   const time = useDetailTime(text, running, running ? started : conv && activityTs(conv));
   if (!conv) return null;
 
   // One that waits says that and its question; only one that works is doing something.
-  const doing = state === "working" ? doingIn(data?.now, activity, isCompacting(task), preparing, text) : "";
+  const doing = state === "working" ? held || doingIn(data?.now, activity, isCompacting(task), preparing, text) : "";
   const took = !running && data?.started_at && data.completed_at && data.completed_at - data.started_at >= 1
     ? text(`took ${formatElapsed(data.completed_at - data.started_at)}`, `用时 ${formatElapsed(data.completed_at - data.started_at, text)}`) : "";
   const local = !conv.machine_id || conv.machine_id === LOCAL_ID;

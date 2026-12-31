@@ -400,11 +400,11 @@
 <tr><th scope="row">签名</th><td>草稿文本，附件 id、顺序和 <code translate="no">sourcePath</code>，以及 <code translate="no">thinking</code>、<code translate="no">webSearchEnabled</code>、<code translate="no">fastEnabled</code>、<code translate="no">fastSupported</code>。不含附件 base64 和聚焦/绑定呈现。权限、模型、项目和频道仍在 <code translate="no">sendChatMessage</code> 中后绑定。</td></tr>
 <tr><th scope="row">文件提及</th><td>一个 15 秒批次期限，包括响应体；未解析的提及保留原文</td></tr>
 <tr><th scope="row">释放</th><td>传输交接或失败后。完成时只清除未变的捕获草稿。</td></tr>
-<tr><th scope="row">排队</th><td>每个分支按顺序发送符合条件的草稿。切换到其他分支时，原消息和附件<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">暂停发送</a>。</td></tr>
+<tr><th scope="row">排队</th><td>Worker 按顺序启动每个分支的消息，每轮一条，<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">与选中哪个分支无关</a>。</td></tr>
 <tr><th scope="row">已消费的引导输入</th><td>显示在前后回复内容之间。其用户节点独立；回复保存有序边界，流式、取消和历史共用。旧记录用前驱边，绝不猜测文本偏移。</td></tr>
-<tr><th scope="row">投递</th><td>同一命令在它的执行或会话的运行变化、或连接重新打开时再问一次，不改变等待标签，且在 provider 静默时也工作。等待中的项只有在命令被撤回后才能编辑或移除，在安全点取走它之前都能撤回；结果不确定的项不会作为普通消息发出。明确拒绝保留排队草稿。</td></tr>
+<tr><th scope="row">投递</th><td>轮次读取之前，队列卡片把消息标为“插入当前轮”，provider 静默时也是如此。在此之前可以编辑或移除。轮次结束时仍未读取的消息等待下一轮。</td></tr>
 <tr><th scope="row">流式引导</th><td>接受的文本中断进行中的文字或推理，保留已输出内容，关闭请求，在下一次模型请求前应用持久化命令。工具调用参数、运行中的工具和结构化输出等到安全点；不重放或取消工具。</td></tr>
-<tr><th scope="row">待引导时停止</th><td>保留部分回复及其历史位置。被取消拒绝的命令保持为带发送按钮的未发送草稿，绝不自动变成新回合。投影只能用比较并设置，把确切的顶层回合从其用户节点推进到其助手节点。</td></tr>
+<tr><th scope="row">待引导时停止</th><td>保留部分回复及其历史位置。被停止的轮次没有读取的消息留在队列卡片里，标为“未发送”，绝不自动变成新回合。投影只能用比较并设置，把确切的顶层回合从其用户节点推进到其助手节点。</td></tr>
 </tbody>
 </table>
 

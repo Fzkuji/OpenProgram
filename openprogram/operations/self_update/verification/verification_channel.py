@@ -190,7 +190,7 @@ def observe(entry: str = "", *, check_id: str | None = None) -> dict:
         observed = observe_system(record, entry)
     elif check["entry"] == "ui:main":
         from .ui_checks import observe_ui
-        observed = observe_ui(store, record, check, grant)
+        observed = observe_ui(record, check, grant)
     elif check["entry"] in NATIVE_ENTRIES:
         def revalidate():
             with store._locked():

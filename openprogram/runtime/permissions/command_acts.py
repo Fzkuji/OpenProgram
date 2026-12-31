@@ -14,6 +14,7 @@ import shlex
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from functools import lru_cache
+from itertools import takewhile
 from typing import NamedTuple
 
 from openprogram.host._platform.filesystem import drive_path
@@ -22,31 +23,75 @@ from openprogram.runtime.permissions.command_text import SHELLS, Command, MayRun
 #: Programs with no option that writes a file or starts a program: what opens files, and what does not.
 _OPEN = frozenset("ls dir cat type head tail wc grep stat cut du cmp".split())
 _TELL = frozenset("cd pwd echo basename dirname realpath true which whoami df".split())
+#: The same of the POSIX shells, whose names mean other programs on Windows.
+_POSIX_OPEN = frozenset("jq nl rev fold column comm paste join strings od hexdump readlink cksum md5 md5sum shasum sha1sum sha256sum".split())
+_POSIX_TELL = frozenset("tr seq false expr uname id uptime".split())
 #: The same of PowerShell, whose names mean other programs elsewhere.
 _POWERSHELL_OPEN = frozenset("get-childitem gci get-content gc get-item select-string".split())
 _POWERSHELL_TELL = frozenset("get-location write-output write-host".split())
-_GIT_READS = frozenset("status diff log show rev-parse ls-files blame describe shortlog merge-base".split())
+_GIT_READS = frozenset("status diff log show rev-parse ls-files ls-tree rev-list grep blame describe shortlog merge-base".split())
+#: Of the commands that also change something, the forms that only list.
+_GIT_LISTS = re.compile(r"branch(?: (?:-a|-r|-v{1,2}|--all|--list|--show-current))*|remote(?: -v)?|(?:stash|worktree) list|tag(?: -l)?|remote get-url \S+")
 #: Programs that do have such options, with those a reading call may use.
 _OPTIONS = {
     "git": re.compile(
-        r"-(?:\d+|[bnpswMCU]\d*|u(?:no|all|normal)?|[GLS].*|-|-(?:oneline|stat|shortstat|numstat|name-only|name-status"
+        r"-(?:\d+|[bnpswMCU]\d*|[eEFhHiIlnqrvw]+|u(?:no|all|normal)?|[GLS].*|-|-(?:oneline|stat|shortstat|numstat|name-only|name-status"
         r"|cached|staged|graph|all|short|porcelain(?:=v[12])?|branch|check|patch|no-patch|no-color|no-pager|no-ext-diff"
-        r"|decorate|abbrev-ref|show-toplevel|is-inside-work-tree|git-dir|verify|others|exclude-standard"
+        r"|decorate|abbrev-ref|show-toplevel|is-inside-work-tree|git-dir|verify|others|exclude-standard|count"
         r"|follow|first-parent|no-merges|(?:format|pretty|since|until|author|grep|max-count|diff-filter|unified)=.*))",
         re.DOTALL),
     "rg": re.compile(
         r"-(?:[nilcwvFSuUopqsxLH0-9]*(?:[gteABCm].*)?|-|-(?:files|hidden|no-ignore|json|count|line-number|ignore-case"
         r"|files-with-matches|multiline|(?:glob|type|max-count|context)=.*))", re.DOTALL),
+    "find": re.compile(
+        r"-(?:\d+\w?|[HLPEXsx]+|i?(?:name|path|regex|wholename)|regextype|type|(?:min|max)?depth|size|[acm](?:time|min)|newer\w*|empty"
+        r"|not|and|or|[ao]|print0?|printf|ls|prune|x?dev|mount|follow|perm|user|group|true|false|quit)"),
+    # Without ``-v`` and ``-eq``, for which a shell runs what stands in ``a[$(...)]``.
+    "test": re.compile(r"-[defhnrswxzL]"),
+    "sort": re.compile(r"-(?:[bdfghiMnRrsuVzc]*(?:[kt].*)?|-(?:reverse|unique|numeric-sort|human-numeric-sort|version-sort|(?:key|field-separator)=.*))"),
+    "uniq": re.compile(r"-(?:[cdui]*|[fsw]\d+)"),
+    "tree": re.compile(r"-(?:[adfilpughsDCIPnNrtUvcFJXxL]*|-(?:dirsfirst|noreport|gitignore|prune))"),
+    "file": re.compile(r"-(?:[bhikLNnpr0]*|-(?:brief|mime(?:-type|-encoding)?))"),
+    "diff": re.compile(r"-(?:[aBbdiNpqrsTtuwy]*|[UC]\d*|-(?:brief|recursive|unified(?:=\d+)?|color(?:=\w+)?|side-by-side|ignore-[\w-]+))"),
+    "date": re.compile(r"-(?:[uj]|I\w*|-(?:utc|iso-8601(?:=\w+)?))"),
+    "sed": re.compile(r"-(?:[nErsuz]*e?|-(?:quiet|silent|regexp-extended|null-data|expression=.*))", re.DOTALL),
+    "awk": re.compile(r"-(?:[Fv].*|-)?", re.DOTALL),
+    "xargs": re.compile(r"-(?:[0rt]+|[nLPI].*|-(?:null|no-run-if-empty|max-(?:args|procs|lines)=\d+))"),
 }
+#: Those of them that are read in every shell; the others are other programs outside the POSIX shells.
+_EVERYWHERE = ("git", "rg")
+
+
+def _sed_text(end: str) -> str:
+    """A regular expression of ``sed`` up to ``end``. Where versions of ``sed`` disagree on where it ends, nothing matches."""
+    return rf"(?:(?!{end})[^\\\n\[]|\\[^\n]|\[\^?\]?(?:\[:\w+:\]|(?!{end})[^\[\]\\\n]|\\(?!{end})[^\[\]\n])*\])*"
+
+
+_SED_ADDRESS = rf"(?:\d+(?:~\d+)?|\$|/{_sed_text('/')}/I?)"
+#: One step of a ``sed`` script that prints, edits the text in memory or stops: no ``w``, ``r`` or ``e``.
+_SED_STEP = re.compile(
+    rf"[\s;{{}}]*+(?:{_SED_ADDRESS}(?:,(?:{_SED_ADDRESS}|[+~]\d+))?)?!?[ \t]*+"
+    rf"(?:[pdPDgGhHxnNz=F]|[qQlL]\d*|s(?P<end>[^\w\s\\;{{}}\[\]]){_sed_text('(?P=end)')}(?P=end)"
+    r"(?:(?!(?P=end))[^\\\n]|\\[^\n])*(?P=end)[gpiIM\d]*)?[ \t]*(?=[;{}\n]|\Z)")
+#: What writes a file, starts a program or reads a file no word names in ``awk``: ``print > "x"``, a pipe,
+#: ``system()``, ``getline``, a call by a computed name.
+_AWK_ACTS = re.compile(r"system|getline|[@|]|/inet|print.*>", re.DOTALL)
 #: Naming a share of another computer signs in there.
 _NETWORK_PATH = re.compile(r"(?:^|=|^-\w|^-\w+:|::)[\\/]{2}[^\\/\s]")
 #: What stands in front of a file in one word: an option, a revision.
 _BEFORE_A_FILE = re.compile(r"--?[\w-]+[=:]|[^/\\:]{2,}:")
-#: Kept by name, since the same work comes with other arguments each time. Programs whose
-#: arguments decide what code runs (``npm install``, ``make``, ``git fetch``) are not here.
+_SUFFIX = r"\.(?:py|rb|sh|[cm]?[jt]s)"
+_SCRIPT = rf"(?:'[^'-][^']*{_SUFFIX}'|[^\s'-][^\s']*{_SUFFIX})"
+#: Kept by name, since the same work comes with other arguments each time: a script too, whose
+#: code stays the same. Programs whose arguments decide what code runs (``npm install``,
+#: ``make``, ``git fetch``, ``python -c``) are not here.
 _BY_NAME = re.compile(
-    r"(?:mkdir|touch|pytest|git (?:add|commit)|(?:npm|pnpm|yarn) test|npm run \w[\w:.-]*|(?:python3?|py) -m (?:pytest|unittest)"
-    r"|cargo (?:build|test|check)|go (?:build|test|vet))(?= |$)")
+    r"(?:mkdir|touch|(?:uv run )?(?:pytest|mypy|ruff (?:check|format))|git (?:add|commit)|(?:npm|pnpm|yarn) test"
+    r"|(?:npm|pnpm|yarn) run \w[\w:.-]*|(?:npx )?(?:tsc|eslint|prettier|vitest|jest)"
+    r"|(?:uv run )?(?:python[\d.]*|py) -m (?:pytest|unittest|mypy)"
+    r"|cargo (?:build|test|check|clippy|fmt)|go (?:build|test|vet)"
+    r"|gh (?:pr|issue|run|release|repo) (?:view|list|diff|checks|status)"
+    rf"|(?:(?:uv run )?python[\d.]*|node|tsx|ruby|bash|sh|zsh) {_SCRIPT}|{_SCRIPT})(?= |$)")
 
 
 def only_reads(command: Command) -> bool:
@@ -54,32 +99,97 @@ def only_reads(command: Command) -> bool:
     words = command.argv[1:]
     if command.start or command.writes or command.background or any(map(_NETWORK_PATH.search, words)):
         return False
-    if any(not exact and re.search(r"(?<!\$)\{", word) for word, exact in zip(words, command.literal[1:])):
+    if any(not exact and re.search(r"(?<!\$)\{", word if "," in word else word.replace("{}", ""))
+           for word, exact in zip(words, command.literal[1:])):
         return False  # Braces make other words of this one.
     if command.name == "cd":
         return len(words) == 1 and command.literal[1] and not words[0].startswith("-")
-    if _opens_files(command) or command.name in _TELL or (command.shell == "powershell" and command.name in _POWERSHELL_TELL):
-        return command.name not in _OPTIONS or _options_accepted(command)
-    return False
+    if command.name in _OPTIONS:
+        return (command.shell == "posix" or command.name in _EVERYWHERE) and _options_accepted(command)
+    return command.name in _OPEN or command.name in _TELL \
+        or (command.shell == "posix" and command.name in _POSIX_OPEN | _POSIX_TELL) \
+        or (command.shell == "powershell" and command.name in _POWERSHELL_OPEN | _POWERSHELL_TELL)
 
 
 def _opens_files(command: Command | MayRun) -> bool:
-    return command.name in _OPEN or command.name in _OPTIONS or (
+    return command.name in _OPEN or command.name in _OPTIONS or command.name in _POSIX_OPEN or (
         command.shell == "powershell" and command.name in _POWERSHELL_OPEN)
 
 
 def _options_accepted(command: Command) -> bool:
     words, exact = command.argv[1:], command.literal[1:]
     if command.name == "git":
+        at = 0
+        while words[at:at + 1] in (("-C",), ("--no-pager",)):
+            at += 2 if words[at] == "-C" else 1
+        if not all(exact[:at + 1]) or words[:at].count("-C") > 1:
+            return False
+        words, exact = words[at:], exact[at:]
+        if all(exact) and _GIT_LISTS.fullmatch(" ".join(words)):
+            return True
         if not words or words[0] not in _GIT_READS:
             return False
         words, exact = words[1:], exact[1:]
+    elif command.name == "sed":
+        if not _sed_only_prints(words, exact):
+            return False
+    elif command.name in ("awk", "xargs"):
+        # What follows the options is the program: a text of ``awk``, or a command with its own words.
+        at = _after_options(command.name, words)
+        words, rest, known = words[:at], words[at:], exact[at:]
+        if command.name == "awk" and not (rest and known[0] and not _AWK_ACTS.search(rest[0].replace("||", ""))):
+            return False
+        # The words ``xargs`` adds may be options, so only programs whose every option is harmless.
+        if command.name == "xargs" and rest and not (known[0] and rest[0] in (_OPEN | _POSIX_OPEN | _TELL) - {"cd"}):
+            return False
+        exact = exact[:at]
+    elif command.name == "uniq" and not (all(exact) and sum(not word.startswith("-") for word in words) < 2):
+        return False  # The second file is the one it writes; a wildcard may name two.
+    elif command.name == "date" and any(word[:1] not in "+-" for word in words):
+        return False  # It sets the clock.
     accepted = _OPTIONS[command.name]
     return all(
         (not word.startswith("-") or accepted.fullmatch(word))
         # A variable or a wildcard may turn into an option.
         and (known or not re.search(r"^[*?\[]|\$", word))
         for word, known in zip(words, exact))
+
+
+def _after_options(name: str, words: tuple[str, ...]) -> int:
+    """The index of the first word of ``awk`` or ``xargs`` that is neither an option nor the value of one."""
+    at = 0
+    while at < len(words) and words[at].startswith("-") and words[at] != "-":
+        if words[at] == "--":
+            return at + 1
+        at += 2 if words[at] in (("-F", "-v") if name == "awk" else ("-n", "-L", "-P", "-I")) else 1
+    return min(at, len(words))
+
+
+def _sed_only_prints(words: tuple[str, ...], exact: tuple[bool, ...]) -> bool:
+    """Whether every script of a ``sed`` call is known and only prints."""
+    scripts, operands, rest = [], [], iter(zip(words, exact))
+    for word, known in rest:
+        if word.startswith("--expression="):
+            scripts.append((word.partition("=")[2], known))
+        elif re.fullmatch(r"-[a-zA-Z]*e", word):
+            scripts.append(next(rest, ("", False)))
+        elif not word.startswith("-"):
+            operands.append((word, known))
+    for script, known in scripts or operands[:1] or [("", False)]:
+        at = 0
+        while known and at < len(script):
+            step = _SED_STEP.match(script, at)
+            known = step is not None and step.end() > at
+            at = step.end() if step else at
+        if not known:
+            return False
+    return True
+
+
+def git_folder(command: Command) -> str | None:
+    """The folder ``git -C`` enters for this command alone."""
+    words = command.argv[command.start + 1:]
+    return words[words.index("-C") + 1] if command.name == "git" and "-C" in words[:-1] and not command.start else None
 
 
 def stays_inside(folders: Iterable[str]) -> bool:
@@ -103,19 +213,33 @@ def _working_directory() -> str:
     return current_worktree_path() or os.getcwd()
 
 
-def files_named(commands: Iterable[MayRun], folder: str = "") -> Iterator[tuple[str, str]]:
-    """The files the commands of a text may touch, each after ``"read"`` (a word of a reading program) or
-    ``"write"`` (what output is redirected to). A name is looked up in ``folder`` and in the last ones ``cd`` leads to."""
+def files_written(commands: Iterable[MayRun], folder: str = "") -> Iterator[str]:
+    """The files the commands of a text change: what output is redirected to, and what a program such as
+    ``cp``, ``rm`` or ``tee`` is given. Each name is looked up in the folder the last ``cd`` leads to."""
+    for command, folders in _with_folders(commands, folder):
+        yield from (os.path.join(folders[-1], word) for word in _changed(command))
+
+
+def _with_folders(commands: Iterable[MayRun], folder: str) -> Iterator[tuple[MayRun, list[str]]]:
+    """Each command with the folders it may run in: ``folder`` and the last ones ``cd`` leads to."""
     folders = [os.path.normpath(os.path.join(_working_directory(), drive_path(folder)))]
     for command in commands:
-        words = command.words[1:]
-        if command.name == "cd" and words:
-            entered = os.path.normpath(os.path.join(folders[-1], drive_path(words[-1].text)))
+        if command.name == "cd" and len(command.words) > 1:
+            entered = os.path.normpath(os.path.join(folders[-1], drive_path(os.path.expanduser(command.words[-1].text))))
             folders = [*(folder for folder in folders if folder != entered), entered][-4:]
-        for word in command.writes:
-            word = drive_path(os.path.expanduser(word))
-            yield from (("write", os.path.join(base, word)) for base in folders)
-        for word, _, quoted in words if _opens_files(command) else ():
+        yield command, folders
+
+
+def files_named(commands: Iterable[MayRun], folder: str = "") -> Iterator[tuple[str, str]]:
+    """The files the commands of a text may touch, each after ``"read"`` (a word of a reading program) or
+    ``"write"`` (see :func:`files_written`). A name is looked up in every folder of :func:`_with_folders`."""
+    commands = tuple(commands)
+    # The words before ``xargs`` may name what its program opens.
+    named = any(command.name == "xargs" for command in commands)
+    for command, folders in _with_folders(commands, folder):
+        words = command.words[1:]
+        yield from (("write", os.path.join(base, word)) for word in _changed(command) for base in folders)
+        for word, _, quoted in words if named or _opens_files(command) else ():
             before = _BEFORE_A_FILE.match(word)
             if before and not word.startswith(("//", "\\\\"), before.end()):
                 word = word[before.end():]
@@ -128,12 +252,45 @@ def files_named(commands: Iterable[MayRun], folder: str = "") -> Iterator[tuple[
                 yield "read", os.path.join(base, word)
 
 
+def _changed(command: MayRun) -> list[str]:
+    """The files and folders a command writes, moves or deletes, by its redirections and by what its program is known to do."""
+    named = (drive_path(os.path.expanduser(os.path.expandvars(word))) for word in (*command.writes, *_operands_changed(command)))
+    return [word for word in named if not _DEVICE.fullmatch(word)]
+
+
+def _operands_changed(command: MayRun) -> list[str]:
+    if not command.words:
+        return []
+    name, words = command.name, [word.text for word in command.words[1:]]
+    if (moved := posix_words(command)) is not None and (command.shell != "posix" or moved[0] == name):
+        name, words = moved[0], moved[1:]
+    named = [word for word in words if word and not word.startswith("-")]
+    if name in _CHANGES_ALL:
+        return named
+    if name in _CHANGES_LAST:
+        into = [word.partition("=")[2] or next_word for word, next_word in zip(words, [*words[1:], ""])
+                if word == "-t" or word.startswith("--target-directory")]
+        return into or named[1:][-1:]
+    if name == "sed" and any(re.match(r"-[nErsuz]*i|--in-place", word) for word in words):
+        return named if any(re.fullmatch(r"-\w*[ef]|--(?:expression|file)=.*", word) for word in words) else named[1:]
+    if name == "dd":
+        return [word[3:] for word in words if word.startswith("of=")]
+    if name == "find" and "-delete" in words:
+        return list(takewhile(lambda word: not re.match(r"-|[(!]$", word), words))
+    if name in ("curl", "wget"):
+        option = ("-o", "--output") if name == "curl" else ("-O", "--output-document")
+        return [after for word, after in zip(words, words[1:]) if word in option and after != "-"]
+    return []
+
+
 def name_kept(command: Command) -> str | None:
     """The words by which a yes to ``command`` is kept, or ``None`` when it is kept as written."""
-    found = _BY_NAME.match(shlex.join(command.argv[:3]))
-    if command.start or command.writes or command.fed or not found:
+    if command.start or command.writes or command.fed:
         return None
-    return found[0] if all(command.literal[:len(found[0].split())]) else None
+    # The program is kept with its folder; its name alone says what it is.
+    found = _BY_NAME.match(shlex.join([program(command.argv[0]), *command.argv[1:5]]))
+    count = len(shlex.split(found[0])) if found else 0
+    return shlex.join(command.argv[:count]) if count and all(command.literal[:count]) else None
 
 # -- what a command deletes or endangers ------------------------------------------
 
@@ -142,6 +299,11 @@ _ALIASES = {name: program for program, names in {
     "rm": "rm remove-item ri del erase rd rmdir", "mv": "mv move-item mi move", "cp": "cp copy-item cpi copy",
 }.items() for name in names.split()}
 _DELETES = frozenset(name for name, program in _ALIASES.items() if program == "rm") | {"unlink", "shred"}
+#: Programs that change every file they are given, and those that write to the last one.
+_CHANGES_ALL = frozenset("rm mv unlink shred tee touch mkdir truncate chmod chown".split())
+_CHANGES_LAST = frozenset("cp ln install rsync".split())
+#: Written to without changing a file.
+_DEVICE = re.compile(r"/dev/(?:null|tty|std(?:in|out|err)|fd/\d+)")
 _CMD_DELETES = frozenset("rd rmdir del erase".split())
 #: The parameters of these cmdlets in the order PowerShell completes a prefix: switches, operands, others with a value.
 _SWITCHES = ("recurse", "force", "confirm", "whatif", "passthru")
@@ -245,7 +407,9 @@ _FOLDERS = {
 }
 # What names everything in the folder before it, or that folder itself.
 _EVERYTHING = frozenset({"", ".", "*", "**", "*.*", "**.*"})
-_WHOLE = re.compile(r"~|[a-z]:(?:/windows|/program files(?: \(x86\))?|/users(?:/[^/]+)?)?")
+_WHOLE = re.compile(
+    r"~|[a-z]:(?:/windows|/program files(?: \(x86\))?|/users(?:/[^/]+)?)?|/(?:users|home)(?:/[^/]+)?"
+    r"|/(?:root|etc|usr|bin|sbin|lib|var|opt|boot|dev|system|library|applications|private(?:/etc|/var)?)")
 
 
 def is_whole_tree(word: str) -> bool:
@@ -368,6 +532,14 @@ def _starts(command: MayRun) -> Iterator[MayRun]:
             yield replace(command, words=command.words[at:])
 
 
+def from_subcommand(name: str, words: list[str]) -> list[str]:
+    """``words`` without the options in front of the word that says what the program does: ``git -C a push``."""
+    at = 0
+    while name in _SUBCOMMANDS and at < len(words) and words[at].startswith("-"):
+        at += 1 + (words[at] in _SUBCOMMANDS[name])
+    return words[at:]
+
+
 def _acts_of(command: MayRun) -> Iterator[Act]:
     """What one command does, by the table."""
     if command.unread:
@@ -394,8 +566,7 @@ def _acts_of(command: MayRun) -> Iterator[Act]:
     if command.shell == "powershell" and not carries_text(command) and _AS_ADMINISTRATOR.search(command.line):
         yield _ADMINISTRATOR
     if name in _SUBCOMMANDS:
-        while words and words[0].startswith("-"):
-            del words[:1 + (words[0] in _SUBCOMMANDS[name])]
+        words = from_subcommand(name, words)
     elif name in ("psql", "mysql", "mariadb", "sqlite3", "sqlcmd"):
         words += [*command.given, *(item.line for item in command.fed)]
     line = " ".join(words)
@@ -433,9 +604,16 @@ def rate(text: str) -> tuple[str, tuple[str, ...]] | None:
     return None
 
 
+def is_rated(text: str, risk: str) -> bool:
+    """Whether a command text is what a rule ``risk:...`` names: of the tier ``high`` or ``critical``
+    or above, or an act of the table by its reason (``forced git push``)."""
+    tiers = {"high": ("high", "critical"), "critical": ("critical",)}.get(risk, ())
+    return any(act.tier in tiers or act.reason == risk for act in _acts(text))
+
+
 def deletes(text: str) -> bool:
     """Whether a command text deletes something."""
     return any(act.deletes for act in _acts(text))
 
 
-__all__ = ["deletes", "files_named", "is_whole_tree", "may_be", "name_kept", "only_reads", "posix_words", "rate", "stays_inside"]
+__all__ = ["deletes", "files_named", "files_written", "from_subcommand", "git_folder", "is_rated", "is_whole_tree", "may_be", "name_kept", "only_reads", "posix_words", "rate", "stays_inside"]

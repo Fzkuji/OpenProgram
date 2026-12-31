@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from openprogram.state.secrets.removal import PLACEHOLDER, SECRET_FIELD_NAMES, remove_secret_values
+from openprogram.state.secrets.removal import PLACEHOLDER, SECRET_FIELD_NAMES, remove_secret_values, remove_secrets_from_prose
 from openprogram.state.secrets.shapes import SHAPES
 
 # Substring-matched against a lowercased mapping key, to catch the
@@ -72,9 +72,11 @@ def is_sensitive_key(key: str) -> bool:
     return any(part in lowered for part in SENSITIVE_KEY_PARTS)
 
 
-def redact_text(text: str) -> str:
-    """Scrub credential-shaped substrings out of free text."""
-    text = remove_secret_values(text)
+def redact_text(text: str, *, prose: bool = False) -> str:
+    """Scrub credential-shaped substrings out of free text.
+
+    ``prose``: a sentence somebody reads, in which "key can" is no key and its value."""
+    text = remove_secrets_from_prose(text) if prose else remove_secret_values(text)
     for pattern in EXTRA_VALUE_PATTERNS:
         text = pattern.sub(PLACEHOLDER, text)
     text = _URL_CREDENTIAL_PATTERN.sub(lambda m: m.group(1) + PLACEHOLDER + "@", text)

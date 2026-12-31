@@ -6,7 +6,7 @@ pages are left out; nothing here stands behind them, and nothing sends this
 phone a notification. Its tab has no menu of accounts, as there is one, and no
 key opens Saved Messages. An agent's profile leaves out Report: the
 agents are the person's own. A project's or topic's info adds Turn Settings,
-Changes and Files via OpenProgramPeerHooks, and leaves out Group Settings
+Changes and Files via OpenProgramPeerHooks, a project's also Archived Chats, and leaves out Group Settings
 unless the account may change the group's info: the account runs a project's
 topics, and its members, rights and name are the computer's. With several
 computers paired, a project's info lists those it is on. A chat has no address on the web, so its info
@@ -188,7 +188,7 @@ shows no link and no QR code of one. Nothing else differs from Telegram's files.
                  }
                  
                  if channel.hasPermission(.manageDirect), let personalChannel = data.personalChannel {
-@@ -971,7 +927,50 @@
+@@ -971,7 +927,57 @@
                  interaction.openMemberContextMenu(member, node, gesture)
              }, openStories: { sourceView in
                  interaction.performMemberAction(member, .openStories(sourceView: sourceView))
@@ -236,6 +236,13 @@ shows no link and no QR code of one. Nothing else differs from Telegram's files.
 +            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95003, label: .none, text: zh ? "文件" : "Files", icon: PresentationResourcesSettings.files, action: {
 +                interaction.openSettings(.chatFiles)
 +            }))
++            if !summary.isTopic {
++                items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95004, label: .none, text: presentationData.strings.ChatList_ArchivedChatsTitle, icon: PresentationResourcesSettings.chatHistory, action: {
++                    if let navigationController = interaction.getController()?.navigationController as? NavigationController {
++                        OpenProgramPeerHooks.openArchivedChats?(context, navigationController, peer.id)
++                    }
++                }))
++            }
          }
      }
      

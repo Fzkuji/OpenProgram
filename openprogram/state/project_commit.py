@@ -20,9 +20,9 @@ Both are best-effort and fully guarded: a project/git failure must never
 break a chat turn. Ad-hoc (default-project) sessions are no-ops — they
 have no bound directory, their entity memory is the session repo itself.
 
-**Off by default (deprecated).** Prefer Shadow git (independent session store)
-so user repositories are not polluted with automatic commits. Re-enable only
-when explicitly desired via ``project_auto_commit: true`` in
+**Off by default (deprecated).** Review and Rewind read the records OpenProgram
+keeps of each turn's changes, so user repositories need no automatic commits.
+Re-enable only when explicitly desired via ``project_auto_commit: true`` in
 ``~/.openprogram/config.json`` (or env ``OPENPROGRAM_PROJECT_AUTOCOMMIT=1``).
 If enabled on a folder that isn't a git repo yet, auto-init turns it into
 one — safely: a baseline commit of the user's pre-existing files first (so
@@ -53,14 +53,14 @@ def is_enabled() -> bool:
     else **False**.
 
     .. deprecated::
-        Project-Git auto-commit pollutes user git history. Use Shadow git
-        (independent store) instead. Re-enable via config if needed.
+        Project-Git auto-commit adds commits to the user's git history. Review
+        and Rewind do without it. Re-enable via config if needed.
     """
     import warnings
     env = os.environ.get("OPENPROGRAM_PROJECT_AUTOCOMMIT", "").strip().lower()
     if env in ("1", "true", "yes", "on"):
         warnings.warn(
-            "Project-Git auto-commit is deprecated; prefer Shadow git",
+            "Project-Git auto-commit is deprecated; Review and Rewind do without it",
             DeprecationWarning, stacklevel=2,
         )
         return True
@@ -73,7 +73,7 @@ def is_enabled() -> bool:
         if val is not None:
             if val:
                 warnings.warn(
-                    "Project-Git auto-commit is deprecated; prefer Shadow git",
+                    "Project-Git auto-commit is deprecated; Review and Rewind do without it",
                     DeprecationWarning, stacklevel=2,
                 )
             return bool(val)

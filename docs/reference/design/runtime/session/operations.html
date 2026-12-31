@@ -68,17 +68,16 @@
 <tr><th scope="row">Delete mark, <code translate="no">.deleted/&lt;id&gt;</code></th><td>Kept for good: about 80 bytes, read by name, never listed. It is what refuses a late writer, an import, a conversion, a channel route or a backup that would bring the id back</td></tr>
 <tr><th scope="row">Lock files in <code translate="no">projects/</code>: <code translate="no">.locks/&lt;id&gt;.lock</code>, <code translate="no">.goal-locks/&lt;hash&gt;.lock</code></th><td>Removed by the delete, under the conversation's lock, after the mark is written. Windows removes no open file: there <code translate="no">.locks/&lt;id&gt;.lock</code>, which is empty, stays until the next start</td></tr>
 <tr><th scope="row">Snapshots of the project, <code translate="no">project-snapshots/&lt;hash&gt;/</code></th><td>Stay: what commands of the conversation changed, 30 days after the change. A line of <code translate="no">changes.jsonl</code> names the conversation and the turn, not what was said or run</td></tr>
-<tr><th scope="row">File history, <code translate="no">shadow-git/&lt;hash&gt;/</code></th><td>The repository belongs to a directory. It lists the conversations that committed into it in <code translate="no">.git/openprogram-sessions/</code> and is removed when the last one listed is deleted. Removing the emptied list is the claim: it fails while a conversation is listed, so one that lists itself at that moment keeps the repository. One that cannot be removed because a program has a file in it open (Windows) is listed again, and the next start removes it</td></tr>
+<tr><th scope="row">File copies of an earlier version, <code translate="no">shadow-git/</code></th><td>Nothing writes or reads them any more. A start deletes each repository there 30 days after its last write, whichever conversations wrote into it</td></tr>
 <tr><th scope="row">REST reads of the id</th><td><code translate="no">404 session_not_found</code> on <code translate="no">/context</code>, <code translate="no">/tokens</code>, <code translate="no">/branches/tokens</code>, <code translate="no">/context-range</code> and <code translate="no">/dag</code>, as for an id nobody created. A conversation the server holds in memory is known, so a draft's first Send is answered</td></tr>
 </tbody>
 </table>
-<p>Once for each start, <code translate="no">reconcile_index()</code> removes the idle lock files of ids the store has no conversation for, and releases the file history of a delete that stopped half way. A held lock file stays.</p>
+<p>Once for each start, <code translate="no">reconcile_index()</code> removes the idle lock files of ids the store has no conversation for, and deletes the file copies of an earlier version when they are 30 days old. A held lock file stays.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">The sweep</th><th scope="col">How</th></tr></thead>
 <tbody>
 <tr><th scope="row">Where it runs</th><td>In the first <a href="storage-consistency.html#registry-sweep">reconciliation</a>, on the job reconciler's thread. It reads the names in <code translate="no">.locks/</code> and <code translate="no">.goal-locks/</code> and opens no conversation</td></tr>
 <tr><th scope="row">A conversation the list missed</th><td>Loses nothing. Only an idle lock file can go, it holds no state, and the next lock of the id makes it again</td></tr>
-<tr><th scope="row">File history</th><td>Removed only when every conversation listed in it has a delete mark in this store. A repository with no list, or one listing an id of another store, stays</td></tr>
 <tr><th scope="row">Reach</th><td>The store's own root and the <code translate="no">shadow-git/</code> folder of its state directory, both fixed when the store opens. Another profile's state directory is never read</td></tr>
 </tbody>
 </table>

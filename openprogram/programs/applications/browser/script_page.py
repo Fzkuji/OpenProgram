@@ -511,7 +511,8 @@ class ScriptPage:
     def tabs(self) -> list[dict[str, Any]]:
         raise NotImplementedError
 
-    def select(self, index: int, url: str) -> bool:
+    def select(self, row: dict[str, Any], *, at_url: bool = True) -> bool:
+        """Make the listed tab ``row`` the one actions go to; False when it closed or left its address."""
         raise NotImplementedError
 
     def _tab(self) -> str:

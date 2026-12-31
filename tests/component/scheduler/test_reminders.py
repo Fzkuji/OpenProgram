@@ -119,25 +119,19 @@ def _event(**payload):
 
 def _patch_delivery(monkeypatch, session, result=None):
     import openprogram.runtime.events as events
-    from openprogram.interfaces.channels import outbound
+    from openprogram.interfaces.channels.delivery import _outbox
     from openprogram.runtime.scheduler import reminders
 
     frames, sent, turns = [], [], []
     done = threading.Event()
-    def frame(value):
-        frames.append(value)
-        # A desktop App answers, so the notify thread ends with the test
-        # instead of posting a real notification after the patches are gone.
-        reminders.shown(value["data"]["id"])
-    monkeypatch.setattr(events, "emit_ws_frame", frame)
+    monkeypatch.setattr(events, "emit_ws_frame", frames.append)
     monkeypatch.setattr(reminders, "_session", lambda _sid: session)
-    monkeypatch.setattr(reminders, "system_notify", lambda *_a: True)
 
-    def send(channel, account_id, peer_id, text):
+    def send(channel, account_id, peer_id, text, thread_id=None):
         sent.append((channel, account_id, peer_id, text))
         done.set()
         return SimpleNamespace(ok=True)
-    monkeypatch.setattr(outbound, "send_full", send)
+    monkeypatch.setattr(_outbox, "deliver", send)
 
     def start(session_id, agent_id, text, **kw):
         turns.append((session_id, agent_id, text))
@@ -279,33 +273,15 @@ def test_rest_api_creates_a_reminder(scheduler_env):
     assert created.json()["reminder"] == "Send the invoice" and created.json()["wake"] is False
 
 
-@pytest.mark.parametrize("app_answers", [True, False])
-def test_worker_posts_the_system_notification_when_no_desktop_app_did(monkeypatch, app_answers):
-    import openprogram.runtime.events as events
+def test_the_owner_is_told_of_a_reminder_also_while_they_are_looking(monkeypatch):
+    from openprogram.runtime import interface_link
+
+    _patch_delivery(monkeypatch, None)
+    told = []
+    monkeypatch.setattr(interface_link, "tell_owner", lambda *args, **more: told.append((args, more)))
     from openprogram.runtime.scheduler import reminders
-
-    posted = threading.Event()
-    calls = []
-
-    def frame(value):
-        if app_answers:
-            reminders.shown(value["data"]["id"])
-    monkeypatch.setattr(events, "emit_ws_frame", frame)
-    monkeypatch.setattr(reminders, "_session", lambda _sid: None)
-    monkeypatch.setattr(reminders, "SHOWN_WAIT_S", 0.2)
-
-    def notify(title, message):
-        calls.append((title, message))
-        posted.set()
-        return True
-    monkeypatch.setattr(reminders, "system_notify", notify)
     reminders.deliver(_event())
-    assert posted.wait(2) is not app_answers
-    assert calls == ([] if app_answers else [("OpenProgram ⏰", "Stand up")])
-    deadline = time.monotonic() + 30
-    while reminders._shown and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert reminders._shown == {}
+    assert told == [(("reminder", "reminder:ev1", "Stand up"), {"title": "Reminder", "session_id": "", "urgent": True})]
 
 
 @pytest.mark.parametrize("in_bundle", [True, False])
@@ -358,13 +334,14 @@ def test_windows_notification_is_a_toast_whose_texts_are_never_script(monkeypatc
     monkeypatch.setattr(reminders.subprocess, "run",
                         lambda cmd, **kw: ran.append((cmd, kw)) or SimpleNamespace(returncode=0))
     title, message = "OpenProgram ⏰", "'); Remove-Item C:\\ -Recurse; ('<b>&"
-    assert _no_system_notifications.system_notify(title, message) is True
+    assert _no_system_notifications.system_notify(title, message, "s1") is True
     command, options = ran[0]
     assert command[0].endswith("powershell.exe") and command[-2] == "-Command"
     assert "ToastNotificationManager" in command[-1]
     assert not any(title in part or message in part for part in command)
     assert options["env"]["OPENPROGRAM_NOTICE_TITLE"] == title
     assert options["env"]["OPENPROGRAM_NOTICE_MESSAGE"] == message
+    assert options["env"]["OPENPROGRAM_NOTICE_LINK"] == "openprogram://s/s1", "a click opens the conversation"
     assert "$env:OPENPROGRAM_NOTICE_MESSAGE" in command[-1] and "CreateTextNode" in command[-1]
 
 

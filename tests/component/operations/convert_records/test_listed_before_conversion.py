@@ -251,7 +251,6 @@ def test_a_terminal_says_why_one_cannot_be_read(store: SessionStore, state: Path
     convert_some(state, first=["helpers"], seconds=0)
     monkeypatch.setattr(application, "_COMMAND_DISPATCH", {"sessions": lambda _args: store.get_session("helpers")})
     monkeypatch.setattr(application, "_parse_arguments", lambda: (None, SimpleNamespace(command="sessions", json=False)))
-    monkeypatch.setattr(application, "_agent_passthrough", lambda _args: None)
     monkeypatch.setattr(application, "_prepare_environment", lambda _args: None)
     monkeypatch.setattr("openprogram.host._platform.runtime_layout.apply_base_environment", lambda: None)
     monkeypatch.setattr("openprogram.operations.worker.lifecycle.use_named_runtime_for_cli", lambda: None)

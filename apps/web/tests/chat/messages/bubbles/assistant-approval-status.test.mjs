@@ -19,7 +19,6 @@ await build({
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
       a.path.endsWith('/user-bubble') ? 'export const goesOnFrom=()=>false; export const UserBubble=()=>null;' :
-      a.path.includes('pending-steers') ? 'export const PendingSteers=()=>null;' :
       a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null;' :
       a.path.includes('agent-style') ? 'export const agentColor=()=>"", agentInitial=()=>"", agentDisplayName=()=>"Agent", useAgentProfile=()=>({name:"Agent"});' :
       a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en,zh)=>globalThis.approvalState?.chinese?zh:en});' :

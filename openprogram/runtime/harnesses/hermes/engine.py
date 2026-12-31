@@ -14,8 +14,9 @@ The session is a real Hermes session in ``~/.hermes/state.db``, kept per
 branch in the conversation's ``harness_threads``: a conversation synced from
 Hermes continues its session, and a new chat starts one. Hermes writes the
 person's message to the store as the turn starts; the ids of the turns it
-wrote after the prompt was sent (``external_import.hermes.turn_ids``) are
-kept as ``own_turns``, so the app sync does not write them twice.
+wrote for the prompt (``external_import.hermes.user_turns``) are kept as
+``own_turns``, so the app sync does not write them twice. A turn a terminal
+has running in the session is waited for first (``HarnessTurn.wait_for_app``).
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek.engine import DshTurn, _content_text
 from openprogram.runtime.harnesses.hermes import client
+from openprogram.runtime.harnesses.turn import own_turns
 
 _log = logging.getLogger(__name__)
 
@@ -89,8 +91,31 @@ class HermesTurn(DshTurn):
     label = "Hermes"
     acp: Any = client
     resume_method = "session/load"
-    #: The store's newest message row as the prompt went, or None before.
-    _row_mark: Optional[int] = None
+    #: The session's turns as the prompt went, or None before, and what was sent.
+    _before: Optional[list[tuple[str, str]]] = None
+    _sent = ""
+
+    def run(self) -> tuple[str, dict, list[dict]]:
+        self.wait_for_app(PROVIDER)
+        return super().run()
+
+    def _app_answers(self, threads: dict[str, set[str]]) -> bool:
+        from openprogram.models.gateway.agents.running import list_running
+        from openprogram.state.store.session.external_import import hermes
+        db = self._store()
+        for session_id, own in threads.items():
+            if hermes.activity(f"{db}#{session_id}") is None:
+                continue
+            turns = hermes.user_turns(db, session_id)
+            # A turn is left open too by one that was stopped or killed: then nothing writes it.
+            if turns and turns[-1][0] not in own and any(
+                    " acp" not in command for _, command in list_running(r"(^|/)hermes( |$)")):
+                return True
+        return False
+
+    def _store(self) -> Path:
+        home = self._hermes_home()
+        return home / "state.db" if home is not None else client.state_db()
 
     def _hermes_home(self) -> Optional[Path]:
         from openprogram.runtime.context.session_database import default_db
@@ -138,13 +163,12 @@ class HermesTurn(DshTurn):
 
     def _prompt(self, server: AppServer, note: Optional[str]) -> list[dict]:
         from openprogram.state.store.session.external_import import hermes
+        blocks = super()._prompt(server, note)
         try:
-            home = self._hermes_home()
-            db_path = (home / "state.db") if home is not None else client.state_db()
-            self._row_mark = hermes.last_row_id(db_path)
+            self._sent, self._before = blocks[0]["text"], hermes.user_turns(self._store(), self.session_id or "")
         except Exception:  # noqa: BLE001 - the app sync then tells this turn by its text
             _log.debug("Hermes store not read before the prompt", exc_info=True)
-        return super()._prompt(server, note)
+        return blocks
 
     def _drain(self) -> None:
         try:
@@ -154,13 +178,11 @@ class HermesTurn(DshTurn):
 
     def _own_rows(self) -> None:
         """Keep the turns Hermes wrote for this prompt as the engine's own."""
-        if self._row_mark is None or not self.session_id or not self.prompt_sent.is_set():
+        if self._before is None or not self.session_id or not self.prompt_sent.is_set():
             return
         from openprogram.state.store.session.external_import import hermes
         try:
-            home = self._hermes_home()
-            db_path = (home / "state.db") if home is not None else client.state_db()
-            found = hermes.turn_ids(db_path, self.session_id, self._row_mark)
+            found = own_turns(self._sent, self._before, hermes.user_turns(self._store(), self.session_id))
         except Exception:  # noqa: BLE001
             _log.debug("Hermes turns not read for %s", self.session_id, exc_info=True)
             return

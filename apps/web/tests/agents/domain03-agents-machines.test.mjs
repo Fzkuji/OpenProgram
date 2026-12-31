@@ -85,8 +85,9 @@ installLoader({
 installDom();
 
 const { createElement: h, useState } = await import("react");
-const { MachineChoiceRows } = await import("../../components/machines/open-folder-on.tsx");
+const { MachineChoiceRows, compactMachineWhere } = await import("../../components/machines/open-folder-on.tsx");
 const { MachineIcon } = await import("../../components/machines/machine-icon.tsx");
+const { SystemLogo } = await import("../../components/machines/system-logo.tsx");
 const { ModelPicker } = await import("../../components/agents/model-picker.tsx");
 const { CapabilityPanel } = await import("../../components/agents/agent-capabilities.tsx");
 const { forgetKept } = await import("../../lib/abilities/kept-read.ts");
@@ -117,6 +118,86 @@ test("TASK-14: MachineChoiceRows uses semantic buttons, shows icon on local row,
   assert.ok(offlineView.container.querySelector("mask"), "fallback offline icon uses SVG <mask>");
   assert.doesNotMatch(offlineView.container.innerHTML, /--color-sidebar/);
   await offlineView.unmount();
+});
+
+test("SystemLogo optically centers the macOS Apple silhouette across static, offline, and running states", async () => {
+  const staticView = await render(h(SystemLogo, { system: "macos", size: 16 }));
+  const staticGroup = staticView.container.querySelector('svg > g[transform="translate(0 -1)"]');
+  assert.ok(staticGroup, "static macOS logo applies upward optical alignment transform");
+  assert.equal(staticGroup.querySelectorAll("path").length, 2, "renders both Apple body and leaf");
+  await staticView.unmount();
+
+  const offlineView = await render(h(SystemLogo, { system: "macos", size: 16, offline: true }));
+  const offlineGroup = offlineView.container.querySelector('g[transform="translate(0 -1)"]');
+  assert.ok(offlineGroup, "offline macOS logo applies the same optical alignment transform");
+  const mask = offlineView.container.querySelector("mask");
+  assert.ok(Number(mask.getAttribute("y")) <= -2, "offline mask covers the shifted leaf top without clipping");
+  const slash = offlineView.container.querySelector("svg > line");
+  assert.deepEqual(
+    [slash.getAttribute("x1"), slash.getAttribute("y1"), slash.getAttribute("x2"), slash.getAttribute("y2")],
+    ["3.5", "4.5", "20.5", "21.5"],
+    "offline slash centers on the optically shifted Apple silhouette",
+  );
+  await offlineView.unmount();
+
+  const runningView = await render(h(SystemLogo, { system: "macos", size: 20, running: true }));
+  const frames = [...runningView.container.querySelectorAll("svg > g")];
+  assert.ok(frames.length > 1, "running macOS logo renders animation frames");
+  for (const frame of frames) {
+    assert.ok(
+      frame.querySelector('g[transform="translate(0 -1)"]'),
+      "every running frame applies the optical alignment transform",
+    );
+  }
+  assert.ok(
+    runningView.container.querySelector('path[transform*="12.05 5.45)"]'),
+    "animated leaf keeps its local stem sway pivot inside the optical transform group",
+  );
+  await runningView.unmount();
+});
+
+test("MachineChoiceRows keeps showWhere=false single-line and stacks compact hosts under names when showWhere=true", async () => {
+  assert.equal(compactMachineWhere("https://openprogram-legion.taila8b168.ts.net"), "openprogram-legion.taila8b168.ts.net");
+  assert.equal(compactMachineWhere("http://192.168.1.10:18100/"), "192.168.1.10:18100");
+  assert.equal(compactMachineWhere("me@box"), "me@box");
+  assert.equal(compactMachineWhere("Ubuntu-24.04"), "Ubuntu-24.04");
+  assert.equal(compactMachineWhere("   "), "");
+
+  const prev = state.machines;
+  state.machines = [
+    ...prev,
+    {
+      id: "legion",
+      name: "legion",
+      kind: "openprogram",
+      system: "windows",
+      status: { state: "connected" },
+      connection: { kind: "openprogram", where: "https://openprogram-legion.taila8b168.ts.net" },
+    },
+  ];
+  try {
+    // Default showWhere=false (used by ProjectsPage) omits address subtitles.
+    const compactView = await render(h(MachineChoiceRows, { onPick: () => {}, onAddMachine: () => {} }));
+    const compactRow = compactView.container.querySelector('button[data-machine-choice="legion"]');
+    assert.equal(compactRow.querySelector("[data-machine-name]")?.textContent, "legion");
+    assert.equal(compactRow.querySelector("[data-machine-where]"), null);
+    assert.doesNotMatch(compactRow.className, /\bitems-start\b/);
+    await compactView.unmount();
+
+    // showWhere=true stacks the compacted host below the full device name.
+    const detailView = await render(h(MachineChoiceRows, { onPick: () => {}, onAddMachine: () => {}, showWhere: true }));
+    const detailRow = detailView.container.querySelector('button[data-machine-choice="legion"]');
+    const nameEl = detailRow.querySelector("[data-machine-name]");
+    const whereEl = detailRow.querySelector("[data-machine-where]");
+    assert.match(detailRow.className, /\bitems-start\b/);
+    assert.match(nameEl.parentElement.className, /\bflex-col\b/);
+    assert.equal(nameEl.textContent, "legion");
+    assert.equal(whereEl.textContent, "openprogram-legion.taila8b168.ts.net");
+    assert.equal(whereEl.getAttribute("title"), "https://openprogram-legion.taila8b168.ts.net");
+    await detailView.unmount();
+  } finally {
+    state.machines = prev;
+  }
 });
 
 test("MachineChoiceRows lists a WSL distribution that is no machine yet; choosing it adds it, then picks it", async () => {

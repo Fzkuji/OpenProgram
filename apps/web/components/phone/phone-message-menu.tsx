@@ -2,8 +2,8 @@
 
 /**
  * A message's actions on the phone: a long press on it opens them as
- * Framework7's action sheet (iOS's own menu in the phone app), where the desktop shows a row of icons under each message on
- * hover (bubbles/message-actions.tsx). The rows are that bar's own
+ * Framework7's action sheet, where the desktop shows a row of icons under
+ * each message on hover (bubbles/message-actions.tsx). The rows are that bar's own
  * buttons, named by their labels, so each action runs the same code and
  * one the bar disables is disabled here. Happy and Paseo keep their
  * transcripts free of per-message buttons the same way; the press arms
@@ -12,9 +12,7 @@
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { Actions, ActionsButton, ActionsGroup, ActionsLabel } from "framework7-react";
-import { haptic } from "@/lib/mobile/bridge";
 import { useTranslation } from "@/lib/i18n";
 import { interfaceView } from "@/lib/interface-view/store";
 
@@ -23,7 +21,7 @@ import { PhonePortal } from "./phone-portal";
 const HOLD_MS = 450;
 const SLOP = 8;
 
-type Action = { label: string; icon: string; symbol?: string; disabled: boolean; button: HTMLButtonElement };
+type Action = { label: string; disabled: boolean; button: HTMLButtonElement };
 
 /** The action bar's buttons of one message, in their order. Scans both the
  *  assistant footer (`.message-actions-footer`) and user bubble action rows
@@ -34,8 +32,7 @@ export function actionsOf(message: HTMLElement): Action[] {
   );
   return [...buttons]
     .filter((button) => button.closest(".message, .bot-row") === message)
-    // The button's own icon, so the sheet row shows what the bar shows.
-    .map((button) => ({ label: button.getAttribute("aria-label") ?? "", icon: button.querySelector("svg")?.outerHTML ?? "", symbol: button.dataset.symbol, disabled: button.disabled, button }))
+    .map((button) => ({ label: button.getAttribute("aria-label") ?? "", disabled: button.disabled, button }))
     .filter((action) => action.label);
 }
 
@@ -46,13 +43,6 @@ function modelOf(message: HTMLElement): string {
   const named = [...message.querySelectorAll<HTMLElement>(".message-actions-footer .message-model")]
     .find((label) => label.closest(".message, .bot-row") === message);
   return named?.textContent?.trim() ?? "";
-}
-
-/** The part of a message on screen, which is what lifts: a long one is
- *  taller than the screen (lib/mobile/native-menu.ts keeps it to the screen). */
-function visiblePart(message: HTMLElement, target: HTMLElement): HTMLElement {
-  // A turn has a text block between each step: the one pressed.
-  return target.closest<HTMLElement>(".message-content, .bot-bubble") ?? message;
 }
 
 export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLElement | null>; children: ReactNode }) {
@@ -79,23 +69,6 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
       x = event.touches[0].clientX;
       y = event.touches[0].clientY;
       cancel();
-      // In the phone app iOS runs the long press: the message lifts and
-      // its actions show as the system's menu.
-      if (nativeMenus()) {
-        // In a turn, its text: a step's row is not the message.
-        const isAssistant = message.classList.contains("assistant") || message.classList.contains("bot-row");
-        if (isAssistant && !target.closest(".message-content, .bot-bubble")) return;
-        const found = actionsOf(message);
-        if (!found.length) return;
-        const answered = modelOf(message);
-        armNativePress(visiblePart(message, target), [...found.map((action) => ({
-          title: action.label,
-          icon: action.symbol,
-          disabled: action.disabled,
-          run: () => action.button.click(),
-        })), ...(answered ? [{ title: answered, icon: undefined, disabled: true, run: () => {} }] : [])], 18, isAssistant ? 12 : 0, message.closest(".chat-messages"));
-        return;
-      }
       timer = window.setTimeout(() => {
         timer = 0;
         const found = actionsOf(message);
@@ -104,7 +77,6 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
         // A user bubble is also a context-menu trigger (rewind), whose own
         // touch long press would open a second menu at 700ms.
         message.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "touch" }));
-        haptic("medium");
         pressed.current = message;
         message.setAttribute("data-phone-pressed", "");
         // The other messages step back (phone-app.css). Marked here, on the
@@ -115,11 +87,6 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
       }, HOLD_MS);
     };
     const onMove = (event: TouchEvent) => {
-      if (nativeMenus()) {
-        const touch = event.touches[0];
-        if (Math.hypot(touch.clientX - x, touch.clientY - y) > SLOP) armNativePress(null);
-        return;
-      }
       if (!timer) return;
       const touch = event.touches[0];
       if (Math.hypot(touch.clientX - x, touch.clientY - y) > SLOP) cancel();

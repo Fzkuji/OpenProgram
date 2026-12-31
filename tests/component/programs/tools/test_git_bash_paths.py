@@ -194,12 +194,13 @@ def test_a_language_server_opens_the_file_a_git_bash_path_names(project, monkeyp
 @windows
 def test_related_code_is_found_from_a_git_bash_file_path(project, monkeypatch):
     import importlib
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     module = importlib.import_module("openprogram.programs.tools.code.semble.semble_find_related.semble_find_related")
     chunk = SimpleNamespace(file_path="main.py", start_line=1, end_line=1)
     index = SimpleNamespace(chunks=[chunk], find_related=lambda anchor, top_k: [anchor])
-    monkeypatch.setattr(module, "_get_or_build_index", lambda root: index)
+    monkeypatch.setattr(module, "current_index", lambda root: nullcontext(index))
     monkeypatch.setattr(module, "_format_results", lambda results: f"{len(results)} found")
     printed = msys_path(str(project / "main.py"))
     assert _call(module.semble_find_related, file_path=printed, line=1, path=str(project)) == "1 found"

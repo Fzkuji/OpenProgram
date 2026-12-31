@@ -239,14 +239,3 @@ def read_guarded_media(
     if _family_of(detected) not in allowed_families:
         return b"", "", media_label(detected)
     return data, detected, media_label(detected)
-
-
-def is_valid_image_bytes(data: bytes, declared_mime: str = "") -> Optional[str]:
-    """Return verified raster image MIME type when ``data`` matches magic bytes, else ``None``."""
-    detected = detect_media_mime(data[:32])
-    if detected not in _IMAGE_MIMES:
-        return None
-    declared = normalize_mime(declared_mime)
-    if declared and declared != detected:
-        return None
-    return detected

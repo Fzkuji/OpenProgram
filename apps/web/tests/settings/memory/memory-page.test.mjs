@@ -20,6 +20,12 @@ installLoader({
       "  onDelete && h('button', { type: 'button', 'data-stub': 'delete-removed', onClick: () => onDelete({ removed: true }) }, 'delete removed'));",
     ].join("\n"),
     "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
+    "/components/ui/select.tsx": [
+      "import { createElement as h } from 'react';",
+      "export const SimpleSelect = ({ value, onValueChange, options = [], disabled, className, ...rest }) =>",
+      "  h('div', { 'data-select': rest['aria-label'] ?? '', 'data-value': value ?? '' },",
+      "    options.map((o) => h('button', { key: o.value, type: 'button', 'data-option': o.value, disabled: disabled || o.disabled, onClick: () => onValueChange?.(o.value) }, o.label)));",
+    ].join("\n"),
     "/components/ui/toggle-group.tsx": [
       "import { createElement as h, createContext, useContext } from 'react';",
       "const Group = createContext(null);",
@@ -32,6 +38,7 @@ installDom();
 
 const { createElement: h } = await import("react");
 const { MemoryPage } = await import("../../../components/memory/index.tsx");
+const { writerFailureText } = await import("../../../components/memory/writer-health.tsx");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const reply = (body, headers = {}) => ({ ok: true, status: 200, json: async () => body, headers: { get: (name) => headers[name] ?? null } });
@@ -51,7 +58,7 @@ function memoryFetch(overrides = {}) {
     const path = url.split("?")[0];
     const route = routes[path] ?? Object.entries(routes).find(([prefix]) => path.startsWith(`${prefix}/`))?.[1];
     if (!route) throw new Error(`unexpected fetch ${url}`);
-    return route(url);
+    return route(url, init);
   };
   return urls;
 }
@@ -256,5 +263,176 @@ test("the Timeline opens on the newest year and month, and a day loads its recor
   await view.act(async () => { day.click(); await settle(); });
   assert.equal(urls.at(-1), "/api/memory/timeline/2026-08-15");
   assert.match(view.container.textContent, /Met Ana\./);
+  await view.unmount();
+});
+
+test("writerFailureText maps all 30 MemoryWriteFailureCode values to specific copy", () => {
+  const allCodes = [
+    "MISSING_SESSION_ID", "SESSION_NODES_UNAVAILABLE", "WRITER_NO_PROGRESS",
+    "WRITER_PRECONDITION_FAILED", "MEMORY_PROVIDER_RESOLUTION_FAILED",
+    "MODEL_TRANSPORT", "MODEL_RATE_LIMIT", "MODEL_PROVIDER_INTERNAL",
+    "MODEL_AUTHENTICATION", "MODEL_AUTHORIZATION", "MODEL_INVALID_REQUEST",
+    "MODEL_CONTEXT_LENGTH", "MODEL_CONTENT_POLICY", "MODEL_TIMEOUT",
+    "MODEL_FAILURE_UNKNOWN", "APPEND_ONLY_REQUIRED", "COMMIT_REJECTED",
+    "CONCURRENT_UPDATE", "EMBEDDING_UNAVAILABLE", "GIT_COMMIT_FAILED",
+    "INVALID_ARGUMENT", "INVALID_TOPIC_FORMAT", "MISSING_SOURCE",
+    "OUTSIDE_FILE_READ_ONLY", "SOURCE_NOT_ALLOWED", "PATCH_CONFLICT",
+    "PATH_OUTSIDE_WORKSPACE", "READ_ONLY_PATH", "TRANSACTION_FAILURE_UNKNOWN",
+    "WRITER_FAILURE_UNKNOWN",
+  ];
+  for (const code of allCodes) {
+    const text = writerFailureText(code);
+    assert.notEqual(text, "an unexpected error", `${code} fell back to generic text`);
+  }
+});
+
+test("Core shows dropped blocks, map truncation warning, and Pin/Unpin controls", async () => {
+  const pinCalls = [];
+  memoryFetch({
+    "/api/memory/core": () => reply({
+      injected_content: "# Core\n\nAlways reply concisely.",
+      injected_tokens: 3400,
+      core_injected_tokens: 1800,
+      master_tokens: 2400,
+      budget_tokens: 2000,
+      injection_enabled: true,
+      dropped_blocks: ["blk0002"],
+      pinned_blocks: ["blk0001"],
+      core_blocks: [
+        { memory_id: "blk0001", headings: ["Rules"], preview: "Always reply concisely.", tokens: 10, kept: true, pinned: true },
+        { memory_id: "blk0002", headings: ["Notes"], preview: "Overflow fact dropped by budget.", tokens: 12, kept: false, pinned: false },
+      ],
+      map_bytes: 6500,
+      map_budget_bytes: 6000,
+      map_truncated: true,
+      dropped_sections: ["Archive"],
+      rendered_mtime: 1,
+      mtime: 1,
+      size: 20,
+    }),
+    "/api/memory/core/pin": (_url, init) => {
+      pinCalls.push(JSON.parse(init.body));
+      return reply({ ok: true, pinned_blocks: ["blk0001", "blk0002"], dropped_blocks: [] });
+    },
+  });
+  const view = await renderPage();
+  await openTab(view, "Core");
+  const meter = view.container.querySelector('[role="progressbar"]');
+  assert.equal(meter.getAttribute("aria-valuenow"), "1800");
+  assert.match(view.container.textContent, /1,800 \/ 2,000 tokens/);
+  assert.match(view.container.textContent, /1 dropped/);
+  assert.match(view.container.textContent, /Map truncated/);
+  assert.match(view.container.textContent, /MEMORY\.md map exceeds 6,000 bytes/);
+
+  const toggleItems = [...view.container.querySelectorAll("button")].find((b) => /Core items/.test(b.textContent));
+  assert.ok(toggleItems);
+  await view.act(async () => { toggleItems.click(); await settle(); });
+
+  const pinBtn = [...view.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Pin");
+  assert.ok(pinBtn, "Pin button rendered for unpinned Core block");
+  await view.act(async () => { pinBtn.click(); await settle(); await settle(); });
+  assert.deepEqual(pinCalls, [{ block_id: "blk0002", pinned: true }]);
+  await view.unmount();
+});
+
+test("Recall tester runs POST /api/memory/recall, shows scores/filtered hits, and jumps to Topic", async () => {
+  const recallPayloads = [];
+  memoryFetch({
+    "/api/memory/topics": () => reply([{ path: "deploy.md", title: "Deploy", type: "", size: 10, mtime: 1 }]),
+    "/api/memory/recall": (_url, init) => {
+      recallPayloads.push(JSON.parse(init.body));
+      return reply({
+        query: "Frankfurt",
+        method: "auto",
+        resolved_method: "hybrid",
+        embedding_model: "all-minilm",
+        multilingual: false,
+        cjk_bypassed: false,
+        results: [
+          {
+            path: "topics/deploy.md",
+            event_id: "dep0001",
+            content: "Production deploys to Frankfurt.",
+            matched_by: ["bm25", "embedding"],
+            final_score: 0.9123,
+            coverage: 1.0,
+            passed_recall: true,
+          },
+        ],
+        filtered_out: [
+          {
+            path: "topics/misc.md",
+            event_id: "misc01",
+            content: "Unrelated low score hit.",
+            coverage: 0.1,
+            passed_recall: false,
+            filter_reason: "coverage 0.10 < 0.35",
+          },
+        ],
+      });
+    },
+  });
+  const view = await renderPage();
+  await openTab(view, "Recall");
+
+  const input = view.container.querySelector('input[aria-label="Recall test query"]');
+  assert.ok(input);
+  const inputPropsKey = Object.keys(input).find((k) => k.startsWith("__reactProps"));
+  await view.act(async () => {
+    input[inputPropsKey].onChange({ target: { value: "Frankfurt" } });
+    await settle();
+  });
+
+  const form = view.container.querySelector("form");
+  assert.ok(form);
+  const formPropsKey = Object.keys(form).find((k) => k.startsWith("__reactProps"));
+  await view.act(async () => {
+    await form[formPropsKey].onSubmit({ preventDefault() {} });
+    await settle();
+    await settle();
+  });
+
+  assert.equal(recallPayloads.length, 1);
+  assert.equal(recallPayloads[0].query, "Frankfurt");
+  assert.equal(recallPayloads[0].explain, true);
+  assert.match(view.container.textContent, /Production deploys to Frankfurt\./);
+  assert.match(view.container.textContent, /1 recalled · 1 filtered out/);
+
+  // Clicking the matched topic link switches to Topics tab and opens deploy.md.
+  const topicLink = [...view.container.querySelectorAll("button")].find((b) => b.textContent.includes("topics/deploy.md"));
+  assert.ok(topicLink);
+  await view.act(async () => { topicLink.click(); await settle(); });
+  assert.equal(view.container.querySelector("[data-document]")?.getAttribute("data-document"), "/api/memory/topics/deploy.md");
+  await view.unmount();
+});
+
+test("Health bar triggers Write now and Organize now actions, and standalone page lists memory spaces", async () => {
+  const urls = memoryFetch({
+    "/api/memory/spaces": () => reply({
+      personal: { id: "default", kind: "personal", name: "Personal", has_memory: true, topic_files: 2, blocks: 5, core_exists: true },
+      projects: [{ id: "proj-1", kind: "project", name: "Alpha", has_memory: true, topic_files: 1, blocks: 3, core_exists: false }],
+      agents: [],
+    }),
+    "/api/memory/flush": () => reply({ ok: true, flushed_sessions: ["s1"], pending_found: 1 }),
+    "/api/memory/organize": () => reply({ ok: true, report: { changed_files: ["topics/a.md"] } }),
+  });
+
+  const view = await render(h(MemoryPage, { embedded: false }));
+  await view.act(settle);
+  assert.ok(urls.includes("/api/memory/spaces"));
+
+  const healthToggle = [...view.container.querySelectorAll("button")].find((b) => /Writer health/.test(b.textContent));
+  assert.ok(healthToggle);
+  await view.act(async () => { healthToggle.click(); await settle(); });
+
+  const writeNow = [...view.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Write now");
+  const organizeNow = [...view.container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Organize now");
+  assert.ok(writeNow && organizeNow);
+
+  await view.act(async () => { writeNow.click(); await settle(); await settle(); });
+  await view.act(async () => { organizeNow.click(); await settle(); await settle(); });
+
+  assert.ok(urls.includes("POST /api/memory/flush"));
+  assert.ok(urls.includes("POST /api/memory/organize"));
   await view.unmount();
 });

@@ -55,8 +55,6 @@ _MAX_BYTES = 128 * 1024 * 1024
 #: Twice the longest prompt-cache lifetime (Anthropic's 1h): past it a fork
 #: reads nothing from the cache.
 _MAX_AGE_S = 2 * 60 * 60.0
-#: Output a summary request may think with, beside the summary itself.
-_THINKING_TOKENS = 16_000
 #: Maximum window over which ``conversation/cache_refresh.py`` may keep a short
 #: explicit prompt cache warm while resting (6 refreshes x 5 minutes).
 _CACHE_REFRESH_MAX_WINDOW_S = 30 * 60.0
@@ -433,6 +431,7 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     )
     from openprogram.models.usage import usage_scope
     from openprogram.runtime.context.compaction.bounded_summary import (
+        THINKING_TOKENS,
         SummaryIncomplete,
         SummaryTruncated,
         summary_reply,
@@ -443,7 +442,7 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     thinking = _thinking_to_repeat(source, model)
     # Active thinking counts towards the output cap, so the summary keeps its own share.
     thinking_active = is_reasoning_enabled(thinking.get("reasoning"))
-    output = min(max_tokens + (_THINKING_TOKENS if thinking_active else 0), model.max_tokens)
+    output = min(max_tokens + (THINKING_TOKENS if thinking_active else 0), model.max_tokens)
     session_key = getattr(source.sent, "session_id", None) or source.session_id
     asks = [prompt, prompt + "\n\n" + nudge]
     text = ""

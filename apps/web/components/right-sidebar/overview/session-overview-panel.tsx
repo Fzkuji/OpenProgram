@@ -2,12 +2,12 @@
 
 /**
  * Session Overview panel — right-sidebar view derived from persisted tool calls
- * (`get_session_artifacts`) plus live transcript rows and branch state:
+ * (`get_session_artifacts`) plus live transcript rows:
  * - Outputs: files touched by write/edit/apply_patch, deduplicated, newest first.
- * - Subagents: label + status, clicking focuses its branch or session.
+ * - Subagents: label + status, clicking opens its row in the conversation.
  * - Sources: files read + URLs from web_search/fetch, deduplicated.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { ExternalLink, FileCode2, FileText, GitBranch, Globe, RefreshCw } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -16,19 +16,16 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { useCurrentProject } from "@/lib/files/files-shared";
-import { useBranchLists } from "@/lib/chat/branch-lists";
-import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
-import { navigate } from "@/lib/nav/navigate";
 import {
   EMPTY_SESSION_ARTIFACTS,
   mergeLiveSessionArtifacts,
   resolveOverviewFileTarget,
   safeHttpUrl,
-  type OverviewBranchRef,
   type OverviewSubagent,
   type SessionArtifacts,
 } from "@/lib/chat/session-overview";
 import type { ChatMsg } from "@/lib/chat/transcript/model/rows";
+import { inspectSubAgent } from "@/components/chat/composer/inspect-sub-agent";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
@@ -43,7 +40,7 @@ const NO_ORDER: string[] = [];
 
 function statusVariant(status: string): BadgeVariant {
   const s = status.toLowerCase();
-  if (s === "running" || s === "active" || s === "queued" || s === "pending") return "accent";
+  if (s === "running" || s === "queued" || s === "pending") return "accent";
   if (s === "completed" || s === "done") return "success";
   if (s === "errored" || s === "failed" || s === "stalled") return "destructive";
   if (s === "cancelled" || s === "stopped") return "warning";
@@ -53,9 +50,9 @@ function statusVariant(status: string): BadgeVariant {
 function statusLabel(status: string, text: (en: string, zh: string) => string): string {
   switch (status.toLowerCase()) {
     case "running": return text("Running", "运行中");
-    case "active": return text("Active", "当前");
     case "queued":
-    case "pending": return text("Pending", "等待中");
+    case "pending": return text("Queued", "排队中");
+    case "cancelling": return text("Cancelling", "正在取消");
     case "completed":
     case "done": return text("Done", "已完成");
     case "errored":
@@ -85,7 +82,6 @@ export function SessionOverviewPanel({
   const rowMap = useSessionStore((s) => (active && sessionId ? s.rowsByView[sessionId] ?? NO_ROWS : NO_ROWS));
   const rowOrder = useSessionStore((s) => (active && sessionId ? s.messageOrder[sessionId] ?? NO_ORDER : NO_ORDER));
   const isRunning = useSessionStore((s) => Boolean(sessionId && s.runningTasks[sessionId]));
-  const branchRows = useBranchLists((s) => (active && sessionId ? s.lists[sessionId]?.rows : undefined));
 
   const fetchArtifacts = useCallback(async (signal?: AbortSignal) => {
     if (!sessionId) {
@@ -149,24 +145,11 @@ export function SessionOverviewPanel({
     return Object.values(rowMap);
   }, [active, sessionId, rowMap, rowOrder]);
 
-  const branches = useMemo<OverviewBranchRef[]>(() => {
-    if (!branchRows?.length) return [];
-    return branchRows.map((row) => ({
-      branchId: row.branch_id,
-      head: row.head_msg_id ?? "",
-      name: row.name || null,
-      active: Boolean(row.active),
-      updatedAt: row.updated_at ?? null,
-      runtimeStarted: Boolean(row.runtime_started),
-      subAgent: Boolean(row.sub_agent),
-    }));
-  }, [branchRows]);
-
   const data = useMemo(() => {
     if (!sessionId) return EMPTY_SESSION_ARTIFACTS;
     const base = snapshot?.session_id === sessionId ? snapshot : null;
-    return mergeLiveSessionArtifacts(base, liveRows, branches);
-  }, [sessionId, snapshot, liveRows, branches]);
+    return mergeLiveSessionArtifacts(base, liveRows);
+  }, [sessionId, snapshot, liveRows]);
 
   const effectiveProject = useMemo(() => {
     if (currentProject?.id && currentProject.path) {
@@ -184,15 +167,17 @@ export function SessionOverviewPanel({
     useCenterTabs.getState().openFileTab(target.projectId, target.path);
   }, [effectiveProject]);
 
-  const focusSubagent = useCallback((item: OverviewSubagent) => {
+  // The sub-agent's row in the conversation opens; its branch only when that row is not loaded.
+  const focusSubagent = useCallback((item: OverviewSubagent, event: MouseEvent) => {
     if (!sessionId) return;
-    if (item.head_msg_id && (item.branch_id || !item.session_id || item.session_id === sessionId)) {
-      void switchBranch(sessionId, item.head_msg_id, item.branch_id ?? undefined);
-      return;
-    }
-    if (item.session_id && item.session_id !== sessionId) {
-      navigate(`/s/${encodeURIComponent(item.session_id)}`);
-    }
+    void inspectSubAgent({
+      key: item.job_id || item.head_msg_id || item.card_id || item.id,
+      cardId: item.card_id ?? "",
+      anchorId: item.anchor_id ?? "",
+      targetSessionId: item.session_id || sessionId,
+      headId: item.head_msg_id ?? "",
+      jobId: item.job_id ?? "",
+    }, sessionId, event);
   }, [sessionId]);
 
   const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -293,14 +278,12 @@ export function SessionOverviewPanel({
                 ) : (
                   <div className="flex flex-col gap-px px-1">
                     {data.subagents.map((item) => {
-                      const clickable = Boolean(item.head_msg_id || (item.session_id && item.session_id !== sessionId));
                       return (
                         <HoverTip key={item.id} label={item.label}>
                           <button
                             type="button"
-                            disabled={!clickable}
-                            onClick={() => focusSubagent(item)}
-                            className="ui-list-item w-full text-left disabled:cursor-default disabled:opacity-70"
+                            onClick={(event) => focusSubagent(item, event)}
+                            className="ui-list-item w-full text-left"
                           >
                             <GitBranch size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
                             <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">

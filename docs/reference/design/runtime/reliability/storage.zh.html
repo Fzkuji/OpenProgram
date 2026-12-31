@@ -12,7 +12,8 @@
 <tr><th scope="row"><code translate="no">operations/storage/measure.py</code></th><td>Utility Host 任务 <code translate="no">storage.measure</code>。遍历状态目录，不进入链接，只读取元数据</td></tr>
 <tr><th scope="row"><code translate="no">operations/storage/report.py</code></th><td>同一时间只进行一次统计。上次的结果保存在 <code translate="no">cache/storage.json</code>，磁盘已满时保存在内存中。统计期间清除过内容时会重新统计</td></tr>
 <tr><th scope="row"><code translate="no">operations/storage/clearing.py</code></th><td>每个可清除的类别一个函数。使用数据所属部分自己的删除方法，返回释放的字节数和保留的项数。日志只清空、不删除，因为写入它的进程一直打开着它。<code translate="no">logs/events.jsonl</code> 不会清除：安全审计日志从这里读取</td></tr>
-<tr><th scope="row"><code translate="no">operations/storage/limits.py</code></th><td>每天随工具输出的回收运行一次：日志轮转、预览图、代码索引。Worker 启动时不运行</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/update_copies.py</code></th><td><a href="../self-update.zh.html">更新</a>或 <code translate="no">versions restore-data</code> 在 <code translate="no">backups/</code> 中留下的数据副本：在页面上列出，可以逐个删除；新版本运行满两天后只保留最新的一份。删除前先改名，因此不会恢复到只剩一部分的副本</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/limits.py</code></th><td>每天随工具输出的回收运行一次：日志轮转、预览图、代码索引及其日志文件、更新前的数据副本。Worker 启动时不运行</td></tr>
 <tr><th scope="row"><code translate="no">operations/storage/recordings.py</code></th><td>任务录制及显示它们的会话，以及删除单个录制。正在进行的录制不能删除：Worker 知道是哪一个，命令行则依据一次录制的最长时间判断</td></tr>
 <tr><th scope="row"><code translate="no">operations/storage/uninstall.py</code></th><td><code translate="no">openprogram uninstall</code> 找到并移除的内容</td></tr>
 <tr><th scope="row"><code translate="no">state/free_space.py</code></th><td>可用空间及其级别，依据 <code translate="no">storage.warn_free_gb</code></td></tr>

@@ -51,13 +51,13 @@
 <thead><tr><th scope="col">An endpoint is read when</th><th scope="col">Condition</th></tr></thead>
 <tbody>
 <tr><th scope="row">The status page opens</th><td>The last read of that account is older than 10 minutes, whatever it answered; read after answering, in the background</td></tr>
-<tr><th scope="row">The user asks for a refresh</th><td>&mdash;</td></tr>
+<tr><th scope="row">The user asks for a refresh</th><td>All providers at the same time; Refresh answers after 8 s at the latest, and a slower provider's quota arrives on its own</td></tr>
 <tr><th scope="row">A reply failed</th><td>With 402, 429 or a quota message; at most once per account per 10 minutes</td></tr>
 <tr><th scope="row">A key was just added</th><td>&mdash;</td></tr>
 </tbody>
 </table>
-<p class="note">A refused read (401, 5xx, a body that does not parse) counts as a read: otherwise an endpoint that rejects the key would be asked again on every open.</p>
-<p>One read per account at a time; a 429 from the quota endpoint holds that account for its Retry-After, or 5 minutes. Reads use the configured safe HTTP client, pinned to the endpoint's origin, and are logged as probe kind <code translate="no">quota</code>.</p>
+<p class="note">A refused read (401, 5xx, a body that does not parse) counts as a read: otherwise an endpoint that rejects the key would be asked again on every open. One that refuses, or answers without a quota, twice in a row is asked again after 6 hours, or when the user refreshes; the reason shown is what the provider said.</p>
+<p>Every account that is due is read at the same time, each request for at most 5 s. One read per account at a time; a 429 from the quota endpoint holds that account for its Retry-After, or 5 minutes. Reads use the configured safe HTTP client, pinned to the endpoint's origin, and are logged as probe kind <code translate="no">quota</code>.</p>
 <p>Each read is recorded per provider and account in <code translate="no">usage.db</code> (<code translate="no">quota_reads</code>), and the Worker and every CLI run decide from that record:</p>
 <ul>
 <li>kept: when it was sent, its HTTP status, why it failed, the 429 hold, the last read a failed reply asked for;</li>

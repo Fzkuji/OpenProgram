@@ -29,7 +29,7 @@ _MAX_ID = 128
 _SCHEMA = """CREATE TABLE IF NOT EXISTS pinned_resources (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL,
     title TEXT NOT NULL, target TEXT NOT NULL, project_id TEXT NOT NULL,
-    created_at {real} NOT NULL)"""
+    created_at REAL NOT NULL)"""
 _INDEX = "CREATE INDEX IF NOT EXISTS pinned_session ON pinned_resources(session_id)"
 
 
@@ -64,41 +64,20 @@ def validate(kind: object, target: object, project_id: object, title: object = N
 
 
 class PinnedResourceStore:
-    def __init__(self, path: str | Path | None = None, *, relational=None):
-        from openprogram.state.relational import (
-            SchemaMigration,
-            configured_relational_dialect,
-            open_relational_store,
-        )
-
+    def __init__(self, path: str | Path | None = None):
         if path is None:
             from openprogram.state.paths import get_state_dir
             path = get_state_dir() / "session-resources.db"
         self.path = Path(path)
-        if relational is None and configured_relational_dialect() == "postgres":
-            relational = open_relational_store("pinned_resources", self.path)
-        self._rel = relational
-        if self._rel is not None:
-            self._rel.apply_migrations("pinned_resources", [SchemaMigration(
-                version=1,
-                description="create pinned_resources table",
-                sql_sqlite=_SCHEMA.format(real="REAL") + ";\n" + _INDEX + ";",
-                sql_postgres=_SCHEMA.format(real="DOUBLE PRECISION") + ";\n" + _INDEX + ";",
-            )])
-            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
-            db.execute(_SCHEMA.format(real="REAL"))
+            db.execute(_SCHEMA)
             db.execute(_INDEX)
         if os.name == "posix":
             self.path.chmod(0o600)
 
     @contextmanager
     def connect(self):
-        if self._rel is not None:
-            with self._rel.transaction():
-                yield self._rel
-            return
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         try:

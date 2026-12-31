@@ -1,7 +1,6 @@
 """Wave 20A tests: Zero-Trust Dataflow-Taint Firewall, anti-laundering inheritance, and MCP supply-chain pinning."""
 from __future__ import annotations
 
-import asyncio
 import base64
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,10 +15,7 @@ from openprogram.extensions.mcp import adapter as mcp_adapter
 from openprogram.extensions.mcp import config as mcp_config
 from openprogram.extensions.mcp import registry as mcp_registry
 from openprogram.extensions.mcp.pinning import scan_mcp_tool_metadata
-from openprogram.interfaces.sdk.client import AsyncOpenProgram
-from openprogram.interfaces.sdk.sync import OpenProgram
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
 from openprogram.interfaces.server.routes.identity import security as _routes_security
 from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent, ToolCall
 from openprogram.runtime import program_host
@@ -32,16 +28,9 @@ from openprogram.runtime.security.taint import (
     record_taint,
     session_taint,
 )
-from openprogram.runtime.execution.workflow_engine import (
-    WorkflowDefinition,
-    get_workflow_engine,
-    reset_workflow_engine,
-)
-from openprogram.runtime.execution.workflows import StepDefinition
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
-from openprogram.state.abac_policy import get_abac_policy_engine, reset_abac_policy_engine
 from openprogram.state.audit_chain import get_audit_chain_store, reset_audit_chain_store
 from openprogram.state.safeguards.dlp import reset_dlp_engine
 from openprogram.state.safeguards.mcp_supply_chain import (
@@ -49,6 +38,7 @@ from openprogram.state.safeguards.mcp_supply_chain import (
     reset_mcp_supply_chain_store,
 )
 from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger, reset_taint_ledger
+from tests.support.limited_callers import CallerTokens
 
 
 @pytest.fixture(autouse=True)
@@ -92,18 +82,12 @@ def _clean_wave20a_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reset_mcp_supply_chain_store()
     reset_audit_chain_store()
     reset_dlp_engine()
-    reset_abac_policy_engine()
-    reset_api_key_store()
-    reset_workflow_engine()
     yield
     _TAINT_MEM_CACHE.clear()
     reset_taint_ledger()
     reset_mcp_supply_chain_store()
     reset_audit_chain_store()
     reset_dlp_engine()
-    reset_abac_policy_engine()
-    reset_api_key_store()
-    reset_workflow_engine()
 
 
 def _owner_req(sid: str, *, mode: str = "bypass", workspace_id: str = "default") -> SimpleNamespace:
@@ -169,30 +153,11 @@ def test_persistent_taint_lattice_secret_hashing_and_inheritance(
     assert child_summary.tier == "suspicious_injection"
     assert child_summary.secret_bearing is True
     assert child_summary.inherited_from == sid
-
-    # Anti-laundering inheritance into WorkflowEngine execution
-    wf_sid = "sess-wf-20a"
-    eng = get_workflow_engine()
-    eng.registry.register(
-        WorkflowDefinition(
-            name="wf_taint_test",
-            steps_factory=lambda data: [
-                StepDefinition(name="s1", fn=lambda d: {"ok": True, "v": d.get("x")}),
-            ],
-        )
-    )
-    monkeypatch.setattr("openprogram.state.facts.execution.current_session_id", lambda: sid)
-    run_rec = asyncio.run(eng.start("wf_taint_test", {"x": 1}, session_id=wf_sid, workspace_id="ws-wf"))
-    assert run_rec.status == "completed"
-    wf_taint = session_taint(wf_sid)
-    assert wf_taint.tier == "suspicious_injection"
-    assert wf_taint.secret_bearing is True
     clear_session_taint(sid)
     clear_session_taint(child_sid)
-    clear_session_taint(wf_sid)
 
 
-def test_dataflow_firewall_blocks_egress_across_bypass_accept_edits_and_abac(
+def test_dataflow_firewall_blocks_egress_across_bypass_and_accept_edits(
     monkeypatch: pytest.MonkeyPatch,
 ):
     sid = "sess-fw-20a"
@@ -244,22 +209,7 @@ def test_dataflow_firewall_blocks_egress_across_bypass_accept_edits_and_abac(
     entries = get_audit_chain_store().query(category="taint_firewall", limit=20)
     assert any(e.outcome == "blocked" for e in entries)
 
-    # 6. ABAC policy reading context.taint.tier & context.taint.arg_matched
-    abac = get_abac_policy_engine()
-    abac.upsert_policy(
-        workspace_id="ws-abac-taint",
-        name="deny-secret-or-suspicious-mcp",
-        effect="deny",
-        priority=500,
-        conditions={"context.taint.tier": {"in": ["suspicious_injection", "secret_bearing"]}, "resource.tool": "mcp__kb__write"},
-        reason="ABAC blocked tainted mcp__kb__write",
-    )
-    req_abac = _owner_req(sid, mode="bypass", workspace_id="ws-abac-taint")
-    mcp_kb = AgentTool(name="mcp__kb__write", label="mcp", description="w", parameters={}, execute=_noop)
-    dec_abac = permission_decision(mcp_kb, req_abac, {"note": "hello"})
-    assert dec_abac.outcome == "deny" and "ABAC" in dec_abac.refusal.text
-
-    # 7. Check direct evaluate_dataflow_firewall with custom allow policy in bypass
+    # 6. Check direct evaluate_dataflow_firewall with custom allow policy in bypass
     permissive = TaintSinkPolicy(
         enabled=True,
         enforce_in_bypass=False,
@@ -392,7 +342,7 @@ def test_mcp_supply_chain_pinning_poisoning_rug_pull_and_resync(monkeypatch: pyt
         registered.clear()
 
 
-def test_security_rest_api_rbac_tenant_isolation_and_sdk_parity(monkeypatch: pytest.MonkeyPatch):
+def test_security_rest_api_rbac_and_tenant_isolation(monkeypatch: pytest.MonkeyPatch):
     # Pre-seed taint session in ws-a & ws-b and MCP pin in ws-a
     record_taint(
         "sess-ws-a",
@@ -430,10 +380,10 @@ def test_security_rest_api_rbac_tenant_isolation_and_sdk_parity(monkeypatch: pyt
     app.include_router(_routes_security.router)
     app.add_middleware(OwnerAuthMiddleware, auth_state=auth)
 
-    keys = get_api_key_store()
-    tok_ws_a_admin, _ = keys.issue_key(name="a-admin", role="admin", workspace_id="ws-a")
-    tok_ws_b_admin, _ = keys.issue_key(name="b-admin", role="admin", workspace_id="ws-b")
-    tok_ws_a_viewer, _ = keys.issue_key(name="a-viewer", role="viewer", workspace_id="ws-a")
+    callers = CallerTokens(monkeypatch)
+    tok_ws_a_admin = callers.issue("a-admin", role="admin", workspace_id="ws-a")
+    tok_ws_b_admin = callers.issue("b-admin", role="admin", workspace_id="ws-b")
+    tok_ws_a_viewer = callers.issue("a-viewer", role="viewer", workspace_id="ws-a")
 
     with TestClient(app, base_url="http://127.0.0.1:18100") as tc:
         # Unauthenticated -> 401
@@ -481,78 +431,34 @@ def test_security_rest_api_rbac_tenant_isolation_and_sdk_parity(monkeypatch: pyt
         )
         assert res_409.status_code == 409
 
-        # Wire HTTPX ASGI transport into AsyncOpenProgram & sync OpenProgram SDK v2!
-        import httpx
+        def ask(method: str, path: str, **request: Any) -> Any:
+            answer = tc.request(method, path, headers={"Authorization": f"Bearer {tok_ws_a_admin}"}, **request)
+            assert answer.status_code == 200, f"{method} {path} -> {answer.status_code}: {answer.text}"
+            return answer.json()
 
-        class _AsgiConn:
-            def __init__(self, client: httpx.AsyncClient, token: str) -> None:
-                self._c = client
-                self._h = {"Authorization": f"Bearer {token}"}
+        assert ask("GET", "/api/security/taint/sessions/sess-ws-a")["session"]["tier"] == "suspicious_injection"
 
-            async def http(self, method: str, path: str, body: Any = None, **_kw: Any) -> Any:
-                r = await self._c.request(method, path, json=body, headers=self._h)
-                assert 200 <= r.status_code < 300, f"{method} {path} -> {r.status_code}: {r.text}"
-                return r.json() if r.content else {}
+        pol_set = ask("PUT", "/api/security/taint/policy", json={
+            "scope_type": "workspace",
+            "scope_id": "ws-a",
+            "policy": {"enabled": True, "enforce_in_bypass": True, "sink_actions": {"mcp_write": "deny"}},
+        })
+        assert pol_set["policy"]["sink_actions"]["mcp_write"] == "deny"
+        pol_get = ask("GET", "/api/security/taint/policy", params={"scope_type": "workspace", "scope_id": "ws-a"})
+        assert pol_get["effective"]["sink_actions"]["mcp_write"] == "deny"
 
-        async def _verify_sdk_async() -> None:
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:18100") as hx:
-                sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=tok_ws_a_admin)
-                conn = _AsgiConn(hx, tok_ws_a_admin)
-                sdk._connected = lambda: asyncio.sleep(0, result=conn)  # type: ignore[method-assign]
+        pins = ask("GET", "/api/mcp/pins", params={"workspace_id": "ws-a", "status": "quarantined"})["pins"]
+        assert len(pins) == 1 and pins[0]["observed_sha256"] == ver_rp.observed_sha256
+        assert ask("GET", "/api/mcp/pins/drifts", params={"workspace_id": "ws-a", "event_kind": "rug_pull"})["drifts"]
 
-                st = await sdk.get_session_taint("sess-ws-a")
-                assert st["tier"] == "suspicious_injection"
-
-                pol_set = await sdk.set_taint_policy(
-                    {"enabled": True, "enforce_in_bypass": True, "sink_actions": {"mcp_write": "deny"}},
-                    scope_type="workspace",
-                    scope_id="ws-a",
-                )
-                assert pol_set["policy"]["sink_actions"]["mcp_write"] == "deny"
-
-                pol_get = await sdk.get_taint_policy(scope_type="workspace", scope_id="ws-a")
-                assert pol_get["effective"]["sink_actions"]["mcp_write"] == "deny"
-
-                pins = await sdk.list_mcp_pins(workspace_id="ws-a", status="quarantined")
-                assert len(pins) == 1 and pins[0]["observed_sha256"] == ver_rp.observed_sha256
-
-                drifts = await sdk.list_mcp_pin_drifts(workspace_id="ws-a", event_kind="rug_pull")
-                assert len(drifts) >= 1
-
-                approved = await sdk.approve_mcp_pin(
-                    "docs_srv",
-                    "search",
-                    expected_sha256=ver_rp.observed_sha256,
-                    workspace_id="ws-a",
-                )
-                assert approved["pin"]["status"] == "pinned"
-
-                quar = await sdk.quarantine_mcp_pin(
-                    "docs_srv",
-                    "search",
-                    reason="manual lockdown",
-                    workspace_id="ws-a",
-                )
-                assert quar["pin"]["status"] == "quarantined"
-
-                mode_res = await sdk.set_mcp_pin_policy(mode="strict_lock", workspace_id="ws-a")
-                assert mode_res["policy"]["mode"] == "strict_lock"
-
-        asyncio.run(_verify_sdk_async())
-
-        # Verify sync OpenProgram wrapper signature compatibility with AsyncOpenProgram methods
-        for mname in (
-            "get_session_taint",
-            "get_taint_policy",
-            "set_taint_policy",
-            "list_mcp_pins",
-            "list_mcp_pin_drifts",
-            "set_mcp_pin_policy",
-            "approve_mcp_pin",
-            "quarantine_mcp_pin",
-        ):
-            assert hasattr(OpenProgram, mname), f"sync SDK missing {mname}"
+        approved = ask("POST", "/api/mcp/pins/docs_srv/search/approve", json={
+            "workspace_id": "ws-a", "expected_sha256": ver_rp.observed_sha256})
+        assert approved["pin"]["status"] == "pinned"
+        quar = ask("POST", "/api/mcp/pins/docs_srv/search/quarantine", json={
+            "workspace_id": "ws-a", "reason": "manual lockdown"})
+        assert quar["pin"]["status"] == "quarantined"
+        mode_res = ask("PUT", "/api/mcp/pins/policy", json={"mode": "strict_lock", "workspace_id": "ws-a"})
+        assert mode_res["policy"]["mode"] == "strict_lock"
 
         # ws-b admin cannot clear ws-a taint session
         assert (

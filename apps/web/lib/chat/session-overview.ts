@@ -2,8 +2,9 @@
  * Derived Session Overview data (Outputs, Subagents, Sources).
  *
  * Pure merge over persisted `session_artifacts` snapshots plus live
- * transcript rows and branch lists so the right-sidebar Overview panel stays
- * up to date during streaming without adding any persistent storage.
+ * transcript rows so the right-sidebar Overview panel stays up to date during
+ * streaming without adding any persistent storage. A sub-agent is its card: the
+ * branch it runs on carries no state and is not listed beside it.
  */
 import type { ChatMsg } from "./transcript/model/rows.ts";
 import { previewTarget } from "./transcript/file-outputs.ts";
@@ -20,9 +21,12 @@ export interface OverviewSubagent {
   id: string;
   label: string;
   status: string;
-  branch_id?: string | null;
+  job_id?: string | null;
   head_msg_id?: string | null;
   session_id?: string | null;
+  /** Transcript rows: its card, and the reply the card hangs off. */
+  card_id?: string | null;
+  anchor_id?: string | null;
   updated_at: number;
 }
 
@@ -46,16 +50,6 @@ export interface SessionArtifacts {
 export interface OverviewProjectRef {
   id: string;
   path: string;
-}
-
-export interface OverviewBranchRef {
-  branchId?: string;
-  head: string;
-  name: string | null;
-  active: boolean;
-  updatedAt: number | null;
-  runtimeStarted?: boolean;
-  subAgent?: boolean;
 }
 
 export const EMPTY_SESSION_ARTIFACTS: SessionArtifacts = {
@@ -204,11 +198,36 @@ function rowTimestamp(row: ChatMsg): number {
   return 0;
 }
 
-/** Merge persisted server snapshot with live transcript rows and branches. */
+interface BlockFacts {
+  outputs: string[];
+  sources: Array<Pick<OverviewSource, "kind" | "target" | "label">>;
+}
+
+/** What one tool step touched. A step that did not change is the same object
+ *  in the next update, so its input and result are read once. */
+const factsByBlock = new WeakMap<object, BlockFacts>();
+function factsOf(block: NonNullable<ChatMsg["blocks"]>[number], tool: string): BlockFacts {
+  const known = factsByBlock.get(block);
+  if (known) return known;
+  const facts: BlockFacts = { outputs: [], sources: [] };
+  if (EDIT_TOOLS.has(tool)) facts.outputs = extractPaths(tool, block.input);
+  else if (FILE_READ_TOOLS.has(tool)) {
+    facts.sources = extractPaths(tool, block.input).map((path) => ({ kind: "file", target: path, label: basename(path) }));
+  } else if (PAGE_FETCH_TOOLS.has(tool)) {
+    const args = parseArgs(block.input);
+    const url = URL_KEYS.map((key) => safeHttpUrl(args[key])).find(Boolean);
+    if (url) facts.sources = [{ kind: "url", target: url, label: sourceDomain(url) }];
+  } else if (SEARCH_TOOLS.has(tool)) {
+    facts.sources = extractSearchSources(block.result).map(({ url, label }) => ({ kind: "url", target: url, label }));
+  }
+  factsByBlock.set(block, facts);
+  return facts;
+}
+
+/** Merge persisted server snapshot with live transcript rows. */
 export function mergeLiveSessionArtifacts(
   base: SessionArtifacts | null | undefined,
   liveRows: readonly ChatMsg[],
-  branches: readonly OverviewBranchRef[] = [],
 ): SessionArtifacts {
   const outputs = new Map<string, { item: OverviewOutput; seq: number }>();
   const sources = new Map<string, { item: OverviewSource; seq: number }>();
@@ -239,13 +258,16 @@ export function mergeLiveSessionArtifacts(
   const upsertSubagent = (item: OverviewSubagent) => {
     const id = item.id.trim();
     if (!id) return;
-    const prev = subagents.get(id);
+    // A card without a Job is known by its branch only once it has one.
+    const before = subagents.has(id) || !item.card_id ? id
+      : [...subagents].find(([, entry]) => entry.item.card_id === item.card_id)?.[0] ?? id;
+    const prev = subagents.get(before);
+    if (before !== id) subagents.delete(before);
     subagents.set(id, {
       item: prev
         ? {
             ...prev.item,
             ...item,
-            branch_id: item.branch_id ?? prev.item.branch_id,
             head_msg_id: item.head_msg_id ?? prev.item.head_msg_id,
             session_id: item.session_id ?? prev.item.session_id,
             updated_at: Math.max(prev.item.updated_at || 0, item.updated_at || 0),
@@ -264,61 +286,32 @@ export function mergeLiveSessionArtifacts(
   for (const row of liveRows) {
     if (!row) continue;
     const ts = rowTimestamp(row);
-    const attach = row.attach;
-    if (attach) {
-      const id = String(attach.execution_id || attach.job_id || attach.head_id || attach.session_id || row.id || "").trim();
-      if (id) {
-        upsertSubagent({
-          id,
-          label: String(attach.label || attach.prompt?.slice(0, 80) || id).trim(),
-          status: String(attach.result_status || attach.status || "running"),
-          head_msg_id: attach.head_id ?? null,
-          session_id: attach.session_id ?? null,
-          updated_at: ts,
-        });
-      }
+    // A sub-agent's card is a row of its own or folded into the reply that started it.
+    for (const card of [row, ...(row.attachCards ?? [])]) {
+      const attach = card.attach;
+      if (!attach) continue;
+      const id = String(attach.job_id || attach.execution_id || attach.head_id || card.id || "").trim();
+      if (!id) continue;
+      upsertSubagent({
+        id,
+        label: String(attach.label || attach.prompt?.slice(0, 80) || id).trim(),
+        status: String(attach.result_status || attach.status || "running"),
+        job_id: attach.job_id ?? null,
+        head_msg_id: attach.head_id ?? null,
+        session_id: attach.session_id ?? null,
+        card_id: card.id,
+        anchor_id: row.id,
+        updated_at: rowTimestamp(card) || ts,
+      });
     }
     for (const block of row.blocks ?? []) {
       if (!block || block.type !== "tool") continue;
       const tool = (block.tool || "").trim().toLowerCase();
       if (!tool) continue;
-      if (EDIT_TOOLS.has(tool)) {
-        for (const path of extractPaths(tool, block.input)) {
-          upsertOutput({ path, name: basename(path), tool, updated_at: ts });
-        }
-      } else if (FILE_READ_TOOLS.has(tool)) {
-        for (const path of extractPaths(tool, block.input)) {
-          upsertSource({ kind: "file", target: path, label: basename(path), tool, updated_at: ts });
-        }
-      } else if (PAGE_FETCH_TOOLS.has(tool)) {
-        const args = parseArgs(block.input);
-        for (const key of URL_KEYS) {
-          const url = safeHttpUrl(args[key]);
-          if (url) {
-            upsertSource({ kind: "url", target: url, label: sourceDomain(url), tool, updated_at: ts });
-            break;
-          }
-        }
-      } else if (SEARCH_TOOLS.has(tool)) {
-        for (const { url, label } of extractSearchSources(block.result)) {
-          upsertSource({ kind: "url", target: url, label, tool, updated_at: ts });
-        }
-      }
+      const facts = factsOf(block, tool);
+      for (const path of facts.outputs) upsertOutput({ path, name: basename(path), tool, updated_at: ts });
+      for (const source of facts.sources) upsertSource({ ...source, tool, updated_at: ts });
     }
-  }
-
-  for (const branch of branches) {
-    if (!branch.subAgent) continue;
-    const id = String(branch.branchId || branch.head || "").trim();
-    if (!id) continue;
-    upsertSubagent({
-      id,
-      label: branch.name || id,
-      status: branch.active ? "active" : "completed",
-      branch_id: branch.branchId ?? null,
-      head_msg_id: branch.head || null,
-      updated_at: branch.updatedAt ?? 0,
-    });
   }
 
   const ordered = <T extends { updated_at: number }>(map: Map<string, { item: T; seq: number }>): T[] =>

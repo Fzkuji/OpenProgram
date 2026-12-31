@@ -16,7 +16,8 @@ def test_the_first_search_downloads_semble_and_a_failure_names_grep(monkeypatch)
 
     monkeypatch.setattr(tool_module, "install", _offline)
     with pytest.raises(RuntimeError, match="could not be downloaded.*grep"):
-        tool_module._get_or_build_index("/tmp")
+        with tool_module.current_index("/tmp"):
+            pass
     assert calls == ["install"]
 
 
@@ -95,7 +96,8 @@ def test_the_code_model_is_the_pinned_revision_and_an_earlier_one_is_replaced(mo
     monkeypatch.setitem(sys.modules, "semble", SimpleNamespace(SembleIndex=SimpleNamespace(
         from_path=lambda path, model_path=None: indexes.append(model_path) or object())))
     monkeypatch.setattr(tool_module, "_index_cache", OrderedDict())
-    tool_module._get_or_build_index(str(tmp_path))
+    with tool_module.current_index(str(tmp_path)):
+        pass
     assert indexes == [str(tool_module.model_snapshot())]
 
 
@@ -108,3 +110,43 @@ def test_a_model_named_by_semble_model_name_is_not_pinned(monkeypatch, tmp_path)
     snapshot.mkdir(parents=True)
     (snapshot / "model.safetensors").write_bytes(b"x")
     assert tool_module.model_ready() and not tool_module.model_outdated()
+
+
+def test_a_search_sees_the_files_as_they_are_now(monkeypatch, tmp_path):
+    pytest.importorskip("semble")
+    import numpy
+    import semble.index.index as semble_index
+
+    import openprogram.programs.tools.code.semble.shared as tool_module
+
+    embedded = []
+
+    def encode(texts, **_options):
+        embedded.extend(texts)
+        return numpy.array([[1.0, len(text) % 7 + 1] for text in texts], dtype=numpy.float32)
+
+    model = type("Model", (), {"dim": 2, "encode": staticmethod(encode)})()
+    monkeypatch.setenv("SEMBLE_CACHE_LOCATION", str(tmp_path / "cache"))
+    monkeypatch.setattr(semble_index, "load_model", lambda path: (model, path))
+    monkeypatch.setattr(tool_module, "install", lambda: None)
+    monkeypatch.setattr(tool_module, "_index_cache", OrderedDict())
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "kept.py").write_text("def kept_function():\n    return 'kept'\n")
+    (repo / "changed.py").write_text("def old_function():\n    return 'old'\n")
+    (repo / "deleted.py").write_text("def deleted_function():\n    return 'gone'\n")
+
+    def found() -> str:
+        with tool_module.current_index(str(repo)) as index:
+            return tool_module._format_results(index.search("function", top_k=10))
+
+    assert "old_function" in found() and "deleted_function" in found()
+    (repo / "changed.py").write_text("\n\ndef new_function():\n    return 'new'\n")
+    (repo / "deleted.py").unlink()
+    (repo / "added.py").write_text("def added_function():\n    return 'added'\n")
+    embedded.clear()
+    now = found()
+    assert all(name in now for name in ("kept_function", "new_function", "added_function"))
+    assert "old_function" not in now and "deleted_function" not in now
+    # Only what changed was read again; the other text embedded is the query.
+    assert not any("kept_function" in text for text in embedded)

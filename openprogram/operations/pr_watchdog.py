@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import inspect
 import json
-import logging
 from pathlib import Path
 import secrets
 import threading
@@ -14,9 +13,7 @@ from typing import Any, Callable
 from openprogram.runtime.verification.gates import verify_repo_for_pr
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
-_log = logging.getLogger(__name__)
-
-_SQL_V1_SQLITE = """
+_SQL_V1 = """
     CREATE TABLE IF NOT EXISTS pr_watchdog_runs (
         run_id TEXT PRIMARY KEY,
         repo_path TEXT NOT NULL,
@@ -40,19 +37,11 @@ _SQL_V1_SQLITE = """
         ON pr_watchdog_runs(workspace_id, updated_at DESC);
 """
 
-_SQL_V1_POSTGRES = (
-    _SQL_V1_SQLITE
-    .replace(" REAL NOT NULL", " DOUBLE PRECISION NOT NULL")
-    .replace(" REAL,", " DOUBLE PRECISION,")
-    .replace(" REAL\n", " DOUBLE PRECISION\n")
-)
-
 _MIGRATIONS = (
     SchemaMigration(
         version=1,
         description="create pr_watchdog_runs table",
-        sql_sqlite=_SQL_V1_SQLITE,
-        sql_postgres=_SQL_V1_POSTGRES,
+        sql_sqlite=_SQL_V1,
     ),
 )
 
@@ -193,120 +182,6 @@ class PRWatchdogService:
             return None
         return _row_to_run_dict(row)
 
-    def list_runs(
-        self,
-        *,
-        workspace_id: str | None = None,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        where = "WHERE workspace_id = ?" if workspace_id is not None else ""
-        params: tuple[Any, ...] = (workspace_id,) if workspace_id is not None else ()
-        lim = max(1, min(200, int(limit)))
-        rows = self._store.fetchall(
-            f"SELECT * FROM pr_watchdog_runs {where} ORDER BY updated_at DESC LIMIT ?",
-            (*params, lim),
-        )
-        return [_row_to_run_dict(r) for r in rows]
-
-    def list_active_runs(self, *, limit: int = 25) -> list[dict[str, Any]]:
-        lim = max(1, min(200, int(limit)))
-        rows = self._store.fetchall(
-            "SELECT * FROM pr_watchdog_runs WHERE status IN ('pending', 'healing') ORDER BY updated_at ASC LIMIT ?",
-            (lim,),
-        )
-        return [_row_to_run_dict(r) for r in rows]
-
-    @staticmethod
-    def _build_default_forge_hooks(
-        run_id: str,
-        workspace_id: str,
-        *,
-        forge_transport: Any = None,
-        forge_repair_runner: Callable[..., Any] | None = None,
-    ) -> tuple[
-        Callable[[dict[str, Any]], list[CICheckResult | dict[str, Any]]] | None,
-        Callable[[dict[str, Any], CIFailureReport], dict[str, Any] | None] | None,
-    ]:
-        from openprogram.state.forge_connections import (
-            get_forge_connection_store,
-            has_initialized_forge_store,
-        )
-
-        if not has_initialized_forge_store():
-            return None, None
-        fstore = get_forge_connection_store()
-        binding = fstore.find_pr_binding_by_watchdog_run(run_id, workspace_id=workspace_id)
-        if binding is None:
-            return None, None
-        inst = fstore.get_installation(str(binding["installation_id"]), workspace_id=workspace_id)
-        if inst is None or inst.get("status") != "active":
-            return None, None
-
-        provider = str(binding.get("provider") or inst.get("provider") or "")
-        repo = str(binding.get("repo_full_name") or "")
-
-        def _live_ci_fetcher(snap: dict[str, Any]) -> list[CICheckResult | dict[str, Any]]:
-            from openprogram.operations.forge import GitHubAppClient, GitLabClient, is_repo_allowed
-
-            if not is_repo_allowed(inst, repo):
-                return []
-            ref = str(binding.get("head_sha") or snap.get("branch") or binding.get("branch") or "")
-            checks: list[dict[str, Any]] = []
-            if provider == "github_app":
-                gh = GitHubAppClient(inst, transport=forge_transport)
-                for chk in gh.list_check_runs(repo, ref):
-                    item = dict(chk)
-                    if (
-                        str(item.get("status") or "") == "completed"
-                        and str(item.get("conclusion") or "") not in {"success", "neutral", "skipped"}
-                        and item.get("job_id")
-                    ):
-                        try:
-                            item["log_excerpt"] = gh.fetch_job_log(repo, item["job_id"])
-                        except Exception:
-                            _log.debug("failed fetching GitHub job log %s", item.get("job_id"), exc_info=True)
-                    checks.append(item)
-            elif provider == "gitlab":
-                gl = GitLabClient(inst, transport=forge_transport)
-                for chk in gl.list_mr_pipeline_jobs(repo, int(binding["pr_number"])):
-                    item = dict(chk)
-                    if (
-                        str(item.get("status") or "") == "completed"
-                        and str(item.get("conclusion") or "") not in {"success", "neutral", "skipped"}
-                        and item.get("job_id")
-                    ):
-                        try:
-                            item["log_excerpt"] = gl.fetch_job_trace(repo, item["job_id"])
-                        except Exception:
-                            _log.debug("failed fetching GitLab job trace %s", item.get("job_id"), exc_info=True)
-                    checks.append(item)
-            return checks
-
-        def _live_repair_callback(snap: dict[str, Any], report: CIFailureReport) -> dict[str, Any] | None:
-            from openprogram.runtime.execution.forge_solver import ForgeRepairRequest, ForgeSolver
-
-            solver = ForgeSolver()
-            rem_budget = max(0.0, float(snap.get("max_cost_usd") or 0.0) - float(snap.get("cost_usd") or 0.0))
-            req = ForgeRepairRequest(
-                workspace_id=workspace_id,
-                repo_full_name=repo,
-                repo_path=str(snap.get("repo_path") or binding.get("repo_path") or ""),
-                branch=str(snap.get("branch") or binding.get("branch") or ""),
-                base_branch=str(snap.get("base_branch") or binding.get("base_branch") or "main"),
-                pr_number=binding.get("pr_number"),
-                attempt=report.attempt,
-                failed_checks=tuple(report.failed_checks),
-                pr_issues=tuple(report.pr_issues),
-                sandbox_id=binding.get("sandbox_id"),
-                max_cost_usd=rem_budget,
-            )
-            res = solver.solve_ci_failure(req, repair_runner=forge_repair_runner)
-            if not res.healed and res.cost_usd <= 0.0 and not res.diff_text:
-                return None
-            return res.to_dict()
-
-        return _live_ci_fetcher, _live_repair_callback
-
     @staticmethod
     def _normalize_ci_checks(
         raw_checks: list[CICheckResult | dict[str, Any]] | None,
@@ -333,26 +208,11 @@ class PRWatchdogService:
         verifier_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         repair_callback: Callable[[dict[str, Any], CIFailureReport], dict[str, Any] | None] | None = None,
         workspace_id: str | None = None,
-        auto_wire_forge: bool = True,
-        forge_transport: Any = None,
-        forge_repair_runner: Callable[..., Any] | None = None,
     ) -> dict[str, Any]:
         """Evaluate local PR gates & remote CI checks, invoking bounded repairs until green or escalated."""
         rec = self.get_run(run_id, workspace_id=workspace_id)
         if rec is None:
             raise FileNotFoundError(f"PR watchdog run {run_id!r} not found")
-
-        if auto_wire_forge and (ci_fetcher is None or repair_callback is None):
-            def_ci, def_repair = self._build_default_forge_hooks(
-                run_id,
-                str(rec["workspace_id"]),
-                forge_transport=forge_transport,
-                forge_repair_runner=forge_repair_runner,
-            )
-            if ci_fetcher is None and def_ci is not None:
-                ci_fetcher = def_ci
-            if repair_callback is None and def_repair is not None:
-                repair_callback = def_repair
 
         history = list(rec["history"])
         attempts = int(rec["repair_attempts"])

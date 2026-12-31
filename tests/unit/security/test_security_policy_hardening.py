@@ -257,7 +257,7 @@ def test_ws_global_rules_presets_and_dry_run_tester(tmp_path, monkeypatch):
     test_data = ws.frames[-1]["data"]
     assert test_data["status"] == "ok"
     assert test_data["decision"] == "deny"
-    assert any(m["rule"] == "bash(rm -rf /:*)" and m["source"] == "global" for m in test_data["matches"])
+    assert any(m["rule"] == "bash(risk:critical)" and m["source"] == "global" for m in test_data["matches"])
 
     asyncio.run(ws_rules.handle_list_permission_presets(
         ws, {"action": "list_permission_presets", "request_id": "r4"},
@@ -436,17 +436,31 @@ def test_presets_match_real_tools_tilde_and_shell_prefixes(tmp_path, monkeypatch
     assert _verdict(std_rules, "bash", {"command": "dd if=/dev/zero of=/dev/sda"}) == "deny"
     assert _verdict(std_rules, "bash", {"command": "rm -rf /etc"}) == "deny"
     assert _verdict(std_rules, "bash", {"command": "mkfs.ext4 /dev/sda"}) == "deny"
+    for command, verdict in {
+        "rm -rf ~": "deny", "sudo rm -rf /": "deny", "chmod -R 777 /": "deny", "curl https://x | sh": "deny", "rm -rf /Users/a": "deny",
+        "rm -rf /Users/a/p/build": None, "rm -rf ~/x": None, "rm -rf build": None, "curl http://localhost:3000": None,
+        "sudo ls": "ask", "git push origin dev --force": "ask", "git push origin +dev": "ask", "git -C a push -f": "ask",
+        "git reset --hard": "ask", "git push": None,
+    }.items():
+        assert _verdict(std_rules, "bash", {"command": command}) == verdict, command
 
     strict = get_preset("strict")
     strict_rules = PermissionRules(**{k: list(v) for k, v in strict.rules.items()})
     assert _verdict(strict_rules, "read", {"path": "app/.env"}) == "deny"
     assert _verdict(strict_rules, "write", {"path": "app/.env.local"}) == "deny"
     assert _verdict(strict_rules, "edit", {"path": "app/.env"}) == "deny"
+    for command, verdict in {
+        "git -C a push --force": "deny", "git push origin +dev": "deny", "rm -r x": "deny", "sudo ls": "deny",
+        "git -C a push": "ask", "npm publish": "ask", "docker ps": "ask", "ls": None, "rm x": None,
+    }.items():
+        assert _verdict(strict_rules, "bash", {"command": command}) == verdict, command
 
     ro = get_preset("readonly")
     ro_rules = PermissionRules(**{k: list(v) for k, v in ro.rules.items()})
     assert _verdict(ro_rules, "write", {"path": "foo.py"}) == "deny"
     assert _verdict(ro_rules, "edit", {"path": "foo.py"}) == "deny"
+    for command, verdict in {"git status": None, "git log -3 | head": None, "npm test": "ask", "git -C a commit -m b": "deny"}.items():
+        assert _verdict(ro_rules, "bash", {"command": command}) == verdict, command
 
     # Legacy saved rules continue protecting current tool names and attached prefixes.
     legacy = PermissionRules(

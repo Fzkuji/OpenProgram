@@ -9,7 +9,7 @@ import { scratchDir } from "../../scratch-dir.mjs";
 
 const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.url)));
 const dir = scratchDir(web, "queue-ui-test");
-await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from './components/chat/messages/editing/queued-messages'; export { PendingSteers } from './components/chat/messages/bubbles/pending-steers'; export { useSendQueue, registerChatSender, settleDeliveredSteer } from './lib/chat/send/send-queue'; export { queuedMessagePayload } from './lib/chat/send/queued-attachments';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',outfile:join(dir,'test.mjs'),jsx:'automatic',tsconfig:join(web,'tsconfig.json'),plugins:[{name:'ports',setup(b){
+await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from './components/chat/messages/editing/queued-messages'; export { useSendQueue, registerChatSender } from './lib/chat/send/send-queue'; export { applyWaitingMessages, useWaitingMessages } from './lib/chat/send/waiting-messages'; export { noteWorkerCapabilities } from './lib/net/ws/worker-capabilities'; export { queuedMessagePayload } from './lib/chat/send/queued-attachments';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',outfile:join(dir,'test.mjs'),jsx:'automatic',tsconfig:join(web,'tsconfig.json'),plugins:[{name:'ports',setup(b){
  b.onResolve({filter:/^react$/},()=>({path:'react',external:true}));
  b.onResolve({filter:/\.module\.css$/},()=>({path:'css',namespace:'stub'}));
  b.onResolve({filter:/desktop-bridge$/},()=>({path:'bridge',namespace:'stub'}));
@@ -17,13 +17,13 @@ await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from 
  b.onResolve({filter:/\/session-store$/},()=>({path:'session',namespace:'stub'}));
  b.onResolve({filter:/lazy-document-window$/},()=>({path:'viewer',namespace:'stub'}));
  b.onResolve({filter:/\/file-type-icon$/},()=>({path:'icon',namespace:'stub'}));
- b.onResolve({filter:/\/user-bubble$/},()=>({path:'bubble',namespace:'stub'}));
+ b.onResolve({filter:/\/ws-request$/},()=>({path:'request',namespace:'stub'}));
  b.onLoad({filter:/.*/,namespace:'stub'},({path})=>({contents:({
  css:`export default new Proxy({}, {get:(_,key)=>String(key)});`,
  bridge:`export const desktopBridge=()=>({getPathForFile:file=>'/fixture/'+file.name});`,
  i18n:`export const useTranslation=()=>({text:(en)=>en}); export const translateText=(en)=>en;`,
- session:`export const useSessionStore=selector=>selector(globalThis.sessions); useSessionStore.getState=()=>globalThis.sessions; useSessionStore.subscribe=()=>()=>{};`,
- bubble:`import {createElement} from 'react'; export const UserBubble=({msg})=>createElement('div',{'data-status':msg.status},msg.content);`,
+ session:`export const selectRow=()=>()=>undefined; export const useSessionStore=selector=>selector(globalThis.sessions); useSessionStore.getState=()=>globalThis.sessions; useSessionStore.subscribe=()=>()=>{};`,
+ request:`export const wsRequest=async(action,payload)=>globalThis.ask(action,payload);`,
  icon:`export const FileTypeIcon=()=>null;`,
  viewer:`import {createElement} from 'react'; export const DocumentWindow=props=>createElement('div',{'data-document-path':props.path,'data-document-session':props.sessionId},'Document preview');`,
  })[path]}));
@@ -34,12 +34,12 @@ class NoopObserver { observe() {} unobserve() {} disconnect() {} }
 const FallbackNodeFilter = { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 };
 Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,HTMLInputElement:window.HTMLInputElement,HTMLButtonElement:window.HTMLButtonElement,HTMLTextAreaElement:window.HTMLTextAreaElement,Element:window.Element,Node:window.Node,NodeFilter:window.NodeFilter ?? FallbackNodeFilter,CustomEvent:window.CustomEvent,MutationObserver:window.MutationObserver ?? NoopObserver,ResizeObserver:window.ResizeObserver ?? NoopObserver,getComputedStyle:window.getComputedStyle,IS_REACT_ACT_ENVIRONMENT:true,requestAnimationFrame:cb=>cb()});
 Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>null,setItem(){},removeItem(){}},configurable:true});
-globalThis.sessions={activeChatKey:'A',currentSessionId:'A',wsStatus:'open',runningTasks:{A:{msg_id:'busy',reply_id:'busy_reply'}}};
+globalThis.sessions={messageOrder:{},rowsByView:{},composerSettingsBySession:{},activeChatKey:'A',currentSessionId:'A',wsStatus:'open',runningTasks:{A:{msg_id:'busy',reply_id:'busy_reply'}}};
 window.location={pathname:'/s/A'};
 const {createElement:h,act}=await import('react');
 const {dateText}=await import('../../../lib/i18n/format.ts');
 const {createRoot}=await import('react-dom/client');
-const {QueuedMessages,PendingSteers,useSendQueue,registerChatSender,settleDeliveredSteer,queuedMessagePayload}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {QueuedMessages,useSendQueue,registerChatSender,queuedMessagePayload,applyWaitingMessages,useWaitingMessages,noteWorkerCapabilities}=await import(pathToFileURL(join(dir,'test.mjs')));
 
 test('queued bubble previews attachments and edits files without changing order or another draft',async()=>{
  const doc={id:'old',filename:'old.txt',ext:'txt',sizeBytes:3,content:'old',sourcePath:'/fixture/old.txt',order:0};
@@ -103,171 +103,145 @@ test('queued bubble previews attachments and edits files without changing order 
  assert.equal(sent.length,0);
  await click(button('1 queued message'));
  assert.equal(host.querySelectorAll('[data-queued-message]').length,0);
- } finally {await act(async()=>root.unmount());host.remove();}
-});
-
-
-test('a row going into this turn leaves the card; a failed one comes back', async()=>{
- useSendQueue.setState({queues:{}});
- const id=useSendQueue.getState().enqueue('A',{text:'supplement',thinking:'medium',webSearchEnabled:false,background:false});
- const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
- const patch=async data=>act(async()=>useSendQueue.getState().setSteering('A',id,data));
- const row=()=>host.querySelector(`[data-queued-message="${id}"]`);
- try {
- await act(async()=>root.render(h(QueuedMessages,{sessionId:'A'})));
- assert.ok(row(),'a Next turn row is in the card');
- await patch({injecting:true});
- assert.equal(row(),null,'the transcript shows it while the steer request is prepared');
- await patch({steerCommand:{command_id:'same'},injecting:false});
- assert.equal(row(),null,'and while its receipt is awaited');
- await patch({steerError:'unconfirmed'});
- assert.ok(row(),'an unconfirmed delivery is back in the card');
- const remove=[...row().querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Remove from queue');
- assert.equal(remove.disabled,false,'and can be taken back');
  } finally {await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});}
 });
 
-test('only rows for the next turn are listed and Clear all keeps rows still being delivered', async()=>{
- useSendQueue.setState({queues:{}});
- const settings={thinking:'medium',webSearchEnabled:false,background:false};
- const steering=useSendQueue.getState().enqueue('A',{...settings,text:'add this now'});
- useSendQueue.getState().enqueue('A',{...settings,text:'next one\nsecond line'});
- useSendQueue.getState().setSteering('A',steering,{injecting:true});
- const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
- const sent=[];registerChatSender(args=>{sent.push(args);return true;});
- try {
- await act(async()=>root.render(h(QueuedMessages,{sessionId:'A'})));
- const rows=[...host.querySelectorAll('[data-queued-message]')];
- assert.equal(rows.length,1);
- assert.equal(rows[0].querySelector('[data-tone]').textContent,'Next turn');
- assert.equal(rows[0].querySelector('button[aria-expanded]').textContent,'next one');
- assert.match(host.textContent,/1 queued message/);
- assert.doesNotMatch(host.textContent,/adding to this turn/);
- const clear=[...host.querySelectorAll('button')].find(b=>b.textContent==='Clear all');
- await act(async()=>clear.dispatchEvent(new window.Event('click',{bubbles:true})));
- assert.deepEqual(useSendQueue.getState().queues.A.map(row=>row.id),[steering]);
- assert.equal(sent.length,0);
- } finally {await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});}
-});
 
-test('a message going into this turn shows at the end of the running reply until the turn writes it', async()=>{
- useSendQueue.setState({queues:{}});
- const settings={thinking:'medium',webSearchEnabled:false,background:false};
- const steering=useSendQueue.getState().enqueue('A',{...settings,text:'the DMIT server was released'});
- useSendQueue.getState().enqueue('A',{...settings,text:'for later'});
- useSendQueue.getState().setSteering('A',steering,{steerCommand:{command_id:'cmd-1'}});
- const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
- try {
- await act(async()=>root.render(h(PendingSteers,{sessionId:'A',replyId:'busy_reply'})));
- const bubbles=[...host.querySelectorAll('[data-pending-steer]')];
- assert.deepEqual(bubbles.map(el=>el.dataset.pendingSteer),[steering]);
- assert.equal(bubbles[0].querySelector('[data-status]').dataset.status,'pending');
- assert.match(bubbles[0].textContent,/the DMIT server was released/);
- await act(async()=>root.render(h(PendingSteers,{sessionId:'A',replyId:'another-reply'})));
- assert.equal(host.querySelector('[data-pending-steer]'),null,'only the reply that owns the turn shows it');
- await act(async()=>root.render(h(PendingSteers,{sessionId:'A',replyId:'busy_reply'})));
- await act(async()=>settleDeliveredSteer('A','cmd-1'));
- assert.equal(host.querySelector('[data-pending-steer]'),null,'the written message takes its place');
- assert.deepEqual(useSendQueue.getState().queues.A.map(row=>row.text),['for later']);
- } finally {await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});}
-});
-
-test('rows reorder by keyboard, and rows being delivered or edited keep their slot', async()=>{
- useSendQueue.setState({queues:{}});
- const settings={thinking:'medium',webSearchEnabled:false,background:false};
- const [a,b,c,d]=['a','b','c','d'].map(t=>useSendQueue.getState().enqueue('A',{...settings,text:t}));
- const order=()=>useSendQueue.getState().queues.A.map(row=>row.id);
- // A drag hands over the whole visual order; the store keeps it.
- useSendQueue.getState().reorder('A',[c,a,b,d]);
- assert.deepEqual(order(),[c,a,b,d]);
- // Unknown ids are ignored and rows left out keep their relative order.
- useSendQueue.getState().reorder('A',['gone',d]);
- assert.deepEqual(order(),[d,c,a,b]);
- // A row being added to the turn holds its slot whatever the drag says.
- useSendQueue.getState().setSteering('A',c,{injecting:true});
- useSendQueue.getState().reorder('A',[c,b,a,d]);
- assert.deepEqual(order(),[b,c,a,d]);
- const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
- const key=async(id,k)=>{const el=host.querySelector(`[data-queued-message="${id}"] button[aria-expanded]`);
-  await act(async()=>el.dispatchEvent(Object.assign(new window.Event('keydown',{bubbles:true}),{key:k,altKey:true})));};
- try {
- await act(async()=>root.render(h(QueuedMessages,{sessionId:'A'})));
- // c is on its way into the turn: the transcript shows it, not the card.
- assert.deepEqual([...host.querySelectorAll('[data-queued-message]')].map(el=>el.dataset.queuedMessage),[b,a,d]);
- // Alt+↓ on b steps over the pinned row c.
- await key(b,'ArrowDown');
- assert.deepEqual(order(),[a,c,b,d]);
- await key(d,'ArrowUp');
- assert.deepEqual(order(),[a,c,d,b]);
- await key(a,'ArrowUp');
- assert.deepEqual(order(),[a,c,d,b], 'the first row cannot move up');
- } finally {await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});}
-});
-
-test('rows show their enqueue time and offer Add to this turn', async()=>{
- useSendQueue.setState({queues:{}});
- const settings={thinking:'medium',webSearchEnabled:false,background:false};
- const waiting=useSendQueue.getState().enqueue('A',{...settings,text:'add me'});
- useSendQueue.getState().enqueue('A',{...settings,text:'later'});
- useSendQueue.getState().setSteering('A',waiting,{injecting:true});
- const queuedAt=useSendQueue.getState().queues.A[1].queuedAt;
- const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
- try {
- await act(async()=>root.render(h(QueuedMessages,{sessionId:'A'})));
- const rows=host.querySelectorAll('[data-queued-message]');
- assert.equal(rows.length,1);
- assert.equal(rows[0].querySelector('.message-timestamp').textContent,dateText((en)=>en,queuedAt,'time'));
- const labels=row=>[...row.querySelectorAll('button[aria-label]')].map(b=>b.getAttribute('aria-label'));
- assert.ok(labels(rows[0]).includes('Add to this turn'));
- await act(async () => {
-   useSendQueue.getState().enqueue('A', {
-     ...settings, text: 'previous attempt',
-     request: { requestId: 'lost', branchId: null, outcome: 'unanswered' },
-   });
- });
- const returned = host.querySelectorAll('[data-queued-message]')[1];
- assert.ok(returned.textContent.includes('previous attempt'));
- assert.equal(labels(returned).includes('Add to this turn'), false, 'a returned send may already be running');
- assert.ok(labels(returned).includes('Edit queued message'));
- } finally {await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});}
-});
-
-test("editing a restored receipt waits for its files, and a withdrawn draft is retryable", async () => {
-  useSendQueue.setState({ queues: {} });
-  const id = useSendQueue.getState().enqueue("A", {
-    text: "review", thinking: "medium", webSearchEnabled: false, background: false,
-    attachmentsPending: true, steerCommand: { command_id: "original" }, steerError: "unconfirmed",
-  });
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const action = label => host.querySelector(`[aria-label="${label}"]`);
-  try {
-    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
-    assert.equal(action("Edit queued message").disabled, true);
-    await act(async () => useSendQueue.getState().setSteering("A", id, {
-      steerCommand: undefined, steerError: "withdrawn",
-    }));
-    assert.equal(action("Retry send"), null);
-    await act(async () => useSendQueue.setState(s => ({
-      queues: { A: s.queues.A.map(row => ({ ...row, attachmentsPending: false })) },
-    })));
-    assert.equal(action("Edit queued message").disabled, false);
-    assert.ok(action("Retry send"));
-    assert.equal(action("Add to this turn"), null);
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-    useSendQueue.setState({ queues: {} });
+// The Worker's side of `waiting_message`: every command is recorded and
+// answered with the list after `change`, or with its refusal.
+const waiting=(id,text,more={})=>({id,branch_id:'',text,files:[],queued_at:1_700_000_000,state:'waiting',waits_for:'turn',...more});
+function worker(messages){
+ const kept={messages,revision:100,asked:[],refuse:null};
+ globalThis.ask=async(action,{session_id,id,do:what,...rest})=>{
+  assert.equal(action,'waiting_message');
+  kept.asked.push({id,do:what,...rest});
+  const refusal=kept.refuse?.(what,id);
+  if(!refusal&&what==='withdraw')kept.messages=kept.messages.filter(m=>m.id!==id);
+  if(!refusal&&what==='move'){
+   const moved=kept.messages.find(m=>m.id===id);const others=kept.messages.filter(m=>m.id!==id);
+   const at=rest.before?others.findIndex(m=>m.id===rest.before):others.length;
+   kept.messages=[...others.slice(0,at),moved,...others.slice(at)];
   }
+  return {session_id,revision:++kept.revision,messages:kept.messages,...refusal};
+ };
+ applyWaitingMessages('A',{revision:kept.revision,messages});
+ return kept;
+}
+async function card(){
+ const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+ await act(async()=>root.render(h(QueuedMessages,{sessionId:'A'})));
+ const row=id=>host.querySelector(`[data-queued-message="${id}"]`);
+ const button=(name,within=host)=>[...within.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===name||b.textContent===name);
+ const fire=(el,event,more={})=>act(async()=>{el.dispatchEvent(Object.assign(new window.Event(event,{bubbles:true}),more));await new Promise(r=>setTimeout(r,0));});
+ const type=async value=>{const el=host.querySelector('textarea');
+  await act(async()=>{el.value=value;el[Object.keys(el).find(k=>k.startsWith('__reactProps'))].onChange({target:el});});};
+ return {host,row,button,fire,type,click:async el=>{assert.ok(el);await fire(el,'click');},
+  rows:()=>[...host.querySelectorAll('[data-queued-message]')].map(el=>el.dataset.queuedMessage),
+  tag:id=>row(id).querySelector('[data-tone]').textContent,
+  close:async()=>{await act(async()=>root.unmount());host.remove();useSendQueue.setState({queues:{}});useWaitingMessages.setState({lists:{}});}};
+}
+
+test('the card shows the list of the Worker for the selected branch, then the rows not taken yet',async()=>{
+ const previous=globalThis.sessions;
+ globalThis.sessions={...previous,composerSettingsBySession:{A:{active_branch_id:'main'}},
+  messageOrder:{A:['u1']},rowsByView:{A:{u1:{id:'u1',clientRequestId:'started'}}}};
+ worker([waiting('one','first',{branch_id:'main'}),waiting('two','from the phone',{branch_id:'main',state:'into_turn'}),
+  waiting('other','elsewhere',{branch_id:'side'}),waiting('started','already a turn',{branch_id:'main'}),
+  waiting('three','later',{branch_id:'main',waits_for:'limit',until:1_700_003_600}),
+  waiting('four','refused',{branch_id:'main',state:'held',code:'attachment_refused',note:'The file is gone.'})]);
+ const own=useSendQueue.getState().enqueue('A',{text:'not taken',branchId:'main',thinking:'',webSearchEnabled:false,background:false,deliveryError:true,deliveryReason:'waiting_full',note:'50 messages wait already.'});
+ const view=await card();
+ try {
+  assert.deepEqual(view.rows(),['one','two','three','four',own]);
+  assert.deepEqual(['one','two','three','four',own].map(view.tag),['Next turn','This turn','Usage limit','Not sent','Not sent']);
+  assert.match(view.host.textContent,/The file is gone\./);
+  assert.match(view.host.textContent,/50 messages wait already\./);
+  assert.match(view.host.textContent,/1 adding to this turn/);
+  // An older frame that arrives late changes nothing.
+  await act(async()=>{assert.equal(applyWaitingMessages('A',{revision:99,messages:[]}),false);});
+  assert.equal(view.rows().length,5);
+  await act(async()=>{applyWaitingMessages('A',{revision:200,messages:[]});});
+  assert.deepEqual(view.rows(),[own]);
+ } finally {await view.close();globalThis.sessions=previous;}
 });
 
-test("a conflicting request can be edited or removed, never retried or steered", async () => {
+test('row actions ask the Worker, and its refusal is said',async()=>{
+ const kept=worker([waiting('a','a'),waiting('b','b',{state:'held',code:'stopped'}),waiting('c','c')]);
+ const view=await card();
+ try {
+  assert.equal(view.button('Add to this turn',view.row('b')),undefined);
+  await view.click(view.button('Add to this turn',view.row('a')));
+  await view.click(view.button('Retry send',view.row('b')));
+  await view.click(view.button('Remove from queue',view.row('c')));
+  assert.deepEqual(kept.asked,[{id:'a',do:'now'},{id:'b',do:'start'},{id:'c',do:'withdraw'}]);
+  assert.deepEqual(view.rows(),['a','b']);
+  // From the last, so that the turn's end cannot start one about to go.
+  kept.asked.length=0;
+  await view.click(view.button('Clear all'));
+  assert.deepEqual(kept.asked.map(({id})=>id),['b','a']);
+  assert.deepEqual(view.rows(),[]);
+ } finally {await view.close();}
+});
+
+test('Alt+arrows move a message past one that cannot be moved',async()=>{
+ const kept=worker([waiting('a','a'),waiting('b','b',{state:'into_turn'}),waiting('c','c'),waiting('d','d')]);
+ const view=await card();
+ const key=(id,name)=>view.fire(view.row(id).querySelector('button[aria-expanded]'),'keydown',{key:name,altKey:true});
+ try {
+  await key('a','ArrowDown');
+  assert.deepEqual(view.rows(),['b','c','a','d']);
+  await key('d','ArrowUp');
+  assert.deepEqual(view.rows(),['b','c','d','a']);
+  await key('c','ArrowUp');
+  assert.deepEqual(view.rows(),['b','c','d','a'],'the first row cannot move up');
+  assert.ok(kept.asked.every(({do:what})=>what==='move'));
+ } finally {await view.close();}
+});
+
+test('an edit opens at the Worker first, keeps its files by path and saves text and files at once',async()=>{
+ const marker='[attachment: notes.txt (txt, 3 KB) @json "/kept/notes.txt"]';
+ const other='[attachment: old.txt (txt, 1 KB) @json "/kept/old.txt"]';
+ const kept=worker([waiting('a',`${marker}\n${other}\n\nread these`,{files:[{name:'notes.txt',path:'/kept/notes.txt'},{name:'old.txt',path:'/kept/old.txt'}]})]);
+ const view=await card();
+ try {
+  await view.click(view.button('Edit queued message'));
+  assert.deepEqual(kept.asked,[{id:'a',do:'edit'}]);
+  assert.equal(view.host.querySelector('textarea').value,'read these');
+  await view.click(view.button('Remove old.txt'));
+  await view.type('read this');
+  await view.click(view.button('Save'));
+  assert.deepEqual(kept.asked[1],{id:'a',do:'edit',text:`${marker}\n\nread this`,files:['/kept/notes.txt']});
+  assert.equal(view.host.querySelector('textarea'),null);
+  // Given up: the message waits again as it was.
+  await view.click(view.button('Edit queued message'));
+  await view.click(view.button('Cancel'));
+  assert.deepEqual(kept.asked.slice(2).map(({do:what})=>what),['edit','release']);
+ } finally {await view.close();}
+});
+
+test('an edit of a message that started meanwhile keeps its text, which can go as a new message',async()=>{
+ const kept=worker([waiting('a','before')]);
+ const view=await card();
+ try {
+  await view.click(view.button('Edit queued message'));
+  await view.type('after');
+  kept.messages=[];
+  kept.refuse=()=>({code:'waiting_message_gone',error:'This message does not wait any more.'});
+  await view.click(view.button('Save'));
+  assert.deepEqual(view.rows(),['a'],'the editor outlives the entry');
+  assert.equal(view.host.querySelector('textarea').value,'after');
+  assert.match(view.host.textContent,/does not wait any more/);
+  await view.click(view.button('Send as a new message'));
+  assert.equal(view.host.querySelector('textarea'),null);
+  assert.deepEqual(useSendQueue.getState().queues.A.map(row=>row.text),['after']);
+ } finally {await view.close();}
+});
+
+test("a conflicting request can be edited or removed, never retried", async () => {
   useSendQueue.setState({ queues: {} });
   useSendQueue.getState().enqueue("A", {
     text: "different", thinking: "medium", webSearchEnabled: false, background: false,
     deliveryError: true, deliveryReason: "request_conflict",
-    request: { requestId: "old-id", branchId: null, outcome: "refused" },
   });
   const host = document.createElement("div");
   document.body.append(host);
@@ -287,33 +261,6 @@ test("a conflicting request can be edited or removed, never retried or steered",
   }
 });
 
-test("branch queue shows a held draft and no steer or retry into another branch", async () => {
-  const previous = globalThis.sessions;
-  globalThis.sessions = { ...previous, composerSettingsBySession: { A: { active_branch_id: "first" } } };
-  useSendQueue.setState({ queues: {} });
-  useSendQueue.getState().enqueue("A", {
-    text: "different branch", thinking: "medium", webSearchEnabled: false, background: false,
-  });
-  globalThis.sessions.composerSettingsBySession.A = { active_branch_id: "second" };
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const action = label => host.querySelector(`[aria-label="${label}"]`);
-  try {
-    await act(async () => root.render(h(QueuedMessages, { sessionId: "A" })));
-    assert.match(host.textContent, /original branch/i);
-    assert.equal(action("Retry send"), null);
-    assert.equal(action("Add to this turn"), null);
-    assert.equal(action("Edit queued message").disabled, false);
-    assert.equal(action("Remove from queue").disabled, false);
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-    useSendQueue.setState({ queues: {} });
-    globalThis.sessions = previous;
-  }
-});
-
 test("branch queue restores an unowned draft only after explicit assignment", async () => {
   const previous = globalThis.sessions;
   globalThis.sessions = {
@@ -323,8 +270,9 @@ test("branch queue restores an unowned draft only after explicit assignment", as
   };
   const sent = [];
   registerChatSender(args => { sent.push(args); return true; });
+  noteWorkerCapabilities({ capabilities: ["waiting_messages", "repeat_send"] });
   useSendQueue.setState({ queues: { A: [{
-    id: "unowned", text: "review me", queuedAt: 1, thinking: "high", webSearchEnabled: true, background: false,
+    request: { requestId: "r", branchId: null, outcome: "unsent" }, id: "unowned", text: "review me", queuedAt: 1, thinking: "high", webSearchEnabled: true, background: false,
   }] } });
   const host = document.createElement("div");
   document.body.append(host);
@@ -352,7 +300,7 @@ test("branch queue restores an unowned draft only after explicit assignment", as
 test("an unreadable attachment explains recovery and prevents saving a bare caption", async () => {
   const id = "missing-file";
   useSendQueue.setState({ queues: { A: [{
-    id, text: "see this", branchId: null, queuedAt: 1, deliveryError: true, storedAttachmentIds: ["img"],
+    id, request: { requestId: "r", branchId: null, outcome: "unsent" }, text: "see this", branchId: null, queuedAt: 1, deliveryError: true, storedAttachmentIds: ["img"],
     thinking: "medium", webSearchEnabled: false, background: false,
   }] } });
   const host = document.createElement("div");

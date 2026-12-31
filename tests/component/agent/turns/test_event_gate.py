@@ -78,25 +78,6 @@ def test_every_emitted_type_is_registered():
     assert emitted <= set(EVENTS), f"unregistered: {emitted - set(EVENTS)}"
 
 
-def test_skill_guard_and_evolution_events_emit_without_warning(caplog):
-    bus = create_event_bus()
-    event_specs = (
-        ("security.extension_scan", "safeguards"),
-        ("skills.draft_staged", "skills.evolution"),
-        ("skills.curation_recommendations", "skills.curator"),
-    )
-    with caplog.at_level("WARNING", logger="openprogram.runtime.events.bus"):
-        for event_type, origin in event_specs:
-            assert event_type in EVENTS
-            assert EVENTS[event_type].kind == "notify"
-            eb._warned_unregistered.discard(event_type)
-            bus.emit(make_event(event_type, origin))
-    unregistered_warnings = [
-        r for r in caplog.records if "not in the events registry" in r.getMessage()
-    ]
-    assert unregistered_warnings == []
-
-
 def test_emit_of_unregistered_type_warns_once(caplog):
     bus = create_event_bus()
     eb._warned_unregistered.discard("not.registered")

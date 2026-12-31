@@ -27,6 +27,16 @@ export interface StorageCategory {
   clearable: number;
 }
 
+/** A copy of the data made before an update rewrote it, or before one of these was restored. */
+export interface UpdateCopy {
+  name: string;
+  kind: "update" | "restore";
+  /** Unix seconds. */
+  created_at: number;
+  /** null until the next measurement. */
+  bytes: number | null;
+}
+
 export interface Measuring { started_at: number; category?: string; bytes?: number; files?: number }
 
 export interface StorageReply {
@@ -39,6 +49,8 @@ export interface StorageReply {
   /** Folders that could not be read. */
   unreadable: number;
   categories: StorageCategory[];
+  /** Newest first; a Worker that is still to be updated does not say them. */
+  update_copies?: UpdateCopy[];
   conversations: number;
   running: Measuring | null;
   failed: { code: string; message: string } | null;
@@ -62,6 +74,8 @@ export interface ConversationsReply { rows: MeasuredConversation[]; next: number
 /** How many conversations each click lists. */
 const LISTED = 20;
 export const conversationsUrl = (offset: number) => `${STORAGE_URL}/conversations?offset=${offset}&limit=${LISTED}`;
+
+export const deleteUpdateCopyUrl = (name: string) => `${STORAGE_URL}/update-copies/${encodeURIComponent(name)}/delete`;
 
 const GB = 1024 ** 3;
 

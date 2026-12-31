@@ -99,6 +99,8 @@
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row">等待时机</th><td><code translate="no">get_state</code>、<code translate="no">list_windows</code> 和 <code translate="no">act</code> 在向应用询问任何东西之前都这样等待，等待在后端的锁之外；<code translate="no">settle</code> 在读取窗口之前等待；<code translate="no">wait</code> 从不等待，模型可以用它让应用做完。</td></tr>
+<tr><th scope="row">读取时限</th><td>读取一个窗口（它的窗口列表、截图和树）最多用 <code translate="no">READ_MAX</code>（5 秒）。一个元素 <code translate="no">READ_ANSWER_TIMEOUT</code>（1 秒）没有回应时，在剩余时间内重新询问，所以应用停顿不会被读成缺少某个值；没有回应的辅助进程会跳过。到时限时返回截断的树，整棵列出而不是只列变化，并附上截图里的文字；什么都没读到时抛出 <code translate="no">NotAnswering</code>。<code translate="no">read_limit</code> 可以在外面设更短的时限，带 <code translate="no">text</code> 的 <code translate="no">wait</code> 就这样守住自己的时间。</td></tr>
+<tr><th scope="row">后端的锁</th><td>只覆盖发送输入的步骤。读取、<code translate="no">wait</code>、<code translate="no">hover</code> 的停留和 <code translate="no">open_file</code> 都不持有它，其他助手或实时控制的输入可以同时发出；同一应用的两次调用由应用自己的锁隔开。</td></tr>
 <tr><th scope="row">沉默的步骤</th><td><code translate="no">providers/window/provider.py</code> 把应用一直没有回应的步骤按已完成返回，不带状态，并写明不要重复。</td></tr>
 <tr><th scope="row">被拒绝的步骤</th><td>因为应用没有回应而被拒绝的步骤什么都没有发出（<code translate="no">action_dispatched: false</code>）；一串步骤里，它之前的步骤保持已执行，不再等第二次。</td></tr>
 <tr><th scope="row">其他失败</th><td>步骤已发出之后读取状态的其他失败（应用退出、屏幕锁定）写在这一步的 <code translate="no">Done</code> 之后，绝不会被报成没有发生。</td></tr>

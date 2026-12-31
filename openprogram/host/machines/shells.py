@@ -12,7 +12,6 @@ import sys
 from openprogram.host._platform.language import Both
 from openprogram.host.backend import wsl
 from openprogram.host.backend import DEFAULT_DOCKER_IMAGE
-from openprogram.host.backend.mesh import MeshExecutionBackend
 from openprogram.host.backend.ssh import SshBackend
 from openprogram.host.machines import here
 from openprogram.host.machines.kinds import Kind, KindError, register
@@ -156,25 +155,6 @@ def _admit_ssh(settings: dict) -> None:
                              f"已拒绝：SSH 目标 {target} 就是这台电脑。这台电脑是内置的，不添加为机器也能运行命令。"))
 
 
-def _check_mesh(machine) -> tuple[bool, str]:
-    conn = machine.connection or {}
-    nid = str(conn.get("node_id") or "").strip()
-    pid = str(conn.get("project_id") or "default").strip() or "default"
-    if not nid:
-        return False, Both("mesh peer node_id is not configured", "没有设置对端的 node_id")
-    result = MeshExecutionBackend(
-        node_id=nid,
-        project_id=pid,
-        route=conn.get("route") or None,
-        token=conn.get("token") or None,
-        timeout_s=10.0,
-    ).run("pwd", timeout=10.0)
-    if result.exit_code == 0:
-        return True, _connected(result.stdout.strip().splitlines())
-    return False, result.stderr.strip()[:500] or Both(f"mesh exited {result.exit_code}",
-                                                      f"mesh 以退出码 {result.exit_code} 结束")
-
-
 def _ssh_where(settings: dict) -> str:
     """The host, with the folder a conversation starts in when one is set: ``me@devbox:/srv/app``."""
     target, workdir = str(settings.get("target") or ""), str(settings.get("workdir") or "")
@@ -219,37 +199,6 @@ def _register_methods() -> None:
         },
         check=_check_docker, normalize=_docker_settings,
         where=lambda settings: str(settings.get("image") or DEFAULT_DOCKER_IMAGE)))
-    register(Kind(
-        name="mesh",
-        label="Paired Mesh Computer",
-        label_zh="已配对协同电脑",
-        paired=True,
-        settings={
-            "type": "object",
-            "description": "Executes commands and project files on a paired OpenProgram peer over direct HTTP or E2EE relay.",
-            "x-zh": {"description": "通过直连或端到端加密中继在已配对的 OpenProgram 电脑上协同执行命令与读写文件。"},
-            "properties": {
-                "node_id": {
-                    "type": "string",
-                    "title": "Peer node ID",
-                    "x-zh": {"title": "节点 ID", "description": "已配对协同电脑的节点标识"},
-                },
-                "project_id": {
-                    "type": "string",
-                    "title": "Project ID",
-                    "default": "default",
-                    "x-zh": {"title": "项目 ID", "description": "远端电脑上的共享项目 ID"},
-                },
-                "route": {
-                    "type": "string",
-                    "title": "Direct origin",
-                    "x-zh": {"title": "直连地址", "description": "可选的对端 HTTP(S) 源地址"},
-                },
-            },
-            "required": ["node_id"],
-        },
-        check=_check_mesh,
-        where=lambda s: f"mesh://{s.get('node_id', '')}/{s.get('project_id', 'default')}"))
 
 
 _register_methods()

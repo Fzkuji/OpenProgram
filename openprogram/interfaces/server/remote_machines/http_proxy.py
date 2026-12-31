@@ -34,7 +34,7 @@ from starlette.responses import JSONResponse, Response
 
 from openprogram.host._platform.asyncio import run_in_background
 from openprogram.host._platform.lean_imports import on_use
-from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+from openprogram.interfaces.server.remote_machines import forward, links
 from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
 
 # Imported where first used: binding the Worker's port does not load an HTTP client.
@@ -254,17 +254,15 @@ def resolve_remote_http_target(
     if isinstance(body_json, dict):
         refs.extend(body_json.get(key) for key in ("session_id", "conversation_session_id"))
     refs.append(session_header.strip() if isinstance(session_header, str) else None)
-    from .forward import _is_local
-
-    if any(isinstance(sid, str) and links.ambiguous(sid) and not _is_local(sid) for sid in refs):
+    if any(isinstance(sid, str) and links.ambiguous(sid) and not forward._is_local(sid) for sid in refs):
         return _AMBIGUOUS_SESSION, path, query_items, body_json
 
     machine_id: str | None = None
     rewritten_path = path
 
     def _session_owner(sid: str) -> str | None:
-        owner = links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid)
-        return None if owner is not None and _is_local(sid) else owner
+        owner = links.owner_of(sid)
+        return None if owner is not None and forward._is_local(sid) else owner
 
     if session_match is not None:
         raw_sid = unquote(session_match.group(1))
@@ -383,15 +381,6 @@ async def forward_http_request(
 
     machine = get_machine(machine_id)
     if machine is None or not machine.enabled or not is_paired(machine):
-        if await anyio.to_thread.run_sync(mesh_bridge.is_mesh_peer, machine_id):
-            return await mesh_bridge.proxy_http_via_mesh(
-                machine_id,
-                method,
-                path,
-                query_items,
-                headers,
-                body,
-            )
         return JSONResponse(
             {"detail": f"remote machine '{machine_id}' is unavailable"},
             status_code=503,
@@ -402,15 +391,6 @@ async def forward_http_request(
     if known and known in routes:
         routes = [known] + [route for route in routes if route != known]
     if not routes or not token:
-        if await anyio.to_thread.run_sync(mesh_bridge.is_mesh_peer, machine_id):
-            return await mesh_bridge.proxy_http_via_mesh(
-                machine_id,
-                method,
-                path,
-                query_items,
-                headers,
-                body,
-            )
         return JSONResponse(
             {"detail": f"remote machine '{machine_id}' has no route or credential"},
             status_code=503,
@@ -462,15 +442,6 @@ async def forward_http_request(
             headers=resp_headers,
         )
 
-    if await anyio.to_thread.run_sync(mesh_bridge.is_mesh_peer, machine_id):
-        return await mesh_bridge.proxy_http_via_mesh(
-            machine_id,
-            method,
-            path,
-            query_items,
-            headers,
-            body,
-        )
     return JSONResponse(
         {"detail": f"remote machine '{machine_id}' unreachable"},
         status_code=502,
@@ -577,8 +548,7 @@ class RemoteMachineHttpProxyMiddleware:
             ),
             None,
         )
-        resolved = await mesh_bridge.find_owner(
-            resolve_remote_http_target, path, query_items, session_header=session_header)
+        resolved = resolve_remote_http_target(path, query_items, session_header=session_header)
 
         buffered_body: bytes | None = None
         if (
@@ -605,8 +575,7 @@ class RemoteMachineHttpProxyMiddleware:
                     except (UnicodeDecodeError, ValueError):
                         parsed = None
                     if isinstance(parsed, dict):
-                        resolved = await mesh_bridge.find_owner(
-                            resolve_remote_http_target,
+                        resolved = resolve_remote_http_target(
                             path,
                             query_items,
                             body_json=parsed,

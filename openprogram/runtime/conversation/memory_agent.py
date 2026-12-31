@@ -78,15 +78,35 @@ async def _run_detached(session: AgentSession, prompt: str, system_prompt: str):
     )
 
 
-def _default_model(override: str | None) -> Model:
-    """The model a writer runs on.
+FAST_MODEL_PREFIX = "auto:fast"
 
-    ``override`` is the model asked for: the ``memory.writer.model``
-    setting, or the model the conversation being written was chatting
-    with. Without one (an organize pass, which belongs to no
-    conversation) it is the last used chat model, and when that does not
-    resolve, the default Agent's own model.
-    """
+
+def _select_fast_model(profile: dict[str, Any]) -> Model | None:
+    """Return the cheapest ready, allowed ``fast``-class model, or None."""
+    from openprogram.models.listing import auto_model
+    from openprogram.runtime.conversation.model_tools import resolve_model
+
+    try:
+        rows = auto_model.overview()
+    except Exception:  # noqa: BLE001 - fall back to session/default model
+        return None
+    for row in rows:
+        if (
+            row.get("class") == "fast"
+            and row.get("ready")
+            and row.get("allowed", True)
+            and row.get("provider")
+            and row.get("id")
+        ):
+            try:
+                return resolve_model(profile, f"{row['provider']}/{row['id']}")
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def _default_model_with_tier(override: str | None) -> tuple[Model, bool]:
+    """Resolve ``(model, used_fast_tier)`` for a memory writer/extractor."""
     from openprogram.runtime.conversation.model_tools import (
         load_agent_profile,
         resolve_model,
@@ -96,15 +116,40 @@ def _default_model(override: str | None) -> Model:
 
     spec = manager.get_default()
     profile = load_agent_profile(spec.id if spec is not None else "main")
+    if override and (
+        override == FAST_MODEL_PREFIX
+        or override.startswith(FAST_MODEL_PREFIX + "|")
+    ):
+        fallback_override = (
+            override.split("|", 1)[1].strip() or None
+            if "|" in override else None
+        )
+        fast = _select_fast_model(profile)
+        if fast is not None:
+            return fast, True
+        override = fallback_override
     if not override:
         pair = background_model()
         if pair:
             try:
-                return resolve_model(profile, f"{pair[0]}/{pair[1]}")
+                return resolve_model(profile, f"{pair[0]}/{pair[1]}"), False
             except Exception as exc:  # noqa: BLE001 - a stale pick: the Agent's own model
                 logger.info("memory writer: last used model %s/%s unavailable (%s)",
                             pair[0], pair[1], exc)
-    return resolve_model(profile, override)
+    return resolve_model(profile, override), False
+
+
+def _default_model(override: str | None) -> Model:
+    """The model a writer runs on.
+
+    ``override`` is the model asked for: ``memory.writer.extract_model``,
+    ``memory.writer.model``, ``auto:fast[|<fallback>]`` (cheapest ready fast
+    model for Phase-1 extraction with graceful fallback), or the model the
+    conversation being written was chatting with. Without one (an organize
+    pass, which belongs to no conversation) it is the last used chat model,
+    and when that does not resolve, the default Agent's own model.
+    """
+    return _default_model_with_tier(override)[0]
 
 
 def _fallback_models() -> list[Model]:
@@ -311,8 +356,17 @@ class OpenProgramAgent:
         *,
         stream_fn: Any | None = None,
     ) -> None:
+        self.used_fast_tier = False
+        is_fast_request = bool(
+            isinstance(model, str)
+            and (model == FAST_MODEL_PREFIX or model.startswith(FAST_MODEL_PREFIX + "|"))
+        )
         try:
-            self.model = _default_model(model)
+            if is_fast_request:
+                self.model, self.used_fast_tier = _default_model_with_tier(model)
+            else:
+                self.model = _default_model(model)
+                self.used_fast_tier = False
         except Exception as exc:
             # A writer model that no longer resolves is a stale setting or
             # a conversation's retired model, not a reason to stop writing

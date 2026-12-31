@@ -10,6 +10,7 @@ transcript rather than like knowledge.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from .backend import (
@@ -22,21 +23,17 @@ from .management.config import COMPACTION_BATCH_TOKENS, load_memory_config
 
 logger = logging.getLogger(__name__)
 
-# How much conversation to gather before asking the model to write it up.
-# Small enough that a long session is written in several passes rather
-# than one oversized call, large enough that a short exchange does not
-# trigger one at all.
-WRITE_TOKEN_THRESHOLD = 16_000
-
-
 #: Recall keeps a hit only when it holds at least this share of the
 #: message's content words (IDF-weighted, ``coverage`` of a result). Measured on
 #: a real 1,500-paragraph memory: hits about the subject asked after sit at
 #: 0.46-1.0, unrelated ones that BM25Plus still ranks in the top five at
 #: 0-0.30.
 RECALL_MIN_COVERAGE = 0.35
-#: ... and a score at least this share of the best hit's.
+#: Relative floor for pure BM25 rankings (normalized 0..1.47 scale).
 RECALL_RELATIVE_FLOOR = 0.6
+#: Per-channel BM25 lexical floor in hybrid RRF mode (evaluated against raw
+#: ``lexical_score`` rather than compressed RRF ``1/(60+rank)``).
+RECALL_LEXICAL_FLOOR = 0.55
 #: What one turn's recalled paragraphs may take, labels included.
 RECALL_MAX_BYTES = 2_500
 #: Seconds a turn waits for changed files to be indexed. A memory that takes
@@ -46,40 +43,155 @@ RECALL_WAIT = 1.0
 _failed_recalls: set[str] = set()
 
 
-def relevant(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The hits worth putting in front of a message, best first.
+def _hit_score(hit: dict[str, Any]) -> float:
+    for key in ("final_score", "similarity", "score"):
+        if isinstance(hit.get(key), (int, float)):
+            return float(hit[key])
+    return 0.0
 
-    A hit is kept when its score is within ``RECALL_RELATIVE_FLOOR`` of the
-    best one and, where the lexical ranking scored it, it covers
-    ``RECALL_MIN_COVERAGE`` of the message's content words. A hit only the
-    embedding ranking found has no coverage and is judged by its score.
+
+def partition_relevant(
+    hits: list[dict[str, Any]],
+    *,
+    min_similarity: float | None = None,
+    score_margin: float | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Partition ``hits`` into ``(kept, filtered_out)`` using channel-aware gates.
+
+    Each layer scores with its own statistics, so every layer is evaluated
+    independently:
+
+    - **Hybrid hits** (carrying ``matched_by``): evaluated per channel rather
+      than applying ``RECALL_RELATIVE_FLOOR`` to compressed RRF ``1/(60+rank)``
+      scores. A hit qualifies when either its BM25 channel passes coverage and
+      ``lexical_score >= top_lexical * RECALL_LEXICAL_FLOOR``, OR its embedding
+      channel passes the active model's calibrated ``min_similarity`` and sits
+      within ``score_margin`` of that layer's top cosine similarity.
+    - **Pure embedding hits** (no ``matched_by``, has ``similarity``, no
+      ``coverage``): evaluated against ``min_similarity`` and ``score_margin``.
+    - **Pure BM25 / legacy hits** (no ``matched_by``): kept when
+      ``score >= top * RECALL_RELATIVE_FLOOR`` and ``coverage >= RECALL_MIN_COVERAGE``.
     """
-    def score(hit: dict[str, Any]) -> float:
-        for key in ("final_score", "similarity", "score"):
-            if isinstance(hit.get(key), (int, float)):
-                return float(hit[key])
-        return 0.0
+    from .retrieval.embedding_model import resolve_model_spec
 
-    hits = [hit for hit in hits if hit.get("content")]
-    # Each layer scores with its own statistics, so each has its own best.
-    top: dict[Any, float] = {}
-    for hit in hits:
+    spec = None
+    if min_similarity is None or score_margin is None:
+        try:
+            spec = resolve_model_spec()
+        except Exception:  # noqa: BLE001
+            spec = None
+    eff_min_sim = (
+        float(min_similarity) if min_similarity is not None
+        else float(getattr(spec, "min_similarity", 0.45))
+    )
+    eff_margin = (
+        float(score_margin) if score_margin is not None
+        else float(getattr(spec, "score_margin", 0.10))
+    )
+
+    valid = [hit for hit in hits if hit.get("content")]
+    # Per-layer statistics.
+    top_score: dict[Any, float] = {}
+    top_lex: dict[Any, float] = {}
+    top_sim: dict[Any, float] = {}
+    for hit in valid:
         layer = hit.get("layer")
-        top[layer] = max(top.get(layer, 0.0), score(hit))
-    def _passes_quality(hit: dict[str, Any]) -> bool:
-        matched_by = hit.get("matched_by") or ()
-        if "embedding" in matched_by:
-            similarity = hit.get("similarity")
-            if isinstance(similarity, (int, float)) and float(similarity) < 0.25:
-                return float(hit.get("coverage", 0.0)) >= RECALL_MIN_COVERAGE
-            return True
-        return float(hit.get("coverage", 1.0)) >= RECALL_MIN_COVERAGE
+        top_score[layer] = max(top_score.get(layer, 0.0), _hit_score(hit))
+        lex = hit.get("lexical_score")
+        if isinstance(lex, (int, float)):
+            top_lex[layer] = max(top_lex.get(layer, 0.0), float(lex))
+        sim = hit.get("similarity")
+        if isinstance(sim, (int, float)):
+            top_sim[layer] = max(top_sim.get(layer, 0.0), float(sim))
 
-    return [
-        hit for hit in hits
-        if score(hit) >= top[hit.get("layer")] * RECALL_RELATIVE_FLOOR
-        and _passes_quality(hit)
-    ]
+    kept: list[dict[str, Any]] = []
+    filtered_out: list[dict[str, Any]] = []
+    for hit in valid:
+        layer = hit.get("layer")
+        matched_by = hit.get("matched_by") or ()
+        if matched_by:
+            lex_ok = False
+            emb_ok = False
+            lex_reason: str | None = None
+            emb_reason: str | None = None
+            if "bm25" in matched_by:
+                cov = float(hit.get("coverage", 1.0))
+                lex = hit.get("lexical_score")
+                if cov < RECALL_MIN_COVERAGE:
+                    lex_reason = "low_coverage"
+                elif isinstance(lex, (int, float)):
+                    layer_top_lex = top_lex.get(layer, 0.0)
+                    if layer_top_lex > 0.0 and float(lex) < layer_top_lex * RECALL_LEXICAL_FLOOR:
+                        lex_reason = "below_lexical_floor"
+                    else:
+                        lex_ok = True
+                else:
+                    # Synthetic hit without lexical_score: fall back to relative score.
+                    if _hit_score(hit) >= top_score.get(layer, 0.0) * RECALL_RELATIVE_FLOOR:
+                        lex_ok = True
+                    else:
+                        lex_reason = "below_relative_floor"
+            if "embedding" in matched_by:
+                sim = hit.get("similarity")
+                if isinstance(sim, (int, float)):
+                    sim_val = float(sim)
+                    layer_top_sim = top_sim.get(layer, sim_val)
+                    if sim_val < eff_min_sim:
+                        emb_reason = "low_similarity"
+                    elif sim_val < layer_top_sim - eff_margin:
+                        emb_reason = "below_similarity_margin"
+                    else:
+                        emb_ok = True
+                else:
+                    if _hit_score(hit) >= top_score.get(layer, 0.0) * RECALL_RELATIVE_FLOOR:
+                        emb_ok = True
+                    else:
+                        emb_reason = "below_relative_floor"
+            if lex_ok or emb_ok:
+                kept.append(hit)
+            else:
+                reason = (
+                    f"{lex_reason}+{emb_reason}"
+                    if lex_reason and emb_reason
+                    else (lex_reason or emb_reason or "below_channel_thresholds")
+                )
+                filtered_out.append({**hit, "filter_reason": reason})
+            continue
+
+        # Pure embedding result (no matched_by, has similarity, no lexical coverage).
+        if "similarity" in hit and "coverage" not in hit and isinstance(hit.get("similarity"), (int, float)):
+            sim_val = float(hit["similarity"])
+            layer_top_sim = top_sim.get(layer, sim_val)
+            if sim_val < eff_min_sim:
+                filtered_out.append({**hit, "filter_reason": "low_similarity"})
+            elif sim_val < layer_top_sim - eff_margin:
+                filtered_out.append({**hit, "filter_reason": "below_similarity_margin"})
+            else:
+                kept.append(hit)
+            continue
+
+        # Pure BM25 or legacy result.
+        layer_top = top_score.get(layer, 0.0)
+        if _hit_score(hit) < layer_top * RECALL_RELATIVE_FLOOR:
+            filtered_out.append({**hit, "filter_reason": "below_relative_floor"})
+        elif float(hit.get("coverage", 1.0)) < RECALL_MIN_COVERAGE:
+            filtered_out.append({**hit, "filter_reason": "low_coverage"})
+        else:
+            kept.append(hit)
+    return kept, filtered_out
+
+
+def relevant(
+    hits: list[dict[str, Any]],
+    *,
+    min_similarity: float | None = None,
+    score_margin: float | None = None,
+) -> list[dict[str, Any]]:
+    """The hits worth putting in front of a message, best first."""
+    kept, _dropped = partition_relevant(
+        hits, min_similarity=min_similarity, score_margin=score_margin,
+    )
+    return kept
 
 
 def recall_source(hit: dict[str, Any]) -> str:
@@ -266,6 +378,7 @@ class LocalMemoryBackend(MemoryBackend):
         *,
         session_id: str = "",
         tier: str | None = None,
+        context_terms: Sequence[str] | None = None,
     ) -> str:
         """Whatever memory bears on the turn about to run."""
         if not query or not query.strip():
@@ -288,7 +401,8 @@ class LocalMemoryBackend(MemoryBackend):
             return ""
         from .retrieval.bm25 import content_terms
 
-        if not content_terms(query):
+        extra_terms = [t for t in (context_terms or ()) if str(t).strip()]
+        if not content_terms(query) and not extra_terms:
             # "ok 继续" names nothing; whatever it matched would be noise.
             return ""
         try:
@@ -298,14 +412,17 @@ class LocalMemoryBackend(MemoryBackend):
             if config.retrieval_method == "agent":
                 return ""
             layers = read_layers(session_id)
-            found = layers.search(
-                query,
-                method=config.retrieval_method,
+            search_kwargs: dict[str, Any] = {
+                "method": config.retrieval_method,
                 # A wider pool, so the hits the floor drops leave room for
                 # the next relevant ones.
-                top_k=min(10, config.retrieval_top_k * 2),
-                wait=RECALL_WAIT,
-            )
+                "top_k": min(10, config.retrieval_top_k * 2),
+                "wait": RECALL_WAIT,
+                "filter_relevant": True,
+            }
+            if extra_terms:
+                search_kwargs["context_terms"] = extra_terms
+            found = layers.search(query, **search_kwargs)
         except Exception as exc:  # noqa: BLE001
             # The turn goes on without memory. An empty workspace gives no
             # error, so each kind of failure is told once in a process.
@@ -316,6 +433,7 @@ class LocalMemoryBackend(MemoryBackend):
             _failed_recalls.add(kind)
             logger.log(level, "nothing was recalled from memory: %s", exc)
             return ""
+        # Re-run relevant() defensively for callers/stubs that ignore filter_relevant.
         hits = relevant(found.get("results", []))[: config.retrieval_top_k]
         rendered, included = _render_recall_with_used(hits)
         if included:

@@ -26,6 +26,9 @@ per-file watch):
   open; a notice can also be dropped;
 * a full pass every ``RECONCILE_SECONDS``, for anything both missed.
 
+What an app archived or deleted is followed as soon as its list was read with a
+change of that kind (``Follower.shows_other``), and on every full pass.
+
 A wake costs what changed, not what there is. Each changed path names one
 conversation's file or what one app lists its conversations from
 (``app_files``); any other file under the folders wakes nothing, the
@@ -73,11 +76,9 @@ GATHER_SECONDS = 0.25
 HOT_SECONDS = 1.0
 #: How long after the last write a file is polled at ``HOT_SECONDS``.
 HOT_FAST_SECONDS = 60.0
-#: Polling cadence for files touched between ``HOT_FAST_SECONDS`` and ``HOT_WARM_WINDOW_SECONDS`` ago.
+#: Polling cadence for files that rested longer. The databases an app holds open are always looked
+#: at: what is archived there shows here after this long.
 HOT_WARM_SECONDS = 5.0
-HOT_WARM_WINDOW_SECONDS = 180.0
-#: Polling cadence for files touched between ``HOT_WARM_WINDOW_SECONDS`` and ``HOT_WINDOW_SECONDS`` ago.
-HOT_COOL_SECONDS = 15.0
 #: Bound the transcript work in a production wake so the loop can publish and handle new writes.
 SYNC_BATCH_SIZE = 12
 #: How many more a wake takes of those that stand as they were written here. Nothing of them is
@@ -167,20 +168,8 @@ class Writer:
         return changed
 
     def removals(self, standing: dict[str, Any]) -> set[str]:
-        """Flush deferred outbound archives, then archive here what the apps archived or deleted
-        (``Follower.standing``); the conversations here that changed."""
-        store = self.store or _default_store()
-        homes, flushed = standing["homes"], 0
-        try:
-            flushed = app_removals.flush_pending_outbound(store=store, **{
-                name: [Path(path) for path in where] if isinstance(where, list) else Path(where)
-                for name, where in homes.items()})
-        except Exception:  # noqa: BLE001 - tried again on the next full pass
-            _log.debug("pending outbound archive flush failed", exc_info=True)
-        if flushed:
-            # ``standing`` was read before: by it, one just taken out of its app's archive is
-            # still in there, and would be archived here again. The next full pass follows.
-            return set()
+        """Archive here what the apps archived or deleted (``Follower.standing``); the conversations
+        here that changed."""
         ids = {agent: set(standing["ids"].get(agent, ())) for agent in (*app_sync.APPS, CODEX)}
         verdicts = {agent: app_removals.listed(ids[agent]) for agent in (DEEPSEEK_HARNESS, CURSOR, HERMES)}
         for agent, archived in standing["archived"].items():
@@ -188,7 +177,7 @@ class Writer:
         # An unavailable Codex catalogue leaves its linked threads undecided,
         # including those sharing a conversation with a different app.
         verdicts.setdefault(CODEX, lambda _source_id, _entry: None)
-        return app_removals.follow(store, verdicts)
+        return app_removals.follow(self.store or _default_store(), verdicts, standing["read_at"])
 
 
 def _result_key(result: dict[str, Any]) -> list[str]:
@@ -226,6 +215,11 @@ class Follower:
         #: The conversation files the last listing of their app left out (a subagent's, an
         #: ``exec`` run's): written to, they list nothing again until the next full pass.
         self._left_out: set[str] = set()
+        #: What each app showed and had archived when it was last listed, when that was, and what
+        #: ``standing`` said last.
+        self._shows: dict[str, tuple[frozenset[str], Optional[frozenset[str]]]] = {}
+        self._read_at: dict[str, float] = {}
+        self._said_shows: dict[str, tuple[frozenset[str], Optional[frozenset[str]]]] = {}
         #: When each app was listed and what that took; when one is to be listed again.
         self._listed_at: dict[str, tuple[float, float]] = {}
         self._owed: dict[str, float] = {}
@@ -248,6 +242,7 @@ class Follower:
         self._hot_touched_at: dict[Path, float] = {}
         self._held: dict[Path, Optional[tuple[int, int]]] = {}
         self._held_touched_at: dict[Path, float] = {}
+        #: None while Codex's catalogue cannot be read.
         self._codex_archived: Optional[set[str]] = None
         self._codex_projects: list[dict[str, Any]] = []
         self._synced_codex_projects: Optional[tuple] = None
@@ -315,12 +310,7 @@ class Follower:
         ]
         if not ages:
             return HOT_SECONDS
-        newest = min(ages)
-        if newest <= HOT_FAST_SECONDS:
-            return HOT_SECONDS
-        if newest <= HOT_WARM_WINDOW_SECONDS:
-            return HOT_WARM_SECONDS
-        return HOT_COOL_SECONDS
+        return HOT_SECONDS if min(ages) <= HOT_FAST_SECONDS else HOT_WARM_SECONDS
 
     def next_due(self) -> Optional[float]:
         """When (``time.monotonic``) something that moved may be read again; None when nothing waits."""
@@ -374,8 +364,8 @@ class Follower:
             activity = self._write_all(self.steps(everything, paths, refresh))
         finally:
             self.sessions_changed, self.projects_changed = self.writer.take_changes()
-        if everything:
-            self.sessions_changed |= self._removals()
+        if everything or self.shows_other:
+            self.sessions_changed |= self.writer.removals(self.standing())
         return bool(self.sessions_changed), activity
 
     def _write_all(self, steps: Steps) -> Any:
@@ -439,7 +429,9 @@ class Follower:
                     self._owe(agent, now, spaced=agent not in _IN_DATABASE)
             else:
                 mine = self._by_file.get(agent, {}).get(path)
-                if mine:
+                if mine and _stat(path) is None:
+                    self._owe(agent, now, spaced=True)      # archived, deleted or moved in its app
+                elif mine:
                     keys |= mine
                 elif path not in self._left_out:
                     unknown.add(path)
@@ -463,7 +455,7 @@ class Follower:
     def _list(self, agent: str) -> None:
         """Take ``agent``'s conversations as it lists them now."""
         self._owed.pop(agent, None)
-        began = time.thread_time()
+        began, read_at = time.thread_time(), time.time()
         if agent == CODEX:
             found: list[Item] = self._threads()
         else:
@@ -477,6 +469,7 @@ class Follower:
             for path in _files(item):
                 files.setdefault(str(path), set()).add((agent, item.id))
         self._by_file[agent] = files
+        self._shows[agent], self._read_at[agent] = (frozenset(self._items[agent]), self._archived(agent)), read_at
         self._listed_at[agent] = (time.monotonic(), time.thread_time() - began)
 
     def _threads(self) -> list[Item]:
@@ -750,28 +743,32 @@ class Follower:
             yield from hand_out()
         return wanted
 
-    def _removals(self) -> set[str]:
-        return self.writer.removals(self.standing())
+    @property
+    def shows_other(self) -> bool:
+        """Whether an app shows other conversations, or has others archived, than ``standing`` said last."""
+        return self._shows != self._said_shows
 
     def standing(self) -> dict[str, Any]:
         """What the apps show now, for ``Writer.removals``: the conversations each lists, those it
-        archived where it says so, and the folders that says it of."""
-        archived = {ANTIGRAVITY: sorted(antigravity.archived_ids(self.antigravity_homes)),
-                    CLAUDE_CODE: sorted(app_sync.claude_archived)}
+        archived where it says so, and when that was read."""
+        self._said_shows = dict(self._shows)
         # An absent verdict leaves the conversation alone. An empty list is a
         # successful read and lets a missing file confirm an actual deletion.
-        if (threads := self._archived_threads()) is not None:
-            archived[CODEX] = sorted(threads)
         return {
-            "ids": {agent: sorted(items) for agent, items in self._items.items()},
-            "archived": archived,
-            "homes": {"codex_home": str(self.codex_home), "claude_app": str(self.claude_app),
-                      "claude_homes": [str(path) for path in self.claude_homes], "dsh_home": str(self.dsh_home),
-                      "antigravity_homes": [str(path) for path in self.antigravity_homes]},
+            "ids": {agent: sorted(ids) for agent, (ids, _) in self._shows.items()},
+            "archived": {agent: sorted(archived) for agent, (_, archived) in self._shows.items() if archived is not None},
+            "read_at": dict(self._read_at),
         }
 
-    def _archived_threads(self) -> Optional[set[str]]:
-        return self._codex_archived
+    def _archived(self, agent: str) -> Optional[frozenset[str]]:
+        """What ``agent`` has archived, for an app that says so; None where it does not, or could not be read."""
+        if agent == ANTIGRAVITY:
+            return frozenset(antigravity.archived_ids(self.antigravity_homes))
+        if agent == CLAUDE_CODE:
+            return app_sync.claude_archived
+        if agent == CODEX and self._codex_archived is not None:
+            return frozenset(self._codex_archived)
+        return None
 
     def _activity(self) -> dict[str, dict]:
         """What each conversation here being answered in its app is doing, by its session id."""

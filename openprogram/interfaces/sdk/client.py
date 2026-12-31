@@ -14,17 +14,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import urllib.parse
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Sequence
 
 from openprogram.interfaces.sdk import events as ev
 from openprogram.interfaces.sdk.connection import Connection, Endpoint, client_identity, resolve_endpoint
-from openprogram.interfaces.sdk._flat_names import install_flat_aliases
-from openprogram.interfaces.sdk.resources import ResourceNamespaces
 from openprogram.interfaces.sdk.turn_admission import ActiveRequests, TurnAdmission
 from openprogram.interfaces.send_refusal import SendAnswer, send_answer
-from openprogram.interfaces.sdk.resources._base import _quote
 from openprogram.interfaces.sdk.middleware import (
     MiddlewareChain,
     PartialObjectStreamParser,
@@ -702,7 +700,7 @@ class AsyncProgramRun(_Follower):
         self._listener = self._connection.listen(self._wants, bound=True)
         try:
             response = await self._connection.http(
-                "POST", f"/api/function/{_quote(self.name)}",
+                "POST", f"/api/function/{urllib.parse.quote(self.name, safe='')}",
                 {"kwargs": arguments, "session_id": self.session_id,
                  "client_request_id": uuid.uuid4().hex})
         except RequestError as exc:
@@ -1010,26 +1008,17 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
-class AsyncOpenProgram(ResourceNamespaces):
+class AsyncOpenProgram:
     """A client of one Worker.
 
     ``AsyncOpenProgram()`` reaches this profile's Worker and starts one if
     none runs (``start=False`` to only connect). ``url`` and ``token`` name
     another Worker, such as another computer's with the device credential
     its pairing gave. Use it as ``async with AsyncOpenProgram() as op:``.
-
-    Conversations (:meth:`session`, :meth:`run_program`) go over the
-    Worker's socket. Everything else is a resource namespace over HTTP:
-    ``op.sandboxes.create()``, ``op.workflows.runs.signal()``,
-    ``op.mesh.tunnels.open()`` (see :class:`ResourceNamespaces`).
-    ``socket=False`` leaves the socket closed until a conversation needs
-    it, for a script that only uses resources: entering the client then
-    only finds the Worker.
     """
 
     def __init__(self, *, url: str | None = None, token: str | None = None,
                  start: bool = True,
-                 socket: bool = True,
                  middlewares: Sequence[SDKMiddleware] = (),
                  auto_reconnect: bool = False,
                  max_reconnect_attempts: int = 5,
@@ -1041,18 +1030,12 @@ class AsyncOpenProgram(ResourceNamespaces):
         self._auto_reconnect = bool(auto_reconnect)
         self._max_reconnect_attempts = int(max_reconnect_attempts)
         self._reconnect_base_delay_s = float(reconnect_base_delay_s)
-        self._socket = bool(socket)
         self._connection: Connection | None = None
         self._active_requests: ActiveRequests = {}
-        self._http_only: Connection | None = None
         self._lock: asyncio.Lock | None = None
-        self._attach_resources()
 
     async def __aenter__(self) -> "AsyncOpenProgram":
-        if self._socket:
-            await self._connected()
-        else:
-            await self._http_connection()
+        await self._connected()
         return self
 
     async def __aexit__(self, *_exc: Any) -> None:
@@ -1075,24 +1058,6 @@ class AsyncOpenProgram(ResourceNamespaces):
                 self._connection = connection
             return self._connection
 
-    async def _http_connection(self) -> Connection:
-        """The connection an HTTP request goes through.
-
-        The socket's once it is open; without ``socket=False`` the socket
-        opens for it. With ``socket=False`` and no socket yet, one that only
-        makes HTTP requests.
-        """
-        if self._connection is not None or self._socket:
-            return await self._connected()
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        async with self._lock:
-            if self._http_only is None:
-                endpoint: Endpoint = await asyncio.to_thread(
-                    resolve_endpoint, self._url, self._token, start=self._start)
-                self._http_only = Connection(endpoint)
-            return self._http_only
-
     @property
     def server(self) -> dict:
         """Who the Worker says it is: ``name``, ``version``, ``protocol``, ``capabilities``."""
@@ -1100,7 +1065,6 @@ class AsyncOpenProgram(ResourceNamespaces):
 
     async def close(self) -> None:
         """Close the socket; the client may be used again and reconnects."""
-        self._http_only = None
         if self._connection is not None:
             await self._connection.close()
             self._connection = None
@@ -1199,7 +1163,5 @@ class AsyncOpenProgram(ResourceNamespaces):
         await turn._attach(execution_id, after_sequence)
         return turn
 
-
-install_flat_aliases(AsyncOpenProgram, ResourceNamespaces, blocking=False)
 
 __all__ = ["AsyncOpenProgram", "AsyncProgramRun", "AsyncSession", "AsyncTurn"]

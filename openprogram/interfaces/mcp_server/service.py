@@ -1027,7 +1027,7 @@ class MCPService:
             {
                 "uri": "openprogram://workspace/status",
                 "name": "workspace-status",
-                "description": "Current workspace metadata and P2P mesh status",
+                "description": "Current workspace metadata",
                 "mimeType": "application/json",
             },
         ]
@@ -1067,7 +1067,7 @@ class MCPService:
                 {
                     "uriTemplate": "openprogram://workspace/{workspace_id}/status",
                     "name": "workspace-status",
-                    "description": "Workspace and mesh status snapshot",
+                    "description": "Workspace status snapshot",
                     "mimeType": "application/json",
                 },
                 {
@@ -1118,7 +1118,7 @@ class MCPService:
             try:
                 from openprogram.extensions.skills.loader import offered_skills
 
-                for sk in offered_skills(workspace_id=ws_id):
+                for sk in offered_skills():
                     skills_payload.append(
                         {
                             "name": sk.name,
@@ -1150,13 +1150,6 @@ class MCPService:
                 "org_id": org_id,
                 "logging_level": self._logging_level,
             }
-            try:
-                from openprogram.operations.mesh.coordinator import get_mesh_coordinator
-
-                coord = get_mesh_coordinator()
-                status_doc["mesh_peers"] = len(coord.list_peers()) if coord is not None else 0
-            except Exception:
-                status_doc["mesh_peers"] = 0
             return {
                 "contents": [
                     {
@@ -1202,7 +1195,7 @@ class MCPService:
                 from openprogram.extensions.skills.loader import offered_skills
 
                 matched = next(
-                    (s for s in offered_skills(workspace_id=ws_id) if s.name == skill_name),
+                    (s for s in offered_skills() if s.name == skill_name),
                     None,
                 )
             except Exception:
@@ -1222,7 +1215,6 @@ class MCPService:
         raise _mcp_error(-32001, f"Resource not found: {clean}")
 
     def _collect_prompts(self) -> list[dict[str, Any]]:
-        ws_id, _org_id, _is_owner = self._resolve_scope()
         prompts: list[dict[str, Any]] = [
             {
                 "name": "code-review",
@@ -1251,7 +1243,7 @@ class MCPService:
         try:
             from openprogram.extensions.skills.loader import offered_skills
 
-            for sk in offered_skills(workspace_id=ws_id):
+            for sk in offered_skills():
                 pname = f"skill:{sk.name}"
                 if pname in seen:
                     continue
@@ -1282,7 +1274,6 @@ class MCPService:
         if not clean:
             raise _mcp_error(-32602, "prompt name is required")
         args = {str(k): str(v) for k, v in (arguments or {}).items() if v is not None}
-        ws_id, _org_id, _is_owner = self._resolve_scope()
 
         if clean == "code-review":
             target = args.get("target")
@@ -1324,7 +1315,7 @@ class MCPService:
             try:
                 from openprogram.extensions.skills.loader import offered_skills
 
-                matched = next((s for s in offered_skills(workspace_id=ws_id) if s.name == skill_name), None)
+                matched = next((s for s in offered_skills() if s.name == skill_name), None)
             except Exception:
                 matched = None
             if matched is None:
@@ -1363,11 +1354,10 @@ class MCPService:
             if "session_id" in uri or arg_name == "session_id":
                 candidates = [s["id"] for s in self._accessible_sessions(limit=200)]
             elif "skill" in uri or arg_name == "name":
-                ws_id, _org, _own = self._resolve_scope()
                 try:
                     from openprogram.extensions.skills.loader import offered_skills
 
-                    candidates = [s.name for s in offered_skills(workspace_id=ws_id)]
+                    candidates = [s.name for s in offered_skills()]
                 except Exception:
                     candidates = []
             elif "workspace_id" in uri or arg_name == "workspace_id":

@@ -35,10 +35,10 @@ Run live dev-agent evaluation (incurs API cost):
 
 ```sh
 # Via headless openprogram --print driver
-PYTHONPATH="$PWD" .venv/bin/python -m scripts.benchmarks.sdk_authoring.run --mode live --profile dev --timeout 300
+PYTHONPATH="$PWD" .venv/bin/python -m scripts.benchmarks.sdk_authoring.run --mode live --timeout 300
 
-# Or via a running OpenProgram Worker (e.g. dev instance on port 18200)
-PYTHONPATH="$PWD" .venv/bin/python -m scripts.benchmarks.sdk_authoring.run --mode live --base-url http://127.0.0.1:18200 --timeout 300
+# Or via a running OpenProgram Worker (port 18100)
+PYTHONPATH="$PWD" .venv/bin/python -m scripts.benchmarks.sdk_authoring.run --mode live --base-url http://127.0.0.1:18100 --timeout 300
 ```
 
 ## Task Suite

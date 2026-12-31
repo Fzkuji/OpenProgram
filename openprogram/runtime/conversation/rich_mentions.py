@@ -330,12 +330,9 @@ def _repo_index_ready(root: Path) -> tuple[bool, bool]:
         is_repo_index_warming,
         repo_index_db_path,
     )
-    from openprogram.state.relational import configured_relational_dialect
 
     if is_repo_index_warming(root):
         return False, True
-    if configured_relational_dialect() == "postgres":
-        return True, False
     db_file = repo_index_db_path(root)
     try:
         if db_file.is_file() and db_file.stat().st_size > 0:

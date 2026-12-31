@@ -2,13 +2,15 @@
 <meta name="description" content="Edit Memory documents, read their history, and see what happens when automatic writing or format checks fail.">
 <meta name="covers" content="openprogram/state/memory/ apps/web/components/memory/">
 <h1>Read and edit Memory</h1>
-<p>Open <strong>History → Memory</strong> and select a topic. Documents and Core source records open in Preview; <strong>Edit</strong> changes the Markdown. There are no save controls.</p>
+<p>Open <strong>History → Memory</strong> and select a topic. The Memory view has five sections: <strong>Topics</strong>, <strong>Timeline</strong>, <strong>Recent</strong>, <strong>Core</strong>, and <strong>Recall</strong>. A collapsible health strip above the sections shows writer status, topic/block counts, and one-click <strong>Write now</strong> / <strong>Organize now</strong> actions. Documents and Core source records open in Preview; <strong>Edit</strong> changes the Markdown. There are no save controls.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Saving</th><td>Each edit goes to this browser's draft storage and is queued for file persistence. Writes are serialized, so an earlier response cannot overwrite newer typing.</td></tr>
 <tr><th scope="row">Undo</th><td>Cmd+Z or Ctrl+Z. Redo: Cmd+Shift+Z, Ctrl+Shift+Z or Ctrl+Y. Autosave keeps undo history while the app stays open.</td></tr>
 <tr><th scope="row">Conflict or rejection</th><td>The draft stays and the error shows. <strong>Review latest</strong> compares saved text with the draft in History; <strong>Replace latest with this draft</strong> retries against that version. A further concurrent change is still rejected.</td></tr>
+<tr><th scope="row">Core budget &amp; pinning</th><td>The <strong>Core</strong> tab shows stripped token usage against <code translate="no">memory.core.max_tokens</code> (citation footnotes do not count), flags dropped Core blocks or <code translate="no">MEMORY.md</code> map truncation, and lets you pin or unpin individual Core blocks so standing rules always stay injected first.</td></tr>
+<tr><th scope="row">Recall tester</th><td>The <strong>Recall</strong> tab tests any query against BM25, Semantic, Hybrid, or Auto retrieval, showing per-hit scores, active encoder details, and why filtered candidates were dropped; clicking a result jumps directly to its Topic block.</td></tr>
 </tbody>
 </table>
 <h2 id="history">History</h2>
@@ -77,4 +79,7 @@
 <summary>Workspaces with a sources folder</summary>
 <p>On first use, an older workspace's <code translate="no">sources/</code> footnotes are rewritten to chat links and the folder is removed, in one commit, <code translate="no">memory: cite chats directly</code>. Git history keeps the old copy.</p>
 </details>
+<h2 id="tools-and-cli">Agent tools and CLI diagnostics</h2>
+<p>Models have direct resident access to <code translate="no">memory_search</code>, <code translate="no">memory_get</code>, and <code translate="no">memory_update</code> (supporting both shorthand <code translate="no">remember</code> / <code translate="no">forget_id</code> and structured <code translate="no">memory_changes</code>), paired with <code translate="no">search_sessions</code>, <code translate="no">list_sessions</code>, and <code translate="no">read_conversation(find=…, around_message_id=…)</code> to search lossless raw chat history across OpenProgram and imported harnesses.</p>
+<p>In the terminal, <code translate="no">openprogram memory</code> accepts <code translate="no">--project &lt;id|name&gt;</code> and <code translate="no">--all</code> across verbs, including <code translate="no">doctor [--fix]</code> (parse errors, leaked lock files, stale <code translate="no">facts.db</code>, English-only embedding warning, Core drops), <code translate="no">core</code>, <code translate="no">recall --explain</code>, <code translate="no">flush</code>, and <code translate="no">reindex</code>.</p>
 <p class="next">Agent-specific memory modes and spaces: <a href="agents.html">Agents</a></p>

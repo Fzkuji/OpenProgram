@@ -357,7 +357,7 @@ def test_the_forked_prompt_says_it_is_not_the_users_request(monkeypatch):
         messages=messages, model=MODEL, fork=_source(), keep_recent_tokens=10,
         context_window=200_000))
     assert summary.summary_text == sectioned()
-    assert asked == [FORK_SUMMARY_PROMPT]
+    assert len(asked) == 1 and asked[0].startswith(FORK_SUMMARY_PROMPT)
     head = FORK_SUMMARY_PROMPT.split(SUMMARY_PROMPT)[0]
     assert "not from the user" in head
     assert "Leave this message out of every section" in head

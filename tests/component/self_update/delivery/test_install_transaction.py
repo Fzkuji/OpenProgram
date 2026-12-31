@@ -1,4 +1,5 @@
 """Exercise durable installer transactions on fixture Apps, never the live App."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -91,6 +92,17 @@ def version(app):
     return plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
 
 
+def _tree_digest(root):
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        digest.update(f"{path.relative_to(root)}\0{path.lstat().st_mode}\0".encode())
+        if path.is_symlink():
+            digest.update(os.readlink(path).encode())
+        elif path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def phase(transaction):
     return json.loads((transaction / "transaction.json").read_text())["phase"]
 
@@ -113,8 +125,6 @@ def test_reopen_identity_is_frozen_before_activation_and_survives_rollback(insta
 
 
 def test_reopen_arguments_cannot_supply_url_or_override_an_existing_transaction(installation):
-    from openprogram.operations.self_update.control.supervisor import _tree_digest
-
     run, candidate, target, _ = installation
     tx = prepare(run, candidate)
     before = _tree_digest(target), _tree_digest(tx)
@@ -134,8 +144,6 @@ def test_reopen_arguments_cannot_supply_url_or_override_an_existing_transaction(
 
 @pytest.mark.parametrize("invalid", [None, True, "", "https://example.com", "su_a/../b"])
 def test_reopen_journal_rejects_invalid_identity_without_activation(installation, invalid):
-    from openprogram.operations.self_update.control.supervisor import _tree_digest
-
     run, candidate, target, _ = installation
     tx = prepare(run, candidate)
     journal = tx / "transaction.json"
@@ -290,7 +298,6 @@ def test_live_installer_lock_is_not_removed(installation):
 @pytest.mark.parametrize("terminal", ["prepared", "committed", "rolled_back"])
 @pytest.mark.parametrize("mode", ["--verify-terminal:", "--restart-terminal:"])
 def test_terminal_identity_check_is_read_only_and_phase_bound(installation, terminal, mode):
-    from openprogram.operations.self_update.control.supervisor import _tree_digest
     run, candidate, target, _ = installation
     tx = prepare(run, candidate)
     if terminal != "prepared":
@@ -310,15 +317,13 @@ def test_terminal_identity_check_is_read_only_and_phase_bound(installation, term
 
 @pytest.mark.parametrize("restart", ["hot", "worker"])
 def test_restart_mode_is_journaled_and_survives_activation_and_rollback(installation, restart):
-    from openprogram.operations.self_update.control.commit_intent import read_journal
-
     run, candidate, target, _ = installation
     result = run("--reopen-update=su_fixture", f"--restart={restart}", "--prepare", candidate)
     tx = Path(next(line.partition("=")[2] for line in result.stdout.splitlines()
                    if line.startswith("OPENPROGRAM_TRANSACTION_DIR=")))
-    assert read_journal(tx)["restart"] == restart
+    assert json.loads((tx / "transaction.json").read_text())["restart"] == restart
     run("--activate", tx)
-    assert version(target) == "0.6.2" and read_journal(tx)["restart"] == restart
+    assert version(target) == "0.6.2" and json.loads((tx / "transaction.json").read_text())["restart"] == restart
     run("--rollback", tx)
     assert version(target) == "0.6.1" and phase(tx) == "rolled_back"
 

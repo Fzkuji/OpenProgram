@@ -87,9 +87,7 @@ METHODS = frozenset({
 STORE, IMPORT = "store ", "import "
 _STORE_GETTER = re.compile(r"_?(?:get|open|default|active)_(?:\w+_)?(?:store|db|database|ledger)$")
 #: Not named like stores, and open a database when they are made or first used.
-_ALSO_STORES = frozenset({
-    "get_abac_policy_engine", "get_dlp_engine", "get_prompt_rollout_manager", "get_sandbox_manager",
-})
+_ALSO_STORES = frozenset({"get_dlp_engine"})
 #: The Worker imports these before it listens; what they import with them is loaded too.
 _START = ("openprogram.interfaces.server.server",)
 _START_FUNCTIONS = ("create_app", "start_server")

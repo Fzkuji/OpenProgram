@@ -1757,70 +1757,19 @@ def test_a_scheduled_result_waits_in_the_inbox_until_its_conversation_is_opened(
     assert [item for item in pending.items() if item["session_id"] == sid] == []
 
 
-@pytest.fixture
-def desktop_fallback(monkeypatch, _no_system_notifications):
-    """The real fallback with a short wait: ``posted`` fills, ``settle`` waits for it."""
-    import threading
+def test_the_owner_is_told_of_a_report_unless_the_agent_keeps_its_kind_quiet(agent, world, monkeypatch):
     from openprogram.runtime import interface_link
-    from openprogram.runtime.scheduler import reminders
 
-    posted = []
-    monkeypatch.setattr(runtime, "_system_notification_fallback", _no_system_notifications.report_fallback)
-    monkeypatch.setattr(reminders, "SHOWN_WAIT_S", 0.05)
-    monkeypatch.setattr(reminders, "system_notify", lambda title, message: posted.append((title, message)) or True)
-    monkeypatch.setattr(interface_link, "session_on_screen", lambda _sid: False)
-
-    def settle():
-        for thread in threading.enumerate():
-            if thread.name == "system-notify-fallback":
-                thread.join(10)
-    return SimpleNamespace(posted=posted, settle=settle, reminders=reminders, interface_link=interface_link)
-
-
-def test_a_report_nobody_answers_posts_one_system_notification(agent, world, desktop_fallback):
-    enable(agent)
+    told = []
+    monkeypatch.setattr(interface_link, "tell_owner",
+                        lambda kind, key, body, **more: told.append((kind, key, body, more["session_id"])))
+    enable(agent, notify={"done": {"desktop": False, "channels": True}})
     sid = world["db"].create_session("c1", agent)
-    row = runtime.report(sid, "Build broke", "details")
-    desktop_fallback.settle()
-    assert desktop_fallback.posted == [(runtime._agent(agent).name or agent, "Build broke")]
-    assert row["id"] not in desktop_fallback.reminders._shown
-
-
-def test_a_scheduled_report_nobody_answers_posts_one_system_notification(agent, world, desktop_fallback):
-    enable(agent)
-    sid = world["db"].create_session("c1", agent)
-    assert runtime.report_scheduled(sid, "task-1", "Morning digest", "Three new items")
-    desktop_fallback.settle()
-    assert [message for _title, message in desktop_fallback.posted] == ["Morning digest"]
-
-
-def test_an_app_answer_stops_the_system_notification(agent, world, monkeypatch, desktop_fallback):
-    enable(agent)
-    sid = world["db"].create_session("c1", agent)
-    reminders = desktop_fallback.reminders
-    monkeypatch.setattr(reminders, "SHOWN_WAIT_S", 5)
-    monkeypatch.setattr(runtime, "_broadcast", lambda frame: frame["type"] == "always_on_report"
-                        and reminders.shown(frame["data"]["report"]["id"]))
-    runtime.report(sid, "Build broke", "details")
-    desktop_fallback.settle()
-    assert desktop_fallback.posted == []
-
-
-def test_desktop_notice_off_posts_no_system_notification(agent, world, desktop_fallback):
-    enable(agent, notify={"finding": {"desktop": False, "channels": True}})
-    sid = world["db"].create_session("c1", agent)
-    runtime.report(sid, "Minor", "")
-    desktop_fallback.settle()
-    assert desktop_fallback.posted == []
-
-
-def test_a_conversation_on_screen_gets_no_system_notification(agent, world, monkeypatch, desktop_fallback):
-    enable(agent)
-    sid = world["db"].create_session("c1", agent)
-    monkeypatch.setattr(desktop_fallback.interface_link, "session_on_screen", lambda _sid: True)
-    runtime.report(sid, "Build broke", "details")
-    desktop_fallback.settle()
-    assert desktop_fallback.posted == []
+    found = runtime.report(sid, "Build broke", "details")
+    asked = runtime.report(sid, "Merge?", "", kind="approval")
+    runtime.report(sid, "Minor", "", kind="done")
+    assert told == [("report", f"report:{found['id']}", "Build broke", sid),
+                    ("attention", f"report:{asked['id']}", "Merge?", sid)]
 
 
 def test_a_report_waits_for_the_running_turn(agent, world, monkeypatch):

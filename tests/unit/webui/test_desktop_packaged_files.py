@@ -3,8 +3,7 @@ be packed by apps/desktop/package.json build.files, or app.asar ships incomplete
 the app dies at launch with "Cannot find module".
 
 An entry in build.files is one file ("main.js") or a whole folder ("main/**",
-dotfiles included), the same expansion apps/desktop/tests/packaged-files.js and
-package-incremental-app.sh make.
+dotfiles included), the same expansion apps/desktop/tests/packaged-files.js makes.
 """
 
 from __future__ import annotations
@@ -93,13 +92,3 @@ def test_packaged_files_include_preload_and_shell_integration():
     for name in (".zshenv", ".zprofile", ".zshrc", ".zlogin", "hooks.zsh", "hooks.bash"):
         assert f"main/terminal/shell-integration/{name}" in packaged
     assert not any(name.startswith(("tests/", "scripts/")) for name in packaged)
-
-
-def test_packaging_scripts_expand_folder_entries():
-    """The asar repacker expands "folder/**", replaces main/ whole and drops
-    top-level modules from before the move into main/."""
-    text = (DESKTOP / "scripts" / "package-incremental-app.sh").read_text(encoding="utf-8")
-    assert '"/**"' in text
-    assert 'rm -rf "$desktop_stage/main"' in text
-    assert 'for staged_module in "$desktop_stage"/*.js; do' in text
-    assert 'rm -rf "$desktop_stage/tab-transfer" "$desktop_stage/shell-integration"' in text

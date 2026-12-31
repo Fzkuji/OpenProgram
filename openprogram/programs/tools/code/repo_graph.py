@@ -166,19 +166,6 @@ def _repo_code_graph_impl(
             "action must be one of: search_symbols, hybrid_search, semantic_search, "
             "find_references, call_graph, impact_analysis, refresh, repo_map"
         )
-    if isinstance(root, str) and root.strip().startswith("mesh://"):
-        from openprogram.programs.tools.files._remote import _mesh_backend
-
-        backend, mtarget, _canon = _mesh_backend(root)
-        return backend.code_graph(
-            act,
-            query,
-            rel_path=mtarget.rel_path,
-            kind=kind,
-            depth=depth,
-            limit=limit,
-            changed_files=list(changed_files) if changed_files is not None else None,
-        )
     boundary = allowed_root if allowed_root is not None else _resolve_allowed_root()
     base = Path(boundary).resolve() if boundary is not None else None
     target = Path(drive_path(root)).resolve() if root else (base if base is not None else Path(os.getcwd()).resolve())

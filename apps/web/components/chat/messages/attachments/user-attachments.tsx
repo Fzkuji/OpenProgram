@@ -9,8 +9,8 @@
  * (inbound Telegram / Discord / Slack), or produced by the agent and
  * registered with ``send_file``. Whichever it was, the message carries
  * the same one-line ``[attachment: paper.pdf (pdf, 1531 KB) @json "/abs/path"]``
- * mention. The agent reads the file on demand with its ``read`` / ``pdf``
- * tools — the file body never enters the prompt.
+ * mention. The agent reads the file on demand with its ``read``
+ * tool — the file body never enters the prompt.
  *
  * Rendering that mention raw in the bubble shows the user ``[attachment:
  * …]`` markers (and, for older chats, inlined ``<file>`` bodies) mixed
@@ -19,7 +19,7 @@
  * typed text clean. The mentions are read out of ``msg.content`` by
  * ``parseAttachments`` in lib/chat/transcript/message-attachments.ts.
  */
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { Folder } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -28,8 +28,13 @@ import { absRawFileUrl } from "@/lib/files/files-shared";
 import { isImageAttachment, type ParsedAttachment } from "@/lib/chat/transcript/message-attachments";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import type { AudioAttachment } from "@/lib/chat/transcript/model/rows";
 import { AttachmentPreview } from "./attachment-preview";
 import { useRowSessionId } from "../list/transcript-view-scope";
+
+const AudioAttachmentList = lazy(() =>
+  import("./audio-attachment-card").then((m) => ({ default: m.AudioAttachmentList })),
+);
 
 const COLLAPSED_GRID_LIMIT = 4;
 
@@ -76,11 +81,15 @@ function AttachIcon({
  *  and subtle Finder-style file cards for UserBubble. */
 export function AttachmentChips({
   items,
+  audioAttachments,
+  msgId,
   sessionId: ownerSessionId,
   pendingPreviews,
   variant = "compact",
 }: {
   items: ParsedAttachment[];
+  audioAttachments?: readonly AudioAttachment[];
+  msgId?: string;
   sessionId?: string | null;
   pendingPreviews?: ReadonlyMap<string, string>;
   variant?: "compact" | "detached";
@@ -92,7 +101,13 @@ export function AttachmentChips({
   const [brokenImages, setBrokenImages] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedGallery, setExpandedGallery] = useState(false);
 
-  if (items.length === 0) return null;
+  const audioList = audioAttachments ?? [];
+  const audioPaths = new Set(audioList.map((a) => a.path).filter((p): p is string => Boolean(p)));
+  const visibleItems = audioPaths.size > 0
+    ? items.filter((item) => !audioPaths.has(item.path) && !(item.sourcePath && audioPaths.has(item.sourcePath)))
+    : items;
+
+  if (visibleItems.length === 0 && audioList.length === 0) return null;
 
   const markBroken = (key: string) => {
     setBrokenImages((prev) => {
@@ -103,7 +118,7 @@ export function AttachmentChips({
     });
   };
 
-  const previewable = items.filter((item): item is ParsedAttachment & { path: string } => Boolean(item.path));
+  const previewable = visibleItems.filter((item): item is ParsedAttachment & { path: string } => Boolean(item.path));
   const openIndex = open ? Math.max(0, previewable.indexOf(open as ParsedAttachment & { path: string })) : 0;
 
   const previewModal = open ? (
@@ -121,7 +136,7 @@ export function AttachmentChips({
     const images: { item: ParsedAttachment; key: string; src: string }[] = [];
     const files: { item: ParsedAttachment; key: string }[] = [];
 
-    items.forEach((a, i) => {
+    visibleItems.forEach((a, i) => {
       const key = `${a.filename}-${i}`;
       const isImage = isImageAttachment(a) && !brokenImages.has(key);
       const src = a.path
@@ -299,6 +314,12 @@ export function AttachmentChips({
           </div>
         ) : null}
 
+        {audioList.length > 0 ? (
+          <Suspense fallback={null}>
+            <AudioAttachmentList items={audioList} sessionId={sessionId} msgId={msgId} />
+          </Suspense>
+        ) : null}
+
         {previewModal}
       </div>
     );
@@ -306,7 +327,7 @@ export function AttachmentChips({
 
   return (
     <div className="user-attachments">
-      {items.map((a, i) => {
+      {visibleItems.map((a, i) => {
         const key = `${a.filename}-${i}`;
         const label = a.meta || text("file", "文件");
         const isImage = isImageAttachment(a);

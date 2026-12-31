@@ -52,6 +52,8 @@ author: ...
 <tr><th scope="row">Editing here</th><td>A trusted skill edited on its page stays trusted; an edit does not make an untrusted one trusted</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE</code></th><td>Defaults to <code translate="no">warn</code> for remote-cache and remote Library skills (logs a warning on mismatch); set <code translate="no">strict</code> to refuse mismatched texts. Does not apply to a project's skills when folder review is enabled</td></tr>
 <tr><th scope="row">Remote cache</th><td>Pinned when installed, updated or first opened. A changed file warns by default, or waits for trust again under <code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=strict</code></td></tr>
+<tr><th scope="row">Check at install</th><td><code translate="no">state/safeguards/skill_scanner.py</code> goes once through the files a remote skill or a skill of a remote Library brings when it is installed or updated: text that sends keys or private files away, starts by itself, takes administrator rights, runs downloaded or encoded code, or tells the model to ignore its instructions or act without approval</td></tr>
+<tr><th scope="row">What the check found</th><td>The findings are kept with the pin (<code translate="no">held</code>); the skill waits on its page, which lists each with file and line, until it is trusted. Unchanged files are not checked again. Listing skills, building a turn and the <code translate="no">/</code> menu read no file for it. The user's own skills and those of a project are never checked. <code translate="no">skills.install_scan_policy</code>: <code translate="no">block</code> (default), <code translate="no">warn</code> (log only), <code translate="no">off</code></td></tr>
 </tbody>
 </table>
 <p>One function, <code translate="no">extension_link.offered_skills</code>, gives the list to the prompt, to programs, to the <code translate="no">skill</code> tool and to the context figures: the trusted skills, minus those switched off on the Skills page (<code translate="no">skills.json</code>) and those the Agent's <code translate="no">skills</code> field rejects (<a href="../../extension-gating/README.html">extension gating</a>). What the tool opens is what the prompt lists.</p>
@@ -112,8 +114,8 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Trust</th><th scope="col">Loading</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">verified</code>, <code translate="no">community</code> (default)</th><td>Contents mount. Hooks and MCP servers run as their own processes. Unlisted installed plugins default to <code translate="no">community</code>; local edits to pinned plugins warn by default (<code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code>) and refuse under <code translate="no">strict</code></td></tr>
-<tr><th scope="row"><code translate="no">untrusted</code></th><td>Explicit downgrade only; not enabled. Stored in <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
+<tr><th scope="row"><code translate="no">verified</code>, <code translate="no">community</code> (default)</th><td>Contents mount. Hooks and MCP servers run as their own processes. Unlisted installed plugins default to <code translate="no">community</code>; local edits to pinned plugins warn once by default (<code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code>), are checked once and pinned as they are, and refuse under <code translate="no">strict</code></td></tr>
+<tr><th scope="row"><code translate="no">untrusted</code></th><td>Not enabled. Set by an explicit downgrade, or when the check of an npm or git install finds something (the check of <a href="#project-skills">remote skills</a>); turning the plugin on then shows the reason and asks once. A plugin linked from a folder is not checked. Stored in <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
 </tbody>
 </table>
 <p class="note">A manifest naming code is refused; code that adds tools or a UI is an <a href="../../function/program-model.html#4-plugins">application</a>. With no code in the worker there is no in-process or RPC mode.</p>
@@ -143,7 +145,7 @@ author: ...
 <tr><th scope="row">POST, PUT</th><td><code translate="no">/api/skills</code>, <code translate="no">/api/skills/{name}</code></td><td>Create among the user's own; edit</td></tr>
 <tr><th scope="row">DELETE</th><td><code translate="no">/api/skills/{name}</code></td><td>Project, user or remote cache only</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/toggle</code></td><td>Enable or disable</td></tr>
-<tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/trust</code></td><td><code translate="no">{project_id, source, sha256}</code> trusts the text shown; <code translate="no">trusted: false</code> withdraws it from a project's skill</td></tr>
+<tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/trust</code></td><td><code translate="no">{project_id, source, sha256}</code> trusts the text shown, of any source; <code translate="no">trusted: false</code> withdraws it from a project's skill</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/invoke-trace</code></td><td>Injection record of the last invocation</td></tr>
 <tr><th scope="row">GET, POST</th><td><code translate="no">/api/skills/discovery/sources</code></td><td>List or add remote indexes</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/discovery/pull</code></td><td>Pull one skill into the cache</td></tr>

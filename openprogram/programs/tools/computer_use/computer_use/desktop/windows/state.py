@@ -9,7 +9,7 @@ from openprogram.models.providers.shared.image_scaling import screenshot_scale
 from ..cross_platform import audio
 from ..cross_platform import ocr
 from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, NotDispatched, claim_line, claimed,
-    ComputerUseError, Observation, Report, check_cancelled, save_recording, window_node_count)
+    ComputerUseError, Observation, Report, TREE_NOT_READ, check_cancelled, save_recording, window_node_count)
 from ..cross_platform.tree import diff, leave_out, number, role_name, snapshot
 from .formats import png_encode
 from .win32 import (App, BUSY_MAX, MAX_NODES, QUICK_NODES, RANGE_VALUE, SETTLE_MAX, SETTLE_MIN, Win,
@@ -138,7 +138,7 @@ class WindowReading:
                 previous.size = (frame[2], frame[3]) if frame else previous.size
                 previous.scale, previous.has_screenshot = scale, image is not None
                 previous.text_boxes = _read_text(image) if previous.sparse else []
-                lines += ["", "Tree not read (include=screenshot); element indices are those of the last tree."]
+                lines += ["", TREE_NOT_READ]
                 lines.extend(_text_section(previous.text_boxes))
                 return Observation(text="\n".join(lines), image=image, app=app.name, sparse=previous.sparse,
                                    window_id=wid, pid=app.pid, window_title=title)

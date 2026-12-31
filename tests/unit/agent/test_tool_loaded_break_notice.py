@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from openprogram.models.providers.types import TextContent, ToolResultMessage
+from openprogram.models.providers.types import TextContent, ToolResultMessage, UserMessage
 from openprogram.runtime.agent.loop import streaming
-from openprogram.runtime.agent.loop.message_context import RuntimeNote
 
 
 def _search_result():
@@ -23,7 +22,7 @@ def test_the_load_is_announced_past_the_runtime_note(monkeypatch):
                         lambda session_id, cause, **_kw: announced.append((session_id, cause)))
     config = SimpleNamespace(session_id="s1", model=SimpleNamespace(provider="xai-subscription",
                                                                     api="openai-responses", id="grok-4.7"))
-    note = RuntimeNote(content=[TextContent(text="[Runtime permission setting] bypass")], timestamp=0)
+    note = UserMessage(content="[Runtime permission setting] bypass", synthetic_note=True, timestamp=0)
     streaming._note_tool_loaded(config, [_search_result(), note])
     assert announced == [("s1", "tool_loaded")]
 

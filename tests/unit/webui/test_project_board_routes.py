@@ -15,7 +15,7 @@ from openprogram.state.store.project.work_board import close_work_boards
 from tests.unit.webui.test_wave7_work_board_trajectory_workflow_routes import _call_asgi
 
 OWNER = owner_authority("owner/install/0123456789abcdef")
-KEY = {"authority_tier": "paired", "interaction": "non-interactive", "principal_id": "key-1", "speaker_kind": "api_key", "speaker_id": "key-1",
+KEY = {"authority_tier": "paired", "interaction": "non-interactive", "principal_id": "key-1", "speaker_kind": "oauth_client", "speaker_id": "key-1",
        "speaker_display": "key", "scopes": ["projects:read", "projects:write"], "workspace_id": "default", "role": "member"}
 
 

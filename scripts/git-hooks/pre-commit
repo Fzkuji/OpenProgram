@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installed into .git/hooks by scripts/git-hooks/install.sh, on every deploy and publish.
+# Installed into .git/hooks by scripts/git-hooks/install.sh, on every stable update and publish.
 # Local main is the line GitHub carries; it only takes squashed syncs
 # from scripts/publishing/publish-github.sh. Everyday commits go to dev.
 if test "$(git symbolic-ref -q HEAD)" = "refs/heads/main"; then

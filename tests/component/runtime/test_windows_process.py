@@ -427,16 +427,6 @@ def test_netstat_of_this_computer_names_this_process() -> None:
         assert processes.pids_on_port(server.getsockname()[1]) == [os.getpid()]
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="reads this computer's netstat")
-def test_the_listening_programs_are_the_users_own() -> None:
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        found = processes.windows_listening_programs()
-        assert (server.getsockname()[1], "python") in [(port, name.lower()) for port, name in found]
-    # The remote procedure call service listens on every Windows, in the session of the services.
-    assert 135 in [port for port, _ in processes._windows_listeners()]
-    assert 135 not in [port for port, _ in found]
-
-
 def test_console_text_reads_the_console_code_page(monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(processes, "_oem_codec", lambda: "cp936")

@@ -8,8 +8,8 @@ import pytest
 from openprogram.host.security import backend_endpoint
 from openprogram.host.worker import process
 from openprogram.interfaces.cli import worker_client
-from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_approvals
-from openprogram.runtime.permissions.approvals import escalation
+from openprogram.interfaces.cli.commands.maintenance.approvals import dispatch_approvals
+from openprogram.runtime.permissions.approvals import decide
 
 ARGS = SimpleNamespace(approvals_verb="decide", wait_id="wait_1", decision="approve", scope="once", reason="", json=False)
 ANSWER = {"decision": "approve", "scope": "once", "reason": ""}
@@ -19,8 +19,8 @@ DONE = {"wait_id": "wait_1", "status": "resolved", "outcome": "answered"}
 @pytest.fixture
 def stored(monkeypatch):
     calls: list = []
-    router = SimpleNamespace(resolve_durable_wait=lambda wait_id, **answer: calls.append((wait_id, answer)) or DONE)
-    monkeypatch.setattr(escalation, "get_approval_escalation_router", lambda: router)
+    monkeypatch.setattr(decide, "resolve_durable_wait",
+                        lambda wait_id, **answer: calls.append((wait_id, answer)) or DONE)
     return calls
 
 

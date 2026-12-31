@@ -27,7 +27,7 @@ from openprogram.programs.applications.live_control.gemini_live import (
     parse_gemini_model_ref,
 )
 from openprogram.programs.applications.live_control.realtime import (
-    TOOLS,
+    realtime_tools_for_mode,
     GatewayRealtimeBackend,
     LiveEvent,
     RealtimeLiveSession,
@@ -36,6 +36,8 @@ from openprogram.programs.applications.live_control.session import (
     LiveControlError,
     LiveControlSession,
 )
+
+TOOLS = realtime_tools_for_mode("background")
 
 
 class _FakeGeminiSession:
@@ -323,9 +325,9 @@ def test_connect_builds_spec_compliant_config_validated_by_genai_sdk(monkeypatch
     assert cfg["speech_config"] == {"voice_config": {"prebuilt_voice_config": {"voice_name": "Kore"}}}
 
     decls = {d["name"]: d for d in cfg["tools"][0]["function_declarations"]}
-    assert decls["run_task"]["behavior"] == "BLOCKING"
-    assert decls["quick_step"]["behavior"] == "BLOCKING"
-    assert decls["annotate"]["behavior"] == "NON_BLOCKING"
+    assert decls["task"]["behavior"] == "BLOCKING"
+    assert decls["act"]["behavior"] == "BLOCKING"
+    assert decls["show"]["behavior"] == "NON_BLOCKING"
     assert decls["remain_silent"]["behavior"] == "NON_BLOCKING"
 
     # Must validate cleanly against the real installed google-genai Pydantic schema
@@ -569,9 +571,9 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
                 server_content=None,
                 tool_call=SimpleNamespace(
                     function_calls=[
-                        SimpleNamespace(id="call_step_1", name="quick_step", args={"line": "scroll 10 20 0 100"}),
+                        SimpleNamespace(id="call_step_1", name="act", args={"lines": ["scroll 10 20 0 100"]}),
                         SimpleNamespace(id="call_hush_1", name="remain_silent", args={}),
-                        SimpleNamespace(id="call_ann_1", name="annotate", args={"x": 10, "y": 20, "label": "Here"}),
+                        SimpleNamespace(id="call_ann_1", name="show", args={"lines": ['mark 10 20 "Here"']}),
                     ]
                 ),
                 tool_call_cancellation=None,
@@ -584,9 +586,9 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
         evs = [ev async for ev in backend.events()]
         tool_evs = [e for e in evs if e.kind == "tool_call"]
         assert [(e.call_id, e.name, e.arguments) for e in tool_evs] == [
-            ("call_step_1", "quick_step", {"line": "scroll 10 20 0 100"}),
+            ("call_step_1", "act", {"lines": ["scroll 10 20 0 100"]}),
             ("call_hush_1", "remain_silent", {}),
-            ("call_ann_1", "annotate", {"x": 10, "y": 20, "label": "Here"}),
+            ("call_ann_1", "show", {"lines": ['mark 10 20 "Here"']}),
         ]
 
         # Send tool results and switch mode in between (no extra message sent on mode switch)
@@ -601,10 +603,10 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
     assert len(sess.tool_responses) == 3
     assert sess.client_contents == []
 
-    # quick_step (BLOCKING): no scheduling field, mode injected
+    # act (BLOCKING): no scheduling field, mode injected
     r_step = sess.tool_responses[0][0]
     assert r_step["id"] == "call_step_1"
-    assert r_step["name"] == "quick_step"
+    assert r_step["name"] == "act"
     assert r_step["response"] == {"results": [{"ok": True}], "mode": "background"}
     assert "scheduling" not in r_step
 
@@ -618,7 +620,7 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
     # annotate (NON_BLOCKING): scheduling="SILENT"
     r_ann = sess.tool_responses[2][0]
     assert r_ann["id"] == "call_ann_1"
-    assert r_ann["name"] == "annotate"
+    assert r_ann["name"] == "show"
     assert r_ann["scheduling"] == "SILENT"
 
 
@@ -648,8 +650,8 @@ def test_tool_call_cancellation_drops_not_started_and_completes_started_cleanly(
                 server_content=None,
                 tool_call=SimpleNamespace(
                     function_calls=[
-                        SimpleNamespace(id="call_1", name="quick_step", args={"line": "scroll 1 1 0 100"}),
-                        SimpleNamespace(id="call_2", name="quick_step", args={"line": "scroll 2 2 0 100"}),
+                        SimpleNamespace(id="call_1", name="act", args={"lines": ["scroll 1 1 0 100"]}),
+                        SimpleNamespace(id="call_2", name="act", args={"lines": ["scroll 2 2 0 100"]}),
                     ]
                 ),
                 tool_call_cancellation=None,
@@ -793,7 +795,7 @@ def test_go_away_during_in_flight_tool_finishes_tool_first_then_reconnects_with_
                 SimpleNamespace(
                     server_content=None,
                     tool_call=SimpleNamespace(
-                        function_calls=[SimpleNamespace(id="call_99", name="quick_step", args={"line": "scroll 5 5 0 100"})]
+                        function_calls=[SimpleNamespace(id="call_99", name="act", args={"lines": ["scroll 5 5 0 100"]})]
                     ),
                     tool_call_cancellation=None,
                     go_away=None,
@@ -1053,7 +1055,7 @@ def test_muted_100s_idle_disconnect_respects_in_flight_tools_and_reconnects_on_s
                 SimpleNamespace(
                     server_content=None,
                     tool_call=SimpleNamespace(
-                        function_calls=[SimpleNamespace(id="call_busy", name="quick_step", args={"line": "scroll 1 1 0 100"})]
+                        function_calls=[SimpleNamespace(id="call_busy", name="act", args={"lines": ["scroll 1 1 0 100"]})]
                     ),
                     tool_call_cancellation=None,
                     go_away=None,
@@ -1196,7 +1198,7 @@ def test_d3_fix_gemini_send_text_and_go_away_closed_before_tool_done_delivers_ou
             await sessions[0].incoming.put(
                 SimpleNamespace(
                     server_content=None,
-                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id="fc_go", name="quick_step", args={"line": "scroll 5 5 0 100"})]),
+                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id="fc_go", name="act", args={"lines": ["scroll 5 5 0 100"]})]),
                     tool_call_cancellation=None,
                     go_away=SimpleNamespace(time_left="2s"),
                     session_resumption_update=SimpleNamespace(new_handle="h_go_note", resumable=True),
@@ -1259,8 +1261,8 @@ def test_d3_fix_queued_tool_call_cancellation_never_executes_second_tool(monkeyp
                     server_content=None,
                     tool_call=SimpleNamespace(
                         function_calls=[
-                            SimpleNamespace(id="fc_1", name="quick_step", args={"line": 'page go "1"'}),
-                            SimpleNamespace(id="fc_2", name="quick_step", args={"line": 'page go "2"'}),
+                            SimpleNamespace(id="fc_1", name="act", args={"lines": ['page go "1"']}),
+                            SimpleNamespace(id="fc_2", name="act", args={"lines": ['page go "2"']}),
                         ]
                     ),
                     tool_call_cancellation=None,
@@ -1338,13 +1340,13 @@ def test_d3_fix_tool_results_include_current_mode_for_both_openai_and_gemini(mon
             ring=FrameRing(),
             executor=ex,
         )
-        assert (await rt._handle_tool("annotate", {"x": 1, "y": 2, "label": "A"}))["mode"] == "dry-run"
-        guided = await rt._handle_tool("quick_step", {"line": 'open "Mail"'})
+        assert (await rt._handle_tool("show", {"lines": ['mark 1 2 "A"']}))["mode"] == "dry-run"
+        guided = await rt._handle_tool("act", {"lines": ['open "Mail"']})
         assert guided["ok"] is False and guided["mode"] == "dry-run"
 
         # Switch mode mid-session without recreating session -> next tool result reflects new mode
         ex.mode = "background"
-        stepped = await rt._handle_tool("quick_step", {"line": 'open "Mail"'})
+        stepped = await rt._handle_tool("act", {"lines": ['open "Mail"']})
         assert stepped["ok"] is True and stepped["mode"] == "background"
 
         # Also verify OpenAI GatewayRealtimeBackend sends mode in function_call_output JSON
@@ -1485,8 +1487,8 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
                             "id": f"it_{cid}",
                             "type": "function_call",
                             "call_id": cid,
-                            "name": "quick_step",
-                            "arguments": json.dumps({"line": line}),
+                            "name": "act",
+                            "arguments": json.dumps({"lines": [line]}),
                         },
                     }
                 )
@@ -1534,7 +1536,7 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
             await sessions[idx].incoming.put(
                 SimpleNamespace(
                     server_content=None,
-                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id=cid, name="quick_step", args={"line": line})]),
+                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id=cid, name="act", args={"lines": [line]})]),
                     tool_call_cancellation=None,
                     go_away=None,
                     session_resumption_update=SimpleNamespace(new_handle="h_shared_d2", resumable=True),
@@ -1733,7 +1735,7 @@ def test_run_task_is_answered_at_once_and_its_result_comes_as_a_message(monkeypa
         await rt.start()
         try:
             await sess.incoming.put(SimpleNamespace(tool_call=SimpleNamespace(function_calls=[
-                SimpleNamespace(id="job", name="run_task", args={"prompt": "write a mail"})])))
+                SimpleNamespace(id="job", name="task", args={"action": "start", "prompt": "write a mail"})])))
             assert await _wait_until(lambda: sess.tool_responses)
             assert sess.tool_responses[0][0]["response"]["status"] == "started"
             rt.finish_call("job", "done", "The mail is sent.")
@@ -1826,7 +1828,7 @@ def test_gemini_correlates_a_direct_result_and_window_image(monkeypatch):
                                  on_use_tool=admit)
         await rt.start()
         try:
-            assert {"manage_tasks", "use_tool"}.issubset(declared)
+            assert {"task", "use_tool"}.issubset(declared)
             assert "use_tool" not in [t["name"] for t in realtime_tools_for_mode("dry-run")]
             await sess.incoming.put(SimpleNamespace(tool_call=SimpleNamespace(function_calls=[
                 SimpleNamespace(id="file", name="use_tool", args={"name": "read", "arguments": "{}"})])))

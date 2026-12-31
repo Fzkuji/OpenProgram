@@ -208,17 +208,17 @@ def test_dev_bundle_and_legacy_runtime_receipt_migration(monkeypatch, tmp_path):
     assert row['recovery'] == 'reauthorize_after_update'
 
 
-def test_managed_worker_recognizes_dev_runtime_and_isolates_per_bundle_receipts(monkeypatch, tmp_path):
+def test_managed_worker_recognizes_the_app_runtime_and_isolates_per_bundle_receipts(monkeypatch, tmp_path):
     import json
     from openprogram.host.system_access import identity as recovery
 
-    # 1. _managed_worker recognizes ~/.openprogram-dev/runtime/OpenProgram Dev.app/Contents/MacOS/OpenProgram Dev
-    dev_exe = tmp_path / '.openprogram-dev' / 'runtime' / 'OpenProgram Dev.app' / 'Contents' / 'MacOS' / 'OpenProgram Dev'
-    dev_exe.parent.mkdir(parents=True)
-    dev_exe.write_text('')
-    monkeypatch.setattr(recovery.Path, 'home', classmethod(lambda cls: tmp_path))
+    # 1. _managed_worker recognizes the runtime inside the installed App.
+    executable = tmp_path / 'OpenProgram.app' / 'Contents' / 'MacOS' / 'OpenProgram'
+    executable.parent.mkdir(parents=True)
+    executable.write_text('')
+    monkeypatch.setattr(recovery, '_RUNTIME_APP', tmp_path / 'OpenProgram.app')
     monkeypatch.setattr(recovery.sys, 'argv', ['openprogram', 'worker', 'run'])
-    monkeypatch.setattr(recovery.sys, 'executable', str(dev_exe))
+    monkeypatch.setattr(recovery.sys, 'executable', str(executable))
     monkeypatch.setattr('openprogram.host._platform.runtime_layout.current_runtime', lambda: None)
     assert recovery._managed_worker() is True
 

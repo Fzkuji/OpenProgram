@@ -7,18 +7,15 @@ thread ends, which the thread announces as it returns. The webui
 ``/api/channels/.../status`` endpoint reads the mark to answer "is this
 adapter running?" without touching adapter code at all.
 
-Why not have each adapter report itself? Adapters block in third-party
-event loops (``discord.Client.run``, telethon's
-``run_until_disconnected``, slack-sdk's socket-mode handler) where there
-is no convenient hook to insert anything. Watching the thread from the
-outside is coarse but reliable, and good enough for the UI signal ("green
-= adapter thread running, red = it died / never started").
+A running thread is not yet a working connection: the adapter's own loop
+retries for hours without ending. So an adapter also says when it lost the
+platform and when the platform answered again (``Channel.disconnected`` and
+``Channel.connected``), and the endpoint answers "reconnecting" in between.
 
 Every change that makes the status endpoint answer differently signals
 ``channels`` keyed ``<channel>:<account>`` (a mark when it appears, not on
 a repeat stamp), so an open window reads the status when it changes
-instead of on a timer. The one answer that changes with time alone is a
-retry mark running out, which the endpoint reports as ``recheck_in``.
+instead of on a timer.
 """
 from __future__ import annotations
 
@@ -32,7 +29,7 @@ from openprogram.host._platform.changes import publish, signal
 _LOCK = threading.Lock()
 _HEARTBEATS: dict[tuple[str, str], float] = {}
 _STOPS: dict[tuple[str, str], str] = {}
-_RETRIES: dict[tuple[str, str], float] = {}
+_RETRIES: set[tuple[str, str]] = set()
 
 #: A stamp this much newer than the last one is announced again.
 STALE_AFTER_SECONDS = 30.0
@@ -76,8 +73,10 @@ def clear(channel: str, account_id: str) -> None:
 def record_stop(channel: str, account_id: str, reason: str) -> None:
     """Remember why an adapter stopped for good, until the next start."""
     with _LOCK:
+        previous = _STOPS.get((channel, account_id))
         _STOPS[(channel, account_id)] = reason
-    _changed(channel, account_id)
+    if previous != reason:
+        _changed(channel, account_id)
 
 
 def get_stop(channel: str, account_id: str) -> Optional[str]:
@@ -86,38 +85,30 @@ def get_stop(channel: str, account_id: str) -> Optional[str]:
         return _STOPS.get((channel, account_id))
 
 
-def clear_stop(channel: str, account_id: str) -> None:
-    """Forget stops and retries (called just before a new adapter thread)."""
+def clear_stop(channel: str, account_id: str) -> bool:
+    """Forget a stop and a retry (a new adapter thread, or the platform
+    answered); whether there was one."""
+    key = (channel, account_id)
     with _LOCK:
-        stopped = _STOPS.pop((channel, account_id), None)
-        retrying = _RETRIES.pop((channel, account_id), None)
-    if stopped is not None or retrying is not None:
+        changed = key in _STOPS or key in _RETRIES
+        _STOPS.pop(key, None)
+        _RETRIES.discard(key)
+    if changed:
+        _changed(channel, account_id)
+    return changed
+
+
+def record_retry(channel: str, account_id: str) -> None:
+    """The adapter has no connection and keeps trying; its thread is alive."""
+    key = (channel, account_id)
+    with _LOCK:
+        new = key not in _RETRIES
+        _RETRIES.add(key)
+    if new:
         _changed(channel, account_id)
 
 
-def record_retry(channel: str, account_id: str, settles_in: float) -> None:
-    """The adapter crashed and will reconnect; its thread is still alive.
-
-    A blocking ``run`` gives no signal that it connected, so the mark
-    expires ``settles_in`` seconds from now unless another crash renews it.
-    """
-    with _LOCK:
-        _RETRIES[(channel, account_id)] = time.time() + settles_in
-    _changed(channel, account_id)
-
-
 def is_retrying(channel: str, account_id: str) -> bool:
-    """Return whether the adapter crashed recently and is reconnecting."""
+    """Return whether the adapter is trying to reach its platform again."""
     with _LOCK:
-        until = _RETRIES.get((channel, account_id))
-    return until is not None and time.time() < until
-
-
-def retry_remaining(channel: str, account_id: str) -> Optional[float]:
-    """Seconds until the reconnecting mark runs out, or ``None`` if none."""
-    with _LOCK:
-        until = _RETRIES.get((channel, account_id))
-    if until is None:
-        return None
-    left = until - time.time()
-    return left if left > 0 else None
+        return (channel, account_id) in _RETRIES

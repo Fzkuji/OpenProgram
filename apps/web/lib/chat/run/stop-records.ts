@@ -24,3 +24,9 @@ export const sendStops: Record<string, StoppedReply & {
   targetMessageId?: string;
   commandId?: string;
 }> = {};
+
+/** Whether a turn of the conversation is being stopped: it still has its
+ *  branch, though the composer shows it as free. */
+export function stopUnderway(sid: string): boolean {
+  return Boolean(sendStops[sid]) || Object.values(executionStops).some((stop) => stop.sessionId === sid);
+}

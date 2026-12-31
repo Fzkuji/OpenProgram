@@ -1,11 +1,13 @@
 /** Reconcile the foreground turn independently of job and transcript rendering. */
 import type { Dispatch, SetStateAction } from 'react';
 import type { BackendClient, ChatResponseData, WsEnvelope } from '../../ws/client.js';
-import type { ChatRefusal } from '../../ws/wire.generated.js';
+import type { ChatRefusal, TurnError } from '../../ws/wire.generated.js';
 import type { TranscriptRows } from './transcriptRows.js';
 import type { Activity } from './types.js';
 import { terminalStatus, type TurnLifecycle } from './turnLifecycle.js';
+import { sendAnswer } from './sendRefusal.js';
 import { refused, runningActivity } from './sentMessage.js';
+import type { useTurnQueue } from './useTurnQueue.js';
 import { offSelectedBranch } from './wsHandlers/handleChatResponse.js';
 import { tr } from '../../i18n.js';
 
@@ -75,10 +77,68 @@ export function handleRunningTaskEnvelope(
       ctx.finishTurn();
     }
   }
+  if (ev.type === 'running_task' && turn.isSucceeded(ev.data)) {
+    ctx.transcript.close();
+    ctx.finishTurn();
+  }
   const task = ev.type === 'run_state' ? { ...ev.data.run_task, session_id: sid } : ev.data;
   if (turn.running(task)) {
     ctx.setActivity(runningActivity);
   }
+  return true;
+}
+
+/** An answer to a message that was written while something ran on its branch. The turn shown is not its turn. */
+export function handleQueuedSend(ev: WsEnvelope, c: RunningTaskEnvelopeCtx & {
+  inFlight: ReturnType<typeof useTurnQueue>['inFlight']; pushSystem: (text: string) => void;
+}): boolean {
+  const { inFlight, turn } = c;
+  if (ev.type === 'error' || ev.type === 'action_error' || ev.type === 'operation_error') {
+    const flight = inFlight.find(ev.type === 'error' ? ev.request_id : ev.data?.request_id);
+    const answer = flight && sendAnswer(ev, flight.send, flight.transmission, flight.isRepeat);
+    if (!answer) return false;
+    if (answer.refused) {
+      inFlight.refused(flight.send.requestId);
+      c.pushSystem(tr(`${answer.refused} It is back in the input.`, `${answer.refused} 消息已放回输入框。`));
+    } else inFlight.again(flight.send.requestId, { delivery: 'unconfirmed' });
+    return true;
+  }
+  if (ev.type !== 'chat_ack' && ev.type !== 'chat_waiting' && ev.type !== 'chat_response') return false;
+  const { data } = ev;
+  const flight = 'client_request_id' in data ? inFlight.find(data.client_request_id) : undefined;
+  if (!flight || data.session_id !== flight.send.sessionId) return false;
+  const id = flight.send.requestId;
+  const isShown = data.session_id === c.conversationId && !('branch_id' in data && offSelectedBranch(data.branch_id, c.conversationId));
+  if (ev.type === 'chat_waiting') {
+    inFlight.done(id);
+  } else if (ev.type === 'chat_ack') {
+    // Its branch had become free on the way.
+    inFlight.done(id);
+    if (!isShown || turn.pending || turn.executionId === ev.data.execution_id) return true;
+    if (turn.busy) {
+      c.transcript.close();
+      c.finishTurn();
+    }
+    if (turn.running(ev.data)) c.setActivity(runningActivity);
+  } else if (ev.data.type === 'local_command') {
+    inFlight.done(id);
+    if (isShown && ev.data.content) c.pushSystem(tr(ev.data.content, ev.data.content_zh || ev.data.content));
+  } else if (ev.data.type === 'error') {
+    const { code, content } = ev.data;
+    if (code === 'request_admitted' || code === 'request_withdrawn') inFlight.done(id);
+    else if (code === 'run_active') inFlight.again(id, { after: turn.executionId ?? 'operation' });
+    else if (code === 'request_conflict') inFlight.again(id, { delivery: 'conflict', retry: undefined });
+    else if (code === 'request_pending') {
+      setTimeout(() => inFlight.again(id), Math.max(100, Number((ev.data as ChatRefusal).retry_after_ms) || 1000)).unref?.();
+    } else if ((ev.data as TurnError).machine_id) {
+      // Another computer's turn that failed on its way back may have started.
+      inFlight.again(id, { delivery: 'unconfirmed' });
+      c.pushSystem(`${content || code}`);
+    } else {
+      inFlight.refused(id);
+      c.pushSystem(refused(String(content || code || tr('the Worker refused it.', 'Worker 拒绝了请求。'))));
+    }
+  } else return false;
   return true;
 }
 

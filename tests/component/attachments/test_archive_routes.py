@@ -113,6 +113,27 @@ def test_reveal_selects_an_allowed_file_only(client, project, tmp_path, monkeypa
     assert shown == [str(inside.resolve())]
 
 
+def test_folder_open_opens_an_allowed_directory_only(client, project, tmp_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.files import mutations
+    opened = []
+    monkeypatch.setattr(mutations, "open_folder_in_file_manager", lambda target: opened.append(target) or {"ok": True})
+    folder = project / "2026-12-30_RAP_Appointment"
+    folder.mkdir()
+    regular = project / "report.pdf"
+    regular.write_bytes(b"%PDF")
+    outside = tmp_path / "outside-dir"
+    outside.mkdir()
+    escaped = project / "link-outside"
+    escaped.symlink_to(outside, target_is_directory=True)
+
+    assert client.post("/api/folder-open", params={"path": str(folder)}).status_code == 200
+    assert client.post("/api/folder-open", params={"path": str(regular)}).status_code == 404
+    assert client.post("/api/folder-open", params={"path": str(project / "missing")}).status_code == 404
+    assert client.post("/api/folder-open", params={"path": str(outside)}).status_code == 403
+    assert client.post("/api/folder-open", params={"path": str(escaped)}).status_code == 403
+    assert opened == [str(folder.resolve())]
+
+
 def test_file_page_serves_html_in_a_script_sandbox_only(client, project):
     page = project / "page.html"; page.write_text("<script>1</script>")
     r = client.get("/api/file-page", params={"path": str(page)})

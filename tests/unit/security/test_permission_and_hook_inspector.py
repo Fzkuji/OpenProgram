@@ -3,16 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
 import httpx
-import pytest
 
 from openprogram.host._platform import language
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
-from openprogram.interfaces.server.rbac import get_api_key_store, request_usage_scope, reset_api_key_store
+from openprogram.interfaces.server.rbac import request_usage_scope
 from openprogram.interfaces.server.routes.identity.security import router as security_router
 from openprogram.runtime.commands import registry
 from openprogram.runtime.commands.hooks import hooks_builtin_handler
@@ -23,15 +21,19 @@ from openprogram.runtime.events.hook_tester import dry_run_hooks
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.inspector import explain_permission_decision
 from openprogram.runtime.permissions.modes import PermissionRules
-from openprogram.state.abac_policy import ABACPolicyEngine
-from openprogram.state.org_hierarchy import OrgHierarchyStore
 from openprogram.state.safeguards.mcp_supply_chain import MCPSupplyChainStore
 from openprogram.state.safeguards.taint_ledger import TaintLedgerStore, TaintSinkPolicy
+from tests.support.limited_callers import LimitedCallers, limited_authority
 
 _OWNER_RAW = bytes.fromhex("ab" * 32)
 
+LAYERS = [
+    "identity", "read_only_reference", "taint_firewall", "mcp_supply_chain", "deny_rules", "plan_mode",
+    "hook_ask", "ask_rules", "outbound_hold", "allow_rules", "mode",
+]
 
-def _make_security_app():
+
+def _make_security_app(**callers):
     app = FastAPI()
 
     @app.middleware("http")
@@ -47,10 +49,10 @@ def _make_security_app():
         port=18100,
         allowed_origins=(),
     )
-    return app, auth_state, OwnerAuthMiddleware(app, auth_state)
+    return auth_state, LimitedCallers(app, OwnerAuthMiddleware(app, auth_state), callers)
 
 
-def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch):
+def test_explain_permission_decision_covers_every_layer(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
 
@@ -70,9 +72,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     rep1 = explain_permission_decision("bash", {"command": "ls"}, req=mcp_req, cwd=str(tmp_path))
     assert rep1["decision"] == "deny"
     assert rep1["winning_layer"] == "identity"
-    assert [row["index"] for row in rep1["layers"]] == [
-        "1", "2", "3", "4", "5", "6", "7", "8", "8.5", "9", "10", "11", "12",
-    ]
+    assert [row["id"] for row in rep1["layers"] if row["id"] in LAYERS] == LAYERS
     assert rep1["layers"][0]["status"] == "matched"
     assert all(row["status"] == "not_reached" for row in rep1["layers"][1:])
 
@@ -89,44 +89,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
         lambda *_a, **_k: None,
     )
 
-    # Layer 3 (org_policy): read_only preset denies writes.
-    org_store = OrgHierarchyStore(tmp_path / "org.db")
-    org = org_store.create_org("org-acme-l3", "Acme")
-    org_store.create_workspace("ws-ro", org.org_id, "Locked", policy={"permission_preset": "read_only"})
-    monkeypatch.setattr("openprogram.runtime.permissions.policy._org_hierarchy_configured", lambda: True)
-    monkeypatch.setattr("openprogram.state.org_hierarchy.get_org_hierarchy_store", lambda: org_store)
-    ro_req = SimpleNamespace(
-        session_id="s-l3",
-        source="inspector",
-        permission_mode="bypass",
-        permission_rules=PermissionRules(),
-        workspace_id="ws-ro",
-        org_id=org.org_id,
-        additional_working_dirs=[],
-        **local_owner_authority(),
-    )
-    rep3 = explain_permission_decision("write", {"file_path": str(tmp_path / "a.py")}, req=ro_req, cwd=str(tmp_path))
-    assert rep3["decision"] == "deny"
-    assert rep3["winning_layer"] == "org_policy"
-    assert rep3["matched_rule"] == "org_policy:read_only"
-    monkeypatch.setattr("openprogram.runtime.permissions.policy._org_hierarchy_configured", lambda: False)
-
-    # Layer 4 (abac): declarative ABAC deny rule blocks tool.
-    abac = ABACPolicyEngine(db_path=tmp_path / "abac.sqlite")
-    abac.upsert_policy(
-        name="deny-bash-abac",
-        effect="deny",
-        conditions={"resource.tool": {"eq": "bash"}},
-        reason="ABAC forbids bash",
-    )
-    monkeypatch.setattr("openprogram.runtime.permissions.policy._abac_configured", lambda: True)
-    monkeypatch.setattr("openprogram.state.abac_policy.get_abac_policy_engine", lambda: abac)
-    rep4 = explain_permission_decision("bash", {"command": "echo hi"}, permission_mode="bypass", cwd=str(tmp_path))
-    assert rep4["decision"] == "deny"
-    assert rep4["winning_layer"] == "abac"
-    monkeypatch.setattr("openprogram.runtime.permissions.policy._abac_configured", lambda: False)
-
-    # Layer 5 (taint_firewall): enabled taint firewall denies exfil on secret-tainted session.
+    # Layer 3 (taint_firewall): enabled taint firewall denies exfil on secret-tainted session.
     ledger = TaintLedgerStore(db_path=tmp_path / "taint.sqlite")
     ledger.set_policy(
         TaintSinkPolicy(enabled=True, enforce_in_bypass=True, block_secret_egress=True),
@@ -154,7 +117,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
         clear_session_taint("s-tainted")
     ledger.set_policy(TaintSinkPolicy(enabled=False), scope_type="workspace", scope_id="default")
 
-    # Layer 6 (mcp_supply_chain): quarantined MCP tool is denied.
+    # Layer 4 (mcp_supply_chain): quarantined MCP tool is denied.
     pin_store = MCPSupplyChainStore(db_path=tmp_path / "pins.sqlite")
     pin_store.set_policy(mode="tofu", workspace_id="default")
     pin_store.verify_and_record(
@@ -178,7 +141,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep6["matched_rule"] == "mcp_pin:quarantined"
     monkeypatch.setattr("openprogram.state.safeguards.mcp_supply_chain.has_mcp_supply_chain_store", lambda: False)
 
-    # Layer 7 (deny_rules): owner deny rule wins even in bypass mode.
+    # Layer 5 (deny_rules): owner deny rule wins even in bypass mode.
     rep7 = explain_permission_decision(
         "bash",
         {"command": "rm -rf /tmp/data"},
@@ -192,7 +155,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep7["rules_explanation"]["decision"] == "deny"
     assert rep7["refusal"] is not None
 
-    # Layer 8 (plan_mode): write is denied in plan mode even with allow rule.
+    # Layer 6 (plan_mode): write is denied in plan mode even with allow rule.
     rep8 = explain_permission_decision(
         "write",
         {"file_path": str(tmp_path / "x.py"), "content": "1"},
@@ -204,7 +167,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep8["winning_layer"] == "plan_mode"
     assert rep8["code"] == "PLAN_MODE_DENY"
 
-    # Layer 8.5 (hook_ask): active PreToolUse ask directive triggers HOOK_ASK.
+    # Layer 6.5 (hook_ask): active PreToolUse ask directive triggers HOOK_ASK.
     tool_obj = SimpleNamespace(name="bash")
     hook_protocol.set_call_hook_directives(
         tool_obj,
@@ -226,7 +189,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     finally:
         hook_protocol.clear_call_hook_directives(tool_obj, "call-85")
 
-    # Layer 9 (ask_rules): owner ask rule asks even in bypass mode.
+    # Layer 7 (ask_rules): owner ask rule asks even in bypass mode.
     rep9 = explain_permission_decision(
         "bash",
         {"command": "git push origin main"},
@@ -238,7 +201,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep9["winning_layer"] == "ask_rules"
     assert rep9["matched_rule"] == "bash(git push:*)"
 
-    # Layer 10 (outbound_hold): outbound tool held when profile_snapshot.hold_outbound=True.
+    # Layer 8 (outbound_hold): outbound tool held when profile_snapshot.hold_outbound=True.
     send_tool = SimpleNamespace(name="slack__send_email", _sends_on_behalf=True)
     hold_req = SimpleNamespace(
         session_id="s-l10",
@@ -255,7 +218,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep10["winning_layer"] == "outbound_hold"
     assert rep10["code"] == "RULE_OUTBOUND_HOLD"
 
-    # Layer 11 (allow_rules): owner allow rule allows in ask mode.
+    # Layer 9 (allow_rules): owner allow rule allows in ask mode.
     rep11 = explain_permission_decision(
         "bash",
         {"command": "pytest -q"},
@@ -267,7 +230,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep11["winning_layer"] == "allow_rules"
     assert rep11["matched_rule"] == "bash(pytest:*)"
 
-    # Layer 12 (mode): Auto mode risk tier & sandbox summary.
+    # Layer 10 (mode): Auto mode risk tier & sandbox summary.
     rep12_auto = explain_permission_decision(
         "bash",
         {"command": "rm -rf /"},
@@ -279,7 +242,7 @@ def test_explain_permission_decision_covers_all_12_layers(tmp_path, monkeypatch)
     assert rep12_auto["code"] == "AUTO_HIGH_RISK"
     assert rep12_auto["auto_tier"]["risk_tier"] == "critical"
     assert "sandbox" in rep12_auto and "taint" in rep12_auto
-    assert "12-Layer Evaluation" in rep12_auto["markdown"]
+    assert "-Layer Evaluation" in rep12_auto["markdown"]
 
 
 def test_hook_dry_run_reports_user_project_untrusted_and_plugin_without_side_effects(tmp_path, monkeypatch):
@@ -412,15 +375,8 @@ def test_inspector_rest_endpoints_owner_auth_and_responses(tmp_path, monkeypatch
         "tools": {"permission_rules": {"deny": ["bash(rm -rf:*)"]}},
         "hooks": {"PreToolUse": [{"name": "check-bash", "type": "agent", "prompt": "Verify", "matcher": "Bash"}]},
     })
-    reset_api_key_store()
-    _app, auth_state, wrapped_app = _make_security_app()
-    scoped_key, _rec = get_api_key_store().issue_key(
-        "scoped-reader",
-        principal_id="user/scoped",
-        workspace_id="ws-1",
-        role="member",
-        scopes=["policies:read"],
-    )
+    auth_state, wrapped_app = _make_security_app(
+        reader=limited_authority("member", workspace_id="ws-1", scopes=("policies:read",)))
 
     async def _run():
         transport = httpx.ASGITransport(app=wrapped_app)
@@ -431,16 +387,16 @@ def test_inspector_rest_endpoints_owner_auth_and_responses(tmp_path, monkeypatch
             r_unauth_post = await client.post("/api/hooks/test", json={"event": "PreToolUse"})
             assert r_unauth_post.status_code == 401
 
-            # Scoped non-owner key -> 403
+            # Scoped caller that is not the owner -> 403
             r_scoped = await client.post(
                 "/api/permissions/explain",
-                headers={"Authorization": f"Bearer {scoped_key}"},
+                headers={"Authorization": "Bearer reader"},
                 json={"tool": "bash", "args": {"command": "ls"}},
             )
             assert r_scoped.status_code == 403
             r_scoped_hooks = await client.post(
                 "/api/hooks/test",
-                headers={"Authorization": f"Bearer {scoped_key}"},
+                headers={"Authorization": "Bearer reader"},
                 json={"event": "PreToolUse", "tool": "bash"},
             )
             assert r_scoped_hooks.status_code == 403
@@ -457,7 +413,7 @@ def test_inspector_rest_endpoints_owner_auth_and_responses(tmp_path, monkeypatch
             data_get = r_get.json()
             assert data_get["decision"] == "deny"
             assert data_get["winning_layer"] == "deny_rules"
-            assert len(data_get["layers"]) == 13
+            assert [row["id"] for row in data_get["layers"] if row["id"] in LAYERS] == LAYERS
             assert "markdown" in data_get
 
             # POST /api/permissions/explain -> 200

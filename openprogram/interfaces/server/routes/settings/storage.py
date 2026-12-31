@@ -8,6 +8,7 @@ Endpoints, all for the owner alone:
   GET   /api/storage/conversations      the conversations by size, from ``offset``, at most ``limit``
   GET   /api/storage/recordings         the recorded tasks, newest first; with ``unused`` those no conversation shows
   POST  /api/storage/recordings/{id}/delete   one of them is deleted
+  POST  /api/storage/update-copies/{name}/delete   one copy of the data made before an update is deleted
   POST  /api/storage/{name}/clear       one category is cleared, once that is done
 
 The work is in :mod:`openprogram.operations.storage`.
@@ -27,6 +28,7 @@ from openprogram.operations.self_update.control.projection import ProjectionAcce
 report = on_use("openprogram.operations.storage.report")
 free_space = on_use("openprogram.state.free_space")
 clearing = on_use("openprogram.operations.storage.clearing")
+update_copies = on_use("openprogram.operations.storage.update_copies")
 recordings = on_use("openprogram.operations.storage.recordings")
 
 _log = logging.getLogger(__name__)
@@ -106,6 +108,20 @@ def register(app) -> None:
             return _refusal(404, tr("This recording is no longer on this computer.", "这段录制已不在这台电脑上。"), "not_found")
         except recordings.InProgress as error:
             return _refusal(409, str(error), "recording")
+
+    @app.post("/api/storage/update-copies/{name}/delete")
+    def api_storage_delete_update_copy(request: Request, name: str):
+        if (refused := _not_owner(request)) is not None:
+            return refused
+        try:
+            freed, gone = update_copies.delete(name)
+        except KeyError:
+            return _refusal(404, tr("This copy is no longer on this computer.", "这份副本已不在这台电脑上。"), "not_found")
+        except OSError as error:
+            _log.warning("%s was not deleted", name, exc_info=True)
+            return _refusal(500, f"{type(error).__name__}: {error}", "failed")
+        report.cleared("backups", freed, None)
+        return JSONResponse({"freed": freed, "left": int(not gone)}, headers=_HEADERS)
 
     # Sync (``def``): it lasts as long as the deletion; FastAPI runs it in its thread pool.
     @app.post("/api/storage/{name}/clear")

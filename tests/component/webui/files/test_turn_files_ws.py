@@ -41,7 +41,7 @@ def store(tmp_path: Path, monkeypatch) -> SessionStore:
         'openprogram.state.store.session.session_store.shared._default_store', s,
         raising=False,
     )
-    # See test_finalize_shadow_git: other suites shadow the lazy
+    # See test_turn_file_summary: other suites shadow the lazy
     # `openprogram.state.store.default_store` re-export with a real attribute.
     monkeypatch.setattr(
         "openprogram.state.store.default_store", lambda: s, raising=False,

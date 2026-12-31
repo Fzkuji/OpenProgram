@@ -53,6 +53,7 @@ class ScriptedError:
     message: str
     event_reason: Literal["error", "aborted"] = "error"
     error_reason: str | None = None
+    cause: dict | None = None
     retryable: bool | None = None
     retry_after_s: float | None = None
 
@@ -111,6 +112,7 @@ class ScriptedProvider:
             error_reason: str | None = None,
             error_retryable: bool | None = None,
             error_retry_after_s: float | None = None,
+            error_cause: dict | None = None,
         ) -> AssistantMessage:
             return AssistantMessage(
                 content=list(content),
@@ -122,6 +124,7 @@ class ScriptedProvider:
                 error_reason=error_reason,
                 error_retryable=error_retryable,
                 error_retry_after_s=error_retry_after_s,
+                error_cause=error_cause,
                 timestamp=0,
             )
 
@@ -162,6 +165,7 @@ class ScriptedProvider:
                         error_reason=step.error_reason,
                         error_retryable=step.retryable,
                         error_retry_after_s=step.retry_after_s,
+                        error_cause=step.cause,
                     ),
                 )
                 return

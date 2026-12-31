@@ -703,3 +703,12 @@ def test_each_live_turn_waits_only_for_its_own_permission_to_continue():
                 reset_turn_request(token)
     finally:
         dispatch.set_hold("lc_waiting", None)
+
+
+def test_waiting_for_one_app_leaves_the_driver_free_for_another(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import actions
+
+    computer = macos.MacComputer()
+    monkeypatch.setattr(computer, "resolve_app", lambda *_a, **_k: object())
+    monkeypatch.setattr(actions, "waited", lambda _args: f"locked: {computer._lock._is_owned()}")
+    assert computer.act("s", "wait", {"app": "Notes", "seconds": 5}) == "locked: False"

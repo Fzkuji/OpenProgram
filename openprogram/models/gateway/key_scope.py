@@ -4,7 +4,7 @@ After yetone/magpie ``internal/gateway/agy_subagent.go`` (``agySubagentPick``:
 ``idOff``, ``Unserved``, ``keyHolds``) and ``internal/provider/
 desktop_subagent.go`` (``Unserved``) (MIT License, Copyright (c) yetone).
 
-A pick (agy's subagent model, Claude Desktop's subagent model) is kept, and
+A pick (Claude Desktop's subagent model) is kept, and
 the turn served on the model it asked for, when the picked model is turned
 off in OpenProgram or OpenProgram doesn't serve it now; the reason is shown
 where the pick is, so it isn't taken as working. OpenProgram's gateway keys

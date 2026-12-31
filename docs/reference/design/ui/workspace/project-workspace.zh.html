@@ -82,7 +82,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">文件 API、文件树、查看器、文件 Tab、写入路径</th><td>已实现</td></tr>
-<tr><th scope="row">会话 Overview 面板</th><td>已实现。右侧栏视图（<code translate="no">get_session_artifacts</code>）加实时 transcript/分支更新：Outputs（<code translate="no">write</code>/<code translate="no">edit</code>/<code translate="no">apply_patch</code> 碰过的文件，去重，新在前，点击打开）、Subagents（标签、状态，点击聚焦分支）、Sources（读过的文件、<code translate="no">web_search</code>/<code translate="no">fetch</code> 的 URL，去重）。由已持久化的 tool call 派生，不加存储。</td></tr>
+<tr><th scope="row">会话 Overview 面板</th><td>已实现。右侧栏视图（<code translate="no">get_session_artifacts</code>）加实时 transcript 更新：Outputs（<code translate="no">write</code>/<code translate="no">edit</code>/<code translate="no">apply_patch</code> 碰过的文件，去重，新在前，点击打开）、Subagents（每张子 Agent 卡片一行，状态取自卡片，点击打开它在对话里的那一行）、Sources（读过的文件、<code translate="no">web_search</code>/<code translate="no">fetch</code> 的 URL，去重）。由已持久化的 tool call 派生，不加存储。</td></tr>
 <tr><th scope="row">项目列表表格</th><td>已实现。可切换的表格视图（Name、Sources、Updated；行内展开会话；操作：打开、新会话、⋯ 重命名/设置/移除），后端提供 <code translate="no">updated_at</code>（会话时间戳最大值，兜底注册表 ctime）和 <code translate="no">rename_project</code>（WS 与 HTTP）。置顶以后再说。</td></tr>
 <tr><th scope="row"><code translate="no">run</code> Tab</th><td>已实现</td></tr>
 </tbody>

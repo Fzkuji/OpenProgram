@@ -38,6 +38,8 @@ export interface WorktreeRow {
   results_at?: string | null;
   /** Those of `results` that went to the trash although the folder stayed. */
   results_in_trash?: string[];
+  /** The last commits that were merged nowhere when it was discarded; they stay reachable for 30 days. */
+  discarded_commits?: string[];
   error?: string | null;
   summary?: WorktreeSummary;
 }
@@ -107,8 +109,8 @@ export function errorText(error: string | null | undefined, text: Text): string 
   }
 }
 
-/** What became of the files Git ignores in a worktree that was merged or discarded, or "". */
-export function resultsText(row: Pick<WorktreeRow, "results" | "results_at" | "results_in_trash">, text: Text): string {
+/** What is left of a worktree that was merged or discarded: its unmerged commits and the files Git ignores, or "". */
+export function resultsText(row: Pick<WorktreeRow, "results" | "results_at" | "results_in_trash" | "discarded_commits">, text: Text): string {
   const names = row.results ?? [];
   const moved = row.results_at === "trash" ? names : row.results_in_trash ?? [];
   const left = names.filter((name) => !moved.includes(name));
@@ -117,7 +119,10 @@ export function resultsText(row: Pick<WorktreeRow, "results" | "results_at" | "r
     const more = all.length - shown.length;
     return text(`${shown.join(", ")}${more ? ` and ${more} more` : ""}`, `${shown.join("、")}${more ? ` 等 ${all.length} 项` : ""}`);
   };
+  const last = row.discarded_commits?.[0]?.slice(0, 12);
   return [
+    last ? text(`Its last commit ${last} stays reachable for 30 days (git branch <name> ${last})`,
+      `最后一个提交 ${last} 会保留 30 天，可用 git branch <名称> ${last} 找回`) : "",
     left.length ? text(`Git ignores these, so the folder ${row.results_at} was kept: ${listed(left)}`,
       `以下内容被 Git 忽略，因此保留了文件夹 ${row.results_at}：${listed(left)}`) : "",
     moved.length ? text(`Git ignores these, so they went to the trash: ${listed(moved)}`, `以下内容被 Git 忽略，已移到回收站：${listed(moved)}`) : "",

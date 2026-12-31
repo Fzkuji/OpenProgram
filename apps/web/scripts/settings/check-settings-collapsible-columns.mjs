@@ -9,18 +9,18 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
 
-const layout = read("components/settings/settings-tabs-layout.tsx");
+const list = read("components/settings/settings-tabs.ts");
 // The tabs sit in labelled groups; their order down the rail is the order here.
-const tabsBlock = layout.match(/const groups = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
-const tabs = [...tabsBlock.matchAll(/id: "([^"]+)"[^\n]*?href: "([^"]+)"/g)].map((match) => [match[1], match[2]]);
+const tabsBlock = list.match(/SETTINGS_TAB_GROUPS = \[([\s\S]*?)\n\]/)?.[1] ?? "";
 assert.deepEqual(
-  tabs.map(([id]) => id),
+  [...tabsBlock.matchAll(/id: "([^"]+)"/g)].map((match) => match[1]),
   ["general", "permissions", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "hooks", "memory", "search", "voice",
     "machines", "shares", "browser", "channels", "import", "backup", "storage", "versions"],
   "Settings tab ids and order",
 );
-for (const [id, href] of tabs) assert.equal(href, `/settings/${id}`, `the ${id} tab lives at /settings/${id}`);
-assert.match(layout, /return "providers";\s*return "general";/, "an unmatched settings path falls back to General");
+for (const user of ["components/settings/settings-tabs-layout.tsx", "components/command-palette.tsx"]) {
+  assert.match(read(user), /`\/settings\/\$\{id\}`/, `${user} opens each tab at /settings/<id>`);
+}
 
 assert.match(read("app/(shell)/settings/page.tsx"), /redirect\("\/settings\/general"\)/);
 

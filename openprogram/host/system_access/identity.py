@@ -56,16 +56,8 @@ def _managed_worker() -> bool:
     except Exception:
         _log.debug('runtime_layout unavailable while checking managed worker', exc_info=True)
     exe = Path(sys.executable).absolute()
-    dev_runtime = (
-        Path.home()
-        / '.openprogram-dev/runtime/OpenProgram Dev.app/Contents/MacOS/OpenProgram Dev'
-    )
-    expected = {
-        _APP / 'Contents/Resources/runtime/OpenProgram.app/Contents/MacOS/OpenProgram',
-        dev_runtime,
-    }
-    resolved_expected = expected | {p.resolve() for p in expected if p.exists()}
-    return exe in resolved_expected or exe.resolve() in resolved_expected
+    expected = _RUNTIME_APP / 'Contents/MacOS/OpenProgram'
+    return bool({exe, exe.resolve()} & {expected, expected.resolve()})
 
 
 @lru_cache(maxsize=4)

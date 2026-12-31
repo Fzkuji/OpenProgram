@@ -178,6 +178,19 @@ CLM_INTRA_TURN_SUMMARY_PROMPT = (
 )
 
 
+SHORTEN_PROMPT = (
+    "The source is a finished summary that is too long. Rewrite it shorter: "
+    "keep every `## ` heading in order, and keep decisions, constraints, "
+    "exact paths and IDs, open errors and the next step. Shorten wording and "
+    "completed work first. Output only the rewritten summary."
+)
+
+
+def length_limit(tokens: int) -> str:
+    """The sentence that tells the model how long the summary may be."""
+    return f"Keep the whole summary under {tokens} tokens."
+
+
 def missing_sections(text: str) -> list[str]:
     """The required section headings ``text`` does not have."""
     lowered = text.lower()
@@ -187,7 +200,7 @@ def missing_sections(text: str) -> list[str]:
 __all__ = [
     "SUMMARY_RULES", "SYSTEM_PROMPT", "SUMMARY_SECTIONS", "SUMMARY_PROMPT",
     "FORK_SUMMARY_PROMPT",
-    "NUDGE", "missing_sections",
+    "NUDGE", "SHORTEN_PROMPT", "length_limit", "missing_sections",
     "CLM_WORKING_STATE_SYSTEM_PROMPT", "CLM_WORKING_STATE_PROMPT",
     "CLM_FORK_WORKING_STATE_PROMPT", "CLM_INTRA_TURN_SUMMARY_PROMPT",
 ]

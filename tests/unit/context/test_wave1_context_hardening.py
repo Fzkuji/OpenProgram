@@ -20,7 +20,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
     UserMessage,
 )
-from openprogram.runtime.agent.loop.message_context import RuntimeNote, _inject_memory_prefetch
+from openprogram.runtime.agent.loop.message_context import _inject_memory_prefetch
 from openprogram.runtime.context.compaction.request import RequestCompactor, TOO_LARGE
 from openprogram.runtime.context.engine import DefaultContextEngine
 from openprogram.runtime.context.git.dag import _sibling_key, _sorted_by_created_at
@@ -229,7 +229,7 @@ def test_request_compactor_ignores_trailing_runtime_note_and_synthetic_messages(
         content=[TextContent(text="working")],
         api=model.api, provider=model.provider, model=model.id, timestamp=0,
     )
-    rt_note = RuntimeNote(content="Permission mode changed to acceptEdits.", timestamp=0)
+    rt_note = UserMessage(content="Permission mode changed to acceptEdits.", synthetic_note=True, timestamp=0)
     messages = [old_user, old_reply, cur_user, cur_reply, rt_note]
 
     async def no_summary(*_a, **_k):

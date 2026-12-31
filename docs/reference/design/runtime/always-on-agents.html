@@ -44,7 +44,7 @@
 <tr><th scope="row">Wake schedule</th><td><code translate="no">ticker.py</code></td><td>Worker service startup</td></tr>
 <tr><th scope="row">Quiet hours, wake days</th><td><code translate="no">schedule.py</code></td><td>Local clock</td></tr>
 <tr><th scope="row">Check-in</th><td>Background turn</td><td><code translate="no">CanonicalAgentAdapter</code>, <code translate="no">TurnRequest</code></td></tr>
-<tr><th scope="row">Reports</th><td>Report file, main-chain message, frame</td><td>Desktop notification bridge, <code translate="no">SessionStore.append_message</code></td></tr>
+<tr><th scope="row">Reports</th><td>Report file, main-chain message, frame</td><td><a href="../integrations/remote-openprogram.html#notices">Owner notices</a>, <code translate="no">SessionStore.append_message</code></td></tr>
 <tr><th scope="row">Report preferences</th><td><code translate="no">preferences.json</code></td><td>New</td></tr>
 <tr><th scope="row">Cost</th><td><code translate="no">last_wake.cost</code>, daily spend</td><td>Usage ledger</td></tr>
 <tr><th scope="row">Channel delivery</th><td><code translate="no">delivery.py</code></td><td><code translate="no">runtime.channel_link</code>, bindings, channel sessions</td></tr>
@@ -212,7 +212,6 @@
 <tr><th scope="row">Pages of a run in its own process</th><td>The process closes them itself and waits for it before it exits (<code translate="no">scheduler/worker.py</code>), since a closing left to a thread is cut off by the exit</td></tr>
 <tr><th scope="row">Previous run still going</th><td>Recorded as <code translate="no">skipped</code>: leaves the failure count alone, and skips in a row share one row. A webhook answers 409 <code translate="no">previous_run_active</code>; a watch keeps the change for its next check. An unfinished run in the execution store counts while its process exists or it is paused, so the guard holds across a Worker restart and a dead child does not block later firings</td></tr>
 <tr><th scope="row">Previous command still going</th><td>The same rule: a command task's previous command counts while the process in <code translate="no">running-commands.json</code> with the same start time runs</td></tr>
-<tr><th scope="row">Workflow task</th><td>Runs in a thread of its own, so tasks due in the same minute start on time. Its run is recorded when the workflow ends; past the 2 hour limit it is cancelled and recorded as failed. A workflow cut off by a Worker restart is ended by the workflow engine at startup</td></tr>
 <tr><th scope="row">Conversation archived</th><td>No turn starts and the task branch is untouched. Recorded as <code translate="no">skipped</code>; the firing is used. A waking reminder notifies without its turn</td></tr>
 <tr><th scope="row">One-time reminder set by a turn</th><td>The signed wake request identifies its originating execution. If the execution was cancelled or cannot be verified in this conversation, deliver the reminder without a turn. Recurring schedules and reminders created independently keep their own lifetime.</td></tr>
 <tr><th scope="row">A reminder waiting for its turn</th><td>A Stop of the foreground turn, a queued user message or a new send while the reminder waits suppresses this wake. Recheck before admission. The notification still arrives and the next scheduled occurrence is independent.</td></tr>
@@ -342,8 +341,7 @@
 <tbody>
 <tr><th scope="row">Report file</th><td>Appended with kind and the turn's execution id</td></tr>
 <tr><th scope="row">Frame</th><td><code translate="no">always_on_report</code>, with <code translate="no">session_id</code>, <code translate="no">kind</code>, <code translate="no">notify_desktop</code></td></tr>
-<tr><th scope="row">Desktop</th><td>Attention bridge, kind <code translate="no">report</code>, keyed by report id; only with no App window focused and <code translate="no">notify_desktop</code> true. Click opens the conversation.</td></tr>
-<tr><th scope="row">Fallback</th><td>The App answers <code translate="no">reminder_shown</code> with the report id. No answer in 6 s and the conversation not on screen: the Worker posts one system notification. <code translate="no">notify_desktop</code> false: none.</td></tr>
+<tr><th scope="row">Notification</th><td><code translate="no">interface_link.tell_owner()</code>, keyed by report id, when <code translate="no">notify_desktop</code> is true: one notice, in the App, on a phone or from the Worker, and none while the conversation is on screen (<a href="../integrations/remote-openprogram.html#notices">where the owner is told</a>)</td></tr>
 <tr><th scope="row">Unread dot</th><td><code translate="no">turn_writer.mark_session_unread()</code>, at once, unless a client shows the conversation in a window that is not hidden. A hidden window keeps its focus, and opening a chat there clears nothing</td></tr>
 <tr><th scope="row">Source</th><td><code translate="no">report_source</code> is <code translate="no">task</code> for a scheduled result, <code translate="no">check_in</code> only when the reporting execution is the running check-in (read at report time and kept on the row), otherwise absent. The chat view's time line derives its phrase from it; a message without <code translate="no">report_title</code> predates this and shows the time alone.</td></tr>
 <tr><th scope="row">Message</th><td><code translate="no">post_report_message()</code>: assistant message after the head, Agent id, metadata <code translate="no">always_on_report</code>, <code translate="no">kind</code>, <code translate="no">report_title</code> and <code translate="no">report_source</code>, text from <code translate="no">delivery.report_message()</code> (body and labelled links; title-only reports keep <code translate="no">report_markdown()</code>; channels keep the raw form).</td></tr>
@@ -597,7 +595,7 @@
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
 <tr><th scope="row">Scope</th><td>One worktree, one agent, one merge; affected tests only; both language docs updated with each behaviour change</td></tr>
-<tr><th scope="row">Release</th><td>Deploy to the development instance, verify there, archive test chats. A batch whose check names a rehearsal or kill-and-resume does that first and is deployed only after it passes. Stable gets it with the next official release</td></tr>
+<tr><th scope="row">Release</th><td><a href="../repository/integration.html#delivery">Install into the stable App</a>, verify there, delete the test chats. A batch whose check names a rehearsal or kill-and-resume does that first, on test data, and is installed only after it passes</td></tr>
 <tr><th scope="row">Rehearsal</th><td>Start the Worker under an empty environment on a copy of the data without <code translate="no">auth/</code>, keys, <code translate="no">channels/</code>, <code translate="no">mcp_tokens/</code> or <code translate="no">mcp_servers.json</code>, and drive the tick path, with no new port or profile; assert that no channel adapter started</td></tr>
 <tr><th scope="row">Compare</th><td>An old-versus-new page and a yes before code, one page per wave; any behaviour change needs it, not only a visible one; mockups keep the real look</td></tr>
 <tr><th scope="row">Peers</th><td>Before borrowing from a peer, pull that clone and read the borrowed file at its latest commit</td></tr>
@@ -800,7 +798,7 @@
 <tr><th scope="row">A42</th><td>Report runs between two user messages cannot be compacted</td><td><code translate="no">compaction/summarize.py</code></td><td>Reports are compaction boundaries, keeping the first boundary whose tail fits</td><td>As audited, plus the next-turn case</td><td>9</td></tr>
 <tr><th scope="row">A43</th><td>Delivery shows sending forever; failures are never retried; a waiting report is lost at restart</td><td><code translate="no">always_on/delivery.py</code> <code translate="no">always-on-labels.ts</code> <code translate="no">channels/delivery/_transport.py</code></td><td>Boot sweep under the one-hour rule; retry connect failures at 1 and 10 minutes; post when free</td><td>The sweep is idempotent; an older row fails; a non-connect error is not retried</td><td>39</td></tr>
 <tr><th scope="row">A44</th><td>A background window swallows the dot and clears news</td><td><code translate="no">session/lifecycle.py</code> <code translate="no">runtime/interface_link.py</code> <code translate="no">always_on/runtime.py</code> <code translate="no">app-shell.tsx</code></td><td>A separate per-socket hidden flag read only by the on-screen check; reconnect resends it</td><td>Hidden: not on screen; disconnect signal unchanged</td><td>48</td></tr>
-<tr><th scope="row">A45</th><td>No desktop notification with no App connected</td><td><code translate="no">always_on/runtime.py</code> <code translate="no">use-ws.ts</code> <code translate="no">scheduler/reminders.py</code></td><td>A fallback using the attention result; skip when on screen</td><td>No answer: once. Answer or desktop notice off: none</td><td>49</td></tr>
+<tr><th scope="row">A45</th><td>No desktop notification with no App connected</td><td><code translate="no">always_on/runtime.py</code> <code translate="no">interfaces/server/owner_notices.py</code></td><td>The Worker decides where the owner is told; nothing when on screen</td><td>No answer: once. Answer or desktop notice off: none</td><td>49</td></tr>
 <tr><th scope="row">A46</th><td>A Try draft becomes a real always-on conversation</td><td><code translate="no">always_on/runtime.py</code> <code translate="no">always_on/ticker.py</code> <code translate="no">session_store/service.py</code></td><td>Index the field, reject in the owner lookup, re-check before due</td><td>A trial is neither joined nor woken, including a stale index row</td><td>12</td></tr>
 <tr><th scope="row">A47</th><td>Wake now erases a self-set wake; the self-wake marker is cleared</td><td><code translate="no">always_on/runtime.py</code></td><td>Guard the record and keep the reason on those paths</td><td>A self-set future wake is unchanged after a manual wake</td><td>12</td></tr>
 <tr><th scope="row">A48</th><td>The refusal for held or rule-gated calls gives impossible advice</td><td><code translate="no">permissions/refusal.py</code> <code translate="no">permissions/policy.py</code></td><td>Held: put the full draft in the final message. Rule: name the rule</td><td>Neither text suggests an unrestricted mode</td><td>20</td></tr>
@@ -847,7 +845,7 @@
 <table class="stack">
 <thead><tr><th scope="col">#</th><th scope="col">Result</th><th scope="col">Verify</th><th scope="col">Order</th><th scope="col">Status</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>Durable restart intents; a check-in is never resumed; a later check-in cannot supersede a user's paused chat</td><td>Rehearsal; kill and resume on dev</td><td>Queue; before 2</td><td>Built; rehearsal pending</td></tr>
+<tr><th scope="row">1</th><td>Durable restart intents; a check-in is never resumed; a later check-in cannot supersede a user's paused chat</td><td>Rehearsal; kill and resume</td><td>Queue; before 2</td><td>Built; rehearsal pending</td></tr>
 <tr><th scope="row">2</th><td>Restart gate ignores the run's own ancestors and ownerless pausing rows</td><td>Rehearsal</td><td>After 1</td><td>Not started</td></tr>
 <tr><th scope="row">3</th><td>Channels upload only files recorded by a tool call</td><td>Unit tests</td><td>With 26, 37</td><td>Built</td></tr>
 <tr><th scope="row">4</th><td>Check-in tools are safe: no Agent-wide rule from a page, no private addresses or dangerous paths, earlier reports fenced and capped per line</td><td>Unit tests; one real check-in</td><td>Queue; before 33</td><td>Built; real check-in pending</td></tr>
@@ -864,9 +862,9 @@
 <thead><tr><th scope="col">#</th><th scope="col">Result</th><th scope="col">Verify</th><th scope="col">Order</th><th scope="col">Status</th></tr></thead>
 <tbody>
 <tr><th scope="row">10</th><td>Archive and off really stop automatic Goals; undo restores them</td><td>Archive and off with a test Goal; Compare</td><td>Queue; after 5</td><td>Built</td></tr>
-<tr><th scope="row">11</th><td>A failed, stalled or budget-stopped Goal no longer blocks wakes silently</td><td>Forced failure on dev; Compare</td><td>Queue; after 5, 10</td><td>Built</td></tr>
+<tr><th scope="row">11</th><td>A failed, stalled or budget-stopped Goal no longer blocks wakes silently</td><td>Forced failure; Compare</td><td>Queue; after 5, 10</td><td>Built</td></tr>
 <tr><th scope="row">12</th><td>Self-scheduled looks refuse when check-ins are off; Try drafts never wake; Wake now keeps a self-set wake</td><td>Unit tests</td><td>Queue</td><td>Built</td></tr>
-<tr><th scope="row">13</th><td>A failed check-in does not count as a look; a notice on the third failure</td><td>Expired key on dev; Compare</td><td>Queue; before 41</td><td>Built</td></tr>
+<tr><th scope="row">13</th><td>A failed check-in does not count as a look; a notice on the third failure</td><td>Expired key; Compare</td><td>Queue; before 41</td><td>Built</td></tr>
 <tr><th scope="row">14</th><td>Reports reach the bound chat; notification settings are honoured</td><td>One real Telegram report</td><td>Queue</td><td>Built</td></tr>
 <tr><th scope="row">15</th><td>Pending stays true: automatic turns do not clear a decision, turning off does not empty it</td><td>Unit tests; Compare</td><td>Before 21, 22</td><td>Built</td></tr>
 </tbody>
@@ -890,9 +888,9 @@
 <thead><tr><th scope="col">#</th><th scope="col">Result</th><th scope="col">Verify</th><th scope="col">Order</th><th scope="col">Status</th></tr></thead>
 <tbody>
 <tr><th scope="row">52</th><td>Pristine built-ins update; edited ones stay</td><td>Rehearsal; Compare</td><td>Before 24, 33</td><td>Built; rehearsal pending</td></tr>
-<tr><th scope="row">21</th><td>A paused handoff returns its real answer once; a failed target says why</td><td>Handoff needing an approval on dev</td><td>After 15</td><td>Built; live check pending</td></tr>
+<tr><th scope="row">21</th><td>A paused handoff returns its real answer once; a failed target says why</td><td>Handoff needing an approval</td><td>After 15</td><td>Built; live check pending</td></tr>
 <tr><th scope="row">22</th><td>Waiting handoffs survive restart; cut-off handoffs settle only their own chain</td><td>Rehearsal</td><td>After 1, 21</td><td>Built; rehearsal pending</td></tr>
-<tr><th scope="row">23</th><td>Replies carry through long chains; hop limit holds through Goals; archived conversations are not woken</td><td>A to B to C on dev</td><td>After 22</td><td>Built; live check pending</td></tr>
+<tr><th scope="row">23</th><td>Replies carry through long chains; hop limit holds through Goals; archived conversations are not woken</td><td>A to B to C</td><td>After 22</td><td>Built; live check pending</td></tr>
 <tr><th scope="row">24</th><td>Built-in installs are atomic, their text matches behaviour, check-ins respect the web choice</td><td>Unit tests</td><td>Queue; after 52</td><td>Built</td></tr>
 </tbody>
 </table>
@@ -918,7 +916,7 @@
 <tr><th scope="row">32</th><td>Spacing and the view-switch transition</td><td>Measured in several themes; Compare</td><td>None</td><td>Built; live check pending</td></tr>
 <tr><th scope="row">33</th><td>Prompts, messaging guide, built-in wording, file cards, scheduled quiet judgement</td><td>A pristine built-in picks up the prompt; Compare</td><td>Queue; after 4, 6, 7, 24, 52</td><td>Done; pristine built-ins follow with 52</td></tr>
 <tr><th scope="row">34</th><td>Stable bubbles while streaming</td><td>Every streamed prefix keeps the count; Compare</td><td>Before 35</td><td>Done</td></tr>
-<tr><th scope="row">35</th><td>Live state: working dots, restart join, failure lines, citations, images</td><td>Kill and resume on dev; Compare</td><td>After 34</td><td>Built; kill and resume pending</td></tr>
+<tr><th scope="row">35</th><td>Live state: working dots, restart join, failure lines, citations, images</td><td>Kill and resume; Compare</td><td>After 34</td><td>Built; kill and resume pending</td></tr>
 <tr><th scope="row">36</th><td>Report captions, source and title</td><td>History reload, recycled rows, view switch; Compare</td><td>Queue; before 39, 40</td><td>Built; live check pending</td></tr>
 <tr><th scope="row">37</th><td>Channel form: flattened tables, table hold while streaming</td><td>One real delivery; Compare</td><td>After 26, 31</td><td>Built; live check pending</td></tr>
 <tr><th scope="row">38</th><td>Theme token for the bubble. The speaker gap stays: 6 px inside a reply against 17 and 29 px at a speaker change</td><td>Several themes; blue and white unchanged; Compare</td><td>None</td><td>Built; live check pending</td></tr>

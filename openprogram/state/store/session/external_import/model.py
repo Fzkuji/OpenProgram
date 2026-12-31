@@ -132,6 +132,8 @@ class ExternalSession:
     path: Path
     cwd: Optional[str] = None
     title: str = ""
+    #: True when ``title`` was synthesized from the first user message rather than an explicit app title.
+    title_is_fallback: bool = False
     turns: list[Turn] = field(default_factory=list)
     model: str = ""
     #: The provider the agent ran ``model`` on, where the agent names one.

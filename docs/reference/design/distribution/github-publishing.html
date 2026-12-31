@@ -3,14 +3,14 @@
 <h1>Publishing source to GitHub</h1>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 372" role="img" aria-label="Three rows. dev takes every commit made with git commit, in the main checkout or a worktree, and feeds the development instance on port 18200. About once a day, scripts/publishing/publish-github.sh -m squashes the current dev tree into one commit on main and points latest.json at it, which notifies nobody. main has its own history, one commit per sync, and is the only line GitHub carries; pushing it starts no workflow. Now and then a sync is a release with --tag: channel.json announces it to every install and it gets a GitHub Release. A vX.Y.0 release or a 3-part vX.Y.Z release prepared with --full also dispatches the Release workflow, which builds the signed installers; a default vX.Y.Z or vX.Y.Z.W release is code only. The stable App on port 18100 updates to each release from inside the App. No dev commit is an ancestor of main and the lines never merge.">
+<svg class="fig-wide" viewBox="0 0 680 372" role="img" aria-label="Three rows. dev takes every commit made with git commit, in the main checkout or a worktree, and is installed into the stable App on this computer. About once a day, scripts/publishing/publish-github.sh -m squashes the current dev tree into one commit on main and points latest.json at it, which notifies nobody. main has its own history, one commit per sync, and is the only line GitHub carries; pushing it starts no workflow. Now and then a sync is a release with --tag: channel.json announces it to every install and it gets a GitHub Release. A vX.Y.0 release or a 3-part vX.Y.Z release prepared with --full also dispatches the Release workflow, which builds the signed installers; a default vX.Y.Z or vX.Y.Z.W release is code only. The stable App on port 18100 updates to each release from inside the App. No dev commit is an ancestor of main and the lines never merge.">
   <defs>
     <marker id="p-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker>
   </defs>
 
   <text class="t-big" translate="no" x="0" y="44">dev</text>
   <text class="t-soft" x="0" y="68">Every commit</text>
-  <text class="t-soft" x="0" y="88">Development instance, 18200</text>
+  <text class="t-soft" x="0" y="88">Stable App, update-stable.py</text>
   <line class="ln" x1="200" y1="38" x2="680" y2="38"/>
   <circle class="gate" cx="224" cy="38" r="4"/><circle class="gate" cx="248" cy="38" r="4"/><circle class="gate" cx="272" cy="38" r="4"/><circle class="gate" cx="296" cy="38" r="4"/><circle class="gate" cx="320" cy="38" r="4"/><circle class="gate" cx="344" cy="38" r="4"/><circle class="gate" cx="368" cy="38" r="4"/><circle class="gate" cx="392" cy="38" r="4"/><circle class="gate" cx="416" cy="38" r="4"/><circle class="gate" cx="440" cy="38" r="4"/><circle class="gate" cx="464" cy="38" r="4"/><circle class="gate" cx="488" cy="38" r="4"/><circle class="gate" cx="512" cy="38" r="4"/><circle class="gate" cx="536" cy="38" r="4"/><circle class="gate" cx="560" cy="38" r="4"/><circle class="gate" cx="584" cy="38" r="4"/><circle class="gate" cx="608" cy="38" r="4"/><circle class="gate" cx="632" cy="38" r="4"/><circle class="gate" cx="656" cy="38" r="4"/>
 
@@ -38,7 +38,7 @@
 </svg>
 
 <ol class="flow fig-narrow">
-  <li><strong translate="no">dev</strong><small>Every commit, by <code translate="no">git commit</code> in the main checkout or a worktree</small><small>Development instance, port 18200</small></li>
+  <li><strong translate="no">dev</strong><small>Every commit, by <code translate="no">git commit</code> in the main checkout or a worktree</small><small>Stable App on this computer, by <code translate="no">update-stable.py</code></small></li>
   <li class="via"><code translate="no">scripts/publishing/publish-github.sh -m</code>, about once a day</li>
   <li><strong translate="no">main</strong><small>One squashed commit per sync, its own history</small><small>GitHub; <code translate="no">latest.json</code> follows it, nobody is told</small></li>
   <li class="via"><code translate="no">scripts/publishing/publish-github.sh --tag vX.Y.Z</code>, now and then</li>
@@ -46,13 +46,13 @@
 </ol>
 </figure>
 
-<p>GitHub carries <code translate="no">main</code> and nothing else. Its history never merges with <code translate="no">dev</code>, and nothing pulls GitHub's <code translate="no">main</code> back. Users hear of a version only through a release. The stable App on this machine follows releases, as every user's does.</p>
+<p>GitHub carries <code translate="no">main</code> and nothing else. Its history never merges with <code translate="no">dev</code>, and nothing pulls GitHub's <code translate="no">main</code> back. Users hear of a version only through a release. The stable App on this computer takes releases as every user's does, and commits of <code translate="no">dev</code> in between.</p>
 
 <h2 id="branches">Branches</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Line</th><th scope="col">Role</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">dev</code></th><td>Takes every commit, from the main checkout or a worktree. The <a href="dev-instance.html">development instance</a> (<code translate="no">/Applications/OpenProgram Dev.app</code>, port 18200, <code translate="no">~/.openprogram-dev</code>) runs it, updated after commits by <code translate="no">openprogram dev deploy</code> or <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code></td></tr>
+<tr><th scope="row"><code translate="no">dev</code></th><td>Takes every commit, from the main checkout or a worktree. <code translate="no">scripts/local-instances/update-stable.py</code> <a href="../repository/integration.html#delivery">installs it into the stable App</a></td></tr>
 <tr><th scope="row"><code translate="no">main</code></th><td>The line GitHub carries, with its own history. Only <code translate="no">scripts/publishing/publish-github.sh</code> adds to it: one commit per sync, holding a <code translate="no">dev</code> tree on top of the previous <code translate="no">main</code> commit</td></tr>
 </tbody>
 </table>
@@ -295,7 +295,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <li>Set <code translate="no">OFFICE_LOCK_SHA256</code> in <code translate="no">office_editor/assets.py</code> to the SHA-256 of <code translate="no">scripts/release/office/package-lock.json</code>, the reviewed lock <code translate="no">prepare.py</code> builds with; the pack's last validation refuses any other lock.</li>
 <li><code translate="no">python scripts/release/office/prepare.py --source … --font-pack … --font-input … --output /path/to/prepared-office</code></li>
 <li><code translate="no">python scripts/release/office-archive.py pack /path/to/prepared-office /path/to/out</code> writes the zip and pins its name, size and SHA-256 in <code translate="no">install.py</code> and the download limit in <code translate="no">safe_http.py</code>.</li>
-<li>Run the affected tests, commit on <code translate="no">dev</code> and deploy.</li>
+<li>Run the affected tests, commit on <code translate="no">dev</code> and install it.</li>
 <li><code translate="no">scripts/publishing/publish-github.sh -m "…" --tag vX.Y.0 --office-archive /path/to/out/OfficeAssets-….zip --dry-run</code>, then the same without <code translate="no">--dry-run</code>.</li>
 </ol>
 
@@ -312,7 +312,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 
 <h2 id="rules-for-sessions">Rules for sessions</h2>
 <dl class="commands">
-<dt>Commit</dt><dd>to <code translate="no">dev</code> as often as the work needs; deploy as in <a href="dev-instance.html#deploying-to-the-development-instance">Deploying to the development instance</a></dd>
+<dt>Commit</dt><dd>to <code translate="no">dev</code> as often as the work needs; install and check it as in <a href="../repository/integration.html#delivery">Delivery</a></dd>
 <dt>Sync</dt><dd>about once a day when <code translate="no">dev</code> has new commits, without <code translate="no">--tag</code>; it updates <code translate="no">latest.json</code> only</dd>
 <dt>Release</dt><dd>when a version is ready: bump it with <code translate="no">release-version.py set [--full]</code>, write its notes, then <code translate="no">--tag vX.Y.Z</code>. <code translate="no">vX.Y.0</code> or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code> when installers must be rebuilt, otherwise a code-only <code translate="no">vX.Y.Z</code> or <code translate="no">vX.Y.Z.W</code></dd>
 <dt>Never</dt><dd class="struck">commit on <code translate="no">main</code></dd>

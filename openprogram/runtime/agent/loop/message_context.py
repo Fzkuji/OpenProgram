@@ -5,22 +5,8 @@ import copy
 import json
 from typing import Any
 
-from openprogram.models.providers.shared.message_history import history, is_user
-from openprogram.models.providers.types import TextContent, UserMessage
-
-
-class RuntimeNote(UserMessage):
-    """A user-role note the runtime puts after the turn's message for one
-    request (the current permission mode), never stored.
-
-    It is not the turn's message: the memory recalled for the turn is
-    searched with the person's own words, and the turn's date and recalled
-    memory go in front of their message, where later turns render them from
-    its node. Taken for the turn's message, the note became the recall query
-    and carried the block, and every next turn re-read the previous one
-    from its message on."""
-
-    synthetic_note: bool = True
+from openprogram.models.providers.shared.message_history import history, is_from_someone
+from openprogram.models.providers.types import TextContent
 
 
 def _latest_user_text(messages: list) -> str:
@@ -28,12 +14,12 @@ def _latest_user_text(messages: list) -> str:
 
     Memory prefetch uses this as the recall query for the upcoming
     turn. Empty string if no user message is present (e.g. on the
-    first model warmup call). A :class:`RuntimeNote` is not a user's
-    message and is passed over.
+    first model warmup call). A runtime note (``synthetic_note``) is not a user's
+    message and is passed over: recall is searched with the person's words.
     """
     for msg in reversed(messages):
         role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)
-        if role != "user" or isinstance(msg, RuntimeNote):
+        if role != "user" or getattr(msg, "synthetic_note", False):
             continue
         content = getattr(msg, "content", None)
         if content is None and isinstance(msg, dict):
@@ -94,7 +80,7 @@ def _inject_memory_prefetch(llm_messages: list, block: str, anchor: str | None =
     from openprogram.runtime.context.session_dag.render import with_turn_block
 
     prefix = with_turn_block("", block)
-    users = history(llm_messages).where(_is_from_someone)[0]
+    users = history(llm_messages).where(is_from_someone)[0]
     if not users:
         return False
     index = next((index for index in reversed(users) if _latest_user_text([llm_messages[index]]) == anchor),
@@ -110,11 +96,6 @@ def _inject_memory_prefetch(llm_messages: list, block: str, anchor: str | None =
         carrier[:] = message, prefix, carrying
     llm_messages[index] = carrying
     return True
-
-
-def _is_from_someone(message: Any) -> bool:
-    """A user-role message that is not the runtime's note for one request."""
-    return is_user(message) and not isinstance(message, RuntimeNote)
 
 
 def _carrying(msg: Any, prefix: str) -> Any:

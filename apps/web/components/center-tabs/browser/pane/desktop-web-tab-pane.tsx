@@ -53,7 +53,6 @@ export function DesktopWebTabPane({
   const title = useCenterTabs((s) => s.tabs.find((tab) => tab.id === tabId)?.title || url);
   useBrowserResourceStore(s => s.ingestClock);
   useBrowserControlStore(s => s.showActions);
-  useBrowserControlStore(s => s.pending);
   useBrowserControlStore(s => s.resumeError);
   useBrowserControlStore(s => s.history);
   useBrowserControlStore(s => s.running);

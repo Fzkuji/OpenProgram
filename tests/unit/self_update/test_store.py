@@ -334,18 +334,15 @@ def test_prune_payloads_keeps_records_recent_referenced_and_manual_recovery(tmp_
     assert store.prune_payloads(now=30 * day) == []
 
 
-def test_prune_payloads_skips_owner_repairs_and_the_active_update(tmp_path: Path) -> None:
+def test_prune_payloads_skips_the_active_update(tmp_path: Path) -> None:
     store = SelfUpdateStore(tmp_path)
     day = 86400.0
-    _finish(store, "su_repairing", UpdatePhase.ROLLED_BACK, at=1 * day)
-    (tmp_path / "su_repairing" / "owner-repair.json").write_text(json.dumps({"schema": 1, "repair_id": "a" * 32}))
     _finish(store, "su_done", UpdatePhase.SUCCEEDED, at=2 * day)
     store.create(_request("su_live"))
     (tmp_path / "su_live" / "artifact").mkdir()
 
     removed = store.prune_payloads(keep=0, now=40 * day)
 
-    assert _has_payloads(store, "su_repairing"), "a terminal update with a pending owner repair keeps its controller"
     assert not _has_payloads(store, "su_done")
     assert (tmp_path / "su_live" / "artifact").is_dir(), "the active update is never touched"
     assert {p.parent.name for p in removed} == {"su_done"}

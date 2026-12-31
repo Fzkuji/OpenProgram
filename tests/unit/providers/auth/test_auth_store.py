@@ -482,3 +482,15 @@ def test_a_row_saved_without_an_id_gets_a_steady_one(tmp_path: Path):
     assert ids == [c.id for c in AuthStore(root=tmp_path).get("openai").credentials]
     assert s.remove_credential("openai", ids[0])
     assert [c.payload.auth_value for c in s.get("openai").credentials] == ["sk-bbbb-00000002"]
+
+
+def test_credentials_belong_to_the_active_profile(tmp_path, monkeypatch):
+    from openprogram.state import paths
+
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path)
+    previous = paths.get_active_profile()
+    paths.set_active_profile("dev")
+    try:
+        assert AuthStore().base_dir() == tmp_path / ".openprogram-dev" / "auth"
+    finally:
+        paths.set_active_profile(previous)

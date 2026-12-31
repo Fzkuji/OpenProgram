@@ -23,7 +23,10 @@ _registered: tuple[str, ...] | None = None
 
 def _family_text(family: str) -> str:
     path = _GUIDES_DIR / f"{family}.md"
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if family in ("window", "screen") and vocabulary.takes_descriptions():
+        text += "\n" + (_GUIDES_DIR / "by_description.md").read_text(encoding="utf-8")
+    return text
 
 
 def _provider_of(call: Any) -> Provider | None:

@@ -39,7 +39,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
-from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
+from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled, glide
 from .send_input import INPUT_TAG
 
 _log = logging.getLogger(__name__)
@@ -662,11 +662,14 @@ class WindowsScreen:
         dx, dy = normalized(point, self._system.virtual_screen())
         return ("mouse", MOUSE_MOVE | MOUSE_ABSOLUTE | MOUSE_VIRTUALDESK, dx, dy, 0)
 
-    def move(self, point: tuple[float, float]) -> None:
+    def move(self, point: tuple[float, float], seconds: float = 0.0) -> None:
+        """Move the pointer. With ``seconds`` it travels there from where it is."""
         self._check_point(point)
         with self._lock:
-            self._system.send([self._move_event(point)])
-        time.sleep(0.02)
+            for at in glide(self.pointer(), point, seconds) if seconds > 0 else (point,):
+                self._system.send([self._move_event(at)])
+        if not seconds:
+            time.sleep(0.02)
 
     def click(self, point: tuple[float, float], button: str, count: int, modifiers: str = "",
               hold: float = 0.0) -> None:

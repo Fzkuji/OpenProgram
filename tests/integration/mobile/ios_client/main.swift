@@ -36,7 +36,15 @@ func computer(_ id: String, at origin: String) -> Computer {
 func files(_ command: [String: Any]) -> [TelegramUpload] {
     return ((command["files"] as? [[String: Any]]) ?? []).map { file in
         let data = (file["bytes"] as? Int).map { Data(count: $0) } ?? (file["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data((file["content"] as! String).utf8)
-        return TelegramUpload(name: file["name"] as! String, data: data, facts: TelegramFileFacts(size: Int64(data.count), type: "text/plain"))
+        let mime = (file["media_type"] as? String) ?? "text/plain"
+        var facts = TelegramFileFacts(size: Int64(data.count), type: mime)
+        if let seconds = file["seconds"] as? Int {
+            facts.seconds = Int32(seconds)
+        }
+        if file["voice"] as? Bool == true {
+            facts.waveform = Data([1, 2, 3])
+        }
+        return TelegramUpload(name: file["name"] as! String, data: data, facts: facts)
     }
 }
 
@@ -315,7 +323,7 @@ func run(_ command: [String: Any]) {
     case "send":
         let name = command["as"] as! String
         world.send(chat!, text: command["text"] as! String, files: files(command), random: (command["random"] as? NSNumber)?.int64Value ?? 0) { sent in
-            say(["event": "sent", "as": name, "taken": sent != nil])
+            say(["event": "sent", "as": name, "taken": sent != nil, "messages": sent?.ids.count ?? 0])
         }
     case "write":
         write(command, in: world, chat)
@@ -592,6 +600,31 @@ func run(_ command: [String: Any]) {
         DispatchQueue.main.async { ComputerStore.shared.forget(command["id"] as! String) }
     case "delete":
         world.delete(chat!)
+    case "archive":
+        world.archive(chat!)
+    case "archived chats":
+        world.archivedChats(of: chat?.project ?? world.projects[0].id) { chats, refusal in
+            say(["event": "archived chats", "titles": (chats ?? []).map(\.title), "refusal": refusal])
+        }
+    case "unarchive":
+        world.unarchive(command["id"] as! String) { say(["event": "unarchived", "refusal": $0 ?? ""]) }
+    case "menu":
+        // What the computer can do with the message that says so, and the entry of it that is chosen.
+        let row = world.messages(of: chat!, .forum).last(where: { $0.row?.content == command["of"] as? String })?.row
+        let versions = world.versions(row, in: chat!)
+        if command["regenerate"] as? Bool == true {
+            world.regenerate(row!, in: chat!) { say(["event": "chosen", "refusal": $0 ?? ""]) }
+        } else if command["previous"] as? Bool == true {
+            world.show(version: versions!.previous!, in: chat!) { say(["event": "chosen", "refusal": $0 ?? ""]) }
+        } else {
+            say(["event": "menu", "regenerate": world.canRegenerate(row, in: chat!), "version": versions.map { [$0.index, $0.total] } ?? []])
+        }
+    case "folders":
+        world.folders(in: command["path"] as! String) { say(["event": "folders", "path": $0?.path ?? "", "folders": $0?.folders ?? [], "refusal": $1]) }
+    case "new project":
+        world.createProject(in: command["path"] as! String) { say(["event": "new project", "refusal": $0 ?? ""]) }
+    case "projects":
+        say(["event": "projects", "names": world.projects.map(\.name)])
     case "rename":
         world.rename(chat!, title: command["title"] as! String)
     case "pin":
@@ -614,6 +647,41 @@ func run(_ command: [String: Any]) {
     case "computer":
         let next = computer(command["id"] as! String, at: command["origin"] as! String)
         DispatchQueue.main.async { ComputerStore.shared.use(next) }
+    case "voice local only":
+        say(["event": "voice local only", "localOnly": UserDefaults.standard.bool(forKey: TelegramWorld.localOnlyDictationKey)])
+    case "transcribe":
+        let msgId = Int32(command["msg_id"] as! Int)
+        server.call("messages.transcribeAudio", ["peer": peer(chat!), "msg_id": msgId]) { answer in
+            switch answer {
+            case let .error(_, text):
+                say(["event": "transcribe_rpc", "error": text])
+            case let .value(found):
+                if case let .transcribedAudio(tx) = found as? Api.messages.TranscribedAudio {
+                    say(["event": "transcribe_rpc", "pending": (tx.flags & 1) != 0, "transcription_id": tx.transcriptionId, "text": tx.text])
+                } else {
+                    say(["event": "transcribe_rpc", "error": "UNEXPECTED"])
+                }
+            }
+        }
+    case "waiting":
+        // The chat's scheduled messages: read, or `call`ed on for the one that says `of`.
+        var arguments: [String: Any] = ["peer": peer(chat!)]
+        if let name = command["call"] as? String {
+            let id = world.waitingEntries(of: chat!, .forum).first { $0.text == command["of"] as? String }!.id
+            arguments["id"] = name == "messages.editMessage" ? id as Any : [id]
+            if let text = command["text"] {
+                arguments["message"] = text
+                arguments["schedule_date"] = Int32(1)
+            }
+            return server.call(name, arguments) { say(["event": "waiting changed", "refusal": refusal($0)]) }
+        }
+        server.call("messages.getScheduledHistory", arguments) { answer in
+            guard case let .value(found) = answer, case let .messages(all) = found as? Api.messages.Messages else { return }
+            say(["event": "waiting", "texts": all.messages.compactMap { message -> String? in
+                if case let .message(data) = message { return data.message }
+                return nil
+            }])
+        }
     case "show":
         guard let chat else {
             say(["event": "chat", "gone": true])
@@ -640,10 +708,7 @@ ComputerConnection.heartbeat.limit /= clockSpeed
 ComputerConnection.heartbeat.addressChangeLimit /= clockSpeed
 ComputerConnection.heartbeat.slowestUpload *= clockSpeed
 ComputerConnection.heartbeat.slowestLocalUpload *= clockSpeed
-if let given = ProcessInfo.processInfo.environment["RESTART_HOLD_SECONDS"] {
-    let seconds = given.split(separator: ",").map { Double($0)! }
-    TelegramWorld.restartHold = (ask: seconds[0], limit: seconds[1])
-}
+TelegramWorld.startTime = 0.3
 // The pauses between two attempts, in the app 5, 10, 20, 40 and 60 seconds.
 if let given = ProcessInfo.processInfo.environment["RETRY_SECONDS"] {
     ComputerConnection.retry.pauses = given.split(separator: ",").map { Double($0)! }
@@ -659,6 +724,7 @@ if let given = ProcessInfo.processInfo.environment["JOIN_SECONDS"] {
 ComputerReach.localhostIsRemote = true
 TelegramKept.delay = 0.1
 server.registerLive()
+server.registerWaiting()
 server.registerArrangement()
 server.registerSearch()
 server.registerWaits()
@@ -678,6 +744,9 @@ catalogue.changed = { updates in
     for update in batch.updates {
         if case let .updateServiceNotification(notice) = update {
             say(["event": "alert", "popup": notice.flags & 1 != 0, "text": notice.message])
+        }
+        if case let .updateTranscribedAudio(tx) = update {
+            say(["event": "transcribed", "msg_id": tx.msgId, "pending": (tx.flags & 1) != 0, "transcription_id": tx.transcriptionId, "text": tx.text])
         }
         if case .updateDialogFilters = update {
             tabsAgain += 1

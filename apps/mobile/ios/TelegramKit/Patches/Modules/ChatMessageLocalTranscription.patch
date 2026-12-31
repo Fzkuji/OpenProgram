@@ -1,0 +1,16 @@
+OpenProgram does not bundle tinyasr (Modules.roots marks !TinyASR as a stand-in)
+and serves no tinyasr model catalog. Voice bubble transcription must therefore
+use OpenProgram's paired computer via `messages.transcribeAudio` instead of
+trying local tinyasr when ChatInputDictation enables Apple's SFSpeechRecognizer.
+
+--- a/Sources/LocalMessageTranscription.swift
++++ b/Sources/LocalMessageTranscription.swift
+@@ -34,7 +34,7 @@ public final class LocalMessageTranscription {
+             isSecretChat: peerId.namespace == Namespaces.Peer.SecretChat,
+             killswitchValue: context.getAppConfigValue(ChatInputDictationModels.killswitchKey),
+             speechToTextAllows: ChatInputDictationModels.speechToTextAllows(context: context),
+-            modelsAvailable: ChatInputDictationModels.isAvailable,
++            modelsAvailable: ChatInputDictationModels.catalog.offersSpeech,
+             deviceSupported: DictationDeviceCapability.supportsTinyASR
+         )
+     }

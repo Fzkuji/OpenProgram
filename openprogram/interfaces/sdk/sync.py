@@ -12,9 +12,7 @@ import dataclasses
 from typing import Any, Callable, Iterator, Sequence
 
 from openprogram.interfaces.sdk import events as ev
-from openprogram.interfaces.sdk._flat_names import install_flat_aliases
 from openprogram.interfaces.sdk._loop import _Loop, iter_blocking
-from openprogram.interfaces.sdk.sync_resources import BlockingNamespaces
 from openprogram.interfaces.sdk.client import AsyncOpenProgram, AsyncProgramRun, AsyncSession, AsyncTurn
 from openprogram.interfaces.sdk.middleware import SDKMiddleware
 
@@ -181,29 +179,25 @@ class Session:
         return self._loop.call(self._inner.retry_turn(msg_id))
 
 
-class OpenProgram(BlockingNamespaces):
+class OpenProgram:
     """A blocking client of one Worker; see :class:`AsyncOpenProgram` for the arguments.
 
     ``with OpenProgram() as op:`` connects (starting this profile's Worker
-    when none runs) and closes at the end of the block. The resource
-    namespaces (``op.sandboxes.create()``) are the asynchronous client's,
-    blocking (see :mod:`~openprogram.interfaces.sdk.sync_resources`).
+    when none runs) and closes at the end of the block.
     """
 
     def __init__(self, *, url: str | None = None, token: str | None = None,
                  start: bool = True,
-                 socket: bool = True,
                  middlewares: Sequence[SDKMiddleware] = (),
                  auto_reconnect: bool = False,
                  max_reconnect_attempts: int = 5,
                  reconnect_base_delay_s: float = 0.25) -> None:
         self._loop = _Loop()
         self._client = self._loop.call(_build(
-            url, token, start, socket, middlewares,
+            url, token, start, middlewares,
             auto_reconnect, max_reconnect_attempts, reconnect_base_delay_s,
         ))
         self._closed = False
-        self._attach_resources()
 
     def __enter__(self) -> "OpenProgram":
         try:
@@ -284,22 +278,18 @@ class OpenProgram(BlockingNamespaces):
             self._client.attach_turn(session_id, execution_id, after_sequence=after_sequence)))
 
 
-
-async def _build(url, token, start, socket=True, middlewares=(), auto_reconnect=False,
+async def _build(url, token, start, middlewares=(), auto_reconnect=False,
                  max_reconnect_attempts=5, reconnect_base_delay_s=0.25) -> AsyncOpenProgram:
     # Made on the client's own loop, where its lock and tasks live.
     return AsyncOpenProgram(
         url=url,
         token=token,
         start=start,
-        socket=socket,
         middlewares=middlewares,
         auto_reconnect=auto_reconnect,
         max_reconnect_attempts=max_reconnect_attempts,
         reconnect_base_delay_s=reconnect_base_delay_s,
     )
 
-
-install_flat_aliases(OpenProgram, BlockingNamespaces, blocking=True)
 
 __all__ = ["OpenProgram", "ProgramRun", "Session", "Turn"]

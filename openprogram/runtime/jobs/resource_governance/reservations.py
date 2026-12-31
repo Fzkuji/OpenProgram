@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from openprogram.models.providers.charges import charged_usd
 from openprogram.runtime.jobs.resource_governance.limits import (
     MEANINGFUL_ACTIVITY_KINDS,
     ResourceLimits,
@@ -112,8 +113,6 @@ class ReservationsOperations:
                 return "an active Job lease"
             scopes = self._reservation_scopes(tables, admission)
             for scope in scopes:
-                if scope["max_cost_microusd"] is not None:
-                    return "Job limit max_cost_usd"
                 if scope["max_total_tokens"] is not None:
                     return "Job limit max_total_tokens"
                 # Time limits are frozen on each Job at admission. A session
@@ -139,12 +138,13 @@ class ReservationsOperations:
 
 
     def _scope_usage(self, tables, scope_id: str, kind: str) -> tuple[int, int]:
+        """Used so far, and the scopes whose tokens cannot be counted. An
+        unknown cost adds nothing and refuses nothing."""
         usage = _scope_usage_breakdown(self.ledger, tables, scope_id)
         if kind == "token":
             used = usage["actual_tokens"] + usage["reserved_tokens"]
             return used, usage["unknown_token_scopes"]
-        used = usage["actual_cost_microusd"] + usage["reserved_cost_microusd"]
-        return used, usage["unknown_cost_events"]
+        return usage["actual_cost_microusd"] + usage["reserved_cost_microusd"], 0
 
 
     def _reserve(
@@ -153,7 +153,6 @@ class ReservationsOperations:
         *,
         kind: str,
         amount: int,
-        price_known: bool = True,
     ) -> ReservationDecision:
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise ValueError("reservation amount must be a positive integer")
@@ -166,10 +165,6 @@ class ReservationsOperations:
             except Exception:
                 return ReservationDecision(False, None, "quota.accounting_unavailable", True)
             limit_column = "max_total_tokens" if kind == "token" else "max_cost_microusd"
-            if kind == "cost" and not price_known and any(
-                scope[limit_column] is not None for scope in scopes
-            ):
-                return ReservationDecision(False, None, "quota.cost_unavailable", False)
             reason = "quota.token_exhausted" if kind == "token" else "quota.cost_exhausted"
             for scope in scopes:
                 ceiling = scope[limit_column]
@@ -179,8 +174,7 @@ class ReservationsOperations:
                     tables, scope["budget_scope_id"], kind,
                 )
                 if unknown:
-                    code = "quota.cost_unavailable" if kind == "cost" else "quota.accounting_unavailable"
-                    return ReservationDecision(False, None, code, False)
+                    return ReservationDecision(False, None, "quota.accounting_unavailable", False)
                 if used + amount > int(ceiling):
                     return ReservationDecision(False, None, reason, False)
             # Deferred work can still report the precise exhausted limit.
@@ -205,12 +199,8 @@ class ReservationsOperations:
         return self._reserve(job_id, kind="token", amount=tokens)
 
 
-    def reserve_cost(
-        self, job_id: str, cost_microusd: int, *, price_known: bool,
-    ) -> ReservationDecision:
-        return self._reserve(
-            job_id, kind="cost", amount=cost_microusd, price_known=price_known,
-        )
+    def reserve_cost(self, job_id: str, cost_microusd: int) -> ReservationDecision:
+        return self._reserve(job_id, kind="cost", amount=cost_microusd)
 
 
     def reserve_provider_request(
@@ -221,7 +211,8 @@ class ReservationsOperations:
         requested_max_output_tokens: int,
         model: Any,
     ) -> RequestReservation:
-        """Atomically reserve token and known-cost exposure for one request."""
+        """Atomically reserve token exposure for one request, and what it can
+        be charged when its price is known."""
         with self._write() as tables:
             admission = self._admission(tables, job_id)
             try:
@@ -255,15 +246,11 @@ class ReservationsOperations:
                 measured = usage[scope["budget_scope_id"]]
                 used = measured["actual_tokens"] + measured["reserved_tokens"]
                 token_remaining.append(max(0, int(ceiling) - used))
-            cost_budget_configured = any(
-                scope["max_cost_microusd"] is not None for scope in scopes
-            )
             plan = plan_request_reservation(
                 input_token_upper_bound=input_token_upper_bound,
                 requested_max_output_tokens=requested_max_output_tokens,
                 remaining_token_budget=min(token_remaining) if token_remaining else None,
                 model=model,
-                cost_budget_configured=cost_budget_configured,
             )
             if any(
                 usage[scope["budget_scope_id"]]["unknown_token_scopes"]
@@ -273,18 +260,13 @@ class ReservationsOperations:
             if not plan.allowed:
                 return plan
 
-            if plan.cost_known:
-                assert plan.cost_reservation_microusd is not None
+            if plan.cost_reservation_microusd:
                 for scope in scopes:
                     ceiling = scope["max_cost_microusd"]
                     if ceiling is None:
                         continue
                     measured = usage[scope["budget_scope_id"]]
                     used = measured["actual_cost_microusd"] + measured["reserved_cost_microusd"]
-                    if measured["unknown_cost_events"]:
-                        return replace(
-                            plan, allowed=False, reason_code="quota.cost_unavailable",
-                        )
                     if used + plan.cost_reservation_microusd > int(ceiling):
                         return replace(
                             plan, allowed=False, reason_code="quota.cost_exhausted",
@@ -376,7 +358,7 @@ class ReservationsOperations:
                 continue
             if row["kind"] == "token" and not event["tokens_known"]:
                 continue
-            if row["kind"] == "cost" and (event["cost_source"] or "unknown") == "unknown":
+            if row["kind"] == "cost" and charged_usd(event["provider"], 0, event["cost_source"]) is None:
                 continue
             self.ledger.mark_reservations_settled(tables, [reservation_id], event["event_id"])
 
@@ -430,6 +412,6 @@ class ReservationsOperations:
 
             self.ledger.append_reservation_event(conn, attributed)
             if (reservation["kind"] == "token" and event.tokens_known) or (
-                reservation["kind"] == "cost" and event.cost_source != "unknown"
+                reservation["kind"] == "cost" and charged_usd(event.provider, 0, event.cost_source) is not None
             ):
                 self.ledger.after_commit(settle)

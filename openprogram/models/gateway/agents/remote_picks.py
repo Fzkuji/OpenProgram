@@ -94,7 +94,7 @@ def shared_models() -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for agent_id, record in connected.items():
         agent = find(agent_id)
-        if agent is None or agent.id != agent_id or not agent.gateway:
+        if agent is None or agent.id != agent_id:
             continue
         values = dict((record or {}).get("values") or {})
         fields = {f.key: values[f.key] for f in _model_fields(agent)
@@ -126,7 +126,7 @@ def follow() -> None:
         return
     for agent_id, record in connected.items():
         agent = find(agent_id)
-        if agent is None or agent.id != agent_id or not agent.gateway or agent.link is not None:
+        if agent is None or agent.id != agent_id:
             continue
         follow_one(agent, dict((record or {}).get("values") or {}), picks, served)
 
@@ -197,8 +197,6 @@ def connect_from_remote(picks: list, served: set[str]) -> list[str]:
     restored = _restored()
     done = []
     for agent in all_agents():
-        if not agent.gateway or agent.link is not None or agent.switch or agent.field("model") is None:
-            continue
         if not any(pid in on and (agents.get(agent.id) or {}) for pid, agents in picks):
             continue
         auto = record.get(auto_key(agent.id), "")

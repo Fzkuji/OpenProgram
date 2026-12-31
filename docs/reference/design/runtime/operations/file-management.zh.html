@@ -15,6 +15,20 @@
 <tr><th scope="row">之后</th><td>追加撤销事务；卡片显示 Reverted；预检通过时可 Redo</td><td>分支 Review 折叠该撤销；预检通过时可 Reapply</td><td>预填原提示；没有文件对齐选择</td></tr>
 </tbody>
 </table>
+<h3 id="one-file">一轮里的单个文件</h3>
+<p>回复里某个文件最后一次编辑的差异旁有<strong>撤销本轮对此文件的修改</strong>，撤销后变为<strong>恢复本轮对此文件的修改</strong>。它是带 <code translate="no">path</code> 的 <code translate="no">revert_turn</code> 或 <code translate="no">reapply_turn</code>，同一种事务，只包含这个文件。</p>
+<table>
+<thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">这一轮多次编辑该文件</th><td>回到这一轮之前的内容。只撤其中一块在审阅里做。</td></tr>
+<tr><th scope="row">这一轮新建或删除的文件</th><td>删除，或重新写回</td></tr>
+<tr><th scope="row">文件在这一轮之后又被改动</th><td>拒绝，文件保持原样。其他文件的改动不影响。</td></tr>
+<tr><th scope="row">这一轮的文件历史里没有的，或由命令改动的文件</th><td>不显示按钮</td></tr>
+<tr><th scope="row">这一轮移动过的文件</th><td>和它原来的文件一起撤销。这一轮新建了该文件又删除了别的文件，且其中没有内容与它相同的，就拒绝单独撤销，可以撤回整轮。</td></tr>
+<tr><th scope="row">回复</th><td>不标为已撤回；回复的 <code translate="no">turn_files</code> 里该文件带 <code translate="no">reverted</code>，所以它的每处编辑在刷新后仍显示“已撤销”</td></tr>
+<tr><th scope="row">之后再撤回整轮</th><td>可以：已经是目标内容的文件不进入计划</td></tr>
+</tbody>
+</table>
 <p class="note">轮次卡片显示适用的 Undo 或 Revert；用户检查点打开 Restore 面板。Redo 和 Reapply 是新事务，没有线性 redo 栈。对话记录不提供分支操作；Copy conversation 在对话的 ⋯ 菜单里。</p>
 
 <h2 id="shared-workspace-contract">共享工作区与当前分支回退</h2>
@@ -163,7 +177,7 @@
 
 <h3 id="agent-writes">agent 工具的写入</h3>
 <p><code translate="no">write</code>、<code translate="no">edit</code> 和 <code translate="no">apply_patch</code> 通过 <code translate="no">openprogram/programs/tools/files/changing.py</code> 修改文件。工具在 <code translate="no">read_seen</code> 返回的字节上计划修改，<code translate="no">carry_out</code> 准备、写入并记录。</p>
-<p>位置对象负责与文件所在位置有关的部分：本机是 <code translate="no">ThisComputer</code>，其他机器上的项目是 <code translate="no">_remote.py</code> 中的 <code translate="no">OnMachine</code>（<a href="../session/environments.zh.html#file-tools">远程文件工具</a>），<code translate="no">mesh://</code> 路径是 <code translate="no">OnPairedComputer</code>。</p>
+<p>位置对象负责与文件所在位置有关的部分：本机是 <code translate="no">ThisComputer</code>，其他机器上的项目是 <code translate="no">_remote.py</code> 中的 <code translate="no">OnMachine</code>（<a href="../session/environments.zh.html#file-tools">远程文件工具</a>）。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -172,11 +186,8 @@
 <tr><th scope="row">准备</th><td>先为这次修改的每个文件建立回执。有一个无法建立时，什么都不写入</td></tr>
 <tr><th scope="row">写入</th><td><code translate="no">file_state.write_checked</code> 比较文件与所读内容的 SHA-256，或要求该文件不存在，然后用同一个句柄原位写入。文件在此期间变化时保持不变，已写入的其他文件恢复原内容和访问权限，工具列出未能恢复的文件；它们的修改记录在修改日志中，因此仍可用 Undo 恢复</td></tr>
 <tr><th scope="row">在机器上写入</th><td><code translate="no">RemoteFS.write_bytes</code> 和 <code translate="no">delete</code> 在修改文件的同一条命令中比较</td></tr>
-<tr><th scope="row">在已配对的电脑上写入</th><td>工具持有 UTF-8 形式的文本。文件所在的电脑负责解码和编码（<code translate="no">mesh/remote_ops.py</code>），保留访问权限，并把文件的文本与 <code translate="no">expected</code> 比较，即工具所读文本的 SHA-256。如果修改之后原文本不能再得到原来的字节，例如删除 UTF-16 文件，它也会拒绝</td></tr>
-<tr><th scope="row">那里的租约和大小</th><td>每个文件从准备到记录或恢复期间持有写入租约。文本最多 512 KiB</td></tr>
-<tr><th scope="row">在已配对的电脑上读取</th><td>回答包含遮盖了敏感部分的文本、它的编码和遮盖之前的大小。被截断、被遮盖或编码在那台电脑上未知的文本可以读取，但工具拒绝修改，因为 Undo 无法恢复它</td></tr>
 <tr><th scope="row">记录</th><td>修改日志、读取基线和批准所固定的文件状态都采用写入的字节，而不是磁盘随后的内容。因此写入之后紧接着的保存是一次后续修改：Undo 被拒绝，下一次写入要求重新读取</td></tr>
-<tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改。1.17.0 及更早版本的已配对电脑不做比较；在已配对的电脑上删除的文件恢复后，访问权限与新文件相同</td></tr>
+<tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改</td></tr>
 </tbody>
 </table>
 
@@ -334,7 +345,7 @@
 <p>每轮一个清单，由 <code translate="no">CheckpointStore</code>（<code translate="no">openprogram/state/store/snapshot/checkpoint/</code>）管理。每个文件条目：</p>
 <dl class="pairs">
 <dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code>。Windows 上按磁盘上的名称记录和比较路径，分隔符、大小写或 8.3 短名不同仍是同一个文件；文件删除后，按不区分大小写比较它的路径。macOS 上按给出的写法记录，比较时忽略 Unicode 形式；除非该卷区分大小写，否则也忽略大小写</dd>
-<dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在已配对的电脑、SSH 主机或 WSL 发行版上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>，路径是 <code translate="no">mesh://…</code> 或 <code translate="no">machine://&lt;id&gt;/…</code>。</dd>
+<dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在 SSH 主机或 WSL 发行版上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>，路径是 <code translate="no">machine://&lt;id&gt;/…</code>。</dd>
 <dt><code translate="no">status</code></dt><dd>prepared、committed 或 aborted，带 <code translate="no">prepared_at</code>、<code translate="no">committed_at</code></dd>
 <dt><code translate="no">stats</code>、<code translate="no">diff_state</code></dt><dd>增删行数（换行符变了也算）、是否二进制；available、large、binary 或 timeout</dd>
 <dt><code translate="no">recoverability</code></dt><dd>exact、observed，或带 <code translate="no">unavailable_reason</code> 的 unavailable。<code translate="no">observed</code> 是无法确定由谁写入的变化：Shell 命令前后两次扫描的差异，或同一轮两次编辑之间发现的变化。</dd>

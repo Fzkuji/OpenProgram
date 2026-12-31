@@ -66,10 +66,10 @@ def capability_for_tool(tool_name: str, args: Mapping[str, Any] | None = None) -
     if name == "manage_session":
         action = str((args or {}).get("action") or "").strip().lower()
         return "fs.read" if action in {"harnesses", "inspect"} else "runtime.control"
-    if name in {"cron", "scheduler"}:
+    if name == "scheduler":
         action = str((args or {}).get("action") or "").lower()
         return "schedule.create" if action == "create" else (
-            "schedule.manage" if action in {"update", "delete"} else "fs.read"
+            "schedule.manage" if action in {"update", "delete", "run"} else "fs.read"
         )
     if name == "remind":
         return "schedule.create"
@@ -100,7 +100,7 @@ def capability_for_tool(tool_name: str, args: Mapping[str, Any] | None = None) -
 
 # Their capability depends on the call's arguments, so identity alone cannot
 # hide them; so does that of every tool whose profile names a capability.
-_ARGUMENT_DEPENDENT_TOOLS = {"cron", "scheduler", "save_routine", "manage_session"}
+_ARGUMENT_DEPENDENT_TOOLS = {"scheduler", "save_routine", "manage_session"}
 
 
 def static_capability(tool_name: str) -> str | None:

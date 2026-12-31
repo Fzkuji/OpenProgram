@@ -5,13 +5,10 @@ import asyncio
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 from .frames import Frame, diff_box
 from .macos_capture import BlankCaptureError
-
-if TYPE_CHECKING:
-    from .macos_drag import Motion
 
 UNOCCLUDE_COOLDOWN_S = 2.0
 
@@ -28,8 +25,7 @@ class Watch:
     # Identity of the last picture consumed by an input. A late read of that picture is obsolete.
     revision: int = 0
     busy: bool = False
-    motion: Motion | None = None
-    history: deque[Frame] = field(default_factory=lambda: deque(maxlen=3))
+    history: deque[Frame] = field(default_factory=lambda: deque(maxlen=8))
     document: str | None = None
     notify: bool = False
     element: Any = field(default=None, repr=False)
@@ -63,8 +59,6 @@ class Watch:
         self.history.clear()
 
     def close(self) -> None:
-        if self.motion:
-            self.motion.cancel("watch ended")
         self.reset_view()
 
     def picture(self, seq: int | None) -> Frame:
@@ -191,28 +185,10 @@ class Watches:
         self._prune()
         old = self.items.get(watch.key)
         if old and old is not watch:
-            if old.motion:
-                raise ValueError("window already watched, use the active action id")
             old.close()
         self.items[watch.key] = watch
         self.items.move_to_end(watch.key, last=False)
         self._blank_errors.pop(watch.window, None)
-
-    def select(self, app: str, window: int | None) -> Watch:
-        self._prune()
-        matches = [w for w in self.items.values() if (window is None or w.window == window) and w.matches_app(app)]
-        if len(matches) != 1:
-            raise ValueError("watch that exact window and use the picture sent for it")
-        if matches[0].delivered is None:
-            raise ValueError("window picture pending or changed, inspect the latest picture; nothing sent")
-        return matches[0]
-
-    def remove(self, app: str, window: int | None) -> bool:
-        selected = [key for key, row in self.items.items() if (window is None or window == row.window)
-                    and row.matches_app(app)]
-        for key in selected:
-            self.items.pop(key).close()
-        return bool(selected)
 
     def current(self, watch: Watch) -> bool:
         return self.items.get(watch.key) is watch and time.monotonic() < watch.expires

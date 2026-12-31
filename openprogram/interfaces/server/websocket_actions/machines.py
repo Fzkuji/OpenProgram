@@ -309,37 +309,8 @@ async def handle_merge_machines(ws, cmd: dict):
 
 
 async def handle_connect_openprogram(ws, cmd: dict):
-    link = str(cmd.get("link") or "")
-    if link.strip().startswith("op2p://"):
-        from openprogram.interfaces.server.routes.identity.mesh_fabric import _ensure_p2p
-        from openprogram.operations.mesh.coordinator import MeshCoordinatorError, get_mesh_coordinator
-        from openprogram.operations.mesh.p2p_pairing import P2PPairingError, accept_serverless_p2p_invite
-
-        try:
-            coord = get_mesh_coordinator()
-            _rpc, p2p = await _ensure_p2p(coord, asyncio.get_running_loop())
-            res = await accept_serverless_p2p_invite(coord, p2p, link.strip())
-        except (P2PPairingError, MeshCoordinatorError, PermissionError, ValueError, OSError) as exc:
-            await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
-            return
-        await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
-        await asyncio.to_thread(_machines_changed)
-        return
-
-    if "#mesh-pair=" in link:
-        from openprogram.operations.mesh.coordinator import MeshCoordinatorError, get_mesh_coordinator
-
-        try:
-            res = await get_mesh_coordinator().join_remote(link)
-        except MeshCoordinatorError as exc:
-            await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
-            return
-        await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
-        await asyncio.to_thread(_machines_changed)
-        return
-
-    result = await asyncio.to_thread(_connect_result, link, str(cmd.get("name") or ""), cmd.get("mine") is not False,
-                                     ws.scope)
+    result = await asyncio.to_thread(_connect_result, str(cmd.get("link") or ""), str(cmd.get("name") or ""),
+                                     cmd.get("mine") is not False, ws.scope)
     await _reply(ws, "machine_result", result, cmd)
     if result["ok"]:
         _machines_changed()

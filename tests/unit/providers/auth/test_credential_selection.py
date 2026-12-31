@@ -230,13 +230,13 @@ def _row(store, cred):
     return store.find(P, cred.id)
 
 
-def test_a_rate_limit_cools_the_key_and_the_next_one_answers(store):
+def test_a_rate_limit_holds_the_model_and_the_next_key_answers(store):
     a, b = _key(store, "a"), _key(store, "b")
     seen: list[str] = []
     events = _run(_attempt({"a": [_Http(429, "rate limited", retry_after=120)]}, seen))
     assert seen == ["a", "b"]
-    assert _row(store, a).status == "cooling"
-    assert _row(store, a).cooldown_until_ms > time.time() * 1000 + 100_000
+    assert _row(store, a).status == "ready"
+    assert _row(store, a).blocked_models["m1"] > time.time() * 1000 + 100_000
     retries = [e for e in events if getattr(e, "type", None) == "retry"]
     assert len(retries) == 1 and retries[0].reason == "credential" and "b" in retries[0].error
     assert events[-1].message.credential_id == b.id
@@ -254,11 +254,11 @@ def test_a_rate_limit_without_retry_after_backs_off_longer_each_strike(store):
     a, _b = _key(store, "a"), _key(store, "b")
     seen: list[str] = []
     _run(_attempt({"a": [_Http(429)]}, seen))
-    first = _row(store, a).cooldown_until_ms - time.time() * 1000
+    first = _row(store, a).blocked_models["m1"] - time.time() * 1000
     selection.clear(P, a.id)
     store.update(P, a.id, lambda r: setattr(r, "strikes", 2))
     _run(_attempt({"a": [_Http(429)]}, seen))
-    second = _row(store, a).cooldown_until_ms - time.time() * 1000
+    second = _row(store, a).blocked_models["m1"] - time.time() * 1000
     assert 50_000 < first <= 60_000 and 230_000 < second <= 240_000
 
 
@@ -305,8 +305,8 @@ def test_a_hold_that_grows_while_it_is_waited_for_is_waited_out(store, monkeypat
     async def _sleep(seconds):
         slept.append(seconds)
         grow = len(slept) == 1
-        store.update(P, a.id, lambda r: setattr(r, "cooldown_until_ms",
-                                                selection._now_ms() + (10_000 if grow else -1)))
+        store.update(P, a.id, lambda r: r.blocked_models.update(
+            m1=selection._now_ms() + (10_000 if grow else -1)))
 
     monkeypatch.setattr(credential_failover.asyncio, "sleep", _sleep)
     seen: list[str] = []
@@ -373,6 +373,44 @@ def test_a_model_the_key_cannot_use_is_blocked_for_that_model(store):
     assert "m1" in row.blocked_models and row.status == "ready"
 
 
+def test_a_limit_of_one_model_leaves_the_key_to_the_others(store):
+    a = _key(store, "a")
+    with pytest.raises(LLMError) as err:
+        _run(_attempt({"a": [_Http(429, "Quota exceeded for metric: requests, model: m1")]}, []))
+    row = _row(store, a)
+    assert row.status == "ready" and row.blocked_models["m1"] > time.time() * 1000 + 23 * 3600_000
+    assert selection.choose(P, "m2", record=False).id == a.id
+    day = time.strftime("%Y-%m-%d", time.localtime(row.blocked_models["m1"] / 1000))
+    assert "can be used for m1 now" in str(err.value) and f"a: out of quota until {day}" in str(err.value)
+    # A reply of another model neither lifts the hold nor forgets its reason.
+    selection.succeeded(P, a.id)
+    with pytest.raises(LLMError, match="a: out of quota until"):
+        _run(_attempt({}, []))
+    # Held for another model since: the row's last error is not this one's reason.
+    selection.block_model(P, a.id, "m2", code="quota", message="spent")
+    with pytest.raises(LLMError, match="a: paused for this model until"):
+        _run(_attempt({}, []))
+
+
+@pytest.mark.parametrize("status, said, whole", [
+    (402, "This model needs more credits", True),
+    (429, '{"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}', True),
+    (429, '{"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached"}}', True),
+    (429, "This request would exceed your account's rate limit. Please try again later.", True),
+    (429, "{'quotaId': 'GenerateRequestsPerDayPerProject-FreeTier'}", True),
+    (429, "{'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}", False),
+    (429, "Rate limit reached for m1 in organization org-1 on tokens per min (TPM)", False),
+    (429, "You have exhausted your capacity on this model. Your quota will reset after 3h46m55s.", False),
+    (429, "m1:free is temporarily rate-limited upstream", False),
+    (429, "Rate limited", False),
+])
+def test_the_whole_key_is_held_only_when_the_refusal_says_so(store, status, said, whole):
+    a, _b = _key(store, "a"), _key(store, "b")
+    _run(_attempt({"a": [_Http(status, said)]}, []))
+    row = _row(store, a)
+    assert (row.status != "ready") is whole and ("m1" in row.blocked_models) is not whole
+
+
 def test_a_server_error_is_retried_on_the_same_key(store):
     a, _b = _key(store, "a"), _key(store, "b")
     seen: list[str] = []
@@ -403,7 +441,7 @@ def test_a_failure_after_output_is_not_retried_elsewhere(store):
 
     with pytest.raises(_Http):
         _run(attempt)
-    assert seen == ["a"] and _row(store, a).status == "cooling"
+    assert seen == ["a"] and "m1" in _row(store, a).blocked_models
 
 
 def test_nothing_usable_ends_with_an_error_listing_each_key(store):
@@ -416,6 +454,16 @@ def test_nothing_usable_ends_with_an_error_listing_each_key(store):
     assert failure["cause"] == "credentials_unavailable"
     assert {r["id"]: r["state"] for r in failure["credentials"]} == {a.id: "invalid_key", b.id: "quota"}
     assert err.value.retryable is False
+
+
+def test_a_key_without_credit_names_no_time_it_comes_back(store):
+    a = _key(store, "a")
+    with pytest.raises(LLMError) as err:
+        _run(_attempt({"a": [_Http(429, '{"code": "insufficient_quota", "message": "You have no credits remaining."}')]}, []))
+    failure = err.value.failure
+    assert [(r["id"], r["state"], r["back_at"]) for r in failure["credentials"]] == [(a.id, "no_credit", None)]
+    assert "no credit left" in failure["message"] and "until" not in failure["message"] and "充值" in failure["message_zh"]
+    assert err.value.retry_after_s is None
 
 
 def test_a_key_back_within_a_minute_is_waited_for(store, monkeypatch):
@@ -699,7 +747,7 @@ def test_replay_boundary_credential_switch_checks_partial_mutation_before_failur
     with pytest.raises(_Http):
         _run(attempt)
     assert seen == ["a"]
-    assert _row(store, first).status == "cooling"
+    assert "m1" in _row(store, first).blocked_models
 
 
 def test_mark_deduplicates_unchanged_status_events(store):

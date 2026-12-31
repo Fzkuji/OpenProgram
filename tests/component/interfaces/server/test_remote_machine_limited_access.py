@@ -16,9 +16,9 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse
 
-from openprogram.interfaces.server import rbac
 from openprogram.interfaces.server.owner_auth import OwnerAuthState
-from openprogram.interfaces.server.remote_machines import forward, http_proxy, links, mesh_bridge
+from openprogram.interfaces.server.remote_machines import forward, http_proxy, links
+from tests.support.limited_callers import CallerTokens
 
 REMOTE, UNKNOWN = "s-remote", "s-nowhere"
 
@@ -38,7 +38,6 @@ def worker(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: cfg)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(links, "_projects_changed", lambda: None)
-    rbac.reset_api_key_store()
 
     from openprogram.interfaces.server.server import create_app
 
@@ -56,17 +55,16 @@ def worker(tmp_path, monkeypatch):
     links._store("studio", "sessions", [{"id": REMOTE, "title": "Remote"}])
     links.claim_execution("exec-remote", "studio")
     links.claim_command("cmd-remote", "studio")
-    yield SimpleNamespace(app=app, auth=auth, there=there)
+    yield SimpleNamespace(app=app, auth=auth, there=there, callers=CallerTokens(monkeypatch))
     links._forget("studio")
     links._forget("attic")
     links._seen_owner.clear()
     links._ambiguous_ids.clear()
-    rbac.reset_api_key_store()
 
 
-def key(*scopes: str, workspace: str = "team", role: str = "member") -> dict[str, str]:
-    """The header of a new API key."""
-    token, _ = rbac.get_api_key_store().issue_key("ci", workspace_id=workspace, role=role, scopes=scopes)
+def key(worker, *scopes: str, workspace: str = "team", role: str = "member") -> dict[str, str]:
+    """The header of a new limited caller."""
+    token = worker.callers.issue("ci", workspace_id=workspace, role=role, scopes=scopes or None)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -136,7 +134,7 @@ async def ask(http: httpx.AsyncClient, method: str, path: str, options: dict) ->
 @pytest.mark.anyio
 async def test_a_key_of_one_workspace_answers_no_question_of_another_computer(worker):
     async with client(worker) as http:
-        response = await http.post("/api/execution/wait/answer", json=answer(), headers=key("executions:write"))
+        response = await http.post("/api/execution/wait/answer", json=answer(), headers=key(worker, "executions:write"))
     assert worker.there == []
     # An execution command is refused in its own words, on this computer's executions too.
     assert response.status_code == 409
@@ -151,7 +149,7 @@ async def test_a_key_of_one_workspace_is_refused_as_at_a_conversation_of_this_co
     default_db().create_session("s-here", "main", title="Here")
     # ``executions:write`` alone fails at the scope, ``chat:read`` at the workspace.
     for scopes in (("executions:write",), ("chat:read", "executions:read")):
-        headers = key(*scopes)
+        headers = key(worker, *scopes)
         async with client(worker) as http:
             here = await http.get(path.format("s-here"), headers=headers)
             remote = await http.get(path.format(REMOTE), headers=headers)
@@ -175,7 +173,7 @@ async def test_no_key_reaches_or_detects_another_computer(worker, name):
     from openprogram.runtime.context.session_database import default_db
 
     options = dict(KEYS[name])
-    headers = key(*options.pop("scopes"), **options)
+    headers = key(worker, *options.pop("scopes"), **options)
     async with client(worker) as http:
         for way, (method, path, request) in WAYS.items():
             request = with_headers(request, headers)
@@ -191,108 +189,41 @@ async def test_no_key_reaches_or_detects_another_computer(worker, name):
 @pytest.mark.anyio
 async def test_a_key_does_not_say_where_an_execution_is(worker):
     async with client(worker) as http:
-        await http.post("/api/execution/steer", headers=key("*", role="owner"),
+        await http.post("/api/execution/steer", headers=key(worker, "*", role="owner"),
                         json={"session_id": REMOTE, "execution_id": "exec-named", "command_id": "cmd-named"})
     assert links.execution_owner("exec-named") is None
     assert links.command_owner("cmd-named") is None
 
 
 @pytest.mark.anyio
-async def test_a_key_learns_nothing_of_an_id_on_two_computers_or_on_a_mesh_peer(worker, monkeypatch):
+async def test_a_key_learns_nothing_of_an_id_on_two_computers(worker):
     links._store("attic", "sessions", [{"id": REMOTE, "title": "Remote"}])
     assert links.ambiguous(REMOTE)
-    monkeypatch.setattr(mesh_bridge, "mesh_owner_of", lambda sid: "peer" if sid == "s-mesh" else None)
-    headers = key(workspace="default")
+    headers = key(worker, workspace="default")
     async with client(worker) as http:
         nowhere = await ask(http, "GET", f"/api/sessions/{UNKNOWN}/work", {"headers": headers})
-        for sid in (REMOTE, "s-mesh"):
-            found = await ask(http, "GET", f"/api/sessions/{sid}/work", {"headers": headers})
-            assert (found[0], found[1].replace("s-mesh", UNKNOWN)) == nowhere
-        assert worker.there == []
-        owner = {"Authorization": f"Bearer {worker.auth.token}"}
-        await http.get("/api/sessions/s-mesh/work", headers=owner)
-        assert worker.there[-1].machine_id == "peer"
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("method, path, params", [
-    ("POST", "/api/approvals/callback/token", {}),
-    ("POST", "/api/forge/webhooks/github", {}),
-    ("GET", "/api/sandboxes/sb1/preview/80", {"preview_token": "x"}),
-])
-async def test_a_request_without_a_sign_in_reaches_no_other_computer(worker, method, path, params):
-    """These paths take a request without a sign-in; the conversation it names does not send it on as the owner's."""
-    async with client(worker) as http:
-        for options in ({"params": params, "headers": {"X-OpenProgram-Session-Id": REMOTE}},
-                        {"params": {**params, "session_id": REMOTE}}):
-            await http.request(method, path, **options)
+        assert await ask(http, "GET", f"/api/sessions/{REMOTE}/work", {"headers": headers}) == nowhere
     assert worker.there == []
 
 
-#: What the mesh routes read of, and send to, a conversation of any computer.
-MESH_ROUTES = [
-    ("GET", "/api/mesh/sessions", {}),
-    ("GET", "/api/mesh/sessions/{}/messages", {}),
-    ("GET", "/api/mesh/sessions/{}/stream", {}),
-    ("GET", "/api/mesh/sessions/{}/stream/catchup", {}),
-    ("GET", "/api/mesh/events", {"params": {"once": "true"}}),
-    ("POST", "/api/mesh/search", {"json": {"query": "words"}}),
-    ("POST", "/api/mesh/search/federated", {"json": {"query": "words"}}),
-    ("POST", "/api/mesh/messages", {"json": {"session_id": "s-mesh", "content": "hello"}}),
-    ("POST", "/api/mesh/messages/stream", {"params": {"mode": "json"},
-                                           "json": {"session_id": "s-mesh", "content": "hello"}}),
-]
-
-
 @pytest.mark.anyio
-async def test_the_mesh_routes_open_no_conversation_to_a_key(worker, monkeypatch):
-    """They send with this node's own credential, and a mesh scope names no workspace."""
-    from openprogram.operations.mesh.coordinator import MeshCoordinator
-    from openprogram.state import mesh_state
-
-    mesh_state.reset_mesh_state_store()
-    store = mesh_state.get_mesh_state_store()
-    peer_token = "opm1.peerother." + "d" * 32
-    store.upsert_peer(node_id="peer", mesh_id="default", display_name="Peer", routes=["https://peer.example"],
-                      inbound_token=peer_token, permissions=["read_projects", "send_messages"])
-    store.upsert_sessions("peer", [{"session_id": "s-mesh", "title": "Remote", "updated_at": time.time()}])
-    store.record_message("m-1", session_id="s-mesh", owner_node_id="peer", origin_node_id="peer",
-                         role="user", content="words", status="delivered")
-    sent: list[str] = []
-
-    async def post(_self, _peer, path, _body, **_options):
-        sent.append(path)
-
-    monkeypatch.setattr(MeshCoordinator, "_post_to_peer_or_relay", post)
-    keys = [key(role="viewer"), key(role="admin"), key(role="admin", workspace="default"), key("*", role="owner")]
+@pytest.mark.parametrize("path", ["/oauth/register", "/oauth/token", "/oauth/revoke"])
+async def test_a_request_without_a_sign_in_reaches_no_other_computer(worker, path):
+    """These paths take a request without a sign-in; the conversation it names does not send it on as the owner's."""
     async with client(worker) as http:
-        for method, path, request in MESH_ROUTES:
-            for headers in keys:
-                for sid in ("s-mesh", UNKNOWN):
-                    response = await http.request(method, path.format(sid), **with_headers(request, headers))
-                    assert (response.status_code, response.json()) == (403, {"error": "forbidden"}), path
-        assert sent == []
-        messages = "/api/mesh/sessions/s-mesh/messages"
-        for who in ({"Authorization": f"Bearer {peer_token}"}, sign_in(worker, "owner-token"),
-                    sign_in(worker, "app-page"), sign_in(worker, "phone-app")):
-            response = await http.get(messages, headers=who)
-            assert [item["content"] for item in response.json()["messages"]] == ["words"]
-        owner = sign_in(worker, "owner-token")
-        for method, path, request in MESH_ROUTES:
-            response = await http.request(method, path.format("s-mesh"), **with_headers(request, owner))
-            assert response.status_code != 403, path
-    assert "/api/mesh/messages" in sent and "/api/mesh/search/federated" in sent
+        for options in ({"headers": {"X-OpenProgram-Session-Id": REMOTE}}, {"params": {"session_id": REMOTE}}):
+            assert (await http.post(path, **options)).status_code != 401
+    assert worker.there == []
 
 
 @pytest.mark.anyio
 async def test_a_key_revoked_while_it_is_used_is_refused_at_the_next_request(worker):
-    token, record = rbac.get_api_key_store().issue_key("ci", workspace_id="default", role="member")
+    headers = key(worker, workspace="default")
     async with client(worker) as http:
         for expected in (404, 401):
-            response = await http.get(
-                f"/api/sessions/{REMOTE}/branches/none", headers={"Authorization": f"Bearer {token}"})
+            response = await http.get(f"/api/sessions/{REMOTE}/branches/none", headers=headers)
             assert response.status_code == expected
-            rbac.get_api_key_store().revoke_key(record.key_id)
+            worker.callers.revoke(headers["Authorization"].removeprefix("Bearer "))
     assert worker.there == []
 
 
@@ -306,7 +237,7 @@ async def test_the_sign_in_comes_first_then_the_other_computer_then_the_route(wo
     async with client(worker) as http:
         assert (await http.get(f"/api/sessions/{REMOTE}/work")).status_code == 401
         assert (await http.get(f"/api/sessions/{REMOTE}/work",
-                               headers={"Authorization": "Bearer opk_00000000_x"})).status_code == 401
+                               headers={"Authorization": "Bearer op_mcp_at_x"})).status_code == 401
         assert worker.there == []
         # The route itself has nothing of this conversation: the answer is the other computer's.
         response = await http.get(
@@ -396,9 +327,9 @@ def sent_there(worker, monkeypatch) -> list[dict]:
     return frames
 
 
-def key_page(*scopes: str, workspace: str = "default", role: str = "member") -> _Page:
-    token = key(*scopes, workspace=workspace, role=role)["Authorization"].removeprefix("Bearer ")
-    return _Page(rbac.get_api_key_store().authenticate(token))
+def key_page(worker, *scopes: str, workspace: str = "default", role: str = "member") -> _Page:
+    token = key(worker, *scopes, workspace=workspace, role=role)["Authorization"].removeprefix("Bearer ")
+    return _Page(worker.callers.authority(token))
 
 
 async def run(page: _Page, cmd: dict) -> list[dict]:
@@ -424,7 +355,7 @@ def test_the_socket_carries_the_sign_in_to_the_check(worker, sent_there):
 
     load = {"action": "load_session", "session_id": REMOTE}
     app = TestClient(worker.app, headers={"Host": "127.0.0.1:18100"})
-    with app.websocket_connect("/ws", headers=key(workspace="default")) as socket:
+    with app.websocket_connect("/ws", headers=key(worker, workspace="default")) as socket:
         # The ``pong`` comes after the answer to the send before it, so a send that
         # went to the other computer fails here instead of waiting for an answer.
         socket.send_text(json.dumps({"action": "chat", "session_id": REMOTE, "text": "hello"}))
@@ -447,7 +378,7 @@ def test_the_socket_carries_the_sign_in_to_the_check(worker, sent_there):
 @pytest.mark.anyio
 @pytest.mark.parametrize("role, scopes", [("member", ()), ("owner", ("*",))])
 async def test_a_connection_of_a_key_reads_no_conversation_of_another_computer(worker, sent_there, role, scopes):
-    page = key_page(*scopes, role=role)
+    page = key_page(worker, *scopes, role=role)
     load = {"action": "load_session", "session_id": REMOTE}
     remote = await run(page, load)
     assert sent_there == []
@@ -466,7 +397,7 @@ async def test_a_connection_of_a_key_writes_to_no_conversation_of_another_comput
     from openprogram.runtime.context.session_database import default_db
 
     default_db().create_session("s-here", "main", title="Here")
-    page = key_page()
+    page = key_page(worker)
     refused = await run(page, cmd)
     assert sent_there == []
     assert refused == [{"type": "error", "error": "forbidden", "action": cmd["action"],
@@ -474,7 +405,7 @@ async def test_a_connection_of_a_key_writes_to_no_conversation_of_another_comput
     assert default_db().get_session_meta(REMOTE) is None
     assert not default_db().get_session("s-here").get("archived")
     # The same words as for a conversation of this computer in another workspace.
-    other = key_page(workspace="team")
+    other = key_page(worker, workspace="team")
     assert (await run(other, {"action": "chat", "session_id": "s-here", "text": "hello"}))[0]["detail"] == (
         refused[0]["detail"])
 
@@ -505,20 +436,6 @@ async def test_the_owners_connection_reaches_the_other_computer(worker, sent_the
     assert sent_there[-1]["project_id"] == "p1"
 
 
-@pytest.mark.anyio
-async def test_a_mesh_peer_does_not_reach_a_third_computer(worker, sent_there):
-    """A peer's batch runs the handler itself, which sends the parts of other computers on."""
-    from openprogram.runtime.context.session_database import default_db
-
-    default_db().create_session("s-here", "main", title="Here")
-    frames = await mesh_bridge.dispatch_local_ws_action_for_mesh(
-        "node-peer", "batch_update_sessions",
-        {"action": "batch_update_sessions", "session_ids": ["s-here", REMOTE], "archived": True},
-        ("read_projects", "send_messages"))
-    assert sent_there == []
-    assert frames[-1]["data"]["session_ids"] == ["s-here"]
-
-
 # ---- operating this computer ----------------------------------------------------
 
 
@@ -532,7 +449,7 @@ async def test_only_the_owner_and_paired_devices_operate_this_computer(worker, m
     monkeypatch.setattr(paired, "encoded", lambda _result: {"text": "ran here"})
     call = {"type": "screen", "action": "screenshot"}
     async with client(worker) as http:
-        refused = await http.post("/api/computer-use/call", json=call, headers=key("*", role="owner"))
+        refused = await http.post("/api/computer-use/call", json=call, headers=key(worker, "*", role="owner"))
         assert (refused.status_code, refused.json(), ran) == (403, {"error": "forbidden"}, [])
         for who in ("owner-token", "computer"):
             assert (await http.post("/api/computer-use/call", json=call,

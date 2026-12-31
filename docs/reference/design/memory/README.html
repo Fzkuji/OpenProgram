@@ -1,19 +1,18 @@
 <title>Memory design</title>
-<meta name="description" content="Map of the Memory subsystem records: the current Source and Topic workspace, and the proposed entity layer.">
+<meta name="description" content="Map of the Memory subsystem records: Topic Markdown workspaces, derived views, and deferred proposals.">
 <meta name="covers" content="none">
 <span id="memory-memory-system-design"></span>
 <h1>Memory design</h1>
 <table class="stack">
 <thead><tr><th scope="col">Layer</th><th scope="col">Contents</th><th scope="col">State</th></tr></thead>
 <tbody>
-<tr><th scope="row">Source</th><td>Append-only evidence, with Runtime-owned authority provenance</td><td>Implemented</td></tr>
-<tr><th scope="row">Topic</th><td>Model-written blocks linking to Source frames</td><td>Implemented</td></tr>
-<tr><th scope="row">Derived views</th><td>Core, Timeline, Recent, Relations, built by Runtime</td><td>Implemented</td></tr>
-<tr><th scope="row">Entity memory (proposed)</th><td>Session-Git, one repository per session and one commit per turn; Project-Git, auto-commit on agent edits. Raw, immutable, complete</td><td>Deferred</td></tr>
-<tr><th scope="row">Abstract memory (proposed)</th><td>Timeline, Graph, <code translate="no">Core.md</code> up to 2 KB, distilled from entities in five stages with provenance. Recall injects only this layer; the model navigates back by tool</td><td>Graph view and entity recall deferred</td></tr>
+<tr><th scope="row">Topics &amp; chat citations</th><td>Editable Markdown files under <code translate="no">topics/**/*.md</code> with <code translate="no">^block-id</code> anchors and footnotes citing <code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code> directly (no duplicate source copies)</td><td>Implemented</td></tr>
+<tr><th scope="row">Derived views</th><td><code translate="no">MEMORY.md</code> (cache-pure map + stripped-token Core with explicit block pins), Timeline, Recent, Relations, rebuilt atomically on install</td><td>Implemented</td></tr>
+<tr><th scope="row">Native tools &amp; archive search</th><td>Resident <code translate="no">memory_search</code>, <code translate="no">memory_get</code>, ergonomic <code translate="no">memory_update</code>, complemented by native <code translate="no">search_sessions</code> / <code translate="no">list_sessions</code> over <code translate="no">search.sqlite</code></td><td>Implemented</td></tr>
+<tr><th scope="row">Entity &amp; abstract memory (proposed)</th><td>Session-Git / Project-Git entity replay and Graph view proposals (<a href="entity-memory-proposal.html">entity-memory-proposal</a>, <a href="virtual-memory.html">virtual-memory</a>)</td><td>Deferred</td></tr>
 </tbody>
 </table>
-<p class="note">Memory is a Markdown workspace. The proposed layers are not the source of truth and the writer does not need them.</p>
+<p class="note">Local Memory is a Markdown workspace under <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code> (personal is <code translate="no">default</code>). Deferred proposals are kept for reference and are not runtime dependencies.</p>
 
 <h2 id="principles">Principles</h2>
 <table class="stack fixed">
@@ -50,8 +49,8 @@
 <thead class="sr"><tr><th scope="col">Area</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Authority provenance</th><td>SessionDB writer and <code translate="no">memory_update</code> build it from persisted turn authority, never from a payload. A Source without it fails closed</td></tr>
-<tr><th scope="row">Automatic writer</th><td>Reads SessionDB branches, records handling on source nodes, writes each conversation on the model it chatted with unless <code translate="no">memory.writer.model</code> is set, installs through a staged transaction</td></tr>
-<tr><th scope="row">Surfaces</th><td>Memory tools, CLI, Web UI, writer status, one-shot trusted-Source backfill, <code translate="no">memory.backend=none</code> guards, a composed test from SessionDB to watcher state</td></tr>
+<tr><th scope="row">Automatic writer</th><td>Reads SessionDB branches with dual-layer project/personal scope routing, supports optional <code translate="no">memory.writer.extract_model</code> and structured <code translate="no">ApplyRecords</code>, records handling on source nodes, and installs through a staged transaction</td></tr>
+<tr><th scope="row">Surfaces</th><td>Resident Memory tools + native <code translate="no">search_sessions</code>, CLI (<code translate="no">doctor</code>, <code translate="no">core</code>, <code translate="no">recall --explain</code>, <code translate="no">flush</code>, <code translate="no">reindex</code>, <code translate="no">--project</code>/<code translate="no">--all</code>), Web UI (Core pinning, Recall tester, workspace health &amp; switcher), <code translate="no">memory.backend=none</code> guards</td></tr>
 <tr><th scope="row">Citations</th><td>A new Topic reference must resolve to a <code translate="no">trusted</code> Source frame in the transaction's own evidence, so no tool path cites a <code translate="no">pending</code> Source</td></tr>
 <tr><th scope="row">Failures</th><td>One closed <code translate="no">MemoryWriteFailureCode</code> taxonomy across status file, CLI, tool, API, Web UI. The idle watcher persists each outcome under a cross-process lock. Unpaired group archival has rate and storage ceilings</td></tr>
 <tr><th scope="row">Read filtering</th><td><code translate="no">memory.read</code> is its own capability, the read path takes the caller's tier, and blocks resting on pending evidence reach neither recall nor Core</td></tr>

@@ -12,7 +12,6 @@
                                 whether or not its connection is recorded here
   POST /api/harnesses/restart   {"harness"}: restart its app on the new config
                                 (after a connect, or a disconnect)
-  POST /api/harnesses/import    {"harness"}: hand an app its import link
   GET  /api/harnesses/restore-on-quit, PUT {"on"}
                                 whether quitting OpenProgram puts every
                                 connected agent's settings back, connecting
@@ -21,21 +20,13 @@
 
 The rows come from the agent registry (``models/gateway/agents``). ``model``
 is ``""`` for the agent's own setup or a ``provider/model`` ref of an
-OpenProgram model; for an agent with only its own models (``gateway``
-false: Cursor CLI, Devin) it is one of its model field's choices, and for
-one whose own models are offered beside OpenProgram's (``with_catalog``:
-DeepSeek Harness, whose models the runtime reads from dsh itself) it is
-either.
-``launch`` is the command that starts an agent that takes the gateway only
-from how it is started (agy). Client defaults, including Claude Code’s,
+OpenProgram model; for an agent whose own models are offered beside
+OpenProgram's (``with_catalog``: DeepSeek Harness, whose models the runtime
+reads from dsh itself) it is either. Client defaults, including Claude Code’s,
 come from the installed client’s own configuration.
 Turning it off, or going back to the agent's own setup, restores what was
-there. A ``kept`` field among ``tiers`` (agy's fast tools) is the user's own
-setting and is set whether the agent is connected or not. An agent with no
-model to pick (``switch``: Cursor Private Inference, Avibe, which list the
-gateway's models themselves) is turned on and off by ``terminal``. An app that takes the gateway only through its own import
-link (``link``: Cindy, AionUi, Cherry Studio, Lody) is handed that link,
-which the user confirms in the app; its row says whether the app has it.
+there. A ``kept`` field among ``tiers`` (Claude Code's effort) is the user's own
+setting and is set whether the agent is connected or not.
 """
 from __future__ import annotations
 
@@ -59,8 +50,7 @@ def _row(agent) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - shown on the card, never hidden
         row = {"id": agent.id, "label": agent.name, "icon": agent.icon, "kind": agent.kind,
                "harness": agent.harness, "installed": True, "cliGone": False, "appVersion": "", "values": {}, "notice": "",
-               "restart": False, "fields": [], "gateway": agent.gateway, "launch": "",
-               "switch": agent.switch, "link": agent.link is not None,
+               "restart": False, "fields": [],
                "config": {"path": "", "applied": False, "drift": [], "error": said(exc)}}
     tiers = [f.key for f in agent.fields if f.quiet]
     # This page edits the installed client. Conversation harness preferences
@@ -111,62 +101,6 @@ def _own(agent) -> set[str]:
         return set()
 
 
-def _register_agy_accounts(app) -> None:
-    """Antigravity CLI's Google accounts (agy's row: Only switch agy's sign-in,
-    Google Account; ``models/gateway/agents/agy_accounts.py``):
-
-      POST   /api/harnesses/agy/sign-in            {"open"?}: start Google's sign-in
-                                                   under Antigravity's client; its
-                                                   id and link (opened here with open)
-      GET    /api/harnesses/agy/sign-in/{id}       how it stands
-      POST   /api/harnesses/agy/sign-in/{id}/paste {"url"}: finish it from the
-                                                   address the browser ended on
-      DELETE /api/harnesses/agy/sign-in/{id}       cancel it
-      DELETE /api/harnesses/agy/accounts           {"email"}: take an account out
-    """
-    @app.post("/api/harnesses/agy/sign-in")
-    def api_agy_sign_in(body: Any = Body(default=None)):
-        from openprogram.models.gateway.agents import agy_signin
-        wants_open = isinstance(body, dict) and body.get("open") is True
-        try:
-            return JSONResponse(agy_signin.start(open_browser=wants_open))
-        except OSError as exc:
-            return JSONResponse({"error": said(exc)}, status_code=409)
-
-    @app.get("/api/harnesses/agy/sign-in/{flow_id}")
-    def api_agy_sign_in_status(flow_id: str):
-        from openprogram.models.gateway.agents import agy_signin
-        found = agy_signin.status(flow_id)
-        return JSONResponse(found) if found is not None else JSONResponse({"error": tr("no such sign-in", "没有这次登录")}, status_code=404)
-
-    @app.post("/api/harnesses/agy/sign-in/{flow_id}/paste")
-    def api_agy_sign_in_paste(flow_id: str, body: Any = Body(default=None)):
-        from openprogram.models.gateway.agents import agy_accounts, agy_signin
-        address = body.get("url") if isinstance(body, dict) else None
-        if not isinstance(address, str):
-            return JSONResponse({"error": tr("url must be the address the browser ended on", "url 必须是浏览器最后停留的地址")}, status_code=400)
-        try:
-            return JSONResponse(agy_signin.paste(flow_id, address))
-        except agy_accounts.SwitchRefused as exc:
-            return JSONResponse({"error": said(exc)}, status_code=409)
-
-    @app.delete("/api/harnesses/agy/sign-in/{flow_id}")
-    def api_agy_sign_in_cancel(flow_id: str):
-        from openprogram.models.gateway.agents import agy_signin
-        found = agy_signin.cancel(flow_id)
-        return JSONResponse(found) if found is not None else JSONResponse({"error": tr("no such sign-in", "没有这次登录")}, status_code=404)
-
-    @app.delete("/api/harnesses/agy/accounts")
-    def api_agy_forget_account(body: Any = Body(default=None)):
-        from openprogram.models.gateway.agents import agy_accounts, find
-        email = body.get("email") if isinstance(body, dict) else None
-        if not isinstance(email, str) or not email.strip():
-            return JSONResponse({"error": "email must name one of Antigravity CLI's accounts"}, status_code=400)
-        if not agy_accounts.forget(email):
-            return JSONResponse({"error": tr(f"no Antigravity CLI account {email}", f"没有 Antigravity CLI 账号 {email}")}, status_code=404)
-        return JSONResponse(_row(find("agy")))
-
-
 def register(app) -> None:
     # The runtime hands the models layer what Codex's catalog needs (the
     # instructions of the installed Codex's release) and the models
@@ -175,7 +109,6 @@ def register(app) -> None:
     provide_options("codex", _codex_options)
     provide_options("codex_cli", _codex_options)
     provide_own_models("dsh", _dsh_models)
-    _register_agy_accounts(app)
 
     @app.get("/api/harnesses/models")
     def api_harness_models():
@@ -183,19 +116,11 @@ def register(app) -> None:
 
     @app.put("/api/harnesses/models")
     def api_set_harness_model(body: Any = Body(default=None)):
-        from openprogram.host._platform.keychain import explicit_act
-        with explicit_act():  # the person's own pick on the card
-            return _set_harness_model(body)
-
-    def _set_harness_model(body: Any) -> JSONResponse:
         from openprogram.models.gateway.agents import find
         from openprogram.models.gateway.agents.engine import AgentConfigError, connect, disconnect, set_kept
         agent = find(body.get("harness", "")) if isinstance(body, dict) and isinstance(body.get("harness"), str) else None
         if agent is None:
             return JSONResponse({"error": "harness must be one of the agents listed"}, status_code=400)
-        if agent.link is not None:
-            return JSONResponse({"error": tr(f"{agent.name} takes OpenProgram through its own import link", f"{agent.name} 通过它自己的导入链接使用 OpenProgram")},
-                                status_code=400)
         if "follow_cli_enabled" in body:
             from openprogram.models.gateway.agents import cli_follow
             if agent.id not in cli_follow.FOLLOWERS:
@@ -228,27 +153,9 @@ def register(app) -> None:
                                 status_code=409)
         tier_keys = {f.key for f in agent.fields if f.quiet}
         model = body.get("model", current["model"])
-        if agent.switch:
-            terminal = body.get("terminal", current["terminal"])
-            tiers = body.get("tiers", current.get("tiers")) or {}
-            if not isinstance(terminal, bool):
-                return JSONResponse({"error": "terminal must be true or false"}, status_code=400)
-            if not isinstance(tiers, dict) or any(k not in tier_keys or not isinstance(v, str) for k, v in tiers.items()):
-                return JSONResponse({"error": f"tiers maps {', '.join(sorted(tier_keys)) or 'nothing'} to choices"},
-                                    status_code=400)
-            try:
-                if terminal:
-                    from openprogram.models.gateway.agents.lifecycle import options_for
-                    # a switch's choices (Cursor Private Inference's effort) go with it
-                    connect(agent.id, {k: v for k, v in tiers.items() if v}, options=options_for(agent.id))
-                elif current["config"].get("applied") or current["config"].get("error"):
-                    disconnect(agent.id)
-            except AgentConfigError as exc:
-                return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
-            return JSONResponse(_row(agent))
         terminal = body.get("terminal", bool(model)) if agent.id == "claude_code" else bool(model)
         tiers = body.get("tiers", current.get("tiers"))
-        if not isinstance(model, str) or (model and agent.gateway and "/" not in model and model not in _own(agent)):
+        if not isinstance(model, str) or (model and "/" not in model and model not in _own(agent)):
             return JSONResponse({"error": "model must be empty, provider/model or one of the agent's own"},
                                 status_code=400)
         if not isinstance(terminal, bool):
@@ -267,8 +174,8 @@ def register(app) -> None:
                 # an unreadable stash makes this refuse rather than forget
                 disconnect(agent.id)
             if not terminal and isinstance(body.get("tiers"), dict):
-                # kept choices are the user's own, set while disconnected too
-                # (agy's fast tools); a connect above has kept them already
+                # kept choices are the user's own, set while disconnected too;
+                # a connect above has kept them already
                 set_kept(agent.id, body["tiers"])
         except AgentConfigError as exc:
             return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
@@ -309,23 +216,3 @@ def register(app) -> None:
             return JSONResponse({"error": "on must be true or false"}, status_code=400)
         marks.set_restore_on_quit(on)
         return JSONResponse({"on": marks.restore_on_quit()})
-
-    @app.post("/api/harnesses/import")
-    def api_import_harness_link(body: Any = Body(default=None)):
-        from openprogram.models.gateway.agents import applink, find
-        from openprogram.models.gateway.agents.engine import AgentConfigError, import_link
-        agent = find(body.get("harness", "")) if isinstance(body, dict) and isinstance(body.get("harness"), str) else None
-        if agent is None or agent.link is None:
-            return JSONResponse({"error": tr("this agent takes no import link", "这个 Agent 不支持导入链接")}, status_code=400)
-
-        def opener(link: str) -> None:
-            applink.open_app_link(link, applink.system_open)
-        try:
-            link = import_link(agent.id)
-            if agent.open_link is not None:
-                agent.open_link(link, opener)
-            else:
-                opener(link)
-        except (AgentConfigError, applink.NoLinkHandler, OSError) as exc:
-            return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
-        return JSONResponse(_row(agent))

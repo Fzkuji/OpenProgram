@@ -26,7 +26,7 @@
   <rect class="tile" x="0" y="352" width="680" height="50" rx="8"/>
   <text class="t-cmd notranslate" translate="no" x="14" y="373">_transport.py</text>
   <text class="t-soft" x="14" y="393">唯一发送字节的地方：分块、渲染、硬上限拆分、限流重试</text>
-  <text class="t-soft" x="0" y="424">Telegram、Discord、Slack、微信 iLink</text>
+  <text class="t-soft" x="0" y="424">Telegram、Discord、Slack、微信 iLink、飞书、钉钉</text>
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>平台用户</strong></li>
@@ -35,7 +35,7 @@
   <li><code translate="no">dispatch_inbound</code><small>路由、会话 key、按会话加锁、 运行回合、进度、广播</small></li>
   <li class="via">脚本、定时任务、notebook: <code translate="no">outbound.py</code></li>
   <li><code translate="no">_transport.py</code><small>唯一发送字节的地方：分块、渲染、硬上限拆分、限流重试</small></li>
-  <li class="flow-end"><strong>Telegram、Discord、Slack、微信 iLink</strong></li>
+  <li class="flow-end"><strong>Telegram、Discord、Slack、微信 iLink、飞书、钉钉</strong></li>
 </ol>
 </figure>
 <p class="note">要求、约束以及与 OpenClaw、Hermes 的对比：<a href="audit.zh.html">要求与约束</a>。协议细节：各适配器顶部的 docstring。</p>
@@ -77,7 +77,7 @@ send("telegram", "default", "1234", "Good morning")</code></pre>
 <tr><th scope="row"><code translate="no">_transport.py</code></th><td>所有对外 HTTP：<code translate="no">editMessageText</code>、<code translate="no">PATCH /messages/{id}</code>、<code translate="no">chat.update</code>、iLink，各平台 <code translate="no">post_file</code>（sendPhoto/sendDocument、multipart、external-upload、iLink CDN）。<code translate="no">MAX_CHARS</code>、分块、<code translate="no">HARD_CAPS</code> 再拆分、限流重试。</td></tr>
 <tr><th scope="row"><code translate="no">_format.py</code></th><td>Markdown 转 Telegram HTML（全部转义；实体被拒时回退为去标签文本）、Slack mrkdwn、Discord 直通、微信纯文本。代码用占位保护。</td></tr>
 <tr><th scope="row">适配器</th><td>只负责事件循环和解析成 <code translate="no">ChannelMessage</code>。<strong>它们不发送</strong>；解析之后的一切在 <code translate="no">handle_inbound</code>。</td></tr>
-<tr><th scope="row"><code translate="no">run_forever(stop)</code></th><td><code translate="no">run()</code> 抛异常时重连：5 秒起翻倍，上限 300 秒，存活 60 秒后重置。正常返回表示永久停止，如微信 token 失效。</td></tr>
+<tr><th scope="row"><code translate="no">run_forever(stop)</code></th><td><code translate="no">run()</code> 抛异常时重连：5 秒起翻倍，上限 60 秒，存活 60 秒后重置。账号显示正在重连，直到平台再次应答（<code translate="no">connected()</code>）。正常返回表示永久停止，即凭据失效。</td></tr>
 <tr><th scope="row"><code translate="no">waiting_for_platform()</code></th><td>包住一次长轮询。worker 停止时最多等适配器线程 2 秒，但不等正在轮询里的线程：停止之后才到的应答不读取，游标或 offset 不动，重启后会再次拿到。</td></tr>
 </tbody>
 </table>
@@ -91,10 +91,25 @@ class SendResult:
     error_detail: str = ""   # one human-readable line
     retryable: bool = False
     retry_after: float = 0.0 # platform-stated wait; 0 = unstated
-    connect_failed: bool = False   # connection never opened; safe to resend</code></pre>
+    connect_failed: bool = False   # connection never opened; safe to resend
+    unsent: tuple[str, ...] = ()   # what had not gone out when it failed
+    kept: bool = False             # the outbox holds it and will send it</code></pre>
 <p class="note"><code translate="no">rate_limit</code> 在 <code translate="no">_transport</code> 内重试：优先 <code translate="no">Retry-After</code>，否则 1 秒、3 秒，等待上限 30 秒，共 3 次。</p>
 <p class="note">连接没建立（<code translate="no">connect_failed</code>）时隔 1、2、4 秒重试，共 4 次；请求发出后的失败不重试，重发可能送达两次。</p>
 <p class="note"><code translate="no">outbound.send</code>、<code translate="no">send_text</code>、<code translate="no">edit_text</code> 返回 bool 或句柄；<code translate="no">_full</code> 变体和两个 <code translate="no">send_file</code> 返回 <code translate="no">SendResult</code>。</p>
+<h3 id="outbox">待发消息</h3>
+<p>一轮对话的回复、提醒、问题和文件都经过 <code translate="no">_outbox.deliver</code> / <code translate="no">deliver_file</code>，所有平台只有这一处留存和重发。它在 <code translate="no">_transport</code> 放弃之后接手。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">留存哪些</th><td>只留存确定没有到达平台的部分：连接没建立（<code translate="no">connect_failed</code>）或被限流。请求发出后断开的不留存，重发可能送达两次；<code translate="no">auth</code> 和 <code translate="no">bad_target</code> 不会因为等待而好转。</td></tr>
+<tr><th scope="row">存放</th><td>每条消息一个文件，在账号的 <code translate="no">outbox/</code> 里，由在线进程发送，所以重启后仍在。文件在发送成功后删除。</td></tr>
+<tr><th scope="row">顺序</th><td>同一聊天一次只发一条，较新的消息排在留存的消息之后。</td></tr>
+<tr><th scope="row">再次发送</th><td>5 秒后，翻倍到 60 秒；适配器重新连上时立即发送。停用或已退出登录的账号留住消息。</td></tr>
+<tr><th scope="row">放弃</th><td>24 小时后，或失败原因变为等待无法解决的。<code translate="no">report_failure</code> 通知 App，并记为账号最后一条未送达的消息，直到有消息送达。</td></tr>
+</tbody>
+</table>
+<p class="note">常驻 Agent 的报告有自己的投递记录和重试，见<a href="../runtime/always-on-agents.zh.html">常驻 Agent</a>。</p>
 <h3 id="inbound-access">入站访问控制</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
@@ -120,7 +135,8 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <thead><tr><th scope="col">模块</th><th scope="col">职责</th><th scope="col">调用方</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">base.py</code></th><td><code translate="no">Channel</code> ABC、<code translate="no">MessageHandle</code>、<code translate="no">handle_inbound</code>、<code translate="no">run_forever</code>、<code translate="no">send_text</code>/<code translate="no">edit_text</code>（<code translate="no">_full</code>）、<code translate="no">send_file</code></td><td>适配器、worker、<code translate="no">dispatch_inbound</code></td></tr>
-<tr><th scope="row"><code translate="no">_transport.py</code></th><td><code translate="no">SendResult</code>、分块 → 渲染 → 上限拆分 → 重试，4 个平台的文本、编辑和文件 HTTP</td><td><code translate="no">outbound</code>、<code translate="no">base.send_text</code>/<code translate="no">send_file</code></td></tr>
+<tr><th scope="row"><code translate="no">_transport.py</code></th><td><code translate="no">SendResult</code>、分块 → 渲染 → 上限拆分 → 重试，6 个平台的文本、编辑和文件 HTTP</td><td><code translate="no">outbound</code>、<code translate="no">base.send_text</code>/<code translate="no">send_file</code></td></tr>
+<tr><th scope="row"><code translate="no">_outbox.py</code></th><td>留存平台恢复前发不出去的消息，每条一个文件</td><td><code translate="no">base.send_text</code>、<code translate="no">_conversation</code>、<code translate="no">link_registration</code>、在线进程</td></tr>
 <tr><th scope="row"><code translate="no">_format.py</code></th><td>Markdown 转平台格式</td><td><code translate="no">_transport</code></td></tr>
 <tr><th scope="row"><code translate="no">_access.py</code></th><td>白名单和配对门禁，<code translate="no">access.json</code></td><td><code translate="no">handle_inbound</code>（检查）；CLI、回环 Web UI（修改）</td></tr>
 <tr><th scope="row"><code translate="no">_room.py</code></th><td>激活和记忆模式（<code translate="no">rooms.json</code>）、待处理历史、洪泛限制、重复投递</td><td><code translate="no">handle_inbound</code></td></tr>
@@ -136,16 +152,16 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <tr><th scope="row"><code translate="no">_broadcast.py</code></th><td>事件总线上的 WS 帧（<code translate="no">emit_ws_frame</code> → <code translate="no">ws.frame</code>）；渠道从不导入 webui</td><td><code translate="no">dispatch_inbound</code></td></tr>
 <tr><th scope="row"><code translate="no">_question_bridge.py</code></th><td>把未答复的提问或审批（<code translate="no">question.asked</code> 事件）发到提问回合所在的聊天和话题</td><td>问题路径</td></tr>
 <tr><th scope="row"><code translate="no">_question_commands.py</code></th><td><code translate="no">/answer</code>、<code translate="no">/decline</code>：把文字换成每种等待接受的值</td><td><code translate="no">_conversation</code></td></tr>
-<tr><th scope="row"><code translate="no">_heartbeats.py</code></th><td>适配器运行标记：线程启动时设置，结束时清除</td><td>状态 API</td></tr>
+<tr><th scope="row"><code translate="no">_heartbeats.py</code></th><td>适配器标记：运行中（线程启动时设置，结束时清除）、正在重连、停止原因</td><td>状态 API</td></tr>
 <tr><th scope="row"><code translate="no">bound_reply.py</code></th><td>把绑定聊天的助手回复发到渠道，用于不是从渠道发起的回合</td><td><code translate="no">openprogram.runtime.conversation.bound_reply</code></td></tr>
 <tr><th scope="row"><code translate="no">link_registration.py</code></th><td>实现 <code translate="no">openprogram.runtime.channel_link</code>，核心代码无需导入本接口即可访问渠道</td><td>核心，导入时注册</td></tr>
 <tr><th scope="row"><code translate="no">__init__.py</code></th><td><code translate="no">CHANNEL_CLASSES</code>、<code translate="no">register_channel</code>、entry points</td><td>Web UI 状态、worker</td></tr>
-<tr><th scope="row"><code translate="no">accounts.py</code></th><td>凭据和 <code translate="no">ACCOUNT_SETTINGS</code></td><td><code translate="no">_transport</code>、适配器</td></tr>
+<tr><th scope="row"><code translate="no">accounts.py</code></th><td>凭据、每个渠道用什么登录（<code translate="no">CREDENTIAL_FIELDS</code>）和 <code translate="no">ACCOUNT_SETTINGS</code></td><td><code translate="no">_transport</code>、适配器</td></tr>
 <tr><th scope="row"><code translate="no">bindings.py</code></th><td>（渠道、账号、peer）→ agent</td><td><code translate="no">dispatch_inbound</code></td></tr>
 <tr><th scope="row"><code translate="no">implementations/*.py</code></th><td>入站循环和解析；Telegram 群设置和提及检测；微信二维码登录</td><td>worker 经 <code translate="no">run_forever</code></td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">openprogram channels setup</code> 向导位于 <code translate="no">openprogram/interfaces/cli/setup_sections/channels.py</code>。</p>
+<p class="note"><code translate="no">openprogram channels setup</code> 向导位于 <code translate="no">openprogram/interfaces/cli/commands/background_processes/channels_setup.py</code>。</p>
 <h2 id="supported-platforms">支持的平台</h2>
 <table class="stack">
 <thead><tr><th scope="col">平台</th><th scope="col">入站</th><th scope="col">出站</th><th scope="col">进度</th><th scope="col">入站附件</th><th scope="col">说明</th></tr></thead>
@@ -154,9 +170,12 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <tr><th scope="row">Discord</th><td>discord.py Gateway</td><td><code translate="no">POST /messages</code>, <code translate="no">PATCH /messages/{id}</code>, multipart</td><td>支持</td><td>CDN URL</td><td>Bot token，<code translate="no">intents.message_content</code></td></tr>
 <tr><th scope="row">Slack</th><td>Socket Mode (slack_sdk)</td><td><code translate="no">chat.postMessage</code> (mrkdwn), <code translate="no">chat.update</code>, external-upload</td><td>支持</td><td><code translate="no">url_private</code> 带 bearer</td><td><code translate="no">bot_token</code> (xoxb-), <code translate="no">app_token</code> (xapp-)</td></tr>
 <tr><th scope="row">微信</th><td>iLink <code translate="no">getupdates</code> 长轮询</td><td>iLink <code translate="no">sendmessage</code>（纯文本）；<code translate="no">getuploadurl</code> 加密 CDN 上传</td><td>不支持：iLink 不能编辑</td><td>图片、语音、文件、视频，从 CDN 解密</td><td>个人微信二维码登录，无需企业认证</td></tr>
+<tr><th scope="row">飞书 / Lark</th><td>长连接：向外的 WebSocket，protobuf 帧（<code translate="no">_feishu_frames.py</code>）</td><td><code translate="no">POST /im/v1/messages</code>（卡片）、<code translate="no">/reply</code>、<code translate="no">PATCH</code></td><td>支持</td><td>无</td><td><code translate="no">app_id</code>、<code translate="no">app_secret</code>；自动判断飞书或 Lark</td></tr>
+<tr><th scope="row">钉钉</th><td>Stream 模式：向外的 WebSocket，JSON 帧</td><td>该聊天的 <code translate="no">sessionWebhook</code>，失效后用 OpenAPI</td><td>不支持：不能编辑</td><td>无</td><td><code translate="no">app_key</code>、<code translate="no">app_secret</code></td></tr>
 </tbody>
 </table>
-<p class="note">四个平台都支持发送文件。</p>
+<p class="note">飞书和钉钉的连接在 <code translate="no">implementations/_long_connection.py</code>：用凭据取得地址，经电脑的代理拨出，消息写进 <code translate="no">inbox/</code> 后才应答，平台要求换连接时重新拨号。没有应答的消息平台会再发，按消息 id 只处理一次。</p>
+<p class="note">飞书和钉钉不收发文件，其他平台都可以。</p>
 <h2 id="user-entry-points">用户入口</h2>
 <h3 id="cli">CLI</h3>
 <table class="stack fixed">
@@ -166,8 +185,8 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <tr><th scope="row"><code translate="no">setup</code></th><td>交互向导</td></tr>
 <tr><th scope="row"><code translate="no">accounts list</code></th><td>所有账号</td></tr>
 <tr><th scope="row"><code translate="no">accounts add &lt;channel&gt; --id &lt;name&gt;</code></th><td>新建账号槽</td></tr>
-<tr><th scope="row"><code translate="no">accounts login &lt;channel&gt; --id &lt;name&gt;</code></th><td>Telegram、Discord、Slack：粘贴 token。微信：iLink 二维码。</td></tr>
-<tr><th scope="row"><code translate="no">accounts set &lt;channel&gt; &lt;key&gt; &lt;value&gt; --id &lt;name&gt;</code></th><td>Telegram、Discord、Slack：<code translate="no">require_mention=on|off</code>、<code translate="no">ack_reaction=on|off</code>。Telegram：<code translate="no">group_sessions=shared|per-user</code>。全部：<code translate="no">sender_access=owner|paired</code>。</td></tr>
+<tr><th scope="row"><code translate="no">accounts login &lt;channel&gt; --id &lt;name&gt;</code></th><td><code translate="no">accounts.CREDENTIAL_FIELDS</code> 里该渠道的每一项；微信为 iLink 二维码。<code translate="no">setup</code>、终端界面和 Web UI 用同一张表。</td></tr>
+<tr><th scope="row"><code translate="no">accounts set &lt;channel&gt; &lt;key&gt; &lt;value&gt; --id &lt;name&gt;</code></th><td>除微信外：<code translate="no">require_mention=on|off</code>、<code translate="no">ack_reaction=on|off</code>。Telegram：<code translate="no">group_sessions=shared|per-user</code>。全部：<code translate="no">sender_access=owner|paired</code>。</td></tr>
 <tr><th scope="row"><code translate="no">accounts group-users list|add|remove|reset &lt;channel&gt;</code></th><td>agent 在群里回答谁</td></tr>
 <tr><th scope="row"><code translate="no">accounts rm &lt;channel&gt; &lt;account_id&gt;</code></th><td>删除账号及其绑定</td></tr>
 <tr><th scope="row"><code translate="no">access list [&lt;channel&gt;]</code></th><td>白名单和待处理配对码</td></tr>
@@ -187,7 +206,7 @@ register_channel("whatsapp", WhatsAppChannel)</code></pre>
 <tr><th scope="row">TUI 活动流</th><td><code translate="no">apps/cli/src/components/ChannelActivityFeed.tsx</code></td></tr>
 <tr><th scope="row">TUI 渠道回合</th><td><code translate="no">apps/cli/src/screens/repl/wsHandlers/handleChannelTurn.ts</code></td></tr>
 <tr><th scope="row">输入框渠道 chip，始终显示</th><td><code translate="no">apps/web/components/chat/composer/environment-row/chips/channel-chip.tsx</code>, <code translate="no">apps/web/components/chat/top-bar/menus/channel-choices.ts</code></td></tr>
-<tr><th scope="row">健康徽标</th><td><code translate="no">/api/channels/{platform}/{account_id}/status</code>：alive、reconnecting、signed_out、failed、unknown</td></tr>
+<tr><th scope="row">健康徽标</th><td><code translate="no">/api/channels/{platform}/{account_id}/status</code>：alive、reconnecting、signed_out、failed、unknown，以及等待发送的消息数和最后一条未送达的消息</td></tr>
 <tr><th scope="row">本地访问管理</th><td><code translate="no">apps/web/components/settings/channels/access-list.tsx</code>，仅回环的 <code translate="no">/api/channels/access</code></td></tr>
 </tbody>
 </table>

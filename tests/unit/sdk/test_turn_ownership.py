@@ -634,35 +634,6 @@ def test_program_run_needs_its_own_terminal_node_to_report_output(monkeypatch, w
     _run(scenario())
 
 
-def test_deprecated_run_clients_forward_http_receipts_without_a_chat_retry(monkeypatch):
-    from openprogram.interfaces.sdk.run_client import AsyncRunClient, RunClient
-
-    requests = []
-
-    async def http(_connection, method, path, body=None):
-        requests.append((method, path, body))
-        raise RequestError("already admitted", status=409, code="request_admitted",
-                           payload={"execution_id": "e"})
-
-    _sockets(monkeypatch)
-    monkeypatch.setattr(Connection, "http", http)
-
-    async def scenario():
-        with pytest.warns(DeprecationWarning):
-            async with AsyncRunClient(**_ENDPOINT) as client:
-                with pytest.raises(RequestError) as receipt:
-                    await client.start_function_run("echo", session_id="s", client_request_id="k")
-                assert receipt.value.payload["execution_id"] == "e"
-
-    _run(scenario())
-    with pytest.warns(DeprecationWarning):
-        with RunClient(**_ENDPOINT) as client:
-            with pytest.raises(RequestError) as receipt:
-                client.start_function_run("echo", session_id="s", client_request_id="k")
-            assert receipt.value.code == "request_admitted"
-    assert requests == [("POST", "/api/function/echo", {"kwargs": {}, "session_id": "s", "client_request_id": "k"})] * 2
-
-
 def test_a_blocked_stop_write_expires_without_a_second_attempt(monkeypatch):
     class BlockedStop(_Socket):
         async def send(self, raw):

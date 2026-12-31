@@ -30,9 +30,6 @@ def _sandbox_profile(
     artifact_root: Path,
     build_home: Path,
     build_tmp: Path,
-    *,
-    loopback_port: int | None = None,
-    trusted_input: Path | None = None,
 ) -> str:
     def quoted(path: Path) -> str:
         return json.dumps(str(path))
@@ -79,10 +76,7 @@ def _sandbox_profile(
     ]
     protected_root = (Path.home() / ".openprogram").resolve()
     metadata_paths: set[Path] = set()
-    readable_roots = [candidate, artifact_root, build_home, build_tmp]
-    if trusted_input is not None:
-        readable_roots.append(trusted_input.parent)
-    for root in readable_roots:
+    for root in (candidate, artifact_root, build_home, build_tmp):
         current = root.resolve()
         if not current.is_relative_to(protected_root):
             continue
@@ -93,13 +87,6 @@ def _sandbox_profile(
             current = current.parent
     for path in sorted(metadata_paths):
         rules.append(f"(allow file-read-metadata (literal {quoted(path)}))")
-    if trusted_input is not None:
-        rules.append(f"(allow file-read* (literal {quoted(trusted_input)}))")
-    if loopback_port is not None:
-        if type(loopback_port) is not int or not 1024 <= loopback_port <= 65535 or loopback_port == 18100:
-            raise ValueError("invalid packaged smoke port")
-        rules.append(f'(allow network* (local ip "localhost:{loopback_port}") '
-                     f'(remote ip "localhost:{loopback_port}"))')
     return "\n".join(rules) + "\n"
 
 

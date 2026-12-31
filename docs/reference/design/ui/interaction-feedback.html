@@ -33,7 +33,7 @@
 <thead><tr><th scope="col">Surface</th><th scope="col">First 100ms after the click</th></tr></thead>
 <tbody>
 <tr><th scope="row">Chat send</th><td>Welcome hides at 0ms; the user bubble lands as a pending local row once the socket takes the send, and <code translate="no">chat_ack</code> gives it the server id about one round trip later; the reply arrives with the server's turn</td></tr>
-<tr><th scope="row">Stop button</th><td><code translate="no">runningTask</code> cleared and a cancelled overlay set on the reply at 0ms, streamed text kept; the send queue drains at the same moment</td></tr>
+<tr><th scope="row">Stop button</th><td><code translate="no">runningTask</code> cleared and a cancelled overlay set on the reply at 0ms, streamed text kept; the Worker starts the next waiting message when the turn has ended</td></tr>
 <tr><th scope="row">Function-call Retry</th><td>Card flips to a spinner body and running, switcher to N+1/N+1, at 0ms; reload backfills; 10s revert</td></tr>
 <tr><th scope="row">fn-form or welcome submit</th><td>Pending runtime card inserted at 0ms as a local row; the read that names its request id replaces it; a POST failure removes it and toasts</td></tr>
 <tr><th scope="row">Runtime <code translate="no">&lt; N/M &gt;</code> switcher</th><td>Current card becomes a spinner body with the target sibling index at 0ms; reload swaps content; 10s revert</td></tr>

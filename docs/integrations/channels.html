@@ -41,12 +41,12 @@
 <tr><th scope="row">Discord</th><td>discord.py Gateway</td><td>Bot token</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Slack</th><td>Socket Mode (<code translate="no">slack_sdk</code>)</td><td>Bot token <code translate="no">xoxb-</code> and app token <code translate="no">xapp-</code></td><td>Yes</td><td>Yes, <code translate="no">files:read</code></td><td>Yes, <code translate="no">files:write</code></td></tr>
 <tr><th scope="row">WeChat</th><td>iLink long-polling</td><td>QR scan with personal WeChat</td><td>No: cannot edit sent messages</td><td>Images, voice, files, video</td><td>Image, video, file</td></tr>
-<tr><th scope="row">Feishu / Lark</th><td>Event Subscription webhook (<code translate="no">/hooks/channels/feishu/&lt;id&gt;</code>)</td><td>App ID and App Secret (plus verification token or encrypt key)</td><td>Yes (interactive Markdown cards)</td><td>No</td><td>No</td></tr>
-<tr><th scope="row">DingTalk</th><td>Enterprise bot webhook (<code translate="no">/hooks/channels/dingtalk/&lt;id&gt;</code>)</td><td>AppKey and AppSecret</td><td>No: cannot edit sent messages</td><td>No</td><td>No</td></tr>
+<tr><th scope="row">Feishu / Lark</th><td>Long connection</td><td>App ID and App Secret</td><td>Yes (interactive Markdown cards)</td><td>No</td><td>No</td></tr>
+<tr><th scope="row">DingTalk</th><td>Stream mode</td><td>Client ID (AppKey) and Client Secret (AppSecret)</td><td>No: cannot edit sent messages</td><td>No</td><td>No</td></tr>
 </tbody></table>
 <p class="note">Releases and the complete source-development install include the Discord and Slack dependencies.</p>
 <h2 id="quick-start">Quick start</h2>
-<p>You need an agent (<code translate="no">openprogram agents add main</code>) and a working model provider. The wizard picks a platform, logs in, binds an agent and starts the worker.</p>
+<p>You need an agent (<code translate="no">openprogram agents add main</code>) and a working model provider. The wizard picks a platform, asks for what it signs in with, binds an agent and starts the worker.</p>
 <ol>
 <li><code translate="no">openprogram channels setup</code></li>
 <li>Message your bot. The first reply is a pairing code.</li>
@@ -61,8 +61,8 @@
 <tr><th scope="row">Discord</th><td>Create an app and bot at the <a href="https://discord.com/developers/applications">Developer Portal</a>. On <strong>Bot</strong>, enable <strong>Message Content Intent</strong>, or the gateway rejects the connection. Invite the bot to your server.</td></tr>
 <tr><th scope="row">Slack</th><td>Create and install an app at <a href="https://api.slack.com/apps">api.slack.com/apps</a>. Enable <strong>Socket Mode</strong>. Bot token scopes: <code translate="no">chat:write</code>, <code translate="no">app_mentions:read</code> and the history scopes for your events, such as <code translate="no">im:history</code>. App token under <strong>Basic Information → App-Level Tokens</strong> with <code translate="no">connections:write</code>. Subscribe to <code translate="no">message</code> and <code translate="no">app_mention</code>, the two the adapter handles. Both tokens are required.</td></tr>
 <tr><th scope="row">WeChat</th><td>Personal WeChat, no Official Account. In <strong>Settings → Channels → Add bot</strong>, pick WeChat and <strong>Get QR code</strong>, or run the login command; scan with WeChat and confirm. An expired code is replaced with <strong>Get new code</strong>. The scanner is let in with no pairing code. Credentials persist until <code translate="no">bot token invalid — relogin required</code>. Uses Tencent's iLink backend; its terms are personal-use only.</td></tr>
-<tr><th scope="row">Feishu / Lark</th><td>Create an internal app at <a href="https://open.feishu.cn">open.feishu.cn</a> or <a href="https://open.larksuite.com">open.larksuite.com</a>. Subscribe to <code translate="no">im.message.receive_v1</code>, point the callback URL to <code translate="no">/hooks/channels/feishu/&lt;account_id&gt;</code>, and configure either the verification token or the encrypt key (for <code translate="no">X-Lark-Signature</code> verification and AES-256-CBC decryption).</td></tr>
-<tr><th scope="row">DingTalk</th><td>Create an Enterprise Internal App bot at <a href="https://open-dev.dingtalk.com">open-dev.dingtalk.com</a>. Point the message callback URL to <code translate="no">/hooks/channels/dingtalk/&lt;account_id&gt;</code> and save its <code translate="no">app_key</code> and <code translate="no">app_secret</code>. Callbacks are verified with HMAC-SHA256 (<code translate="no">timestamp</code> and <code translate="no">sign</code>); replies use <code translate="no">sessionWebhook</code> with automatic OpenAPI fallback.</td></tr>
+<tr><th scope="row">Feishu / Lark</th><td>Create a custom app in the developer console, <a href="https://open.feishu.cn/app">open.feishu.cn/app</a> or <a href="https://open.larksuite.com/app">open.larksuite.com/app</a>, and add the <strong>Bot</strong> capability. Add the account here with its App ID and App Secret; Feishu or Lark is found out by itself. Once the account is <strong>Running</strong>, open <strong>Events &amp; Callbacks</strong> in the console: receive events through a long connection (savable only while the account is connected), add <code translate="no">im.message.receive_v1</code> with its permissions, allow the app to send messages as the bot (<code translate="no">im:message:send_as_bot</code>), and publish a version. No public address is needed.</td></tr>
+<tr><th scope="row">DingTalk</th><td>Create an internal app at <a href="https://open-dev.dingtalk.com">open-dev.dingtalk.com</a>, add the <strong>Robot</strong> capability with message receiving mode <strong>Stream</strong>, and publish a version. Add the account here with the Client ID and Client Secret. No public address is needed.</td></tr>
 </tbody></table>
 <h2 id="two-ways-to-configure">Commands</h2>
 <p>Each <code translate="no">--id</code> is one bot login with its own credentials and bindings.</p>
@@ -141,8 +141,8 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row">Replies in a bound conversation</th><td>Every assistant reply goes out, whatever started the turn: typing in the App, a Goal turn or a reminder. Only the reply: your typed message, tool progress and thinking stay in the App. An always-on check-in or a scheduled task sends its report instead, unless the Agent's <strong>Channels</strong> setting is off.</td></tr>
 <tr><th scope="row">Approval pause</th><td>Sends what was written before, then the approval or question; after your answer, only what follows</td></tr>
 <tr><th scope="row">No recipient</th><td>A Telegram, Discord or Slack account picked without a specific chat keeps replies in the App</td></tr>
-<tr><th scope="row">Delivery failure</th><td>The App shows a notice with channel and error kind; the reply stays saved</td></tr>
-<tr><th scope="row">Account status</th><td>Settings, Channels, one line per bot: <strong>Running</strong>, <strong>Turned off</strong>, <strong>Not signed in</strong>, <strong>Signed out</strong> (the token or login stopped working), <strong>Stopped by an error</strong>, <strong>Reconnecting</strong>, <strong>Not responding</strong> or <strong>Not started yet</strong>. A bad state says what to do, and the bot starts by itself after you sign in again.</td></tr>
+<tr><th scope="row">Delivery failure</th><td>A message that finds the platform unreachable or limiting is kept and sent when it answers again, for up to 24 hours and across a restart; <strong>Settings → Channels</strong> counts what waits. A message that cannot arrive is reported in the App with the channel and the reason, and stays on the account until one arrives. The reply is saved in the conversation either way</td></tr>
+<tr><th scope="row">Account status</th><td>Settings, Channels, one line per bot: <strong>Running</strong>, <strong>Turned off</strong>, <strong>Not signed in</strong>, <strong>Signed out</strong> (the token or login stopped working), <strong>Stopped by an error</strong>, <strong>Reconnecting</strong> (the platform does not answer; it goes on by itself), <strong>Not responding</strong> or <strong>Not started yet</strong>. A bad state says what to do, and the bot starts by itself after you sign in again.</td></tr>
 </tbody></table>
 <h2 id="how-chats-map-to-sessions">Chats and sessions</h2>
 <table class="stack fixed">
@@ -206,12 +206,12 @@ openprogram channels accounts set telegram group_sessions per-user  # or: shared
 <p class="note">Receipts, questions and refusals come in English or Chinese, as the messages of the chat are written. A chat that has not told its language gets the one of the <a href="../interfaces/cli.html#language">command line</a>.</p>
 <h2 id="replies-progress-and-long-messages">Replies and progress</h2>
 <table class="stack">
-<thead><tr><th scope="col"></th><th scope="col">Telegram</th><th scope="col">Discord</th><th scope="col">Slack</th><th scope="col">WeChat</th></tr></thead>
+<thead><tr><th scope="col"></th><th scope="col">Telegram</th><th scope="col">Discord</th><th scope="col">Slack</th><th scope="col">WeChat</th><th scope="col">Feishu / Lark</th><th scope="col">DingTalk</th></tr></thead>
 <tbody>
-<tr><th scope="row">Typing shown</th><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td></tr>
-<tr><th scope="row">Progress</th><td><code translate="no">⏳ working...</code> edited live (<code translate="no">⚙ bash</code> → <code translate="no">✓ bash</code>), then replaced by the reply</td><td>Same</td><td>Same</td><td>Paragraph by paragraph, about 200 characters each; text before a tool goes first</td></tr>
-<tr><th scope="row">Format</th><td>HTML</td><td>Markdown</td><td>mrkdwn</td><td>Plain text</td></tr>
-<tr><th scope="row">Split at</th><td>4,000</td><td>1,800</td><td>39,000</td><td>1,800</td></tr>
+<tr><th scope="row">Typing shown</th><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+<tr><th scope="row">Progress</th><td><code translate="no">⏳ working...</code> edited live (<code translate="no">⚙ bash</code> → <code translate="no">✓ bash</code>), then replaced by the reply</td><td>Same</td><td>Same</td><td>Paragraph by paragraph, about 200 characters each; text before a tool goes first</td><td>As on Telegram</td><td>As on WeChat</td></tr>
+<tr><th scope="row">Format</th><td>HTML</td><td>Markdown</td><td>mrkdwn</td><td>Plain text</td><td>Markdown card</td><td>Markdown</td></tr>
+<tr><th scope="row">Split at</th><td>4,000</td><td>1,800</td><td>39,000</td><td>1,800</td><td>4,000</td><td>4,000</td></tr>
 </tbody></table>
 <details>
 <summary>Delivery details</summary>
@@ -221,8 +221,8 @@ openprogram channels accounts set telegram group_sessions per-user  # or: shared
 <li>Editing a Telegram message sent before the service started does nothing.</li>
 <li><code translate="no">ack_reaction on</code> (not WeChat) adds 👀 on pickup; Slack needs <code translate="no">reactions:write</code>.</li>
 <li>A long code block stays closed in each message and reopens in the next. Discord replies never ping anyone, <code translate="no">@everyone</code> included. A photo Telegram refuses is sent as a file instead.</li>
-<li>Rate-limited sends retry with <code translate="no">Retry-After</code> when given, up to three attempts, then log a structured error. A connection that could not be opened is retried up to four attempts; nothing reached the platform, so nothing arrives twice.</li>
-<li>Crashed connection loops reconnect with backoff, 5 s doubling to 5 min. Invalid credentials stay down until you log in again; a Telegram token the API rejects counts. WeChat server errors wait and retry, 3 s doubling to 48 s.</li>
+<li>Rate-limited sends retry with <code translate="no">Retry-After</code> when given, up to three attempts, then log a structured error. A connection that could not be opened is retried up to four attempts; nothing reached the platform, so nothing arrives twice. What still did not go is kept and tried again after 5 s, doubling to 60 s, in the order of the chat.</li>
+<li>Crashed connection loops reconnect with backoff, 5 s doubling to 60 s. Invalid credentials stay down until you log in again; a Telegram token the API rejects counts. WeChat server errors wait and retry, 3 s doubling to 48 s.</li>
 <li>The service checks accounts every few seconds: linking, logging in, enabling or disabling needs no restart.</li>
 </ul>
 </details>
@@ -260,7 +260,7 @@ send_file("telegram", "default", "123456", "/path/to/report.pdf", caption="Weekl
 <tr><th scope="row">Discord connects but sees nothing</th><td>Enable Message Content Intent</td></tr>
 <tr><th scope="row"><code translate="no">bot token invalid — relogin required</code></th><td><code translate="no">openprogram channels accounts login wechat --id &lt;account&gt;</code> and rescan</td></tr>
 <tr><th scope="row"><code translate="no">adapter crashed … reconnecting in Ns</code></th><td>Reconnects itself. Only <code translate="no">adapter exited on its own</code> needs action, usually a login.</td></tr>
-<tr><th scope="row">"The reply was not delivered to WeChat (…)"</th><td><code translate="no">auth</code>: log in again. <code translate="no">network</code>, <code translate="no">rate_limit</code>: unreachable or throttled after retries. <code translate="no">channels_unavailable</code>: the process running the turn has no channels loaded. The reply is saved.</td></tr>
+<tr><th scope="row">"The reply was not delivered to WeChat (…)"</th><td><code translate="no">auth</code>: log in again. <code translate="no">network</code>: the connection broke while the message was going out, so it may have arrived and is not sent again. <code translate="no">expired</code>: the platform could not be reached for 24 hours. <code translate="no">channels_unavailable</code>: the process running the turn has no channels loaded. The reply is saved.</td></tr>
 <tr><th scope="row"><code translate="no">auth</code>, <code translate="no">rate_limit</code>, <code translate="no">bad_target</code> in the log</th><td>Token revoked or expired, rate limit (already retried), or wrong chat or channel ID</td></tr>
 </tbody></table>
 <p class="next"><a href="../reference/design/channels/design.html">Channel design</a> · <a href="../interfaces/README.html">Interfaces</a> · <a href="../capabilities/always-on-agents.html">Always-on Agents</a></p>

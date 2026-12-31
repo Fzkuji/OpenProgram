@@ -11,8 +11,10 @@ import { installDom, render } from "../../../_support/dom.mjs";
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
+    "@/lib/files/files-here": "export const chatFilesHere = () => globalThis.__filesHere !== false;",
     "@/lib/files/files-shared": "export const useCurrentProject = () => ({ id: 'p1', path: '/work/repo' }); export const absRawFileUrl = (p, s) => '/api/file-raw?path=' + encodeURIComponent(p) + (s ? '&session_id=' + encodeURIComponent(s) : '');",
     "@/lib/files/open-local-file": "export const openLocalFile = (...args) => { (globalThis.__opened ??= []).push(args); return true; };",
+    "@/lib/files/reveal-file": "export const canRevealFiles = () => globalThis.__canReveal !== false; export const openFolderInFileManager = async (...args) => { (globalThis.__openedFolders ??= []).push(args); return globalThis.__openFolderOk !== false; };",
     "@/lib/format-utils/toast": "export const showToast = (message) => { (globalThis.__toasts ??= []).push(message); };",
     "@/components/files/file-path-menu": "export const FilePathMenuContent = () => null;",
   },
@@ -216,5 +218,63 @@ test("a passage's link opens its document at the page, the sheet or the slide", 
   assert.deepEqual(opened.map(call => [call[0], call[4]]), [
     ["/work/repo/manual.pdf", "page=12"], ["/work/repo/costs.xlsx", "sheet=Kosten%202026&row=5"], ["/work/repo/deck.pptx", "slide=3"],
   ]);
+  await view.unmount();
+});
+
+test("a confirmed folder link opens a Finder/file-manager window directly on click and Enter", async () => {
+  const { renderMarkdown } = await import("../../../../components/chat/messages/bubbles/markdown.ts");
+  globalThis.__openedFolders = [];
+  globalThis.__toasts = [];
+  globalThis.__canReveal = true;
+  globalThis.__filesHere = true;
+  globalThis.__openFolderOk = true;
+  const folderPath = "/Users/me/pCloud Drive/01_原始材料/2026-12-30_RAP_Appointment";
+  resetFilePathLookup(async (url) => {
+    const paths = new URL(url, "http://worker").searchParams.getAll("path");
+    const folders = Object.fromEntries(paths.map(p => [p, p === folderPath || p === "screenshots/" ? folderPath : null]));
+    return new Response(JSON.stringify({ files: Object.fromEntries(paths.map(p => [p, null])), folders }));
+  });
+  const html = renderMarkdown(`文件在 [2026-12-30_RAP_Appointment](${folderPath})，截图在 \`screenshots/\`。`, { cache: false });
+  const view = await render(createElement(ProseFileLinks, { sessionId: "s10", settled: true },
+    createElement("div", { className: "chat-stream-body", dangerouslySetInnerHTML: { __html: html } })));
+  await view.act(settle);
+  const links = [...view.container.querySelectorAll(".md-file-link")];
+  assert.equal(links.length, 2);
+  assert.ok(links.every(link => link.dataset.fileKind === "folder" && link.dataset.filePath === folderPath));
+
+  links[0].click();
+  await view.act(settle);
+  assert.deepEqual(globalThis.__openedFolders.at(-1), [folderPath, "s10"]);
+
+  const enter = new window.Event("keydown", { bubbles: true, cancelable: true });
+  Object.assign(enter, { key: "Enter" });
+  links[1].dispatchEvent(enter);
+  await view.act(settle);
+  assert.equal(globalThis.__openedFolders.length, 2);
+  assert.deepEqual(globalThis.__toasts, []);
+  await view.unmount();
+});
+
+test("an unconfirmed local folder link opens on click while streaming, and remote clients explain desktop-only", async () => {
+  globalThis.__openedFolders = [];
+  globalThis.__toasts = [];
+  globalThis.__canReveal = true;
+  globalThis.__filesHere = true;
+  resetFilePathLookup(async (url) => {
+    const paths = new URL(url, "http://worker").searchParams.getAll("path");
+    const folders = Object.fromEntries(paths.map(p => [p, p === "/work/repo/sub/" ? "/work/repo/sub" : null]));
+    return new Response(JSON.stringify({ files: Object.fromEntries(paths.map(p => [p, null])), folders }));
+  });
+  const view = await render(createElement(ProseFileLinks, { sessionId: "s11", settled: false },
+    createElement("div", { dangerouslySetInnerHTML: { __html: '<span class="md-rendered"><a href="/work/repo/sub/">sub</a></span>' } })));
+  view.container.querySelector("a").click();
+  await view.act(settle);
+  assert.deepEqual(globalThis.__openedFolders, [["/work/repo/sub", "s11"]]);
+
+  globalThis.__canReveal = false;
+  view.container.querySelector("a").click();
+  await view.act(settle);
+  assert.deepEqual(globalThis.__toasts, ["Folders can only be opened in the desktop app on this computer."]);
+  globalThis.__canReveal = true;
   await view.unmount();
 });

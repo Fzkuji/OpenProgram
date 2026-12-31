@@ -91,12 +91,12 @@ def blank_frame_error(*, occluded: bool, attempted_surface: bool = False) -> str
     if attempted_surface:
         return (
             "background window rendered blank/black even after raising and activating it; "
-            "bring the window into view manually or switch to Drive mode (show_app) so it can paint"
+            "bring the window into view manually so it can paint"
         )
     if occluded:
         return (
             "background window rendered blank/black while covered by other windows; "
-            "bring the window into view or call show_app in Drive mode so it can paint"
+            "bring the window into view or show the app so it can paint"
         )
     return "background window rendered blank/black; bring the window into view so it can paint"
 

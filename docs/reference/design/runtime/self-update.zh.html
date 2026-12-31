@@ -75,8 +75,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">checkout</code></th><td>存在 <code translate="no">developer.json</code></td><td>说明这是开发者检出，不激活</td></tr>
 <tr><th scope="row"><code translate="no">versions</code></th><td><code translate="no">sys.prefix</code> 在 <code translate="no">&lt;root&gt;/versions/</code> 内</td><td>macOS、Windows、Linux 完整流程</td></tr>
-<tr><th scope="row"><code translate="no">dev_deploy</code></th><td>worker 运行 <code translate="no">dev</code> profile，且它的源码仓库有 <code translate="no">dev</code> 分支</td><td><a href="#development-instance">开发版</a></td></tr>
-<tr><th scope="row"><code translate="no">legacy_app</code></th><td>其余内嵌运行时的打包 App；Developer ID 签名的正式版 App 会被拒绝，并指向检查更新</td><td><code translate="no">_prepare_update</code> 路径和 App 安装事务，仅 macOS</td></tr>
+<tr><th scope="row"><code translate="no">packaged</code></th><td>其余情况，版本库外的 App 或 release 安装</td><td>创建请求前拒绝，并指向 <code translate="no">openprogram upgrade</code> 和检查更新</td></tr>
 <tr><th scope="row"><code translate="no">checkout</code></th><td>其余情况，源码检出</td><td>同上</td></tr>
 </tbody>
 </table>
@@ -94,7 +93,7 @@
 <tr><th scope="row"><code translate="no">undo(target)</code></th><td><a href="#undo">撤销</a></td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">status</code> 和 <code translate="no">versions</code> 免审批。<code translate="no">self_update</code> 设 <code translate="no">unsafe_in=["plan"]</code>。<code translate="no">dev_deploy</code> 和 <code translate="no">legacy_app</code> 保持 <code translate="no">prepare(worktree_id, candidate_sha, goal, assertions, ...)</code>。</p>
+<p class="note"><code translate="no">status</code> 和 <code translate="no">versions</code> 免审批。<code translate="no">self_update</code> 设 <code translate="no">unsafe_in=["plan"]</code>。</p>
 <dl class="pairs">
 <dt>校验</dt><dd><code translate="no">prepare</code> 要求 worktree 存在、已链接、干净、有 <code translate="no">local</code> 之外的提交；错误返回给模型。候选可基于 <code translate="no">local</code> 的任何祖先，由系统 rebase 而不是拒绝。</dd>
 <dt>授权</dt><dd>默认模式下所有者的调用不弹卡片。询问模式或询问规则产生普通卡片。非所有者按身份拒绝。</dd>
@@ -143,7 +142,7 @@
 </details>
 
 <h2 id="layout">磁盘布局</h2>
-<p class="note"><code translate="no">&lt;root&gt;</code> 是 <code translate="no">&lt;state&gt;/runtime</code>，按 profile 分开。扁平运行时（<code translate="no">~/.openprogram-dev/runtime</code>）没有 <code translate="no">current</code>；播种拒绝没有 <code translate="no">.seeding</code> 的非空 <code translate="no">&lt;root&gt;</code>。</p>
+<p class="note"><code translate="no">&lt;root&gt;</code> 是 <code translate="no">&lt;state&gt;/runtime</code>，按 profile 分开。播种拒绝没有 <code translate="no">.seeding</code> 的非空 <code translate="no">&lt;root&gt;</code>。</p>
 <pre translate="no" tabindex="0">&lt;root&gt;/
   current, current.prev, current.lock   pointer, previous pointer, writer lock
   developer.json                        developer mode only
@@ -306,7 +305,7 @@ writer=controller</pre>
 <tr><th scope="row">5 完整一轮</th><td>对 <code translate="no">trial/fake_model.py</code>：一次工具调用，然后最终回答</td></tr>
 <tr><th scope="row">6 计划点名的测试</th><td>用版本的 venv 在 <code translate="no">work/&lt;task&gt;</code> 运行。不用 <code translate="no">pytest-timeout</code>、<code translate="no">pytest-xdist</code>；控制器执行时限</td></tr>
 <tr><th scope="row">7 桌面主进程冒烟</th><td>shell 的 Electron 无头运行候选 <code translate="no">desktop/main.js</code> 到 main-ready 握手，作为第二个实例，不取单实例锁、不开调试端口。沙盒允许 Electron 的子进程端口服务（<code translate="no">ai.openprogram.desktop.*</code>）；旧版更新器的沙盒不允许时，候选只加载、启动。代码抛错算失败。沙盒下打不开窗口不作判断。输出：<code translate="no">desktop.log</code></td></tr>
-<tr><th scope="row">8 结构守卫</th><td><code translate="no">sqlite_master</code>、<code translate="no">user_version</code>、<code translate="no">min_reader_schema</code> 和行摘要。删表删列、改类型、抬高下限或改写行，没有 <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer 就失败。会话的记录中，消息不得消失或被改写，也不得加入旧版本读不了的特性；分支和其他命名值可以改变。<code translate="no">catalog.sqlite</code> 和 <code translate="no">search.sqlite</code> 由记录生成，不比较。<code translate="no">revisions.jsonl</code> 只能增长</td></tr>
+<tr><th scope="row">8 结构守卫</th><td><code translate="no">sqlite_master</code>、<code translate="no">user_version</code>、<code translate="no">min_reader_schema</code> 和行摘要。删表删列、改类型、抬高下限或改写行，没有 <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer 就失败。会话的记录中，消息不得消失或被改写，也不得加入旧版本读不了的特性；分支和其他命名值可以改变。<code translate="no">prefix_baselines</code> 等统计表可以改写。<code translate="no">catalog.sqlite</code> 和 <code translate="no">search.sqlite</code> 由记录生成，不比较。<code translate="no">revisions.jsonl</code> 只能增长</td></tr>
 <tr><th scope="row">9 更新器自测</th><td>候选的控制器在假版本间切换并回退，签名 launcher 读它写的指针，它的巡检处理合成更新，旧代码再读它写的内容</td></tr>
 <tr><th scope="row">10 回退演练</th><td>旧版本在迁移后的数据上启动，读取迁移过的执行和对话。只在有 trailer 时跳过，此时结果必须说明回退需要备份</td></tr>
 <tr><th scope="row">11 独立验收</th><td>实时 worker 中 source 为 <code translate="no">self_update_verify</code> 的 Job，只读工具，冻结计划，签名回执，15 分钟。只拿到 diff 和计划，没有作者的推理</td></tr>
@@ -349,7 +348,7 @@ writer=controller</pre>
 <tr><th scope="row">13</th><td>提交，每步幂等：指针移位 good 对并清空观察期；<code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> 和 <code translate="no">refs/openprogram/version/&lt;id&gt;</code>；交付。删除属于保留策略。</td></tr>
 </tbody>
 </table>
-<p>有破坏性 trailer 的版本把第 6、7 步放在第 4 步之前：复制数据和改写数据的版本之间不能有任何东西在运行。worker 停止后，把所有 <code translate="no">*.db</code>、<code translate="no">conversations/</code>、<code translate="no">projects/</code>、<code translate="no">sessions/</code>、<code translate="no">functions/</code>、<code translate="no">memory/</code>、<code translate="no">active/</code>、<code translate="no">revisions.jsonl</code>、<code translate="no">config.json</code> 复制到 <code translate="no">backups/pre-switch-&lt;update&gt;/</code>，然后移动指针、启动候选。</p>
+<p>有破坏性 trailer 的版本把第 6、7 步放在第 4 步之前：复制数据和改写数据的版本之间不能有任何东西在运行。worker 停止后，把所有 <code translate="no">*.db</code>、同一目录的 <code translate="no">*.sqlite</code>、<code translate="no">conversations/</code>、<code translate="no">projects/</code>、<code translate="no">sessions/</code>、<code translate="no">functions/</code>、<code translate="no">memory/</code>、<code translate="no">active/</code>、<code translate="no">revisions.jsonl</code>、<code translate="no">config.json</code> 复制到 <code translate="no">backups/pre-switch-&lt;update&gt;/</code>，然后移动指针、启动候选。</p>
 <ul>
 <li>探测读 <code translate="no">/api/diagnostics</code>（只报告 worker 持有的状态）和 <code translate="no">/api/doctor</code>（在线程上运行，不占事件循环）。</li>
 <li>Runtime HTTP 的 doctor 行从 <code translate="no">&lt;state&gt;/cache/runtime-http/</code> 读回已安装代码树的清单，按每个源文件的路径、大小和时间作键；只有代码树变了才重新解析。</li>
@@ -397,7 +396,8 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">versions list</code></th><td>提交、日期、摘要；current、last good、previous good</td></tr>
 <tr><th scope="row"><code translate="no">versions use &lt;id&gt;</code></th><td>请响应中的 worker 做检查点（60 秒，失败忽略），停止它，以 <code translate="no">writer=bootstrap</code> 移动指针，重启</td></tr>
-<tr><th scope="row"><code translate="no">versions restore-data &lt;backup&gt;</code></th><td>worker 停止时恢复 <code translate="no">pre-switch-*</code> 快照。被替换的数据保存在 <code translate="no">backups/before-restore-*</code>；有文件无法恢复时，把它们放回原处并重新启动 worker</td></tr>
+<tr><th scope="row"><code translate="no">backups/</code> 中的副本</th><td><code translate="no">pre-switch-*</code> 和 <code translate="no">before-restore-*</code>，不含对话列表。最新的一份会保留；它满两天且对应的更新成功后，每日清理删除更早的（<code translate="no">operations/storage/update_copies.py</code>）</td></tr>
+<tr><th scope="row"><code translate="no">versions restore-data &lt;backup&gt;</code></th><td>worker 停止时恢复上述任一副本。被替换的数据连同数据库的日志文件保存在 <code translate="no">backups/before-restore-*</code>；有文件无法恢复时，把它们放回原处并重新启动 worker。对话列表会删除，由 worker 按恢复后的内容重新生成</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">bin/openprogram versions</code> 在任何版本启动前用 base 的 Python 运行 <code translate="no">bootstrap/versions.py</code>。<code translate="no">writer</code> 为 launcher、shell 或 bootstrap 的指针移动在下次健康启动时对账：旧 tip 存入 <code translate="no">undone</code>，<code translate="no">local</code> 和 <code translate="no">last_good</code> 指向运行中的版本。</p>
@@ -408,7 +408,7 @@ writer=controller</pre>
 <dt>保留</dt><dd><code translate="no">current</code>、<code translate="no">last_good</code>、<code translate="no">previous_good</code>；最近 5 个成功版本；从未被切换提交的版本中最新的 3 个，留 7 天；每个更新未结束或排队时的 <code translate="no">controller_version</code> 和 <code translate="no">candidate_version</code>；打开的 shell 加载的版本（<code translate="no">shell.json</code>，pid 存活）；10 分钟内 <code translate="no">boot/&lt;id&gt;.attempts</code> 被触碰的版本；保留版本指向的前端 zip</dd>
 <dt>删除</dt><dd>改名到 <code translate="no">trash/&lt;id&gt;</code> 再删。和它共用存储的版本，文件仍然完整。只读文件（如 Windows 上的 Git 对象）先改为可写再重试。无引用的 base 同样处理。</dd>
 <dt>没删掉的</dt><dd>运行中的进程占用的目录树，或一直被锁的文件。本次清理把它们列在 <code translate="no">Plan.remaining</code> 并写日志，下次再试。</dd>
-<dt>失败之后</dt><dd>删掉候选版本后，说明它为何失败的材料仍在：报告在 <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>，启动记录在 <code translate="no">boot/</code>，试运行日志在 <code translate="no">trials/</code> 留 7 天。中止更新的 <code translate="no">work/&lt;task&gt;</code> 14 天后删。</dd>
+<dt>失败之后</dt><dd>删掉候选版本后，说明它为何失败的材料仍在：报告在 <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>，启动记录在 <code translate="no">boot/</code>，试运行日志在 <code translate="no">trials/</code> 留 7 天。中止更新的 <code translate="no">work/&lt;task&gt;</code> 14 天后删。之后创建它的会话回到项目目录工作。</dd>
 <dt>工具链</dt><dd><code translate="no">node_modules</code> 在最后一次用到它的构建 3 天后删，npm 和 uv 的缓存 30 天后删。<code translate="no">build-home</code> 在建立 30 天后删。之后的构建需要什么再取什么：<code translate="no">node_modules</code>（1.2 GB）从 npm 缓存装回来约 8 秒。</dd>
 <dt>中断的更新</dt><dd>崩溃或断电会留下更新正在使用的文件夹：<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 下的 <code translate="no">.staging-*</code>，<code translate="no">work/</code> 下的 <code translate="no">.build-*</code> 和 <code translate="no">.frontend-*</code>，以及 <code translate="no">.fetch-*</code>。一天后删除。</dd>
 <dt>时机</dt><dd>更新结束后，以及 worker 启动时在后台进行。名额被占时不运行。</dd>
@@ -443,7 +443,7 @@ writer=controller</pre>
 <thead><tr><th scope="col">Shell 模式</th><th scope="col"><code translate="no">apps/desktop/shell/loader.js</code></th></tr></thead>
 <tbody>
 <tr><th scope="row">开发者</th><td>存在 <code translate="no">developer.json</code></td></tr>
-<tr><th scope="row">内嵌</th><td>存在 <code translate="no">Resources/instance.json</code> 或 <code translate="no">Resources/runtime</code>；不读 <code translate="no">&lt;root&gt;</code></td></tr>
+<tr><th scope="row">内嵌</th><td>存在 <code translate="no">Resources/runtime</code>；不读 <code translate="no">&lt;root&gt;</code></td></tr>
 <tr><th scope="row">受管</th><td>需要时播种；更新的 App 把自带种子并入现有 runtime，没有版本能启动时恢复页提供“下载”新 App（只下改动的部分）（<a href="../distribution/automatic-updates.zh.html#never-stuck">更新器坏了也能更新</a>）。读 <code translate="no">current</code>，加入 asar 的 <code translate="no">node_modules</code>，等待 <code translate="no">versions/&lt;id&gt;/desktop/main.js</code> 的 <code translate="no">start({runtimeRoot, versionId, shellVersion})</code>（30 秒，首个窗口加载后完成）。失败：<code translate="no">boot/&lt;id&gt;.desktop-failed</code>，备选的 <code translate="no">desktop/</code>，最后 <code translate="no">recovery.html</code>。</td></tr>
 </tbody>
 </table>
@@ -499,21 +499,6 @@ writer=controller</pre>
 </ol>
 <p class="note">需要超出 shell 范围的 <code translate="no">shell_compat</code> 的发行版，等待下一个功能版本的安装包。</p>
 
-<h2 id="development-instance">开发版（<code translate="no">dev_deploy</code>）</h2>
-<p class="note">在开发版里做的改动就是 <code translate="no">dev</code> 上的一个提交，部署它就是这次更新。稳定版是正式版 App，只由它自己的更新器改动，所以这里不等它。见<a href="../distribution/dev-instance.zh.html">开发实例</a>。分离的控制器从私有副本（<code translate="no">delivery/controller_bundle.py</code>）运行，环境里既没有会话也没有 profile。</p>
-<h3>落地</h3>
-<ol>
-<li>等发起调用的那一轮保存。</li>
-<li>把候选 rebase 到 <code translate="no">dev</code>。</li>
-<li>在主检出 <code translate="no">git merge --ff-only &lt;sha&gt;</code>，最多 10 次。rebase 冲突或重叠的脏文件：<code translate="no">aborted</code> 并列出。</li>
-</ol>
-<h3>部署</h3>
-<ol start="4">
-<li><code translate="no">openprogram dev deploy &lt;sha&gt;</code>，开发版已在服务该提交时跳过。<a href="../distribution/dev-instance.zh.html#what-a-deploy-restarts">代码变了</a>时会重启发起请求的 worker。</li>
-<li>对 <code translate="no">18200</code> 运行 <code translate="no">system_probe</code> 和浏览器探测。通过：<code translate="no">succeeded</code>，由那时运行的 worker 交付。失败：<code translate="no">aborted</code>；提交留在 <code translate="no">dev</code> 上，由下一个提交修复。</li>
-</ol>
-<p class="note">这里的撤销是在 <code translate="no">dev</code> 上 <code translate="no">git revert</code>，和其他改动一样提交。试运行引擎和版本布局由测试用临时 <code translate="no">HOME</code> 和临时端口运行。</p>
-
 <h2 id="packaging">打包</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">规则</th></tr></thead>
@@ -536,7 +521,7 @@ writer=controller</pre>
 <tr><th scope="row">已实现</th><td>状态机和 schema 2、队列、各平台切换控制器和 launcher、控制器退出监视、watchdog、保存的对话、subsystems、巡检、全部 <code translate="no">self_update</code> 动作、版本存储、共用存储、指针、launcher、保留、试运行引擎、通过 <code translate="no">openprogram upgrade</code> 的发行版获取和重放、thin shell 加载器、种子、种子并入、外壳的 App 更新、恢复页、握手、重启、CLI 种子安装器</td></tr>
 <tr><th scope="row">未验证</th><td>Windows：有一个测试在那里从本地文件夹取得更新、切换到它，并从失败的更新回退，试运行和 worker 用替身（<code translate="no">test_windows_update.py</code>）。试运行、控制器的计划任务、launcher 和 App 的替换还没有在那里作为一次完整更新运行过。<code translate="no">windows-desktop</code> 在 Windows 上跑 shell 检查；<code translate="no">windows-core</code> 只跑 launcher 测试。Linux：共用存储用克隆调用的替身测试，没在真实的 Btrfs 或 XFS 上运行过。</td></tr>
 <tr><th scope="row">未完成</th><td>Linux 的 thin App 和已签名更新文件已发布；还没有在已安装的副本上观察到切换。发行版已签名且有更新密钥时 macOS App 就是薄壳；<code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> 让它保持完整。macOS 隐私授权门需要人工点击。</td></tr>
-<tr><th scope="row">暂时保留</th><td><code translate="no">legacy_app</code>、<code translate="no">delivery/bootstrap.py</code>、<code translate="no">control/supervisor.py</code> 的 App 路径、<code translate="no">repair/owner_repair.py</code>、<code translate="no">owner_terminal.py</code>，直到已发布的 App 都是 thin。<code translate="no">package_protocol.py</code> 留到 <code translate="no">native_checks.py</code> 和 <code translate="no">ui_checks.py</code> 不再读取。</td></tr>
+<tr><th scope="row">保留</th><td><code translate="no">control/supervisor.py</code> 是控制器的入口：已安装的版本按模块名启动它。schema 1 的记录来自替换整个 App 的更新，仍能读取和列出。</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../../capabilities/self-update.zh.html">面向用户的自我更新</a> · <a href="../distribution/automatic-updates.zh.html">稳定版发行更新</a></p>

@@ -1,6 +1,6 @@
 """The rest of the gateway's ports of magpie: stop sequences from every
-protocol, ``previous_response_id`` over HTTP, Claude Code clones, prices and
-labels in the model list, each agent's own picks, dashed Claude ids, Codex's
+protocol, ``previous_response_id`` over HTTP, prices and
+labels in the model list, dashed Claude ids, Codex's
 Fast tier and its requests in flight, image edits, the vendors' own video
 APIs (Grok, Ark, MiniMax), speech and transcription, the gateway's proof of
 itself, and the WSL listener.
@@ -12,13 +12,13 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi import FastAPI
-from starlette.datastructures import Headers
 from starlette.testclient import TestClient
+
+from tests.support.private_files import assert_owner_only
 
 from .conftest import MODELS
 from .test_gateway_magpie_gaps import Vendor, vendor  # noqa: F401 - the vendor fixture
@@ -110,26 +110,6 @@ def test_kept_responses_age_and_fit_in_their_cap(kept) -> None:
     assert keep is None and body == {"input": "hi", "store": False}
 
 
-# Claude Code clones
-
-class _Asked:
-    def __init__(self, headers: dict[str, str]) -> None:
-        self.headers = Headers(headers)
-        self.scope: dict[str, Any] = {}
-        self.query_params: dict[str, str] = {}
-
-
-def test_a_claude_code_clone_is_named_by_its_prompt_and_session() -> None:
-    from openprogram.models.gateway.attribution import clone_by_prompt, with_clone
-    omp = {"system": [{"type": "text", "text": "You are OMP's trusted coding assistant. Be careful."}]}
-    assert clone_by_prompt(omp) == "omp" and clone_by_prompt({"system": "You are Claude Code"}) == ""
-    first = _Asked({"user-agent": "claude-cli/2.1.0", "x-claude-code-session-id": "s-1"})
-    assert with_clone(first, omp) == "omp" and first.scope["state"]["gateway_agent"] == "omp"
-    later = _Asked({"user-agent": "claude-cli/2.1.0", "x-claude-code-session-id": "s-1"})
-    assert with_clone(later, {"system": "a subagent's own prompt"}) == "omp"
-    assert with_clone(_Asked({"user-agent": "curl/8"}), omp) is None
-
-
 # The model list: prices, labels, each agent's picks, dashed Claude ids
 
 def test_prices_are_written_per_token_and_listed(models) -> None:
@@ -146,17 +126,6 @@ def test_prices_are_written_per_token_and_listed(models) -> None:
     assert listed["openai/gpt-5"]["openprogram_label"]
 
 
-def test_each_list_an_agent_reads_is_its_models_picks(models, monkeypatch) -> None:
-    from openprogram.models.gateway import gemini, model_information, ollama, stash
-    models(MODELS)
-    monkeypatch.setattr(stash, "entry", lambda agent: {"values": {"listed_models": "openai/gpt-5"}}
-                        if agent == "picky" else {})
-    assert [m["id"] for m in model_information.models_list("picky")["data"]] == ["openai/gpt-5"]
-    assert len(model_information.models_list("other")["data"]) == 2
-    assert [m["name"] for m in gemini.models_body("picky")["models"]] == ["models/openai/gpt-5"]
-    assert [m["name"] for m in ollama.tags("picky")["models"]] == ["openai/gpt-5"]
-
-
 def test_a_dashed_claude_id_is_its_dotted_model(models) -> None:
     from openprogram.models.gateway.conversion import undashed
     models([{"id": "anthropic/claude-opus-4.5", "provider": "anthropic", "name": "Opus"}])
@@ -164,7 +133,42 @@ def test_a_dashed_claude_id_is_its_dotted_model(models) -> None:
     assert undashed("anthropic/claude-opus-4.5") == "" and undashed("openai/gpt-5") == ""
 
 
-# Routes: the info's proof, OpenCode's ?api=, Claude Code inside an app, agy
+# Routes: the info's proof, Claude Code under another config folder
+
+@pytest.fixture
+def proof_state(agent_home, monkeypatch):
+    from openprogram.models.gateway import self_proof
+    monkeypatch.setattr(self_proof, "_secret", ("", None))
+    self_proof.forget()
+    yield
+    self_proof.forget()
+
+
+def test_self_proof_answers_only_with_its_secret(proof_state) -> None:
+    from openprogram.models.gateway import self_proof
+    url, nonce = self_proof.ask("http://127.0.0.1:18100/gateway/openai/v1")
+    assert url == f"http://127.0.0.1:18100/gateway/openai/v1?self={nonce}"
+    assert self_proof.ask("http://x/v1?a=1")[0].startswith("http://x/v1?a=1&self=")
+    info = self_proof.answer({"name": "openprogram"}, nonce)
+    assert self_proof.answers_as_self(200, json.dumps(info), nonce)
+    assert not self_proof.answers_as_self(200, json.dumps(info), "another")
+    assert not self_proof.answers_as_self(500, json.dumps(info), nonce)
+    assert not self_proof.answers_as_self(200, {"name": "openprogram", "self": "0" * 64}, nonce)
+    assert self_proof.answer({"name": "openprogram"}, "x" * 200) == {"name": "openprogram"}
+    secret = self_proof.secret_path()
+    assert secret.is_file()
+    assert_owner_only(secret)
+
+
+def test_self_proof_asked_waits_once(proof_state, monkeypatch) -> None:
+    from openprogram.models.gateway import self_proof
+    asked = []
+    monkeypatch.setattr(self_proof, "probe", lambda base, path: asked.append(base) or True)
+    assert self_proof.at("https://proxy.example", "/gateway/openai/v1")[1] is False or asked
+    self_proof.forget()
+    self_proof.asked("https://proxy.example", "/gateway/openai/v1")
+    assert self_proof.at("https://proxy.example", "/gateway/openai/v1") == (True, True)
+
 
 def test_the_info_proves_it_is_this_gateway(agent_home) -> None:
     from openprogram.models.gateway import self_proof
@@ -175,41 +179,16 @@ def test_the_info_proves_it_is_this_gateway(agent_home) -> None:
     assert self_proof.is_proof("abc123", asked["self"])
 
 
-def test_opencode_is_listed_the_protocol_it_asks_for(models, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import opencode_format
-    models(MODELS)
-    seen = []
-    monkeypatch.setattr(opencode_format, "served_models",
-                        lambda rows, two, api="": seen.append((len(rows), two, api)) or [])
-    with _app() as test:
-        assert test.get("/gateway/openai/v1/models?format=opencode2&api=anthropic").json() == {"models": []}
-    assert seen == [(2, True, "anthropic")]
-
-
-def test_claude_code_inside_an_app_has_its_subagents_moved(client, provider, monkeypatch) -> None:  # noqa: F811
+def test_claude_code_of_another_config_folder_has_its_subagents_moved(client, provider, monkeypatch) -> None:  # noqa: F811
     from openprogram.interfaces.server.routes import gateway
     from openprogram.models.gateway import claude_subagent
-    from openprogram.models.gateway.agents import openmausbot
     moved = []
-    monkeypatch.setattr(gateway, "_agent", lambda request, protocol: "openmausbot")
-    monkeypatch.setattr(openmausbot, "claude_code_inside", lambda headers, agent: agent == "openmausbot")
+    monkeypatch.setattr(gateway, "_agent", lambda request, protocol: "claude_code#work")
     monkeypatch.setattr(claude_subagent, "move", lambda body, headers: moved.append(body["model"]) or body)
     provider.replies.append([("text", "ok")])
-    reply = client.post("/gateway/anthropic/v1/messages", json={
+    reply = client.post("/gateway/anthropic/v1/messages", headers={"user-agent": "claude-cli/2.1.0"}, json={
         "model": REF, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
     assert reply.status_code == 200 and moved == [REF]
-
-
-def test_agy_subagent_moves_with_the_requests_headers(client, provider, monkeypatch) -> None:  # noqa: F811
-    from openprogram.interfaces.server.routes import gateway
-    from openprogram.models.gateway import agy_subagent
-    seen = []
-    monkeypatch.setattr(gateway, "_agent", lambda request, protocol: "agy")
-    monkeypatch.setattr(agy_subagent, "move", lambda name, headers=None: seen.append(headers.get("x-k")) or name)
-    provider.replies.append([("text", "ok")])
-    reply = client.post(f"/gateway/gemini/v1beta/models/{REF}:generateContent", headers={"x-k": "v"},
-                        json={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]})
-    assert reply.status_code == 200 and seen == ["v"]
 
 
 # Codex's requests in flight
@@ -377,24 +356,24 @@ def test_minimax_makes_a_video_and_says_why_it_refused(filming) -> None:
     assert broke.status_code == 502 and "out of balance" in broke.json()["error"]["message"]
 
 
-# reach.py's probe: the info with this gateway's proof
+# The probe of an address: the info with this gateway's proof
 
-def test_reach_takes_only_this_gateways_proof(agent_home, monkeypatch) -> None:
+def test_the_probe_takes_only_this_gateways_proof(agent_home, monkeypatch) -> None:
     from openprogram.models.gateway import self_proof
-    from openprogram.models.gateway.agents import local_api, reach
+    from openprogram.models.gateway.agents import local_api
     sent = []
 
     def answer(proved: bool):
         def request(method, url, body=None, *, headers=None, unix="", timeout=0):
-            sent.append(headers)
+            sent.append(url)
             nonce = parse_qs(urlparse(url).query)["self"][0]
             return self_proof.answer({"name": "openprogram"}, nonce if proved else None)
         return request
     monkeypatch.setattr(local_api, "request", answer(True))
-    assert reach._probe("http://127.0.0.1:9000/op", "/gateway/openai/v1", "key-1")
+    assert self_proof.probe("http://127.0.0.1:9000/op", "/gateway/openai/v1")
     monkeypatch.setattr(local_api, "request", answer(False))
-    assert not reach._probe("http://127.0.0.1:9000/op", "/gateway/openai/v1", "key-1")
-    assert sent[0] == {"Authorization": "Bearer key-1"}
+    assert not self_proof.probe("http://127.0.0.1:9000/op", "/gateway/openai/v1")
+    assert sent[0].startswith("http://127.0.0.1:9000/op/gateway/openai/v1?self=")
 
 
 # WSL under NAT

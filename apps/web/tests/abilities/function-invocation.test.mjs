@@ -79,6 +79,8 @@ setSocket({
   send(payload) { wsFrames.push(JSON.parse(payload)); },
 });
 
+const { noteWorkerCapabilities } = await import("../../lib/net/ws/worker-capabilities.ts");
+noteWorkerCapabilities({ capabilities: ["waiting_messages", "repeat_send"] });
 const { disposeSessionLoads } = await import("../../lib/runtime-bridge/session/session-load.ts");
 after(() => disposeSessionLoads(getSocket()));
 

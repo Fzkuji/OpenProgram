@@ -8,11 +8,8 @@ drives the identical pipeline from record operations and staged hand edits.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import logging
-import os
-import threading
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -20,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform.language import Both
+from .._io import file_lock as _io_file_lock
 from ..markdown import read_topic_tree
 from ..runtime.state import RuntimeStateStore
 from ..workspace_layout import (
@@ -29,7 +27,10 @@ from ..workspace_layout import (
 )
 
 WRITABLE_PREFIX = "topics/"
-_WRITE_LOCKS = threading.local()
+# Bounded pool of session-writer lock slots so long-lived workspaces never
+# accumulate unbounded per-session ``writer-*.lock`` files on disk while
+# preserving full POSIX/Windows flock inode safety (never unlinking held locks).
+_SESSION_LOCK_SLOTS = 64
 
 
 class TransactionError(Exception):
@@ -155,86 +156,33 @@ def workspace_write_lock(memory_dir: Path, *, timeout_s: float = 10.0):
 @contextmanager
 def session_write_lock(memory_dir: Path, session_id: str):
     """Reserve a session throughout a model run without locking other writes."""
-    key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-    path = ensure_runtime_dir(memory_dir) / f"writer-{key}.lock"
+    slot = int.from_bytes(
+        hashlib.sha256(session_id.encode("utf-8")).digest()[:4], "big",
+    ) % _SESSION_LOCK_SLOTS
+    path = ensure_runtime_dir(memory_dir) / f"writer-slot-{slot:02d}.lock"
     with _file_lock(path, 0.0, reentrant=False):
         yield
 
 
 @contextmanager
 def _file_lock(path: Path, timeout_s: float, *, reentrant: bool):
-    lock_path = path.resolve()
-    held = getattr(_WRITE_LOCKS, "held", None)
-    if held is None:
-        held = _WRITE_LOCKS.held = {}
-    if lock_path in held:
-        if not reentrant:
-            raise TransactionError("CONCURRENT_UPDATE", Both("session write already in progress", "对话的写入已在进行"), retryable=True)
-        held[lock_path] += 1
-        try:
-            yield
-        finally:
-            held[lock_path] -= 1
-        return
-    # Owner-only like everything else under the profile. The lock holds no
-    # memory, but a file another account can open is one it can hold, and
-    # that is enough to stall every write this workspace attempts.
-    handle = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        _acquire(handle, lock_path, timeout_s)
-        held[lock_path] = 1
-        try:
+        with _io_file_lock(path, timeout_s=timeout_s, mode=0o600, reentrant=reentrant):
             yield
-        finally:
-            del held[lock_path]
-            _release(handle)
-    finally:
-        os.close(handle)
-
-
-def _acquire(handle: int, lock_path: Path, timeout_s: float) -> None:
-    import time
-
-    deadline = time.monotonic() + timeout_s
-    while True:
-        try:
-            _lock_exclusive(handle)
-            return
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                raise
-            if time.monotonic() >= deadline:
-                raise TransactionError(
-                    "CONCURRENT_UPDATE",
-                    Both("another memory transaction holds the requested lock", "另一次记忆写入正在进行"),
-                    details={"lock": lock_path.name}, retryable=True,
-                ) from exc
-            time.sleep(0.05)
-
-
-if os.name == "nt":  # pragma: no cover - exercised on Windows only
-    import msvcrt
-
-    def _lock_exclusive(handle: int) -> None:
-        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-
-    def _release(handle: int) -> None:
-        try:
-            os.lseek(handle, 0, os.SEEK_SET)
-            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
-else:
-    import fcntl
-
-    def _lock_exclusive(handle: int) -> None:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-    def _release(handle: int) -> None:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_UN)
-        except OSError:
-            pass
+    except TimeoutError as exc:
+        if not reentrant and timeout_s == 0.0:
+            raise TransactionError(
+                "CONCURRENT_UPDATE",
+                Both("session write already in progress", "对话的写入已在进行"),
+                details={"lock": path.name},
+                retryable=True,
+            ) from exc
+        raise TransactionError(
+            "CONCURRENT_UPDATE",
+            Both("another memory transaction holds the requested lock", "另一次记忆写入正在进行"),
+            details={"lock": path.name},
+            retryable=True,
+        ) from exc
 
 
 def validate_writable_path(path: str) -> None:

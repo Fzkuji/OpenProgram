@@ -800,12 +800,10 @@ def test_file_approval_rechecks_durable_state_on_resume(tmp_path, monkeypatch, c
     if change == 'modified': assert path.read_text() == 'user contents'
 
 
-@pytest.mark.parametrize("way", ["chat", "signed link"])
-def test_a_yes_runs_the_call_however_it_was_given(tmp_path, monkeypatch, way):
+def test_a_yes_in_the_chat_runs_the_call(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from openprogram.interfaces.channels.inbound._question_commands import _read_answer
     from openprogram.runtime.permissions.approvals.approval import await_user_approval
-    from openprogram.runtime.permissions.approvals.escalation import ApprovalEscalationRouter
     from openprogram.runtime.conversation.run_control import set_preapproved_wait_id, reset_preapproved_wait_id
     executions, attempts, execution, attempt = _active_execution(tmp_path)
     wait = DurableWaitStore(executions).open_wait(
@@ -814,21 +812,13 @@ def test_a_yes_runs_the_call_however_it_was_given(tmp_path, monkeypatch, way):
         request={'prompt': 'Allow?', 'options': ['允许', '拒绝'], 'tool': 'bash', 'args': {'command': 'ls'}},
         policy_snapshot={'version': 1},
     )
-    if way == "chat":
-        declined, value = _read_answer(SimpleNamespace(kind='approval', options=wait.request['options']), '1')
-        assert not declined
-        asyncio.run(RuntimeControlService(executions, attempts, DriverRegistry()).request_wait_answer(
-            command_id='chat', execution_id=execution.execution_id,
-            expected_version=execution.status_version, actor={'surface': 'test'},
-            wait_id=wait.wait_id, generation=0, answer=value,
-        ))
-    else:
-        router = ApprovalEscalationRouter(db_path=tmp_path / 'esc.db', signing_secret=b'x' * 32)
-        try:
-            claims = router.verify_and_consume_token(router.issue_signed_token(wait.wait_id, 'approve'))
-            router.resolve_durable_wait(claims['wait_id'], decision=claims['decision'], scope=claims['scope'], store=executions)
-        finally:
-            router.close()
+    declined, value = _read_answer(SimpleNamespace(kind='approval', options=wait.request['options']), '1')
+    assert not declined
+    asyncio.run(RuntimeControlService(executions, attempts, DriverRegistry()).request_wait_answer(
+        command_id='chat', execution_id=execution.execution_id,
+        expected_version=execution.status_version, actor={'surface': 'test'},
+        wait_id=wait.wait_id, generation=0, answer=value,
+    ))
     monkeypatch.setattr(execution_module, 'default_store', lambda: ExecutionStore(tmp_path / 'executions.db'))
     token = set_preapproved_wait_id(wait.wait_id)
     try:
@@ -1175,11 +1165,8 @@ def test_the_end_of_a_wait_is_told_once_to_every_client(monkeypatch, tmp_path, e
     executions, attempts, execution, attempt = _active_execution(tmp_path)
     frames: list[dict] = []
     changed: list[tuple] = []
-    escalation: list[str] = []
     monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
     monkeypatch.setattr(waits_module, "_WAIT_CHANGE_LISTENERS", {lambda *change: changed.append(change)})
-    monkeypatch.setattr(waits_module, "_APPROVAL_WAIT_ON_RESOLVE",
-                        lambda wait_id, *, decision, resolved_by: escalation.append(decision))
     wait = DurableWaitStore(executions).open_wait(
         execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
         generation=attempt.generation, kind="approval",
@@ -1200,7 +1187,6 @@ def test_the_end_of_a_wait_is_told_once_to_every_client(monkeypatch, tmp_path, e
     }}
     status = DurableWaitStore(executions).get_wait(wait.wait_id).status.value
     assert changed == [(status, wait.wait_id, execution.execution_id)]
-    assert escalation == [{"resolved": "approve", "expired": "expired", "cancelled": "cancelled"}[status]]
 
 
 def test_changing_mode_retracts_the_live_approval_for_connected_and_reconnecting_clients(tmp_path, monkeypatch):

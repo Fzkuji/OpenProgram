@@ -59,13 +59,6 @@
           "description": "max_cost_usd, max_tokens, max_turns, max_tool_calls, max_wall_seconds, allowed_tools, denied_tools, read_only.",
           "additionalProperties": true
         },
-        "node_id": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Remote mesh node_id."
-        },
         "new_session": {
           "type": [
             "boolean",
@@ -397,6 +390,381 @@
     }
   },
   {
+    "name": "list_sessions",
+    "description": "List recent local and imported conversations by project or agent/harness. Read one with `read_conversation(session_id=...)`.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Project id/name ('default'/'personal' for home)."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Harness/agent filter (openprogram, codex, claude-code, antigravity)."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Max sessions (1-100, default 20)."
+        },
+        "include_archived": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Include archived sessions (default false)."
+        }
+      }
+    }
+  },
+  {
+    "name": "memory_get",
+    "description": "Read memory: omit `path` for workspace overview & writer health; pass a Topic `path` (+ optional `heading` or `block_id`) to read notes; pass `/s/<session>#<message>` to read cited chat turns.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "topics/<path>, [layer:]topics/<path>#^<id>, or /s/<session>#<message>"
+        },
+        "heading": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "block_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Block ID without ^"
+        },
+        "space": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "self",
+                "global"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Omit for default space; pass only when the user names one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "memory_search",
+    "description": "Search memory paragraphs with file paths, anchors, and cited chat messages. Set `exact` for literal line match; optionally filter by `layer` or `path_prefix`.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search query"
+        },
+        "exact": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Literal match instead of ranking"
+        },
+        "top_k": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Max results (<=10)"
+        },
+        "path_prefix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Subtree prefix, e.g. topics/people/"
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "project",
+                "personal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional layer filter"
+        },
+        "space": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "self",
+                "global"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Omit for default space; pass only when the user names one."
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "memory_update",
+    "description": "Save, edit, or delete memory records when asked now (otherwise written in background). Quick save: `remember` (+ optional `kind`/`topic_path`, `layer`, `time`). Quick delete: `forget_id`. Batch edits: `memory_changes`. Omit `sources` to cite the current message.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "remember": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Concise paragraph to remember now (shorthand)."
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Alias for `remember`."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "core",
+                "profile",
+                "preference",
+                "rule",
+                "reference",
+                "fact",
+                "procedure",
+                "episode"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Category for shorthand `remember`."
+        },
+        "topic_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Target file, e.g. topics/preferences.md or topics/core.md."
+        },
+        "headings": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Heading chain for shorthand `remember`."
+        },
+        "time": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "YYYY, YYYY-MM, YYYY-MM-DD, or undated."
+        },
+        "forget_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Delete one record by memory_id or [layer:]topics/<path>#^<id>."
+        },
+        "memory_changes": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "create_record",
+                      "update_record",
+                      "delete_record",
+                      "move_records"
+                    ]
+                  },
+                  "memory_id": {
+                    "type": "string"
+                  },
+                  "memory_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "destination": {
+                    "type": "object",
+                    "properties": {
+                      "topic_path": {
+                        "type": "string"
+                      },
+                      "headings": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "position": {
+                        "type": "string",
+                        "enum": [
+                          "start",
+                          "end",
+                          "before",
+                          "after"
+                        ]
+                      },
+                      "anchor_memory_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "topic_path",
+                      "headings",
+                      "position"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "time": {
+                    "type": "string",
+                    "description": "YYYY, YYYY-MM, YYYY-MM-DD, or undated"
+                  },
+                  "sources": {
+                    "type": "array",
+                    "description": "Cited chat messages; omit to cite current user message.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "source": {
+                          "type": "string",
+                          "description": "/s/<session>#<message>, or current."
+                        },
+                        "label": {
+                          "type": "string",
+                          "description": "Context-specific plain keyword: Chinese at most 8 visible characters or English at most 6 words; no ID, speaker, date, URL, or Markdown."
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "label"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Atomic batch of record changes."
+        },
+        "commit_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "project",
+                "personal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Target layer ('personal' or 'project'; omit for default)."
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "project",
+                "personal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Alias for `layer`."
+        },
+        "space": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "self",
+                "global"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Omit for default space; pass only when the user names one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
     "name": "read",
     "description": "Read a file (`file_path` MUST be absolute) with 1-based line numbers: text (<=2000 lines/chars; unchanged re-reads already in context return a 1-line stub unless `force`), code (`outline` for AST symbols), PDF (default 20 pages), Office (Word/slides/spreadsheets via `cells`), images (visual; `region` crops), or binary metadata.",
     "parameters": {
@@ -459,7 +827,7 @@
   },
   {
     "name": "read_conversation",
-    "description": "Read a branch transcript (turns & tool calls) or check an agent `execution_id` result/status. Defaults to current session; find IDs via `list_agents`.",
+    "description": "Read a branch transcript or agent `execution_id` result (defaults to current session; find IDs via `search_sessions`, `list_sessions`, or `list_agents`). Pass `around_message_id` or `find` to jump to a match with surrounding turns.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -504,8 +872,66 @@
             "null"
           ],
           "description": "Max output chars."
+        },
+        "find": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Jump to the first turn containing this phrase (±3–4 turns)."
+        },
+        "around_message_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Jump to this message ID with ±3–4 surrounding turns."
         }
       }
+    }
+  },
+  {
+    "name": "search_sessions",
+    "description": "Full-text search across past local and imported conversations (human/assistant speech by default). Follow up with `read_conversation(session_id=..., around_message_id=... | find=...)`.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Words or phrase to search."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Project id/name ('default'/'personal' for home)."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Harness/agent filter (openprogram, codex, claude-code, antigravity)."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Max sessions (1-50, default 10)."
+        },
+        "include_tools": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Search tool inputs/results too (default false)."
+        }
+      },
+      "required": [
+        "query"
+      ]
     }
   },
   {

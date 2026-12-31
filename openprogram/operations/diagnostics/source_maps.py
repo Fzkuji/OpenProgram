@@ -4,10 +4,8 @@ A long animation frame names its scripts by URL and character position in
 the minified chunk. The Web build makes a source map of each chunk, takes the
 ``sourceMappingURL`` comment off the chunk (so the browser never fetches one)
 and moves the maps, with a copy of each chunk, out of the served export into
-``apps/web/out-maps/``; the development deploy copies
-that folder into the runtime as ``source-maps/``. A release package carries
-no maps, so a frame from the official App is reported by its minified
-position.
+``apps/web/out-maps/``. An installed version carries no maps, so a frame from
+it is reported by its minified position.
 
 Positions in a source map count UTF-16 code units, as a script's character
 position does; both are converted the same way here.
@@ -22,7 +20,7 @@ from urllib.parse import unquote, urlsplit
 
 _B64 = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")}
 # Turbopack names a source by its path in the repository. The webpack names are
-# those of maps from before, which a deploy keeps for 30 days.
+# those of older maps, which are kept for a while.
 _SOURCE_PREFIXES = ("turbopack:///[project]/apps/web/", "turbopack:///[project]/", "turbopack:///",
                     "webpack://_N_E/", "webpack://", "./")
 

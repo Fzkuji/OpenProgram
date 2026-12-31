@@ -37,7 +37,7 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
         path: Absolute dir path.
         show_hidden: Include dotfiles.
     """
-    from ._remote import is_mesh_uri, mesh_list_dir, remote_target
+    from ._remote import remote_target
     _remote_fs = remote_target()
     from . import _remote
     # A folder attached to the conversation is on this computer, wherever the conversation works.
@@ -46,8 +46,6 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
         path = kept
     elif _remote_fs is not None:
         return _remote.list_dir(_remote_fs, path, show_hidden)
-    if is_mesh_uri(path):
-        return mesh_list_dir(path, show_hidden)
     from openprogram.state.worktree.path_resolve import resolve_path
     path, _outside = resolve_path(path)
     if not os.path.isabs(path):

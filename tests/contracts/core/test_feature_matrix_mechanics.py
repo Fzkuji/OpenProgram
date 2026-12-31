@@ -124,9 +124,9 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 
     assert result.feature_count == 160
     assert result.harness_count == 18
-    assert result.openprogram_score == 129.0
-    assert result.openprogram_full == 122
-    assert result.openprogram_partial == 14
+    assert result.openprogram_score == 128.5
+    assert result.openprogram_full == 121
+    assert result.openprogram_partial == 15
     assert result.openprogram_gaps == 20
     assert result.openprogram_evaluate == 0
     assert result.openprogram_only == 0
@@ -176,7 +176,7 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        (lambda text: text.replace("</svg>129.0</td>", "</svg>999.0</td>", 1), "score"),
+        (lambda text: text.replace("</svg>128.5</td>", "</svg>999.0</td>", 1), "score"),
         (_pi_score, "published score for Pi"),
         (_promote_alma_feedback, "published score for Alma"),
         (
@@ -288,7 +288,7 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
             "gap detail group count",
         ),
         (
-            lambda text: text.replace('<li data-count="full"><b>122</b>', '<li data-count="full"><b>123</b>', 1),
+            lambda text: text.replace('<li data-count="full"><b>121</b>', '<li data-count="full"><b>123</b>', 1),
             "summary tiles",
         ),
         (
@@ -297,7 +297,7 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
         ),
         (
             lambda text: _replace_in_section(
-                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="122" width="14"', 'class="s-part" x="122" width="15"'
+                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="121" width="15"', 'class="s-part" x="121" width="16"'
             ),
             "summary bar",
         ),

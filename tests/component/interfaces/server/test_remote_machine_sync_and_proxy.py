@@ -92,6 +92,66 @@ def test_partial_broadcast_sessions_list_triggers_reask_without_truncating(clean
     assert links.owner_of("r-echo") is None
 
 
+def test_after_the_first_list_only_changes_are_asked_for_and_taken(clean_remote_state, monkeypatch):
+    monkeypatch.setattr(links, "_machine", lambda _mid: None)
+    monkeypatch.setattr(links, "REFRESH_DELAY_SECONDS", 0)
+    held: list[dict] = []
+
+    class Socket(_FakeSocket):
+        async def __anext__(self):
+            for _ in range(5 if '"at_once"' not in "".join(self._frames[:1]) else 0):
+                await asyncio.sleep(0)      # what a frame started is sent before the next one
+            held.append({row["id"]: row for row in links.remote_session_rows(set())})
+            return await super().__anext__()
+
+    kept = {"type": "sessions_list", "include_archived": True, "local_only": True}
+    sock = Socket([
+        {"type": "worker_capabilities", "server": {"capabilities": ["remote_machine"]}},
+        {**kept, "data": [{"id": sid, "project": "Home", "project_id": "home", "updated_at": 5} for sid in ("a", "b", "c")],
+         "stamp": "1:10"},
+        {"type": "projects_list", "data": {"projects": [{"id": "home", "name": "Home"}], "digest": "d1"}},
+        {"type": "app_activity", "data": {"session_id": "a", "activity": {"tool": "Bash"}}},
+        {"type": "app_activity", "data": {"session_id": "in-no-list", "activity": {"tool": "Bash"}}},
+        {"type": "running_task", "data": {"session_id": "a"}},
+        {"type": "projects_changed", "data": {}},
+        {**kept, "data": [{"id": "b", "project": "Home", "project_id": "home", "updated_at": 9}], "changes": True,
+         "removed": ["c"], "stamp": "1:20"},
+        {"type": "projects_list", "data": {"unchanged": True, "digest": "d1"}},
+        {"type": "session_updated", "data": {"id": "a", "project": "Home", "project_id": "home", "status": "running",
+                                             "updated_at": None, "last": None}},
+        {**kept, "data": [{"id": "a"}], "broadcast": True, "include_archived": False},
+        {**kept, "data": [], "changes": True, "removed": [], "stamp": "1:25", "at_once": True},
+    ])
+    asyncio.run(links._session("studio", sock))
+
+    asked = [cmd for cmd in sock.sent if cmd["action"] == "list_sessions"]
+    assert [cmd["since"] for cmd in asked] == ["", "1:10", "1:20", ""], (
+        "nothing for an activity; all of it after many changes, also when an earlier question is answered meanwhile")
+    assert [cmd["known"] for cmd in sock.sent if cmd["action"] == "list_projects"][:2] == ["", "d1"]
+    assert held[4]["a"]["app_activity"] == {"tool": "Bash"}
+    assert set(held[-1]) == {"a", "b"} and held[-1]["b"]["updated_at"] == 9
+    assert (held[-1]["a"]["status"], held[-1]["a"]["updated_at"]) == ("running", 5), "a list made now still has its time"
+    project = links.remote_projects(set())[0]
+    assert sorted(project["session_ids"]) == ["a", "b"] and project["session_count"] == 2 and project["updated_at"] == 9
+
+
+def test_a_page_goes_to_the_address_of_the_open_connection_without_another_proof(clean_remote_state, monkeypatch):
+    from openprogram.host.machines import proof
+
+    token, here, elsewhere = "opd1." + "a" * 16 + "." + "b" * 43, "https://studio.example", "http://192.168.1.20:18100"
+    asked: list[str] = []
+    now = 1000.0
+    monkeypatch.setattr(proof.time, "monotonic", lambda: now)
+    monkeypatch.setattr(proof, "_recent", {(here, "a" * 16): now})
+    monkeypatch.setattr(proof, "_machine_of", lambda _row: type("M", (), {"proves": True})())
+    monkeypatch.setattr(proof, "admits", lambda route, *_a, **_k: asked.append(route) or True)
+    now += proof.RECENT_SECONDS + 1
+    proof.heard(here, token)
+    assert links._admitted_via(here, token, 5.0, None, {}, True)[0] and asked == []
+    assert links._admitted_via(elsewhere, token, 5.0, None, {}, True)[0] and asked == [elsewhere]
+    assert links._admitted_via(here, token, 5.0, None, {})[0] and asked == [elsewhere, here], "its own connection always asks"
+
+
 def test_complete_lists_keep_the_senders_order_and_notify_only_changed_conversations(clean_remote_state, monkeypatch):
     notifications = []
     monkeypatch.setattr(links.changes, "signal", lambda topic, *ids: notifications.append((topic, ids)))
@@ -816,3 +876,152 @@ async def test_http_proxy_pool_keys_by_proxy_and_switches_immediately_on_toggle(
         ]
     finally:
         await remote_http_proxy.close_http_clients()
+
+
+@pytest.mark.anyio
+async def test_empty_local_stub_does_not_shadow_remote_forwarding_or_http_proxy(
+    clean_remote_state, tmp_path, monkeypatch,
+):
+    from openprogram.runtime.context.session_database import SessionDB
+
+    db = SessionDB(tmp_path / "projects")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr(links, "_seen_owner", {})
+    monkeypatch.setattr(links, "_ambiguous_ids", set())
+    forward.invalidate_local_cache()
+
+    try:
+        # Simulate an uncreated empty local stub (only ``unread: false``, zero timestamps, no nodes).
+        db.update_session("remote-stub-1", unread=False)
+        assert db.get_session_meta("remote-stub-1") is not None
+        assert db.has_nodes("remote-stub-1") is False
+
+        # Contrast with real local conversations (created meta or persisted nodes) and minimal test mocks.
+        db.create_session("real-local-1", "main", title="Real Local")
+        db.update_session("node-only-local", unread=False)
+        db.append_message(
+            "node-only-local",
+            {"id": "u1", "role": "user", "content": "hi", "timestamp": 1.0, "predecessor": None},
+        )
+        assert forward._has_local_conversation({"id": "mock-local"}) is True
+        assert forward._has_local_conversation(
+            {"id": "stub", "created_at": 0, "updated_at": 0, "head_id": None, "title": "", "agent_id": "", "source": None}
+        ) is False
+        assert forward._is_local("remote-stub-1") is False
+        assert forward._is_local("real-local-1") is True
+        assert forward._is_local("node-only-local") is True
+
+        machines.save_machine({
+            "name": "Legion",
+            "connection": {
+                "kind": "openprogram",
+                "url": "https://legion.example.ts.net",
+                "routes": [],
+                "token": "opd1.0123456789abcdef.secret",
+                "device_id": "0123456789abcdef",
+            },
+        })
+        links._store("legion", "sessions", [
+            {"id": "remote-stub-1", "title": "Real on Legion"},
+            {"id": "real-local-1", "title": "Shadowed Remote"},
+        ])
+
+        sent_to_remote: list[dict] = []
+
+        async def fake_send(_self, text: str) -> str:
+            sent_to_remote.append(json.loads(text))
+            return forward.SENT
+
+        monkeypatch.setattr(forward.Upstream, "send", fake_send)
+        page = _FakeWs()
+
+        # WS forwarding routes remote-stub-1 to legion while keeping real-local-1 local.
+        assert await forward.forward(page, {"action": "load_session", "session_id": "remote-stub-1"}) is True
+        assert sent_to_remote == [{"action": "load_session", "session_id": "remote-stub-1"}]
+        assert await forward.forward(page, {"action": "load_session", "session_id": "real-local-1"}) is False
+
+        # Upstream relay delivers frames for remote-stub-1 instead of dropping them as local.
+        loaded = json.dumps({"type": "session_loaded", "data": {"id": "remote-stub-1", "title": "Real on Legion"}})
+        await forward.Upstream(page, "legion")._relay(loaded)
+        assert page.sent == [json.loads(loaded)]
+
+        # HTTP proxy resolves remote-stub-1 to legion and leaves real-local-1 local.
+        assert resolve_remote_http_target("/api/session/remote-stub-1/export", [])[:2] == (
+            "legion", "/api/session/remote-stub-1/export"
+        )
+        assert resolve_remote_http_target("/api/session/real-local-1/export", []) is None
+    finally:
+        forward.invalidate_local_cache()
+        db.close()
+
+
+@pytest.mark.anyio
+async def test_mark_sessions_read_partitions_remote_machines_without_creating_local_stubs(
+    clean_remote_state, tmp_path, monkeypatch,
+):
+    from openprogram.interfaces.server import server
+    from openprogram.interfaces.server.websocket_actions.session import lifecycle
+    from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.runtime.conversation.always_on import pending
+
+    db = SessionDB(tmp_path / "projects")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(server, "_broadcast", lambda *_a, **_k: None)
+    monkeypatch.setattr(pending.store, "load_reports", lambda _sid, _limit: [])
+    monkeypatch.setattr(links, "_seen_owner", {})
+    monkeypatch.setattr(links, "_ambiguous_ids", set())
+    forward.invalidate_local_cache()
+
+    try:
+        db.create_session("s-local", "main", title="Local Unread")
+        db.update_session("s-local", unread=True)
+
+        links._store("legion", "sessions", [
+            {"id": "s-legion", "title": "Legion Chat"},
+            {"id": "s-ambig", "title": "Ambig A"},
+        ])
+        links._store("studio", "sessions", [
+            {"id": "s-studio", "title": "Studio Chat"},
+            {"id": "s-ambig", "title": "Ambig B"},
+        ])
+        assert links.ambiguous("s-ambig") is True
+
+        forwarded: list[dict] = []
+
+        async def fake_forward(_ws, cmd: dict) -> bool:
+            forwarded.append(cmd)
+            return True
+
+        monkeypatch.setattr(forward, "forward", fake_forward)
+
+        ws = _FakeWs()
+        await lifecycle.handle_mark_sessions_read(ws, {
+            "action": "mark_sessions_read",
+            "session_ids": ["s-local", "s-legion", "s-studio", "s-ambig", "s-offline"],
+            "read_up_to": {"s-legion": 100.0, "s-studio": 200.0},
+        })
+
+        assert db.get_session("s-local")["unread"] is False
+        assert forwarded == [
+            {"action": "mark_sessions_read", "session_ids": ["s-legion"], "read_up_to": {"s-legion": 100.0}},
+            {"action": "mark_sessions_read", "session_ids": ["s-studio"], "read_up_to": {"s-studio": 200.0}},
+        ]
+        # None of the remote, ambiguous, or offline IDs got a local stub on disk.
+        for remote_sid in ("s-legion", "s-studio", "s-ambig", "s-offline"):
+            assert db.get_session_meta(remote_sid) is None
+            assert db.is_there(remote_sid) is False
+
+        # A remote-hop connection stays local and still never creates stubs for unknown IDs.
+        forwarded.clear()
+        hop_ws = _FakeWs()
+        hop_ws.scope = {"headers": [(b"x-openprogram-remote-hop", b"1")]}
+        await lifecycle.handle_mark_sessions_read(hop_ws, {
+            "action": "mark_sessions_read",
+            "session_ids": ["s-legion"],
+        })
+        assert forwarded == []
+        assert db.get_session_meta("s-legion") is None
+    finally:
+        forward.invalidate_local_cache()
+        db.close()

@@ -147,8 +147,7 @@ def test_the_baseline_names_coroutines_that_exist():
     assert gone == []
 
 
-@pytest.mark.parametrize("file", ["catalog/mcp.py", "settings/analytics.py", "identity/security.py",
-                                  "execution/webhooks.py"])
+@pytest.mark.parametrize("file", ["catalog/mcp.py", "identity/security.py"])
 def test_the_routes_moved_to_threads_have_no_entry(file):
     from scripts.checks import async_blocking
 

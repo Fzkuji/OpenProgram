@@ -1,6 +1,6 @@
 """chat_send — post a message to the chat a channel conversation is in.
 
-A turn that came in through Telegram, Discord, Slack or WeChat normally
+A turn that came in through a chat channel normally
 answers with its final reply, which the channel layer posts. Two cases
 need the agent to speak on its own:
 
@@ -70,6 +70,8 @@ def _chat_send_impl(text: str) -> str:
     )
     if not result.ok:
         return f"Error: the {turn.channel} message was not sent ({result.error_kind})."
+    if getattr(result, "kept", False):
+        return f"{turn.channel} cannot be reached right now; the message is sent when it can."
     return f"Posted to the {turn.channel} chat."
 
 

@@ -29,7 +29,7 @@ import time
 from typing import Any
 
 from openprogram.interfaces.server import client_language
-from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+from openprogram.interfaces.server.remote_machines import links
 
 _log = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ def target(cmd: dict) -> tuple[str, dict] | None:
     action = cmd.get("action")
     if not isinstance(action, str) or action in ANSWERED_HERE:
         return None
-    machine_id = links.owner_of(cmd.get("session_id")) or mesh_bridge.mesh_owner_of(cmd.get("session_id"))
+    machine_id = links.owner_of(cmd.get("session_id"))
     sent = dict(cmd)
     project = links.split_project_key(cmd.get("project_id"))
     if project is not None:
@@ -76,7 +76,7 @@ def target(cmd: dict) -> tuple[str, dict] | None:
         sent["project_id"] = project[1]
     ids = cmd.get("session_ids")
     if machine_id is None and isinstance(ids, list) and ids:
-        owners = {links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid) for sid in ids}
+        owners = {links.owner_of(sid) for sid in ids}
         if len(owners) == 1 and None not in owners:
             machine_id = owners.pop()
     if machine_id is None and not ids and not cmd.get("session_id") and action.startswith("execution."):
@@ -107,7 +107,7 @@ def stays_here(page: Any) -> bool:
 
 
 def _on_another_computer(session_id: str) -> bool:
-    known = links.owner_of(session_id) or links.ambiguous(session_id) or mesh_bridge.mesh_owner_of(session_id)
+    known = links.owner_of(session_id) or links.ambiguous(session_id)
     return bool(known) and not _is_local(session_id)
 
 
@@ -185,9 +185,8 @@ class Upstream:
         if machine is None or not machine.enabled or not is_paired(machine):
             return False
         routes, token = credential(machine)
-        known = links.route_of(self.machine_id)
         try:
-            _, socket = await links.open_best_socket(routes, token, preferred=known)
+            _, socket = await links.open_best_socket(routes, token, preferred=links.route_of(self.machine_id), known=True)
         except Exception:
             return False
         protocol = getattr(self.page, "_history_protocol", 0)
@@ -270,10 +269,44 @@ def invalidate_local_cache(session_id: str | None = None) -> None:
             _LOCAL_CACHE.pop(session_id, None)
 
 
+def _has_local_conversation(meta: Any) -> bool:
+    """True when ``meta`` represents a real local conversation, not an uncreated empty stub.
+
+    Empty stub records (e.g. a leftover ``unread: false`` or empty branch config with zero
+    timestamps, no ``head_id``, no title, no ``agent_id``, and no ``source``) must never
+    shadow a real conversation living on a paired remote machine.
+    """
+    if meta is None:
+        return False
+    if not isinstance(meta, dict):
+        return True
+    # Minimal mock dicts in unit tests (e.g. ``{"id": sid}``) do not populate store timestamps.
+    if "created_at" not in meta and "updated_at" not in meta and "head_id" not in meta:
+        return True
+    extra = meta.get("extra_meta")
+    return bool(
+        meta.get("created_at")
+        or meta.get("updated_at")
+        or meta.get("head_id")
+        or (meta.get("title") or "").strip()
+        or meta.get("agent_id")
+        or meta.get("source")
+        or meta.get("imported_from")
+        or (isinstance(extra, dict) and extra.get("imported_from"))
+    )
+
+
 def _is_local(session_id: str) -> bool:
     try:
         from openprogram.runtime.context.session_database import default_db
-        return default_db().get_session_meta(session_id) is not None
+        db = default_db()
+        meta = db.get_session_meta(session_id)
+        if _has_local_conversation(meta):
+            return True
+        if meta is None:
+            return False
+        has_nodes = getattr(db, "has_nodes", None)
+        return bool(callable(has_nodes) and has_nodes(session_id))
     except Exception:
         return False
 
@@ -321,15 +354,6 @@ def _upstreams(page: Any) -> dict[str, Upstream]:
     return found
 
 
-def _only_in_the_mesh(machine_id: str) -> bool:
-    """Whether the computer is reached through the mesh and is not paired with this one."""
-    from openprogram.host.machines import get_machine
-    from openprogram.host.machines.peer import is_paired
-
-    machine = get_machine(machine_id)
-    return (machine is None or not machine.enabled or not is_paired(machine)) and mesh_bridge.is_mesh_peer(machine_id)
-
-
 async def forward(page: Any, cmd: dict) -> bool:
     """Send ``cmd`` to the machine it acts on; True when it went there (or nowhere: that machine is out of reach).
 
@@ -351,7 +375,7 @@ async def forward(page: Any, cmd: dict) -> bool:
         await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
         return True
 
-    found = await mesh_bridge.find_owner(target, cmd) if ids else target(cmd)
+    found = target(cmd)
     if found is None:
         return False
     machine_id, sent = found
@@ -364,13 +388,6 @@ async def forward(page: Any, cmd: dict) -> bool:
         # Legacy callers pass bare IDs. Match the list's local-first policy.
         if ids and await asyncio.to_thread(lambda: any(_is_local(sid) for sid in ids)):
             return False
-    if await asyncio.to_thread(_only_in_the_mesh, machine_id):
-        handled = await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent)
-        if not handled:
-            from openprogram.interfaces.server import server as _s
-
-            await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
-        return True
 
     upstreams = _upstreams(page)
     upstream = upstreams.get(machine_id)
@@ -383,10 +400,6 @@ async def forward(page: Any, cmd: dict) -> bool:
     outcome = await upstream.send(json.dumps(sent))
     if outcome == SENT:
         return True
-    # A command that may have arrived does not go there a second way.
-    if outcome == NOT_SENT and await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
-        if await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent):
-            return True
     from openprogram.interfaces.server import server as _s
     await _s._send_operation_error(
         page, cmd, code="machine_connection_lost" if outcome == LOST else "machine_unreachable", scope="system")

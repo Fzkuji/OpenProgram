@@ -198,11 +198,8 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
         # Which message the new turn sends is decided in the runtime, so
         # every surface (``--print`` too) forks the same way.
         from openprogram.runtime.conversation.turn_admission.branch_fork import ForkError, plan_fork, rows_of_fork
-        from openprogram.runtime.permissions.authority import (
-            local_owner_authority,
-            restricted_mesh_peer_authority,
-        )
-        authority = authority or restricted_mesh_peer_authority() or local_owner_authority()
+        from openprogram.runtime.permissions.authority import local_owner_authority
+        authority = authority or local_owner_authority()
         try:
             plan = plan_fork(rows_of_fork(_db_for_retry(), session_id, pivot_id), pivot_id, new_content,
                              authority=authority)

@@ -57,12 +57,7 @@ test("mergeLiveSessionArtifacts merges server snapshot with live tool blocks, ne
     },
   ];
 
-  const branches = [
-    { branchId: "b-sub", head: "h2", name: "Sub branch", active: true, updatedAt: 30, subAgent: true },
-    { branchId: "b-main", head: "h0", name: "main", active: false, updatedAt: 1, subAgent: false },
-  ];
-
-  const merged = mergeLiveSessionArtifacts(base, liveRows, branches);
+  const merged = mergeLiveSessionArtifacts(base, liveRows);
 
   assert.deepEqual(merged.outputs.map((o) => o.path), ["/repo/patched.py", "/repo/first.ts", "/repo/old.ts"]);
   assert.equal(merged.outputs[1].tool, "edit");
@@ -74,9 +69,24 @@ test("mergeLiveSessionArtifacts merges server snapshot with live tool blocks, ne
   ]);
   const docs = merged.sources.find((s) => s.target === "https://example.com/docs");
   assert.equal(docs.label, "Example Docs");
-  assert.equal(merged.subagents.length, 2);
-  assert.equal(merged.subagents.find((s) => s.id === "exec-1").status, "completed");
-  assert.equal(merged.subagents.find((s) => s.id === "b-sub").status, "active");
+  assert.deepEqual(merged.subagents.map((s) => [s.id, s.status]), [["exec-1", "completed"]]);
+});
+
+test("a sub-agent folded into its reply is listed once, with the state of its card", () => {
+  const base = { outputs: [], sources: [], subagents: [
+    { id: "job-1", label: "scout", status: "queued", job_id: "job-1", card_id: "c1", anchor_id: "a1", updated_at: 1 },
+  ] };
+  const attach = (status, head) => ({ job_id: "job-1", execution_id: "job-1", label: "scout", status, head_id: head });
+  const reply = (status, head) => ({ id: "a1", role: "assistant", attachCards: [{ id: "c1", role: "assistant", attach: attach(status, head) }] });
+  const running = mergeLiveSessionArtifacts(base, [reply("running", null)]).subagents;
+  assert.deepEqual(running.map((s) => [s.id, s.status, s.card_id, s.anchor_id]), [["job-1", "running", "c1", "a1"]]);
+  assert.deepEqual(mergeLiveSessionArtifacts(base, [reply("completed", "h1")]).subagents.map((s) => [s.status, s.head_msg_id]), [["completed", "h1"]]);
+});
+
+test("a card that gets its branch later stays one entry", () => {
+  const base = { outputs: [], sources: [], subagents: [{ id: "c1", label: "scout", status: "running", card_id: "c1", updated_at: 1 }] };
+  const row = { id: "c1", role: "assistant", attach: { label: "scout", status: "completed", head_id: "h1" } };
+  assert.deepEqual(mergeLiveSessionArtifacts(base, [row]).subagents.map((s) => [s.id, s.status]), [["h1", "completed"]]);
 });
 
 test("resolveOverviewFileTarget resolves project-relative and inside-root absolute paths", () => {

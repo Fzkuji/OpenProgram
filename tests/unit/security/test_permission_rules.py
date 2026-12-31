@@ -320,8 +320,16 @@ def test_path_safety(tmp_path):
     assert not check_path_safety(os.path.join(d, ".bashrc"), [d])["safe"]      # dangerous file
     assert not check_path_safety(os.path.join(d, ".git", "config"), [d])["safe"]  # dangerous dir
     assert not check_path_safety("/etc/passwd", [d])["safe"]                    # outside cwd
-    assert not check_path_safety(os.path.join(d, "a.txt::$DATA"), [d])["safe"]  # NTFS stream
-    assert not check_path_safety("CON", [d])["safe"]                           # DOS device
+    assert check_path_safety(os.path.join(d, "app", "[...slug]", "page.tsx"), [d])["safe"]
+
+
+def test_windows_file_name_tricks_are_names_elsewhere(tmp_path):
+    import os
+    from openprogram.runtime.permissions.file_safety import _WIN_BYPASS, check_path_safety
+    for name in ("a.txt::$DATA", "foo~1.txt", ".../x", "CON", "trail."):
+        assert _WIN_BYPASS.search(name)
+        assert check_path_safety(os.path.join(tmp_path, name), [str(tmp_path)])["safe"] == (os.name != "nt" or name == "CON")
+    assert not _WIN_BYPASS.search("app/[...slug]/page.tsx") and not _WIN_BYPASS.search("a...b.ts")
 
 
 def test_the_root_of_a_file_system_as_working_directory_makes_no_write_safe(tmp_path):

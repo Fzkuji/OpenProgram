@@ -1,4 +1,4 @@
-# Built by scripts/bundle-web.sh from apps/web.
+# An earlier app was built from it; it can be deleted.
 /ios/web/
 /ios/build/
 xcuserdata/

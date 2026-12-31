@@ -27,8 +27,7 @@ Public surface (re-exported here for convenience):
 ## Files in this directory
 
 - **`config_reloader.py`** — Reactive hot config reloader notifying live subsystems on config mutations
-- **`control_plane_daemons.py`** — Supervised background control-plane daemons for workflows, timers, swarms, batches, and routing
-- **`dev_instance.py`** — The development instance of a source checkout, beside the official App
+- **`control_plane_daemons.py`** — Supervised background control-plane daemons for batches, pull request repair, and routing
 - **`fleet.py`** — Cluster-wide worker fleet registry, heartbeat health checks, and graceful drain
 - **`handover.py`** — One worker replaces another with its imports already done
 - **`idle_reaper.py`** — Ends the helper processes nobody uses, and makes the passes that are due now and then

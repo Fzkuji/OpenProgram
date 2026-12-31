@@ -56,7 +56,7 @@ def _use_wal(db: sqlite3.Connection) -> None:
 #: supervisor of an earlier version still writes; it reads as the first row.
 _OUTPUT_TABLE = """
                 CREATE TABLE IF NOT EXISTS process_output (
-                    process_id TEXT NOT NULL, position BIGINT NOT NULL, body {blob} NOT NULL,
+                    process_id TEXT NOT NULL, position BIGINT NOT NULL, body BLOB NOT NULL,
                     PRIMARY KEY (process_id, position)
                 );
 """
@@ -66,15 +66,9 @@ _OUTPUT_TABLE = """
 _SCHEMA_READY: dict[str, tuple[int, int]] = {}
 
 
-def uses_postgres() -> bool:
-    """Whether the records are kept in Postgres. Every command starts a
-    supervisor that asks, so without a configured server the relational layer
-    is not loaded for the answer."""
-    if not os.environ.get("OPENPROGRAM_POSTGRES_DSN", "").strip():
-        return False
-    from openprogram.state.relational import configured_relational_dialect
-
-    return configured_relational_dialect() == "postgres"
+def _field(name: str) -> str:
+    """The SQL for one value of a stored record."""
+    return f"json_extract(record,'$.{name}')"
 
 
 class ProcessStore:
@@ -88,7 +82,7 @@ class ProcessStore:
     only once a handle of it is closed, and a file that is open cannot be
     moved or deleted."""
 
-    def __init__(self, path: str | Path | None = None, *, relational=None, keep_open: bool = False):
+    def __init__(self, path: str | Path | None = None, *, keep_open: bool = False):
         self._holds = 1 if keep_open and os.name != "nt" else 0
         self._kept: sqlite3.Connection | None = None
         self._kept_file: tuple[int, int] | None = None
@@ -97,58 +91,6 @@ class ProcessStore:
             from openprogram.state.paths import get_state_dir
             path = get_state_dir() / "processes.db"
         self.path = Path(path).resolve()
-        if relational is None and uses_postgres():
-            from openprogram.state.relational import open_relational_store
-
-            relational = open_relational_store("managed_processes", self.path)
-        self._rel = relational
-        self._is_pg = bool(self._rel is not None and self._rel.dialect == "postgres")
-        if self._rel is not None:
-            from openprogram.state.relational import SchemaMigration
-
-            self._rel.apply_migrations(
-                "managed_processes",
-                [
-                    SchemaMigration(
-                        version=1,
-                        description="create processes and process_commands tables",
-                        sql_sqlite="""
-                            CREATE TABLE IF NOT EXISTS processes (
-                                id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-                                execution_id TEXT, record TEXT NOT NULL, output BLOB NOT NULL DEFAULT X'',
-                                output_start INTEGER NOT NULL DEFAULT 0, poll_offset INTEGER NOT NULL DEFAULT 0
-                            );
-                            CREATE INDEX IF NOT EXISTS processes_session ON processes(session_id);
-                            CREATE INDEX IF NOT EXISTS processes_execution ON processes(execution_id);
-                            CREATE TABLE IF NOT EXISTS process_commands (
-                                id TEXT PRIMARY KEY, process_id TEXT NOT NULL, kind TEXT NOT NULL,
-                                input TEXT, status TEXT NOT NULL, error TEXT, created_at REAL NOT NULL
-                            );
-                        """,
-                        sql_postgres="""
-                            CREATE TABLE IF NOT EXISTS processes (
-                                seq BIGSERIAL,
-                                id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-                                execution_id TEXT, record TEXT NOT NULL, output BYTEA NOT NULL DEFAULT ''::bytea,
-                                output_start BIGINT NOT NULL DEFAULT 0, poll_offset BIGINT NOT NULL DEFAULT 0
-                            );
-                            CREATE INDEX IF NOT EXISTS processes_session ON processes(session_id);
-                            CREATE INDEX IF NOT EXISTS processes_execution ON processes(execution_id);
-                            CREATE TABLE IF NOT EXISTS process_commands (
-                                id TEXT PRIMARY KEY, process_id TEXT NOT NULL, kind TEXT NOT NULL,
-                                input TEXT, status TEXT NOT NULL, error TEXT, created_at DOUBLE PRECISION NOT NULL
-                            );
-                        """,
-                    ),
-                    SchemaMigration(
-                        version=2,
-                        description="keep output in rows of its own",
-                        sql_sqlite=_OUTPUT_TABLE.format(blob="BLOB"),
-                        sql_postgres=_OUTPUT_TABLE.format(blob="BYTEA"),
-                    ),
-                ],
-            )
-            return
         # A window reads its programs on every notice and each read makes a
         # store: the tables are made once per file, not once per read.
         try:
@@ -173,7 +115,7 @@ class ProcessStore:
                     id TEXT PRIMARY KEY, process_id TEXT NOT NULL, kind TEXT NOT NULL,
                     input TEXT, status TEXT NOT NULL, error TEXT, created_at REAL NOT NULL
                 );
-            """ + _OUTPUT_TABLE.format(blob="BLOB"))
+            """ + _OUTPUT_TABLE)
         # A chmod is a file event even when the mode stays the same, and
         # the Worker announces events on this file to every window
         # (record_changes.py): only a wrong mode is corrected.
@@ -182,30 +124,13 @@ class ProcessStore:
             os.chmod(self.path, 0o600)
         _SCHEMA_READY[str(self.path)] = (made.st_ino, made.st_dev)
 
-    def _overwrite_deleted(self, db) -> None:
+    @staticmethod
+    def _overwrite_deleted(db) -> None:
         """A removed record leaves neither its row nor its bytes: it holds a command and its output."""
-        if self._rel is None:
-            db.execute("PRAGMA secure_delete=ON")
-
-    def _begin_immediate(self, db) -> None:
-        if self._rel is None:
-            db.execute("BEGIN IMMEDIATE")
-
-    def _order_col(self) -> str:
-        return "seq" if self._is_pg else "rowid"
-
-    def _json_text(self, field: str) -> str:
-        return f"(record::jsonb)->>'{field}'" if self._is_pg else f"json_extract(record,'$.{field}')"
-
-    def _json_num(self, field: str) -> str:
-        return f"((record::jsonb)->>'{field}')::double precision" if self._is_pg else f"json_extract(record,'$.{field}')"
+        db.execute("PRAGMA secure_delete=ON")
 
     @contextmanager
     def connect(self):
-        if self._rel is not None:
-            with self._rel.transaction():
-                yield self._rel
-            return
         with self._kept_lock:
             if self._holds:
                 db = self._kept_connection()
@@ -309,9 +234,9 @@ class ProcessStore:
     def live_supervisors(self):
         """``(id, supervisor_pid, its recorded identity)`` of every live record
         whose supervisor has said who it is."""
-        sup_pid = self._json_text("supervisor_pid")
-        sup_ident = f"COALESCE({self._json_text('supervisor_start')}, {self._json_text('supervisor_identity')})"
-        status_expr = self._json_text("status")
+        sup_pid = _field("supervisor_pid")
+        sup_ident = f"COALESCE({_field('supervisor_start')}, {_field('supervisor_identity')})"
+        status_expr = _field("status")
         with self.connect() as db:
             rows = db.execute(
                 f"SELECT id, {sup_pid}, {sup_ident}"
@@ -323,7 +248,7 @@ class ProcessStore:
         """The supervisor ``supervisor_pid`` ended. A record it left live
         turns ``unknown``: nobody saw how its command ended. Whether it did."""
         with self.connect() as db:
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             if row is None:
                 return False
@@ -338,7 +263,7 @@ class ProcessStore:
         """The supervisor ``supervisor_pid`` runs after all: a record that
         turned ``unknown`` is running again. ``identity`` is what it reads as now."""
         with self.connect() as db:
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             record = json.loads(row[0]) if row is not None else {}
             if record.get("status") not in ACTIVE or record.get("supervisor_pid") != supervisor_pid:
@@ -353,15 +278,15 @@ class ProcessStore:
         """The ``unknown`` records that name a supervisor, or those lost before a time."""
         with self.connect() as db:
             rows = db.execute(
-                f"SELECT record FROM processes WHERE {self._json_text('status')}='unknown'"
-                f" AND {self._json_text('supervisor_pid')} IS NOT NULL"
-                + ("" if lost_before is None else f" AND {self._json_num('lost_at')} < ?"),
+                f"SELECT record FROM processes WHERE {_field('status')}='unknown'"
+                f" AND {_field('supervisor_pid')} IS NOT NULL"
+                + ("" if lost_before is None else f" AND {_field('lost_at')} < ?"),
                 () if lost_before is None else (lost_before,)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def update(self, process_id, **fields):
         with self.connect() as db:
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             if row is None:
                 raise KeyError("managed process not found")
@@ -371,14 +296,13 @@ class ProcessStore:
         return record
 
     def list(self, session_id=None, execution_ids=()):
-        ord_col = self._order_col()
         with self.connect() as db:
             if session_id is None:
-                rows = db.execute(f"SELECT record FROM processes ORDER BY {ord_col} DESC").fetchall()
+                rows = db.execute("SELECT record FROM processes ORDER BY rowid DESC").fetchall()
             else:
                 ids = tuple(execution_ids)
                 suffix = " OR execution_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
-                rows = db.execute(f"SELECT record FROM processes WHERE session_id=?{suffix} ORDER BY {ord_col} DESC",
+                rows = db.execute(f"SELECT record FROM processes WHERE session_id=?{suffix} ORDER BY rowid DESC",
                                   (session_id, *ids)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
@@ -388,12 +312,12 @@ class ProcessStore:
         with self.connect() as db:
             rows = db.execute(
                 f"SELECT record FROM processes WHERE session_id IN ({','.join('?' for _ in ids)})"
-                f" AND {self._json_text('status')} IN ('starting','running','stopping')"
-                f" ORDER BY {self._order_col()} DESC", ids).fetchall()
+                f" AND {_field('status')} IN ('starting','running','stopping')"
+                " ORDER BY rowid DESC", ids).fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def live_count(self, session_id):
-        status_expr = self._json_text("status")
+        status_expr = _field("status")
         with self.connect() as db:
             return db.execute(
                 f"SELECT COUNT(*) FROM processes WHERE session_id=? AND {status_expr}"
@@ -401,17 +325,11 @@ class ProcessStore:
 
     def unreported_exits(self):
         """Background commands that ended on their own and whose exit no reply has shown."""
-        bg_expr = self._json_text("background")
-        rep_expr = self._json_text("reported")
-        st_expr = self._json_text("status")
-        ord_col = self._order_col()
-        bg_cmp = f"({bg_expr} IN ('true', '1'))" if self._is_pg else f"({bg_expr}=1)"
-        rep_cmp = f"({rep_expr} IN ('false', '0') OR {rep_expr} IS NULL)" if self._is_pg else f"({rep_expr}=0)"
         with self.connect() as db:
             rows = db.execute(
-                f"SELECT record FROM processes WHERE {bg_cmp}"
-                f" AND {rep_cmp}"
-                f" AND {st_expr} IN ('exited','failed') ORDER BY {ord_col}").fetchall()
+                f"SELECT record FROM processes WHERE {_field('background')}=1"
+                f" AND {_field('reported')}=0"
+                f" AND {_field('status')} IN ('exited','failed') ORDER BY rowid").fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def append_output(self, process_id, chunk: bytes) -> bool:
@@ -424,7 +342,7 @@ class ProcessStore:
         from . import progress
 
         with self.connect() as db:
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT record,poll_offset FROM processes WHERE id=?", (process_id,)).fetchone()
             if row is None:
                 return False
@@ -532,7 +450,7 @@ class ProcessStore:
         from .progress import unfinished_character
 
         with self.connect() as db:
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             output, end, missing, read = self._output_from(db, process_id, -1)
             if held := unfinished_character(output):
                 row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
@@ -549,7 +467,7 @@ class ProcessStore:
             raise ValueError("process input exceeds 64 KiB")
         command_id = uuid.uuid4().hex
         with self.connect() as db:
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             if row is None:
                 raise KeyError("managed process not found")
@@ -594,12 +512,12 @@ class ProcessStore:
         cutoff = (now or time.time()) - RETENTION_SECONDS
         for record in self.lost_supervisors(lost_before=cutoff):
             find_supervisor(self, record)
-        st_expr = self._json_text("status")
-        ended_expr = self._json_num("ended_at")
-        lost_expr = self._json_num("lost_at")
+        st_expr = _field("status")
+        ended_expr = _field("ended_at")
+        lost_expr = _field("lost_at")
         with self.connect() as db:
             self._overwrite_deleted(db)
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             ids = [row[0] for row in db.execute(
                 f"SELECT id FROM processes WHERE"
                 f" ({st_expr} IN ('exited','stopped','failed')"
@@ -614,7 +532,7 @@ class ProcessStore:
     def remove(self, process_id):
         with self.connect() as db:
             self._overwrite_deleted(db)
-            self._begin_immediate(db)
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             if row and json.loads(row[0])["status"] in ACTIVE:
                 raise RuntimeError("stop the process before removing its record")

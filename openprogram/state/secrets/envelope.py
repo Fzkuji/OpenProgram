@@ -315,68 +315,6 @@ def rotate_master_key(
             os.close(lock_fd)
 
 
-def get_keyring_metadata(state_dir: Path | str | None = None) -> dict[str, Any]:
-    """Return non-secret key lifecycle metadata (`created_at`, active status) for all keyring keys."""
-    base = _resolve_state_dir(state_dir)
-    active_kid, keys = resolve_keyring(base)
-    keyring_path = base / "master.keyring.json"
-    key_path = base / "master.key"
-    _kr_active, _kr_keys, raw_meta, upd_at = _read_keyring_file_detailed(keyring_path)
-    default_ts = float(upd_at) if upd_at is not None else (
-        float(key_path.stat().st_mtime) if key_path.is_file() else None
-    )
-    entries: dict[str, dict[str, Any]] = {}
-    for kid in keys:
-        created = raw_meta.get(kid, {}).get("created_at")
-        eff_created = float(created) if isinstance(created, (int, float)) else default_ts
-        entries[kid] = {
-            "created_at": eff_created,
-            "is_active": kid == active_kid,
-        }
-    return {
-        "active_kid": active_kid,
-        "key_count": len(entries),
-        "keys": entries,
-    }
-
-
-def check_rotation_policy(
-    state_dir: Path | str | None = None,
-    *,
-    max_key_age_days: float = 90.0,
-    now: float | None = None,
-) -> dict[str, Any]:
-    """Evaluate active master key age against *max_key_age_days*."""
-    meta = get_keyring_metadata(state_dir)
-    active_kid = str(meta["active_kid"])
-    active_info = meta["keys"].get(active_kid) or {}
-    eff_now = time.time() if now is None else float(now)
-    raw_created = active_info.get("created_at")
-    max_days = max(1.0, float(max_key_age_days))
-    if raw_created is None:
-        return {
-            "status": "env_managed",
-            "rotation_due": False,
-            "active_kid": active_kid,
-            "active_created_at": None,
-            "active_key_age_days": 0.0,
-            "max_key_age_days": max_days,
-            "key_count": int(meta["key_count"]),
-        }
-    created_at = float(raw_created)
-    age_days = max(0.0, (eff_now - created_at) / 86400.0)
-    rotation_due = age_days >= max_days
-    return {
-        "status": "rotation_due" if rotation_due else "compliant",
-        "rotation_due": rotation_due,
-        "active_kid": active_kid,
-        "active_created_at": created_at,
-        "active_key_age_days": round(age_days, 3),
-        "max_key_age_days": max_days,
-        "key_count": int(meta["key_count"]),
-    }
-
-
 def _hkdf_expand(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
     prk = hmac.new(salt, ikm, hashlib.sha256).digest()
     out = bytearray()
@@ -1251,11 +1189,9 @@ __all__ = [
     "KMSProvider",
     "LocalKMSProvider",
     "VaultTransitKMSProvider",
-    "check_rotation_policy",
     "decrypt_bytes",
     "encrypt_bytes",
     "encrypt_secrets_enabled",
-    "get_keyring_metadata",
     "is_envelope",
     "resolve_keyring",
     "resolve_master_key",

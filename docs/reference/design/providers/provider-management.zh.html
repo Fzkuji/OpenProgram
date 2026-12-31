@@ -25,7 +25,7 @@
 <tr><th scope="row">列出什么</th><td>只放已连接的服务商：存有密钥或已登录，或已启用的本地服务。目录（约 236 个服务商）放在添加服务商里</td></tr>
 <tr><th scope="row">两种视图</th><td>同一个列表的卡片和紧凑行，用页头的分段控件切换；选择按用户记住，默认是卡片</td></tr>
 <tr><th scope="row">页头</th><td>Providers | Routing、最近更新时间、刷新、卡片 | 列表切换和添加服务商。没有说明段落</td></tr>
-<tr><th scope="row">刷新</th><td>按顺序重新读取每个服务商：先读登录所在的位置，再读额度端点；健康状态由两者得出。结果替换卡片之前，按钮上的图标一直转，更新时间也算上这次读取</td></tr>
+<tr><th scope="row">刷新</th><td>同时重新读取所有服务商，最多等 8 秒：每个都先读登录所在的位置，再读额度端点；健康状态由两者得出。结果替换卡片之前，按钮上的图标一直转，更新时间也算上这次读取</td></tr>
 <tr><th scope="row">卡片</th><td>一个页头（标志、名称、默认模型、一个 +），下面每个凭据一行：公司每种接入方式的每把密钥、每个已登录账号。还没有凭据的方式、本地服务各占一行。用多种方式接入的同一家公司是一张卡片；卡片排成瀑布流（见下表）</td></tr>
 <tr><th scope="row">卡片表面</th><td>对话里按钮的那种浮起表面：一圈细边框加柔和阴影，鼠标移上去阴影加深</td></tr>
 <tr><th scope="row">行</th><td>一块圆角小卡，材质和改文件卡片一样，行间隔 8 px，离卡片左右和底边都是 12 px，没有分隔线；鼠标移上去阴影加深，底色不变</td></tr>
@@ -126,7 +126,7 @@
 <tbody>
 <tr><th scope="row">标题行</th><td>有两个以上密钥时是分段选择：按顺序、平均、最少使用。按服务商的登录方式列出入口：收密钥的有添加密钥，有登录方式的有登录（已有账号后是登录另一个账号）</td></tr>
 <tr><th scope="row">行</th><td>至少 56 px 高：拖动把手（键盘也能拿起的按钮）、名称（自己起的名字，没有就是登录账号的邮箱，再没有就是“导入的 API 密钥”“API 密钥”或“ChatGPT 登录”；新对话会用的那个旁边标“使用中”）、打码尾部或 <code translate="no">$VAR</code> 或套餐（“Pro Lite”），然后是失败原因，或“已用 ChatGPT 登录”和今天的花费和请求数。登录账号自己的额度窗口画成两条小进度条</td></tr>
-<tr><th scope="row">状态</th><td>带圆点的徽章：可用、14:32 恢复、额度用完（只有窗口报了重置时间才写；余额用完没有重置时间）、密钥无效、需要重新登录、暂不使用、服务商未设置（已删除的自定义服务商的密钥）、找不到登录文件（导入的文件不在了）；等待时间过了自动显示可用。行内的修复：更换、重新登录或充值</td></tr>
+<tr><th scope="row">状态</th><td>带圆点的徽章：可用、14:32 恢复、额度用完（只有窗口报了重置时间才写；余额用完没有重置时间）、密钥无效、需要重新登录、暂不使用、服务商未设置（已删除的自定义服务商的密钥）、找不到登录文件（导入的文件不在了）；等待时间过了自动显示可用。只暂停某个模型的密钥显示可用，名称下写明“gemini-2.5-pro 暂停使用，14:32 恢复”。行内的修复：更换、重新登录或充值</td></tr>
 <tr><th scope="row">行菜单 ⋯</th><td>重命名（就地）、立即检查、更换密钥或重新登录、暂不使用 / 恢复使用、上移、下移、删除…。只有删除需要确认。</td></tr>
 <tr><th scope="row">顺序</th><td>按住把手拖动，或按空格拿起、每按一次方向键移一行（读屏会念出每行的名称和位置），或选上移 / 下移；多于一行时列表下方有一行说明</td></tr>
 <tr><th scope="row">空</th><td>“还没有密钥”（或“未登录”），说明分两行：怎么做、之后还能再加，带添加密钥和获取密钥（服务商的密钥页面）</td></tr>
@@ -207,13 +207,14 @@
 <tr><th scope="row">等待</th><td>保留当前模型，收起按钮；余额用尽时这个位置是充值</td></tr>
 </tbody>
 </table>
-<p>选中的模型只固定在当前窗格显示的分支上，并在那里重新发送失败的这一轮；其他分支和对话保持原来的模型。不会自动切换；故障转移链仍把额度用尽当作终止。</p>
+<p>选中的模型只固定在当前窗格显示的分支上，并在那里重新发送失败的这一轮；其他分支和对话保持原来的模型。</p>
+<p><strong>备用模型</strong>默认关闭，不会自动切换。打开后，模型的额度用完时改用下一个，也可以是同一服务商、使用同一个密钥的模型。</p>
 <h3 id="auto">自动</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">选择</th><td><code translate="no">models/listing/auto_model.py</code> 为每条消息在已启用、可用且未被设置 <code translate="no">auto_model.exclude</code> 列出的模型里选一次，并把模型、等级和原因存入 <code translate="no">TurnRequest.auto_choice</code></td></tr>
-<tr><th scope="row">候补</th><td>最多再有三个候选，优先一个其他服务商的。选中的模型在写出内容之前失败、且错误属于换模型有帮助的一类时（<code translate="no">failover.another_pick_helps</code>）由它们回答，不需要备用模型设置。这一轮余下的部分、工具和 Program 里的模型调用，以及下一条消息都继续用回答的那个模型；结果记为先选的模型失败。失败的回复会逐个写明试过的模型</td></tr>
+<tr><th scope="row">候补</th><td>最多再有三个候选，优先一个其他服务商的。选中的模型在写出内容之前失败、且错误属于换模型有帮助的一类时（<code translate="no">failover.another_pick_helps</code>）由它们回答，不需要备用模型设置。这一轮余下的部分、工具和 Program 里的模型调用，以及下一条消息都继续用回答的那个模型。失败的回复会逐个写明试过的模型</td></tr>
 <tr><th scope="row">回复上</th><td><code translate="no">auto_choice</code> 和 <code translate="no">model_switch</code>（试过的模型和停下的原因），与回答的模型一起保存</td></tr>
 <tr><th scope="row">有哪些模型</th><td><code translate="no">GET /api/models/auto</code>：每个已启用模型的等级、价格，以及自动能否使用它。<code translate="no">openprogram models auto</code> 显示并修改</td></tr>
 </tbody>
@@ -239,7 +240,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">拆分</th><td>花费按计费方式拆开：已计费（按 token 计费的服务商、有价格的调用）、已包含（订阅调用按标价计，只在提示里显示），以及按 token 计费却没有价格的调用数。一个没有价格的调用不再让总数消失</td></tr>
-<tr><th scope="row">花费卡片</th><td>花费卡片显示已计费的总数，标签旁写"N calls unpriced"，悬停显示订阅按 API 价覆盖了多少。By model 里订阅的行写 Included，悬停显示标价；By source 和 By function 的行也这样拆分花费，调用全由订阅覆盖时写 Included</td></tr>
+<tr><th scope="row">花费卡片</th><td>花费卡片显示已计费的总数，标签旁写"N calls unpriced"，悬停显示订阅按 API 价覆盖了多少，以及有多少次订阅调用没有 API 价。By model 里订阅的行写 Included，悬停显示标价；By source 和 By function 的行也这样拆分花费，调用全由订阅覆盖时写 Included</td></tr>
 <tr><th scope="row">订阅</th><td>套餐服务商（OpenAI Codex、SuperGrok、OpenCode Go、Kimi Coding、GitHub Copilot、Gemini 订阅）或 id 写明编程套餐、token 套餐的服务商算作订阅</td></tr>
 <tr><th scope="row">来源的名称</th><td>英文和中文，在 <code translate="no">CALL_KIND_NAMES</code>（<code translate="no">models/usage/event.py</code>）里；摘要接口带上它们，<code translate="no">openprogram usage</code> 也显示。调用处使用没有名称的来源时，测试会失败</td></tr>
 <tr><th scope="row">Token 总数</th><td>所有 token 总数都含缓存 token：存下的总数漏掉缓存的旧行按各部分之和读取</td></tr>

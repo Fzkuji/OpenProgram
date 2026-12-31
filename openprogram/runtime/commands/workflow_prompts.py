@@ -108,3 +108,8 @@ def translate_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, s
 def commit_push_pr_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:
     del session_ctx
     return {"send_text": COMMIT_PUSH_PR.format(target=_target(raw_args))}
+
+
+#: Each goes on as a model turn (``local_commands.starts_turn``).
+for _handler in (review_handler, security_review_handler, translate_handler, commit_push_pr_handler):
+    _handler.starts_turn = True

@@ -94,7 +94,7 @@ def test_what_the_user_says_is_done_and_answered_in_the_chat(tmp_path, monkeypat
         try:
             voice.say(LiveEvent("barge_in", item_id="u1"), LiveEvent("speech_stopped", item_id="u1"),
                       LiveEvent("transcript", role="user", text=WORDS, item_id="u1"),
-                      LiveEvent("tool_call", call_id="call_1", name="run_task", arguments={"prompt": "Write a note: buy milk"}))
+                      LiveEvent("tool_call", call_id="call_1", name="task", arguments={"action": "start", "prompt": "Write a note: buy milk"}))
             await _until(lambda: turns)
             assert turns[0].text == WORDS, "the user's own words, not what the voice model made of them"
             assert "<input>Write a note: buy milk</input>" in turns[0].note
@@ -152,24 +152,24 @@ def test_independent_spoken_tasks_keep_their_identity(tmp_path, monkeypatch):
             require_access=False, start_capture=False, start_input_tap=False)
 
         async def control(call_id, action, **args):
-            voice.say(LiveEvent("tool_call", call_id=call_id, name="manage_tasks", arguments={"action": action, **args}))
+            voice.say(LiveEvent("tool_call", call_id=call_id, name="task", arguments={"action": action, **args}))
             await _until(lambda: any(k == call_id for k, _, _ in voice.told), 3)
             return next(output for k, output, _ in voice.told if k == call_id)
 
         try:
             voice.say(LiveEvent("transcript", role="user", text="整理报告，同时查日历", item_id="u1"))
-            opened = await control("start", "start", tasks=[
-                {"label": "报告", "prompt": "整理报告"}, {"label": "日历", "prompt": "查日历", "app": "Calendar"}])
-            assert opened.get("ok"), opened
+            opened = [await control("first", "start", label="报告", prompt="整理报告"),
+                      await control("second", "start", label="日历", prompt="查日历", app="Calendar")]
+            assert all(out.get("ok") for out in opened), opened
             await _until(lambda: len(turns) == 2, 3)
             assert sorted(t.text for t in turns) == ["整理报告", "查日历"]
-            ids = {t["label"]: t["id"] for t in opened["tasks"]}
+            ids = {t["label"]: t["id"] for out in opened for t in out["tasks"]}
             assert len(set(ids.values())) == 2
             assert (await control("pause", "pause", task=ids["报告"]))["ok"]
             states = {t["id"]: t["status"] for t in (await control("list", "list"))["tasks"]}
             assert states[ids["报告"]] == "paused" and states[ids["日历"]] == "running"
             assert (await control("resume", "resume", task="报告"))["ok"]
-            assert (await control("cancel", "cancel", task=ids["日历"]))["ok"]
+            assert (await control("stop", "stop", task=ids["日历"]))["ok"]
             await _until(lambda: cancelled, 3)
             assert cancelled == ["查日历"] and live.busy
             next(t for t in turns if t.text == "整理报告").end("整理完毕")
@@ -332,7 +332,7 @@ def test_correction_and_cancel_are_scoped_to_real_parallel_turns(tmp_path, monke
 
 
 @pytest.mark.parametrize("words", ["你现在给我再去，把他弄到前台。", "是的，是的。", None])
-def test_show_app_dispatches_the_model_call_without_matching_speech(tmp_path, monkeypatch, words):
+def test_show_dispatches_the_model_call_without_matching_speech(tmp_path, monkeypatch, words):
     """Status, speech and a named tool call are independent events, even if ASR is late."""
     from openprogram.programs.applications.live_control import computer_status, host
     from openprogram.programs.applications.live_control.executor import ExecResult
@@ -367,13 +367,13 @@ def test_show_app_dispatches_the_model_call_without_matching_speech(tmp_path, mo
                 voice.say(LiveEvent("transcript", role="assistant", text="你要我把哪个应用切到前台？如果是 Steam，我可以再试一次；如果不是，请告诉我应用的名字。"),
                           LiveEvent("answered"), LiveEvent("barge_in", item_id="two"), LiveEvent("speech_stopped"),
                           LiveEvent("transcript", role="user", text=words, item_id="two"))
-            call = LiveEvent("tool_call", name="show_app", arguments={"app": "Steam"}, call_id="focus")
+            call = LiveEvent("tool_call", name="act", arguments={"lines": ['show "Steam"']}, call_id="focus")
             voice.say(call, call)
             await _until(lambda: any(k == "focus" for k, *_ in voice.told), 2)
             assert [cmd.raw for cmd in commands] == ['show "Steam"']
             assert commands[0].args == {"app": "Steam", "foreground": True}
             assert checks == (["Steam"] if words else []) and not turns
-            assert "show_app" in voice.tools and live.executor.mode == "drive"
+            assert "act" in voice.tools and live.executor.mode == "drive"
             result = next(r for k, r, _ in voice.told if k == "focus")
             assert result["ok"] and result["active"] and result["visible"]
             voice.say(LiveEvent("transcript", role="assistant", text="Steam 已在前台。"), LiveEvent("answered"))
@@ -393,8 +393,8 @@ def test_show_app_dispatches_the_model_call_without_matching_speech(tmp_path, mo
                 "running in background, window on current desktop", "visible in foreground"]
 
 
-def test_show_app_works_in_background_mode_without_changing_mode(tmp_path, monkeypatch):
-    """Background mode keeps normal actions in place, while explicit show_app brings an app to front."""
+def test_show_works_in_background_mode_without_changing_mode(tmp_path, monkeypatch):
+    """Background mode keeps normal actions in place, while an explicit show brings an app to front."""
     from openprogram.programs.applications.live_control import host
     from openprogram.programs.applications.live_control.executor import ExecResult
 
@@ -414,8 +414,8 @@ def test_show_app_works_in_background_mode_without_changing_mode(tmp_path, monke
             realtime_backend=voice, require_access=False, start_capture=False, start_input_tap=False)
         monkeypatch.setattr(live.executor, "execute", execute)
         try:
-            assert "show_app" in voice.tools and live.executor.mode == "background"
-            voice.say(LiveEvent("tool_call", name="show_app", arguments={"app": "Google Chrome"}, call_id="show-bg"))
+            assert "act" in voice.tools and live.executor.mode == "background"
+            voice.say(LiveEvent("tool_call", name="act", arguments={"lines": ['show "Google Chrome"']}, call_id="show-bg"))
             await _until(lambda: any(k == "show-bg" for k, *_ in voice.told), 2)
             result = next(r for k, r, _ in voice.told if k == "show-bg")
             assert result["ok"] and result["active"] and result["visible"]
@@ -466,11 +466,11 @@ def test_voice_screen_action_delivers_post_input_pixels_before_answer(tmp_path, 
             voice.say(LiveEvent("barge_in", item_id="one"), LiveEvent("speech_stopped"),
                       LiveEvent("transcript", role="user", text="直接右键点这个图标", item_id="one"))
             for index, line in enumerate(("click 180 220 right", "double 65 33", "drag 1 2 25 32"), 1):
-                event = LiveEvent("tool_call", call_id=f"step{index}", name="quick_step", arguments={"line": line})
+                event = LiveEvent("tool_call", call_id=f"step{index}", name="act", arguments={"lines": [line]})
                 voice.say(event, event)
                 await _until(lambda: any(k == event.call_id for k, *_ in voice.told), 2)
                 out = next(o for k, o, _ in voice.told if k == event.call_id)
-                assert out.get("ok") and out.get("view_sent"), out
+                assert out.get("ok") and out.get("view_sent"), (index, out)
                 assert len(sent) == index and sent[-1][0] == line
                 assert seen and seen[-1] > sent[-1][1]
                 if index > 1:
@@ -479,7 +479,7 @@ def test_voice_screen_action_delivers_post_input_pixels_before_answer(tmp_path, 
             steps = [entry for entry in recorded if entry["role"] == "step"]
             assert [step.get("jpeg") for step in steps] == [b"after"] * 3
             assert "unchanged" in steps[-1]["result"]
-            assert not turns and "app_action" in voice.tools
+            assert not turns and "act" in voice.tools
         finally:
             await LiveControlService.stop(live.id)
             sessions._SESSIONS.clear()
@@ -518,7 +518,7 @@ def test_voice_takes_over_only_its_target_app(tmp_path, monkeypatch):
             for call in ("direct", "already-paused"):
                 if call == "already-paused":
                     foreground.set_paused(True)
-                voice.say(LiveEvent("tool_call", name="show_app", arguments={"app": "Steam"}, call_id=call))
+                voice.say(LiveEvent("tool_call", name="act", arguments={"lines": ['show "Steam"']}, call_id=call))
                 await _until(lambda: any(k == call for k, *_ in voice.told), 2)
                 out = next(o for k, o, _ in voice.told if k == call)
                 assert out.get("ok"), out
@@ -579,7 +579,7 @@ def test_spoken_restart_waits_for_exit_and_a_new_instance(tmp_path, monkeypatch)
             require_access=False, start_capture=False, start_input_tap=False)
         monkeypatch.setattr(live.executor.programs, "allowed", lambda _: True)
         try:
-            call = LiveEvent("tool_call", name="app_action", arguments={"app": "Player", "action": "restart"},
+            call = LiveEvent("tool_call", name="act", arguments={"lines": ['restart "Player"']},
                              call_id="restart")
             voice.say(LiveEvent("barge_in", item_id="one"), LiveEvent("speech_stopped"),
                       LiveEvent("transcript", role="user", text="好像没有用，你把播放程序重启一下吧", item_id="one"),
@@ -660,8 +660,8 @@ def test_spoken_target_uses_local_label_then_independent_vision_and_discards_lat
         monkeypatch.setattr(active, "_look", capture)
         monkeypatch.setattr(live.elements, "aget_prompt_elements", no_elements)
 
-        def action(name, **args):
-            voice.say(LiveEvent("tool_call", call_id=name, name="quick_step", arguments=args))
+        def action(name, line):
+            voice.say(LiveEvent("tool_call", call_id=name, name="act", arguments={"lines": [line]}))
 
         async def result(name):
             await _until(lambda: any(k == name for k, *_ in voice.told), 2)
@@ -672,16 +672,16 @@ def test_spoken_target_uses_local_label_then_independent_vision_and_discards_lat
             voice.say(LiveEvent("barge_in", item_id="u"), LiveEvent("speech_stopped"),
                       LiveEvent("transcript", role="user", text="private-chat-history", item_id="u"))
             await _until(lambda: bool(seen), 2)
-            action("local", line="double", target="Install.dmg")
+            action("local", 'double "Install.dmg"')
             one = await result("local")
             assert one.get("ok") and len(sent) == 1 and not calls, one
             assert sent[0] == ("double", {"x": 110, "y": 60})
-            action("graphic", line="drag", target="round icon at left", destination="folder at right")
+            action("graphic", 'drag "round icon at left" "folder at right"')
             two = await result("graphic")
             assert two.get("ok") and two.get("effect") == "unchanged" and len(calls) == 1, two
             assert sent[-1] == ("drag", {"x1": 130, "y1": 160, "x2": 500, "y2": 160})
             assert two["locator"] == "images/locator" and "folder at right" in calls[0]
-            action("slow", line="click", target="the top star")
+            action("slow", 'click "the top star"')
             await asyncio.wait_for(interrupted.wait(), 2)
             voice.say(LiveEvent("barge_in", item_id="v"))
             await _until(lambda: active._speech_item == "v", 1)

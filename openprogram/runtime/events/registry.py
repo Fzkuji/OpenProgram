@@ -252,24 +252,16 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "security.extension_scan": EventSpec(
         kind="notify",
-        payload_doc="{kind: str, subject: str, policy: str, verdict: str, "
-                    "trust_tier: str, allowed: bool, overridden: bool, "
-                    "rule_ids: list[str], blocking_count: int, "
-                    "warning_count: int, summary: str, ts: float} — static "
-                    "security scan completed for an extension or skill",
-    ),
-    "approval.escalated": EventSpec(
-        kind="notify",
-        payload_doc="{action: 'escalated', wait_id, execution_id, session_id, "
-                    "tool, risk_level, tier, channel, elapsed_seconds} — a "
-                    "reminder of an approval nobody has answered yet",
+        payload_doc="{kind: str, subject: str, policy: str, held: bool, "
+                    "rule_ids: list[str], summary: str, ts: float} — the "
+                    "check of a skill or plugin being installed found something",
     ),
     "audit.entry": EventSpec(
         kind="notify",
         payload_doc="{seq, event_id, ts, category, action, actor_principal, "
                     "workspace_id, resource, outcome, metadata, prev_hash, "
                     "entry_hash, hmac_sig, key_id} — an entry was appended to "
-                    "the audit hash chain; webhook.* actions are not sent",
+                    "the audit hash chain",
     ),
     "agents.listed": EventSpec(
         kind="notify",
@@ -293,12 +285,6 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{job_id, status, error} — a background agent job "
                     "reached a terminal state",
     ),
-    "subagent.remote.delta": EventSpec(
-        kind="notify",
-        payload_doc="{node_id, session_id, kind, final: bool} — a sub-agent "
-                    "running on another mesh node reported progress; at most "
-                    "one a second, and always its final frame",
-    ),
     "sessions.listed": EventSpec(
         kind="notify",
         payload_doc="{count} — an agent enumerated sessions via the collab "
@@ -308,18 +294,6 @@ EVENTS: dict[str, EventSpec] = {
         kind="notify",
         payload_doc="{} — the skills watcher detected an install/update on "
                     "disk",
-    ),
-    "skills.draft_staged": EventSpec(
-        kind="notify",
-        payload_doc="{draft_id: str, name: str, action: str, verdict: str, "
-                    "session_id: str} — skill evolution staged a pending "
-                    "create or patch draft for review",
-    ),
-    "skills.curation_recommendations": EventSpec(
-        kind="notify",
-        payload_doc="{recommendations: int, stale_days: int, "
-                    "generated_at: float} — the idle skill curator produced "
-                    "non-destructive curation recommendations",
     ),
     "plugins.update_available": EventSpec(
         kind="notify",
@@ -367,25 +341,5 @@ EVENTS: dict[str, EventSpec] = {
     "notification.emit": EventSpec(
         kind="notify",
         payload_doc="{title: str, message: str, level: str} — structured notification event",
-    ),
-    "workflow.step.started": EventSpec(
-        kind="notify",
-        payload_doc="{execution_id, step_id, step_name} — a durable workflow "
-                    "step began running",
-    ),
-    "workflow.step.completed": EventSpec(
-        kind="notify",
-        payload_doc="{execution_id, step_id, step_name} — a durable workflow "
-                    "step committed its output",
-    ),
-    "workflow.step.failed": EventSpec(
-        kind="notify",
-        payload_doc="{execution_id, step_id, step_name, error} — a durable "
-                    "workflow step failed after its retries",
-    ),
-    "workflow.step.skipped": EventSpec(
-        kind="notify",
-        payload_doc="{execution_id, step_name} — a workflow step's when "
-                    "condition was false, so the step was skipped",
     ),
 }

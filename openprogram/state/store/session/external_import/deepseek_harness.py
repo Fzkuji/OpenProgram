@@ -54,13 +54,20 @@ class Conversation:
     updated_at: float
 
 
+#: The ``workspace.json`` of each folder as it was last read.
+_workspaces: dict[Path, dict[str, Any]] = {}
+
+
 def conversations(home: Optional[Path] = None) -> list[Conversation]:
     """The app's conversations that are not archived, newest first."""
     home = Path(home or default_home())
     try:
         workspace = json.loads((home / "storages" / "workspace.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except OSError:
         return []
+    except ValueError:      # being written: what it said before
+        workspace = _workspaces.get(home) or {}
+    _workspaces[home] = workspace
     archived = set((workspace.get("global") or {}).get("archivedSessionIds") or [])
     wanted: dict[str, Optional[str]] = {}
     for space in ((workspace.get("tables") or {}).get("workspaces") or {}).values():
@@ -195,6 +202,7 @@ def parse(conversation: Conversation) -> ExternalSession:
     if not session.title and session.turns:
         first = session.turns[0].user_text.strip().splitlines()[0]
         session.title = first[:80]
+        session.title_is_fallback = True
     return session
 
 

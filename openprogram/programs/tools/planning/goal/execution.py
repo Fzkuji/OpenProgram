@@ -119,7 +119,7 @@ def goal_control_state(goal: dict, session_id: str, observed: dict | None = None
         controls["processes"] = verification.managed_work(store, session_id, goal)
         source = store.get_agent_turn_input(goal["execution_id"]) if goal.get("execution_id") else None
         if source and source.get("kind") == "chat" and observed.get("finished"):
-            verify_reason = verification.blockers(store, session_id, goal["execution_id"], goal)
+            verify_reason = verification.blockers(store, session_id, goal["execution_id"])
             if not verify_reason and chat.unfinished_todos(session_id, goal):
                 verify_reason = "unfinished_todos"
     except Exception:

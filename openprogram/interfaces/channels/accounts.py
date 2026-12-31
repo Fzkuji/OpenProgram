@@ -27,10 +27,11 @@ import re
 import shutil
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from openprogram.host._platform.changes import signal
 from openprogram.host._platform.language import Both
@@ -196,6 +197,11 @@ def get(channel: str, account_id: str) -> Optional[ChannelAccount]:
     return ChannelAccount.from_dict(raw)
 
 
+def _invalid_account_id(account_id: str) -> Both:
+    return Both(f"Invalid account id {account_id!r} — must start with a letter, contain only [a-z0-9_-], ≤40 chars.",
+                f"账号 ID {account_id!r} 无效：必须以字母开头，只能包含 [a-z0-9_-]，最多 40 个字符。")
+
+
 @_announces
 def create(
     channel: str, account_id: str = DEFAULT_ACCOUNT_ID, *, name: str = ""
@@ -205,10 +211,7 @@ def create(
             f"Unknown channel {channel!r}. Supported: {SUPPORTED_CHANNELS}",
             f"没有渠道 {channel!r}。支持：{SUPPORTED_CHANNELS}"))
     if not _VALID_ID.match(account_id):
-        raise ValueError(Both(
-            f"Invalid account id {account_id!r} — must start with a "
-            f"letter, contain only [a-z0-9_-], ≤40 chars.",
-            f"账号 ID {account_id!r} 无效：必须以字母开头，只能包含 [a-z0-9_-]，最多 40 个字符。"))
+        raise ValueError(_invalid_account_id(account_id))
     with _lock:
         if get(channel, account_id) is not None:
             raise ValueError(Both(f"Account {channel}:{account_id} already exists.", f"账号 {channel}:{account_id} 已存在。"))
@@ -365,35 +368,121 @@ def update_credentials(
         return updated
 
 
-def is_configured(channel: str, account_id: str) -> bool:
-    """Heuristic: does this account have enough credentials to start?
+class CredentialField(NamedTuple):
+    """One value an account signs in with: what it is called and where to get it."""
 
-    Rules per channel:
-      telegram — bot_token non-empty
-      discord  — bot_token non-empty
-      slack    — bot_token AND app_token non-empty (Socket Mode)
-      wechat   — ilink_bot_id + bot_token (populated after QR login)
-      feishu   — app_id AND app_secret non-empty
-      dingtalk — app_key (or client_id) AND app_secret (or client_secret) non-empty
+    key: str
+    label: Both
+    hint: Both
+    secret: bool = True
+    alias: str = ""  # another name the stored value may have
+
+
+#: What each channel signs in with. The command line, the terminal interface
+#: and the web interface ask for these; WeChat signs in by QR code instead.
+CREDENTIAL_FIELDS: dict[str, tuple[CredentialField, ...]] = {
+    "telegram": (CredentialField(
+        "bot_token", Both("Bot token", "Bot 令牌"),
+        Both("Open Telegram, message @BotFather with /newbot, it will hand you a token.",
+             "打开 Telegram，向 @BotFather 发送 /newbot，它会返回令牌。")),),
+    "discord": (CredentialField(
+        "bot_token", Both("Bot token", "Bot 令牌"),
+        Both("Discord Developer Portal (discord.com/developers/applications) → your Application → Bot → Reset Token.",
+             "Discord Developer Portal（discord.com/developers/applications）→ 你的 Application → Bot → Reset Token。")),),
+    "slack": (CredentialField(
+        "bot_token", Both("Bot token (xoxb-...)", "Bot 令牌（xoxb-...）"),
+        Both("Your Slack app (api.slack.com/apps) → OAuth & Permissions → Bot User OAuth Token.",
+             "你的 Slack 应用（api.slack.com/apps）→ OAuth & Permissions → Bot User OAuth Token。")),
+        CredentialField(
+        "app_token", Both("App-level token (xapp-...)", "应用级令牌（xapp-...）"),
+        Both("Basic Information → App-Level Tokens → Generate, with the connections:write scope. "
+             "Enable Socket Mode for the app as well.",
+             "Basic Information → App-Level Tokens → Generate，勾选 connections:write 权限。还要为应用启用 Socket Mode。")),),
+    "feishu": (CredentialField(
+        "app_id", Both("App ID (cli_...)", "App ID（cli_...）"),
+        Both("Developer console (open.feishu.cn/app, or open.larksuite.com/app for Lark) → create a custom app, "
+             "add the Bot capability → Credentials & Basic Info.",
+             "开发者后台（open.feishu.cn/app，Lark 为 open.larksuite.com/app）→ 创建企业自建应用，添加“机器人”能力 → 凭证与基础信息。"),
+        secret=False),
+        CredentialField(
+        "app_secret", Both("App Secret", "App Secret"),
+        Both("On the same page.", "在同一页面。")),),
+    "dingtalk": (CredentialField(
+        "app_key", Both("Client ID (AppKey)", "Client ID（AppKey）"),
+        Both("Developer console (open-dev.dingtalk.com) → your internal app → Credentials & Basic Info.",
+             "开发者后台（open-dev.dingtalk.com）→ 你的企业内部应用 → 凭证与基础信息。"),
+        secret=False, alias="client_id"),
+        CredentialField(
+        "app_secret", Both("Client Secret (AppSecret)", "Client Secret（AppSecret）"),
+        Both("On the same page.", "在同一页面。"), alias="client_secret"),),
+}
+
+#: What is left to do at the platform once the account is added.
+CREDENTIAL_NOTES: dict[str, Both] = {
+    "feishu": Both(
+        "Once the account is added and running, open Events & Callbacks in the developer console: receive events "
+        "through a long connection (it can be saved only while this account is connected), add the event "
+        "im.message.receive_v1 and its permissions, then publish a version of the app.",
+        "账号添加并运行后，在开发者后台打开“事件与回调”：订阅方式选“使用长连接接收事件”（只有此账号已连接时才能保存），"
+        "添加事件 im.message.receive_v1 及其权限，然后发布应用版本。"),
+    "dingtalk": Both(
+        "In the app, add the Robot capability, set its message receiving mode to Stream, then publish a version.",
+        "在应用中添加“机器人”能力，消息接收模式选 Stream 模式，然后发布版本。"),
+}
+
+
+def credential_forms() -> dict[str, dict[str, Any]]:
+    """The fields and the note of each channel, in both languages, for a form."""
+    def both(text: Both) -> list[str]:
+        return [str(text), text.zh]
+
+    return {channel: {
+        "fields": [{"key": f.key, "label": both(f.label), "hint": both(f.hint), "secret": f.secret} for f in fields],
+        **({"note": both(CREDENTIAL_NOTES[channel])} if channel in CREDENTIAL_NOTES else {}),
+    } for channel, fields in CREDENTIAL_FIELDS.items()}
+
+
+def missing_credentials(channel: str, creds: Mapping[str, Any]) -> list[CredentialField]:
+    """The fields of ``channel`` that ``creds`` leaves empty."""
+    return [f for f in CREDENTIAL_FIELDS.get(channel, ())
+            if not (creds.get(f.key) or (f.alias and creds.get(f.alias)))]
+
+
+def sign_in(channel: str, account_id: str, given: Any) -> None:
+    """Save what was entered for an account, adding the account when it is new.
+
+    A field left empty keeps its stored value. Raises :class:`ValueError` and
+    saves nothing when the account could not start with the result.
     """
+    ch, acct = _norm_channel(channel), _norm_account_id(account_id)
+    fields = CREDENTIAL_FIELDS.get(ch)
+    if not fields:
+        raise ValueError(Both(f"{ch or 'This channel'} does not sign in with a token. WeChat signs in by QR code.",
+                              f"{ch or '此渠道'}不使用令牌登录。微信用二维码登录。"))
+    if not _VALID_ID.match(acct):
+        raise ValueError(_invalid_account_id(acct))
+    values = given if isinstance(given, Mapping) else {}
+    entered = {f.key: value for f in fields
+               if isinstance(values.get(f.key), str) and (value := values[f.key].strip())}
+    missing = missing_credentials(ch, {**load_credentials(ch, acct), **entered}) if entered else list(fields)
+    if missing:
+        raise ValueError(Both(
+            f"{ch}:{acct} still needs: {', '.join(f.label for f in missing)}. Nothing was saved.",
+            f"{ch}:{acct} 还需要：{'、'.join(f.label.zh for f in missing)}。没有保存任何内容。"))
+    if get(ch, acct) is None:
+        create(ch, acct)
+    update_credentials(ch, acct, entered)
+
+
+def is_configured(channel: str, account_id: str) -> bool:
+    """Whether this account has what it needs to start: every field of
+    :data:`CREDENTIAL_FIELDS`, or for WeChat what the QR login stores."""
     ch = _norm_channel(channel)
     acct = _norm_account_id(account_id) or DEFAULT_ACCOUNT_ID
     creds = load_credentials(ch, acct)
-    if ch == "telegram":
-        return bool(creds.get("bot_token"))
-    if ch == "discord":
-        return bool(creds.get("bot_token"))
-    if ch == "slack":
-        return bool(creds.get("bot_token")) and bool(creds.get("app_token"))
     if ch == "wechat":
         return bool(creds.get("bot_token")) and bool(creds.get("ilink_bot_id"))
-    if ch == "feishu":
-        return bool(creds.get("app_id")) and bool(creds.get("app_secret"))
-    if ch == "dingtalk":
-        return bool(creds.get("app_key") or creds.get("client_id")) and bool(
-            creds.get("app_secret") or creds.get("client_secret")
-        )
-    return False
+    return ch in CREDENTIAL_FIELDS and not missing_credentials(ch, creds)
 
 
 def owner_peer_id(channel: str, account_id: str) -> str:

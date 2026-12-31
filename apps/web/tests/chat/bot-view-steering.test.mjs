@@ -139,7 +139,6 @@ test("queuedMessagePayload includes image and doc attachment markers even for im
     }],
     docs: [],
   });
-  assert.equal(payload.hasAttachments, true);
   assert.match(payload.text, /\[attachment: screenshot\.png \(png, 4 KB\)\]/);
   assert.equal(payload.attachments.length, 1);
 });
@@ -189,8 +188,10 @@ test("buildRailRows keeps parent summary & tasks intact and places mid-turn stee
   assert.equal(roundTrip.steeringParentId, "a1");
 });
 
-test("Windows backslash drive paths classify files and reject folders cleanly", () => {
+test("Windows backslash drive paths classify files, folders, and reject bare roots cleanly", () => {
   assert.equal(codeSpanPath("C:\\out\\Makefile"), "C:\\out\\Makefile");
-  assert.equal(codeSpanPath("C:\\out\\dir\\"), null);
+  assert.equal(codeSpanPath("C:\\out\\dir\\"), "C:\\out\\dir\\");
+  assert.equal(codeSpanPath("C:\\"), null);
   assert.equal(localPathHref("D:\\Work\\Notes\\todo.md"), "D:\\Work\\Notes\\todo.md");
+  assert.equal(localPathHref("D:\\Work\\Notes\\"), "D:\\Work\\Notes\\");
 });

@@ -39,7 +39,7 @@ _log = logging.getLogger(__name__)
 
 #: Raised when :func:`row_of` gives another row for the same record, or ``NAMED`` names other documents: every row is
 #: then made again.
-RULE = 8
+RULE = 9
 #: Instead of it in the row of a conversation that has no record yet: any row made from a record replaces it.
 _OLD = 0
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.

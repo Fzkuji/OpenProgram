@@ -1,37 +1,30 @@
 "use client";
 
 /**
- * Which computer the phone shows, from the computer's name at the top of
- * Projects. Two kinds of computer are listed: those paired with this
- * phone (each its own connection, switched by the app), and those the
- * paired computer reaches through its own pairing (Settings → Machines,
- * an OpenProgram on another computer), whose projects it already lists.
- * One is shown at a time, as Happy and Paseo show one machine's sessions:
- * the second kind is a filter on the same list.
+ * Which computer the phone shows, from the laptop button at the top of
+ * Projects: the one that serves the page, and those it reaches through its
+ * own pairing (Settings → Machines, an OpenProgram on another computer),
+ * whose projects it already lists. One is shown at a time, as Happy and
+ * Paseo show one machine's sessions: a filter on the same list.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject, type TransitionEventHandler } from "react";
-import { Check, Laptop, Link2, Plus, Settings2 } from "lucide-react";
+import { Check, Laptop, Link2 } from "lucide-react";
 import { Link, List, ListItem } from "framework7-react";
 
 import { useModalA11y } from "@/lib/hooks/use-modal-a11y";
 
 import { useTranslation } from "@/lib/i18n";
 import { LOCAL_ID, ensureMachines, machineOnline, useMachines } from "@/lib/machines/store";
-import { callMobile, haptic, mobileBridge } from "@/lib/mobile/bridge";
 
 import { PhonePortal } from "./phone-portal";
 
-const KEY = "openprogram.mobile.machine:";
+const KEY = "openprogram.mobile.machine:browser";
 const listeners = new Set<() => void>();
-
-function storageKey(): string {
-  return KEY + (mobileBridge()?.computer.id ?? mobileBridge()?.computer.name ?? "browser");
-}
 
 function readShown(): string {
   try {
-    return localStorage.getItem(storageKey()) || LOCAL_ID;
+    return localStorage.getItem(KEY) || LOCAL_ID;
   } catch {
     return LOCAL_ID;
   }
@@ -39,8 +32,8 @@ function readShown(): string {
 
 function setShown(id: string): void {
   try {
-    if (id === LOCAL_ID) localStorage.removeItem(storageKey());
-    else localStorage.setItem(storageKey(), id);
+    if (id === LOCAL_ID) localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, id);
   } catch {
     /* storage blocked: the choice lasts until the page reloads */
   }
@@ -59,21 +52,11 @@ export function useShownMachine(): string {
   return shown === LOCAL_ID || linked.some((machine) => machine.id === shown) ? shown : LOCAL_ID;
 }
 
-/** Computers the paired one reaches through their own OpenProgram. */
+/** Computers this one reaches through their own OpenProgram. */
 export function useLinkedComputers() {
   const items = useMachines((s) => s.items);
   useEffect(() => { void ensureMachines(); }, []);
   return items.filter((machine) => machine.id !== LOCAL_ID && machine.enabled && machine.connection?.kind === "openprogram");
-}
-
-function usePaired() {
-  const [list, setList] = useState(() => mobileBridge()?.computers ?? []);
-  useEffect(() => {
-    const read = () => setList(mobileBridge()?.computers ?? []);
-    window.addEventListener("openprogram-mobile-computers", read);
-    return () => window.removeEventListener("openprogram-mobile-computers", read);
-  }, []);
-  return list;
 }
 
 /** The computer as a bar button: a laptop with its connection as a dot
@@ -82,9 +65,6 @@ function usePaired() {
  *  under its name. */
 export function PhoneComputerSwitcher({ status, online }: { status: string; online: boolean; slot?: string }) {
   const { text } = useTranslation();
-  const bridge = mobileBridge();
-  const here = bridge?.computer;
-  const paired = usePaired();
   const linked = useLinkedComputers();
   const shown = useShownMachine();
   const shownLinked = linked.find((machine) => machine.id === shown);
@@ -97,7 +77,7 @@ export function PhoneComputerSwitcher({ status, online }: { status: string; onli
     if (link) setTarget(link.closest<HTMLElement>(".left") ?? link);
   }, []);
   const label = shownLinked
-    ? text(`${shownLinked.name} · through ${here?.name ?? "this computer"}`, `${shownLinked.name} · 经 ${here?.name ?? "这台电脑"}`)
+    ? text(`${shownLinked.name} · through this computer`, `${shownLinked.name} · 经这台电脑`)
     : status;
 
   const mark = (
@@ -106,20 +86,9 @@ export function PhoneComputerSwitcher({ status, online }: { status: string; onli
       <span className="phone-computer-dot" data-online={online ? "" : undefined} aria-hidden="true" />
     </>
   );
-  const pairedList = here ? (paired.length ? paired : [{ id: here.id ?? "", name: here.name }]) : [];
-  const statusOnly = !here && !linked.length;
-  const isCurrent = (computer: { id: string; name: string }) =>
-    !!here && computer.name === here.name && (!here.id || computer.id === here.id);
-  const pickPaired = (computer: { id: string; name: string }) => {
-    haptic("selection");
-    if (isCurrent(computer)) setShown(LOCAL_ID);
-    else callMobile("selectComputer", { id: computer.id });
-  };
-  const pairedSub = (computer: { id: string; name: string }) =>
-    isCurrent(computer) ? status.replace(`${here?.name} · `, "") : text("Paired", "已配对");
-  // A computer reached through the paired one says so under its name.
+  // A computer reached through this one says so under its name.
   const linkedSub = (machine: (typeof linked)[number]) =>
-    `${text(`Through ${here?.name ?? "this computer"}`, `经 ${here?.name ?? "这台电脑"}`)} · ${machineOnline(machine) ? text("Online", "在线") : text("Offline", "离线")}`;
+    `${text("Through this computer", "经这台电脑")} · ${machineOnline(machine) ? text("Online", "在线") : text("Offline", "离线")}`;
 
   const pick = (run: () => void) => () => { setOpen(false); run(); };
   const check = (on: boolean) => (on ? <Check size={20} strokeWidth={2.4} aria-hidden="true" /> : null);
@@ -143,35 +112,22 @@ export function PhoneComputerSwitcher({ status, online }: { status: string; onli
       <PhonePortal>
         {target ? <ButtonMorph open={open} from={target} mark={mark} onClose={() => setOpen(false)}>
           <List>
-            {statusOnly ? (
-              <ListItem
-                noChevron
-                title={text("This computer", "这台电脑")}
-                footer={status}
-              >
-                <span slot="media"><Laptop size={22} aria-hidden="true" /></span>
-              </ListItem>
-            ) : null}
-            {pairedList.map((computer) => (
-              <ListItem
-                key={computer.id || computer.name}
-                link="#"
-                noChevron
-                onClick={pick(() => pickPaired(computer))}
-                title={computer.name}
-                footer={pairedSub(computer)}
-              >
-                {/* The same laptop as the button the menu grew from. */}
-                <span slot="media"><Laptop size={22} aria-hidden="true" /></span>
-                <span slot="after">{check(isCurrent(computer) && !shownLinked)}</span>
-              </ListItem>
-            ))}
+            <ListItem
+              noChevron
+              {...(linked.length ? { link: "#", onClick: pick(() => setShown(LOCAL_ID)) } : {})}
+              title={text("This computer", "这台电脑")}
+              footer={status}
+            >
+              {/* The same laptop as the button the menu grew from. */}
+              <span slot="media"><Laptop size={22} aria-hidden="true" /></span>
+              <span slot="after">{check(linked.length > 0 && !shownLinked)}</span>
+            </ListItem>
             {linked.map((machine) => (
               <ListItem
                 key={machine.id}
                 link="#"
                 noChevron
-                onClick={pick(() => { haptic("selection"); setShown(machine.id); })}
+                onClick={pick(() => setShown(machine.id))}
                 title={machine.name}
                 footer={linkedSub(machine)}
               >
@@ -179,26 +135,6 @@ export function PhoneComputerSwitcher({ status, online }: { status: string; onli
                 <span slot="after">{check(machine.id === shown)}</span>
               </ListItem>
             ))}
-            {here ? (
-              <ListItem
-                link="#"
-                noChevron
-                onClick={pick(() => callMobile("addComputer"))}
-                title={text("Pair another computer", "配对另一台电脑")}
-              >
-                <span slot="media"><Plus size={22} aria-hidden="true" /></span>
-              </ListItem>
-            ) : null}
-            {here ? (
-              <ListItem
-                link="#"
-                noChevron
-                onClick={pick(() => callMobile("computers"))}
-                title={text("Manage computers", "管理电脑")}
-              >
-                <span slot="media"><Settings2 size={22} aria-hidden="true" /></span>
-              </ListItem>
-            ) : null}
           </List>
         </ButtonMorph> : null}
       </PhonePortal>
@@ -250,7 +186,6 @@ function ButtonMorph({ open, from, mark, onClose, children }: {
       color: getComputedStyle(link).color,
     });
     setShown(true);
-    haptic("light");
     // One frame at the button's size, then the menu's: the change is what
     // the transition plays.
     const frame = requestAnimationFrame(() => requestAnimationFrame(() => setGrown(true)));

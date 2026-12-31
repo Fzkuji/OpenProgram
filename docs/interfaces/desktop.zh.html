@@ -417,12 +417,14 @@
 </table>
 <p class="note">App 只为你的 Windows 用户添加资源管理器菜单项，使用 App 的语言；不运行安装程序的更新之后也会添加。卸载时与登录启动项一起移除。托盘菜单在所有系统上都使用 <strong>设置 → 通用 → 语言</strong> 中选择的语言。</p>
 <p>在 Mac 上，把文件夹或文件拖到 App 的程序坞图标上，或在访达的<strong>打开方式</strong>中选择 OpenProgram，效果与资源管理器菜单相同。</p>
-<h2>通知与防休眠</h2>
-<p>在 <strong>设置 → 通用 → 通知</strong> 按电脑设置。浏览器界面两者都没有。</p>
+<h2 id="notifications">通知与防休眠</h2>
+<p>在 <strong>设置 → 通用 → 通知</strong> 按电脑设置。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">行为</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">系统通知</th><td>在后台时，轮次完成、出错、提问或审批、等待系统访问时发送。每个事件一次；有窗口在前台或你自己停止时不发。点击打开该对话。</td></tr>
+<tr><th scope="row">系统通知</th><td>轮次完成、出错、提问或审批、等待系统访问时发送，所有窗口都关闭时也发。每个事件一次；有窗口在前台、对话正显示在任一屏幕上或你自己停止时不发。点击打开该对话。</td></tr>
+<tr><th scope="row">不在电脑前</th><td>屏幕已锁定或 2 分钟没有输入时，改由打开了通知的手机或浏览器收到</td></tr>
+<tr><th scope="row">App 没有运行</th><td>由打开了通知的手机或浏览器收到；没有时 worker 发一条系统通知。App 里关闭了通知就不发</td></tr>
 <tr><th scope="row">防休眠</th><td>有对话运行时阻止空闲休眠；显示器仍可关闭</td></tr>
 <tr><th scope="row"><strong>通知声音</strong></th><td>系统默认、无，或 macOS 系统声音</td></tr>
 </tbody>
@@ -446,4 +448,3 @@
 <li>DAG 打开时才加载。Markdown 使用有界缓存。存储的历史和模型上下文不变。</li>
 </ul>
 </details>
-<p class="note">增量打包 App 时保留已解包原生依赖的权限，并恢复 node-pty 辅助程序的执行权限。</p>

@@ -319,7 +319,7 @@ async def _capture_dev_screenshots(dest_dir: Path, repo_root: Path) -> list[str]
 
 
 async def capture_workbench_sequence(dest_dir: Path, repo_root: Path) -> list[str]:
-    """Record a live multi-frame sequence of a rich sample Workbench in the Dev Web UI.
+    """Record a live multi-frame sequence of a rich sample Workbench in the Web UI of the profile dev.
 
     Temporarily writes ``Q1-Board.canvas`` under ``~/.openprogram-dev/samples/coffee-shop-sales/workbenches/``
     and removes it unconditionally in ``finally``. Never creates sessions or touches private user chats.
@@ -707,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--since", default=None, help="Previous release tag for velocity stats")
     parser.add_argument("--plan", type=Path, default=None, help="Custom storyboard JSON file")
     parser.add_argument("--write-plan", type=Path, default=None, help="Write resolved storyboard JSON to file")
-    parser.add_argument("--capture-dev", action="store_true", help="Capture live sample Workbench footage from Dev (127.0.0.1:18200)")
+    parser.add_argument("--capture-dev", action="store_true", help="Capture live sample Workbench footage from a Worker of the profile dev (127.0.0.1:18200)")
     parser.add_argument("--capture-workbench", type=Path, default=None, help="Capture sample Workbench frame sequence into DIR and exit (or combine with render)")
     parser.add_argument("--theme", choices=("dark", "light"), default="dark", help="Stage theme")
     parser.add_argument("--fps", type=int, default=60, help="Frames per second (default: 60)")

@@ -15,7 +15,7 @@ reports "not transcribed" and names the reason.
 """
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 
 class TranscriptionError(RuntimeError):
@@ -53,6 +53,25 @@ class SpeechLink(Protocol):
 
     def readiness(self) -> dict[str, Any]:
         """``{"speech": bool, "ffmpeg": bool, "ffmpeg_missing": str}``."""
+
+    def transcribe_attachment(
+        self,
+        path: str,
+        *,
+        sha256: str = "",
+        language: str = "auto",
+        cloud_policy: str | None = None,
+        allow_cloud_once: bool = False,
+        force: bool = False,
+        max_minutes: int | None = None,
+        cache_dir: str | None = None,
+        cancel_event: Any = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Unified chunked, privacy-gated, cached transcription for an audio file."""
+
+    def probe_audio_duration_ms(self, path: str) -> int | None:
+        """Fast audio duration probe in milliseconds without decoding the full file."""
 
 
 class DiarizationUnavailable(RuntimeError):
@@ -139,8 +158,73 @@ def readiness() -> dict[str, Any]:
     return _link.readiness()
 
 
+def transcribe_attachment(
+    path: str,
+    *,
+    sha256: str = "",
+    language: str = "auto",
+    cloud_policy: str | None = None,
+    allow_cloud_once: bool = False,
+    force: bool = False,
+    max_minutes: int | None = None,
+    cache_dir: str | None = None,
+    cancel_event: Any = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Unified chunked, privacy-gated, cached transcription for one audio file."""
+    link = _require()
+    fn = getattr(link, "transcribe_attachment", None)
+    if callable(fn):
+        return fn(
+            path,
+            sha256=sha256,
+            language=language,
+            cloud_policy=cloud_policy,
+            allow_cloud_once=allow_cloud_once,
+            force=force,
+            max_minutes=max_minutes,
+            cache_dir=cache_dir,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+        )
+    # Fallback for custom/minimal links registered in tests.
+    raw = link.transcribe_file(path, language=language)
+    if raw.get("silent"):
+        return {
+            "status": "silent", "text": "", "segments": [], "language": language,
+            "engine": "", "model": "", "error_code": None, "error_message": None,
+            "duration_ms": raw.get("duration_ms"),
+        }
+    segs = list(raw.get("segments") or [])
+    text = " ".join(str(s.get("text") or "").strip() for s in segs if str(s.get("text") or "").strip()).strip()
+    return {
+        "status": "completed" if text else "silent",
+        "text": text,
+        "segments": segs,
+        "language": language,
+        "engine": str(raw.get("engine") or ""),
+        "model": str(raw.get("model") or ""),
+        "error_code": None,
+        "error_message": None,
+        "duration_ms": raw.get("duration_ms"),
+    }
+
+
+def probe_audio_duration_ms(path: str) -> int | None:
+    """Fast container duration probe in milliseconds, or None when unavailable."""
+    if _link is None:
+        return None
+    fn = getattr(_link, "probe_audio_duration_ms", None)
+    if not callable(fn):
+        return None
+    try:
+        return fn(path)
+    except Exception:
+        return None
+
+
 __all__ = [
     "DiarizationUnavailable", "SpeechLink", "SpeechUnavailable", "TranscriptionError",
     "register", "unregister", "current", "transcribe", "transcribe_segments",
-    "transcribe_file", "diarize", "readiness",
+    "transcribe_file", "transcribe_attachment", "probe_audio_duration_ms", "diarize", "readiness",
 ]

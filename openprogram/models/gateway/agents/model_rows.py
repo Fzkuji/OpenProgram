@@ -3,7 +3,7 @@
 After yetone/magpie ``internal/agent/route.go`` (``magpieModels``,
 ``maxTokens``, ``unknownWindow``) and ``internal/provider/models.go``
 (``OutputWithin``); MIT License, Copyright (c) yetone. Agents that keep a
-list of their providers' models (Crush, Goose, Kimi Code, Hermes …) are
+list of their providers' models (DeepSeek Harness) are
 given the gateway's models with what the catalog knows of each: the window,
 the output limit kept within it, image input and reasoning levels. A model
 is listed as the catalog names it, ``provider/model``; inside an agent whose
@@ -12,8 +12,6 @@ models are named by provider it is ``openprogram/<provider>/<model>``.
 from __future__ import annotations
 
 from typing import Any, Callable
-
-from openprogram.host._platform.language import tr
 
 #: The provider id OpenProgram's entry has in an agent's own config (magpie ``magpieID``).
 PROVIDER_ID = "openprogram"
@@ -74,37 +72,6 @@ def dotted(*parts: str) -> str:
     return ".".join(part.replace(".", "\\.") for part in parts)
 
 
-def wrote_before(agent_id: str, path: Any) -> dict[str, Any]:
-    """What OpenProgram last wrote in the agent's file at ``path``, by key
-    (magpie keeps it as ``<agent>:<path>:wrote``), so a value the user changed
-    since inside OpenProgram's own entries is told from OpenProgram's."""
-    from .. import stash
-    try:
-        record = stash.entry(agent_id) or {}
-    except stash.StashUnreadable:
-        return {}
-    import os
-    wrote = ((record.get("files") or {}).get(os.path.realpath(path)) or {}).get("wrote") or {}
-    return {key: value.get("set") for key, value in wrote.items() if isinstance(value, dict) and "set" in value}
-
-
-def absent_before(agent_id: str, path: Any, keys: list[str], fmt: str = "toml") -> list[str]:
-    """Of ``keys``, OpenProgram's own entries leaving the agent's config (a
-    model gone from the catalog), those it can take out now: where the agent
-    is connected, each is recorded as not there before OpenProgram, so a
-    disconnect does not put it back; where it isn't, none (the stash would
-    take the entry for the user's)."""
-    import os
-    from .. import stash
-    try:
-        if not keys or stash.entry(agent_id) is None:
-            return []
-        stash.remember(agent_id, os.path.realpath(path), {key: (False, None) for key in keys}, fmt=fmt)
-    except stash.StashUnreadable:
-        return []
-    return list(keys)
-
-
 def read_doc(fmt: str, path: Any) -> dict[str, Any]:
     """The agent's config at ``path`` as read; ``{}`` when it isn't there or
     doesn't parse (the engine then refuses the edit itself)."""
@@ -138,12 +105,6 @@ def env_dir(variable: str) -> str:
     import os
     value = (os.environ.get(variable) or "").strip()
     return value if value and os.path.isabs(value) else ""
-
-
-def config_home() -> str:
-    """``$XDG_CONFIG_HOME``, else ``~/.config``, on every OS (magpie ``homes``)."""
-    import os
-    return env_dir("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
 
 
 def price(model: dict[str, Any]) -> dict[str, float] | None:
@@ -206,41 +167,3 @@ def choice(agent_id: str, words: Callable[[dict[str, str]], list[str]]) -> Calla
 def fixed(*words: str) -> Callable[[], list[tuple[str, str]]]:
     """A choice field's ``options`` of the same words whatever is picked."""
     return lambda: [(word, word) for word in words]
-
-
-# The models picked for one agent (magpie ``ListsModels``, ``sharedModels``)
-
-#: The key of the multi field that holds the models picked for an agent.
-LISTED_KEY = "listed_models"
-
-
-def listed_field() -> Any:
-    """The "Models" multi field: which of the enabled models the agent is shown
-    (magpie's Models button on a row whose agent ``ListsModels``). Unset, it is
-    shown every enabled model."""
-    from .base import Field
-
-    def options() -> list[tuple[str, str]]:
-        from ..conversion import enabled_model_refs
-        return [(row["id"], name(row)) for row in enabled_model_refs()]
-    return Field(LISTED_KEY, "Models", quiet=True, options=options, multi=True)
-
-
-def provider_field(note: str, note_zh: str) -> Any:
-    """The "Provider" choice of an agent OpenProgram is turned on in as one
-    provider (magpie's ``provider`` field of Avibe and Claude Science): its
-    one option, OpenProgram, carries ``note``, what turning it on does, shown
-    before connecting (magpie ``Option.Note``)."""
-    from .base import Field
-    return Field("provider", "Provider", options=lambda: [(PROVIDER_ID, PROVIDER_NAME, tr(note, note_zh))])
-
-
-def listed(values: dict[str, str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``rows`` as the agent is shown them: only those picked in its Models
-    field, in the catalog's order, else every row. A pick no longer enabled
-    is left out; none left of the picks is every row again."""
-    picks = [line.strip() for line in (values.get(LISTED_KEY) or "").splitlines() if line.strip()]
-    if not picks:
-        return rows
-    chosen = [row for row in rows if row["id"] in picks]
-    return chosen or rows

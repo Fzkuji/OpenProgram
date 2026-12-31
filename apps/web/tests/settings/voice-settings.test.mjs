@@ -1,6 +1,7 @@
 // Settings → Voice: the key of ElevenLabs is entered and removed here, the
 // system voice is chosen per device, a service that is not offered is named,
-// and a Worker that does not answer is said.
+// privacy and audio-message settings are persisted, and a Worker that does not
+// answer is said.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { installLoader, STUBS } from "../_support/load.mjs";
@@ -14,6 +15,7 @@ installLoader({
   },
   replace: {
     "/components/ui/select.tsx": "import { createElement as h } from 'react'; export const SimpleSelect = ({ value, onValueChange, options, size, ...rest }) => h('select', { value, onChange: () => {}, ref: (node) => { if (node) node.pick = onValueChange; }, ...rest }, options.map((o) => h('option', { key: o.value, value: o.value }, o.label)));",
+    "/components/ui/switch.tsx": "import { createElement as h } from 'react'; export const Switch = ({ checked, onCheckedChange, ...rest }) => h('button', { type: 'button', role: 'switch', 'aria-checked': String(Boolean(checked)), onClick: () => onCheckedChange?.(!checked), ...rest });",
     "/components/ui/confirm-dialog.tsx": "import { createElement as h } from 'react'; export const confirmAction = async () => true; export const ConfirmDialog = ({ onConfirm }) => h('button', { type: 'button', 'data-confirm': '', onClick: onConfirm }, 'sure');",
     "/lib/voice/read-aloud.ts": "export const useReadAloud = (pick) => pick({ id: null, sounding: false }); export const toggleReading = async (id, text) => { globalThis.__read = text; };",
     "/lib/voice/recorder.ts": "export const FRAME_MS = 64; export class VoiceRecorder { constructor(callbacks) { this.callbacks = callbacks; globalThis.__recorder = this; } async start() { if (globalThis.__micError) throw globalThis.__micError; } cancel() { this.released = true; } }",
@@ -28,9 +30,20 @@ const { invalidateAllSettings } = await import("../../lib/prefs/settings-cache.t
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 afterEach(() => { document.body.innerHTML = ""; invalidateAllSettings(); });
 
-function serve({ provider = "none", key = "", down = false, engine = "openai", said = "Hello there." } = {}) {
+function serve({
+  provider = "none",
+  key = "",
+  down = false,
+  engine = "openai",
+  said = "Hello there.",
+  cloudPolicy = "ask_before_cloud",
+  approvedProviders = [],
+  autoVoice = true,
+  maxMinutes = 30,
+  audioMode = "auto",
+} = {}) {
   const calls = [];
-  const state = { provider, key, down, engine };
+  const state = { provider, key, down, engine, cloudPolicy, approvedProviders, autoVoice, maxMinutes, audioMode };
   globalThis.fetch = async (url, init = {}) => {
     const method = init.method ?? "GET";
     if (String(url).includes("/transcribe")) return new Response(JSON.stringify({ text: said }));
@@ -45,8 +58,23 @@ function serve({ provider = "none", key = "", down = false, engine = "openai", s
       state.key = JSON.parse(init.body).api_keys.ELEVENLABS_API_KEY;
       return answer({ saved: true });
     }
+    if (String(url) === "/api/settings") {
+      const payload = JSON.parse(init.body);
+      if (payload.key === "voice.cloud_policy") state.cloudPolicy = payload.value;
+      if (payload.key === "voice.cloud_approved_providers") state.approvedProviders = payload.value;
+      if (payload.key === "voice.auto_transcribe_voice_messages") state.autoVoice = payload.value;
+      if (payload.key === "voice.max_auto_transcribe_minutes") state.maxMinutes = payload.value;
+      if (payload.key === "voice.audio_attachment_mode") state.audioMode = payload.value;
+      return answer({ key: payload.key, value: payload.value });
+    }
     return answer({
-      engine: "auto", language: "auto", model: "", resolved_engine: state.engine, resolved_model: "m", default_models: {},
+      engine: "auto", language: "auto", model: "",
+      cloud_policy: state.cloudPolicy,
+      cloud_approved_providers: state.approvedProviders,
+      auto_transcribe_voice_messages: state.autoVoice,
+      max_auto_transcribe_minutes: state.maxMinutes,
+      audio_attachment_mode: state.audioMode,
+      resolved_engine: state.engine, resolved_model: "m", default_models: {},
       engines: [{ id: "openai", available: true, detail: "" }],
       speech: { provider: state.provider, voice: "", engines: [{ id: "openai", available: false }, { id: "elevenlabs", available: Boolean(state.key) }] },
     });
@@ -154,5 +182,45 @@ test("a Worker that does not answer is said, and asked again on request", async 
   page.state.down = false;
   await page.press("Try again");
   assert.match(page.says(), /Speech to text/);
+  await page.view.unmount();
+});
+
+test("privacy policy, approved cloud providers, and audio message controls save through /api/settings", async () => {
+  const page = await open({ cloudPolicy: "ask_before_cloud", approvedProviders: ["openai"], autoVoice: true, maxMinutes: 30, audioMode: "auto" });
+  const selectByLabel = (label) =>
+    [...page.view.container.querySelectorAll("select")].find((node) => node.getAttribute("aria-label") === label);
+
+  await page.press("Revoke all");
+  assert.deepEqual(page.calls.at(-1), ["POST", "/api/settings", { key: "voice.cloud_approved_providers", value: [] }]);
+
+  const policy = selectByLabel("Cloud audio privacy policy");
+  assert.ok(policy);
+  await page.view.act(async () => { policy.pick("local_only"); await settle(); await settle(); });
+  assert.deepEqual(page.calls.at(-1), ["POST", "/api/settings", { key: "voice.cloud_policy", value: "local_only" }]);
+
+  const toggle = page.view.container.querySelector('button[role="switch"][aria-label="Auto-transcribe voice messages"]');
+  assert.ok(toggle);
+  await page.view.act(async () => { toggle.click(); await settle(); await settle(); });
+  assert.deepEqual(page.calls.at(-1), ["POST", "/api/settings", { key: "voice.auto_transcribe_voice_messages", value: false }]);
+
+  const mode = selectByLabel("Uploaded audio files");
+  assert.ok(mode);
+  await page.view.act(async () => { mode.pick("path_only"); await settle(); await settle(); });
+  assert.deepEqual(page.calls.at(-1), ["POST", "/api/settings", { key: "voice.audio_attachment_mode", value: "path_only" }]);
+
+  const minutesInput = page.view.container.querySelector('input[aria-label="Max automatic transcription length"]');
+  assert.ok(minutesInput);
+  // Out-of-range value shows inline validation error; reverting back to saved value clears it.
+  await page.view.act(() => props(minutesInput).onChange({ target: { value: "500" } }));
+  await page.view.act(() => props(minutesInput).onBlur());
+  assert.match(page.says(), /between 1 and 240/);
+  await page.view.act(() => props(minutesInput).onChange({ target: { value: "30" } }));
+  await page.view.act(() => props(minutesInput).onBlur());
+  assert.doesNotMatch(page.says(), /between 1 and 240/);
+
+  await page.view.act(() => props(minutesInput).onChange({ target: { value: "45" } }));
+  await page.view.act(async () => { props(minutesInput).onBlur(); await settle(); await settle(); });
+  assert.deepEqual(page.calls.at(-1), ["POST", "/api/settings", { key: "voice.max_auto_transcribe_minutes", value: 45 }]);
+
   await page.view.unmount();
 });

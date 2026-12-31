@@ -119,6 +119,25 @@ test("the first visit measures by itself, shows how far it is and can be ended",
   await view.unmount();
 });
 
+test("a copy made before an update is listed and deleted after a question", async () => {
+  const copies = [{ name: "pre-switch-su_2", kind: "update", created_at: 1_700_000_000, bytes: GB }];
+  const sent = worker({
+    "GET /api/storage": () => reply({ update_copies: [...copies] }),
+    "GET /api/storage/conversations": { rows: [], next: null, total: 0 },
+    "POST /api/storage/update-copies/pre-switch-su_2/delete": () => { copies.length = 0; return { freed: GB, left: 0 }; },
+  });
+  const view = await open();
+  assert.match(document.body.textContent, /1 GB · pre-switch-su_2/);
+  const remove = [...document.querySelectorAll("button")].find((one) => one.getAttribute("aria-label")?.startsWith("Delete the copy of"));
+  await act(async () => remove.click());
+  assert.deepEqual(sent, []);
+  await act(async () => button("confirm").click());
+  await settle();
+  assert.deepEqual(sent.map(([route]) => route), ["POST /api/storage/update-copies/pre-switch-su_2/delete"]);
+  assert.doesNotMatch(document.body.textContent, /pre-switch-su_2/);
+  await view.unmount();
+});
+
 test("a conversation is archived, and deleted after a question", async () => {
   const rows = [{ id: "s1", title: "Large", bytes: GB, attachments: 2048, updated_at: 1_700_000_000, archived: false }];
   const sent = worker({
@@ -203,9 +222,8 @@ test("a low disk is said once, and at once after a message was refused", async (
 
 test("the page is reached from Settings, the command palette and the settings search", () => {
   const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-  assert.match(read("components/settings/settings-tabs-layout.tsx"), /href: "\/settings\/storage"/);
+  assert.match(read("components/settings/settings-tabs.ts"), /id: "storage"/);
   assert.match(read("app/(shell)/settings/storage/page.tsx"), /StorageSettings/);
-  assert.match(read("components/command-palette.tsx"), /path: "\/settings\/storage"/);
   assert.match(read("components/app-core.tsx"), /<DiskNotices \/>/);
 });
 

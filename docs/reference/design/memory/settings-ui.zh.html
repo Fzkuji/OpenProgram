@@ -5,7 +5,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">路由</th><th scope="col">显示</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">/memory</code></th><td>标准 64px 标题栏，带 <strong>Memory settings</strong> 链接。Topic 树上方是 Topics、Timeline、Recent、Core。还没有 Topic 时显示带设置链接的空状态。</td></tr>
+<tr><th scope="row"><code translate="no">/memory</code></th><td>路由进入 <strong>History → Memory</strong>（独立的 <code translate="no">MemoryPage</code> 也通过 <code translate="no">GET /api/memory/spaces</code> 提供个人 / 项目 / Agent 空间切换）。包含五个标签页：Topics、Timeline、Recent、Core（含未注入条目与地图截断提示及逐条置顶）和 Recall（交互式可解释检索测试），顶部配有可折叠的写入健康与立即写入/整理操作条。</td></tr>
 <tr><th scope="row"><code translate="no">/settings/memory</code></th><td>生命周期摘要和下列控件，使用设置页共用的头部、边距、分区和行样式。摘要是唯一专属 Memory 的结构。</td></tr>
 </tbody>
 </table>
@@ -18,17 +18,23 @@
 <tr><th scope="row">启用 Memory</th><td><code translate="no">memory.backend</code></td><td><strong>开</strong>（<code translate="no">local</code>），关（<code translate="no">none</code>）。需要重启。</td></tr>
 <tr><th scope="row">存储</th><td></td><td>只读：Topic Markdown、派生视图、Git 历史</td></tr>
 <tr><th scope="row">写入模型</th><td><code translate="no">memory.writer.model</code></td><td><strong>自动</strong>（每个对话自己的模型；整理用最近使用的，否则默认 Agent 的）或已启用的模型</td></tr>
+<tr><th scope="row">事实提取模型</th><td><code translate="no">memory.writer.extract_model</code></td><td><strong>复用写入模型</strong>（留空）或已启用的轻量模型用于第一阶段事实提取</td></tr>
 <tr><th scope="row">自动写入</th><td><code translate="no">memory.writer.enabled</code></td><td><strong>开</strong></td></tr>
+<tr><th scope="row">写入时机</th><td><code translate="no">memory.writer.trigger</code></td><td><strong>auto</strong>、compaction、tokens</td></tr>
 <tr><th scope="row">写入频率</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K、<strong>16K</strong>、32K</td></tr>
+<tr><th scope="row">闲置延迟</th><td><code translate="no">memory.writer.idle_minutes</code></td><td>5、10、<strong>20</strong>、60、120 分钟</td></tr>
+<tr><th scope="row">写入导入的对话</th><td><code translate="no">memory.writer.imported_sessions</code></td><td><strong>关</strong></td></tr>
+<tr><th scope="row">每日整理上限</th><td><code translate="no">memory.organize.daily_tokens</code></td><td>10 万、<strong>30 万</strong>、100 万、300 万、0（不设上限）</td></tr>
 <tr><th scope="row">写入后校验</th><td><code translate="no">memory.writer.verify</code></td><td><strong>关</strong></td></tr>
 <tr><th scope="row">检索方法</th><td><code translate="no">memory.retrieval.method</code></td><td><strong>自动</strong>（可用时混合，否则 BM25 回退）、Agent、关键词（BM25）、语义、混合</td></tr>
-<tr><th scope="row">Embedding 模型</th><td><code translate="no">memory.retrieval.embedding_model</code></td><td>状态；缺失时有 <strong>Install</strong>：含依赖约 110 MB，不含约 90 MB；可选多语预设或本机 ONNX 路径</td></tr>
+<tr><th scope="row">Embedding 模型</th><td><code translate="no">memory.retrieval.embedding_model</code></td><td>状态徽章、默认 <code translate="no">all-minilm</code> 仅英文警告、预设选择器（<code translate="no">multilingual-e5-small</code>、<code translate="no">bge-small-zh</code>、<code translate="no">paraphrase-multilingual-minilm</code>），以及缺失时的 <strong>Install</strong> 按钮</td></tr>
 <tr><th scope="row">混合权重</th><td><code translate="no">memory.retrieval.hybrid.weighting</code></td><td>权重见<a href="../../../capabilities/memory-settings.zh.html">记忆设置</a>。默认<strong>自动</strong>。仅混合。</td></tr>
 <tr><th scope="row">同主题加权</th><td><code translate="no">memory.retrieval.hybrid.file_boost</code></td><td><strong>开</strong>。仅混合。</td></tr>
 <tr><th scope="row">检索数量</th><td><code translate="no">memory.retrieval.top_k</code></td><td>3、<strong>5</strong>、8、10。Agent 模式下禁用。</td></tr>
-<tr><th scope="row">项目记忆</th><td><code translate="no">memory.layers.project</code></td><td><strong>开</strong></td></tr>
+<tr><th scope="row">项目记忆</th><td><code translate="no">memory.layers.project</code></td><td><strong>开</strong>（存放在 <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>）</td></tr>
 <tr><th scope="row">写入项目记忆</th><td><code translate="no">memory.layers.project_writes</code></td><td><strong>开</strong>。需要项目记忆。</td></tr>
 <tr><th scope="row">每次聊天注入核心记忆</th><td><code translate="no">memory.core.inject</code></td><td><strong>开</strong>；与检索方法无关</td></tr>
+<tr><th scope="row">核心记忆 Token 预算</th><td><code translate="no">memory.core.max_tokens</code></td><td>1,000、<strong>2,000</strong>、3,000、4,000、6,000 正文 Token</td></tr>
 <tr><th scope="row">Recent 视图大小</th><td><code translate="no">memory.recent.limit</code></td><td>25、<strong>50</strong>、100</td></tr>
 <tr><th scope="row">工作区</th><td></td><td>只读路径；Runtime 管理的文件保持只读</td></tr>
 </tbody>
@@ -57,7 +63,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/settings?scope=memory</code></th><td><code translate="no">memory.*</code> 各行。失败时显示错误，控件保持禁用。</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/memory/status?settings=true</code></th><td><code translate="no">workspace_path</code>、<code translate="no">embedding_available</code>、<code translate="no">embedding_packages</code>，以及 Install 按钮标的下载大小 <code translate="no">embedding_size</code> / <code translate="no">embedding_size_zh</code>，取自功能页那一行。跳过 <code translate="no">store.ensure()</code> 和工作区检查；只查文件和包 spec，不导入数值计算代码，不加载权重。</td></tr>
-<tr><th scope="row"><code translate="no">/api/models/enabled</code></th><td>写入模型选项。在 FastAPI 工作线程运行，不占事件循环。</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>写入与提取模型选择器的已启用模型列表（<code translate="no">api.listPickerModels</code>）。</td></tr>
+<tr><th scope="row">Memory 页操作接口</th><td><code translate="no">POST /api/memory/core/pin</code>（置顶/取消置顶 Core 条目）、<code translate="no">POST /api/memory/recall</code>（可解释检索测试）、<code translate="no">POST /api/memory/flush</code>、<code translate="no">POST /api/memory/organize</code> 与 <code translate="no">GET /api/memory/spaces</code>（个人、项目与 Agent 空间）。</td></tr>
 </tbody>
 </table>
 <p class="note">三个请求都结束后页面一次完整出现。状态或模型请求失败不妨碍设置行。不请求 Agent 运行时设置。</p>

@@ -11,11 +11,9 @@ from openprogram.models.auto_ref import AUTO_PAIR, AUTO_REF
 from openprogram.models.listing import auto_model
 from openprogram.models.providers.catalog import last_used
 from openprogram.models.providers.failures.errors import LLMError
-from openprogram.models.providers.streaming.bandit_router import BanditModelRouter
 from openprogram.models.providers.streaming.routing import AdaptiveModelRouter
 from openprogram.models.providers.types import Model, ModelCost
 from openprogram.runtime.conversation.session_settings import session_model
-from openprogram.state.bandit_routing import BanditRoutingStore
 
 HARD = ("Refactor the cache layer step by step: compare designs, analyse the race condition and the deadlock, "
         "verify the distributed consensus, audit security. ```python\nclass Pool:\n    async def get(self): return "
@@ -34,7 +32,7 @@ BIG = _model("other", "other-opus", (15.0, 75.0), image=True, window=1_000_000)
 
 
 @pytest.fixture
-def enabled(monkeypatch, tmp_path):
+def enabled(monkeypatch):
     """The enabled models and their providers' states, both settable."""
     from openprogram.models.listing import listing, provider_views
     from openprogram.models.providers.catalog import models as catalog
@@ -45,17 +43,10 @@ def enabled(monkeypatch, tmp_path):
         (m for m in world.models if (m.provider, m.id) == (provider, model_id)), None))
     monkeypatch.setattr(provider_views, "picker_states", lambda ids: {
         provider: {"state": world.states.get(provider, "ready"), "quota": None} for provider in ids})
-    store = BanditRoutingStore(tmp_path / "bandit.db")
-    monkeypatch.setattr("openprogram.models.providers.streaming.bandit_router._DEFAULT_BANDIT_ROUTER",
-                        BanditModelRouter(store))
     adaptive = AdaptiveModelRouter()
     monkeypatch.setattr("openprogram.models.providers.streaming.routing.get_adaptive_model_router", lambda: adaptive)
-    monkeypatch.setattr("openprogram.models.providers.streaming.native_bandit.get_adaptive_model_router",
-                        lambda: adaptive)
     monkeypatch.setattr(last_used, "record_auto_choice", lambda *_: None)
-    world.store = store
-    yield world
-    store.close()
+    return world
 
 
 def test_the_class_comes_from_the_price_then_from_the_name():
@@ -87,6 +78,12 @@ def test_only_providers_that_can_answer_now_are_asked(enabled):
         auto_model.choose("hello", record=False)
 
 
+def test_a_model_held_on_every_key_is_passed_over(enabled, monkeypatch):
+    from openprogram.models.auth import selection
+    monkeypatch.setattr(selection, "can_answer", lambda provider, model: model != MINI.id)
+    assert auto_model.candidates() == [MID, BIG]
+
+
 def test_no_model_reads_the_image(enabled):
     enabled.models = [MINI]
     with pytest.raises(LLMError, match="reads images"):
@@ -96,19 +93,6 @@ def test_no_model_reads_the_image(enabled):
 def test_an_image_model_never_answers_a_chat(enabled):
     enabled.models = [MID, _model("acme", "gpt-image-1", (5.0, 40.0)), _model("acme", "text-embedding-3-small")]
     assert auto_model.candidates() == [MID]
-
-
-def test_a_turn_teaches_the_router_once(enabled):
-    picked = auto_model.choose("hello", session_id="s1")
-    auto_model.learn("s1", answered=True)
-    auto_model.learn("s1", answered=False)
-    pulls = {arm.model: arm.pulls for arm in enabled.store.list_arms("default")}
-    assert pulls[f"{picked.provider}/{picked.id}"] == 1 and sum(pulls.values()) == 1
-
-
-def test_a_store_that_fails_still_gives_a_model(enabled, monkeypatch):
-    monkeypatch.setattr(auto_model, "_decide", lambda *_, **__: 1 / 0)
-    assert auto_model.choose("hello", record=False) is MID
 
 
 def test_the_turn_keeps_one_model(enabled):

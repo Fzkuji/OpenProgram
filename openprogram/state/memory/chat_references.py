@@ -28,7 +28,8 @@ _ROLES = ("user", "assistant")
 # Turns the runtime starts with a prompt of its own, which the chat does not draw.
 RUNTIME_PROMPT_SOURCES = frozenset({"job_followup", "live_control_followup", "merge_turn", "process_exit", "pull_request_checks"})
 # A scheduled run's prompt is drawn: it is the task as it was written.
-RUNTIME_SOURCES = RUNTIME_PROMPT_SOURCES | {"scheduler"}
+# Compaction summaries are derived recaps of earlier turns, never primary sources.
+RUNTIME_SOURCES = RUNTIME_PROMPT_SOURCES | {"scheduler", "compaction"}
 
 
 def ref(session_id: str, message_id: str) -> str:
@@ -94,6 +95,10 @@ def is_runtime_turn(message: dict[str, Any]) -> bool:
     return (
         message.get("display") == "runtime"
         or message.get("source") in RUNTIME_SOURCES
+        or message.get("type") == "compactionSummary"
+        or bool(message.get("compaction"))
+        or bool(message.get("covers_ids"))
+        or message.get("token_model") == "context/summary"
         or message.get("automation") not in (None, "", "live_control")
         or message.get("origin") in ("agent", "agent_delivery")
         or message.get("message_origin") == "agent_delivery"

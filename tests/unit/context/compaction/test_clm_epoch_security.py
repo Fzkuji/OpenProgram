@@ -8,9 +8,8 @@ Tests adversarial defenses against:
 2. Fabricated pin content & spoofed provenance fields passed by the model.
 3. Off-chain, sibling-branch, retracted, hidden, hook-refused, ROOT, and
    summary-node pin exfiltration attempts.
-4. Authority laundering: paired speakers, scoped principals (``api_key``,
-   ``oidc``, ``saml``, ``oauth_client``, ``mesh_peer``), unattributed/unknown
-   callers attempting ``commit_epoch``, and assistant omitting early owner
+4. Authority laundering: paired speakers, scoped principals
+   (``oauth_client``), unattributed/unknown callers attempting ``commit_epoch``, and assistant omitting early owner
    prohibitions from ``working_state``.
 5. Memory-off leakage and non-monotonic ``memory_policy`` widening.
 6. Token budget caps (``working_state <= 8000``, ``pinned_items <= 12000``),
@@ -302,21 +301,10 @@ def test_pin_resolver_blocks_offchain_retracted_hidden_refused_root_and_summary(
         (PAIRED, "AUTHORITY_CAPABILITY_DENIED"),
         (
             {
-                "speaker_kind": "api_key",
-                "speaker_id": "key/1",
-                "speaker_display": "CI key",
-                "principal_id": "key/1",
-                "authority_tier": "owner",
-                "interaction": "non-interactive",
-            },
-            "AUTHORITY_CAPABILITY_DENIED",
-        ),
-        (
-            {
-                "speaker_kind": "mesh_peer",
-                "speaker_id": "peer/2",
-                "speaker_display": "Peer",
-                "principal_id": "peer/2",
+                "speaker_kind": "oauth_client",
+                "speaker_id": "client/1",
+                "speaker_display": "CI client",
+                "principal_id": "client/1",
                 "authority_tier": "owner",
                 "interaction": "non-interactive",
             },

@@ -123,6 +123,17 @@ class DiscordChannel(Channel):
         async def on_ready() -> None:
             who = client.user
             print(f"[{tag}] logged in as {who} — ctrl+c to stop")  # noqa: T201 - terminal status
+            self.connected()
+
+        # discord.py reconnects by itself and says so only here.
+        @client.event
+        async def on_resumed() -> None:
+            self.connected()
+
+        @client.event
+        async def on_disconnect() -> None:
+            if not stop.is_set():
+                self.disconnected()
 
         @client.event
         async def on_message(msg) -> None:  # type: ignore[no-redef]

@@ -12,15 +12,13 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 // (lib/perf/profiled.tsx), exported to out-profiling/. Its bundler cache is
 // one of its own (scripts/runtime/bundler-cache.mjs).
 const profiling = process.env.OPENPROGRAM_WEB_PROFILING === "1";
-const liveDev = process.env.OPENPROGRAM_WEB_DEV_LIVE === "1";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Static export: `next build` emits plain HTML/JS/CSS into apps/web/out/,
   // served by the Python worker (single-port architecture — see
-  // docs/reference/design/cli/single-port.html). Live Dev mode disables static
-  // export so `next dev` serves HMR over the Dev worker proxy.
-  ...(liveDev ? {} : { output: "export" }),
+  // docs/reference/design/cli/single-port.html).
+  output: "export",
   // Required for `output: "export"` on Next 15 (no Image Optimization server).
   images: { unoptimized: true },
   reactStrictMode: false,
@@ -68,7 +66,7 @@ const nextConfig = {
   // so a stray lint warning does not block the worker's frontend export.
   // Always defined, so the production build inlines "0" and drops the marks.
   env: { NEXT_PUBLIC_OPENPROGRAM_PROFILING: profiling ? "1" : "0" },
-  ...(profiling ? { distDir: "out-profiling" } : liveDev ? { agentRules: false } : {}),
+  ...(profiling ? { distDir: "out-profiling" } : {}),
   turbopack: {
     root: repository,
     // The renderer of the Agents' characters runs our frame loop instead of its own.

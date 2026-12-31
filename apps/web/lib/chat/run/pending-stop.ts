@@ -11,77 +11,23 @@ import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 import type { RunningTask } from "@/lib/session-store/types";
 
-/** The same Stop owns both the provisional target and the queue wait.
- * An ACK, run event or snapshot may be the first to supply the execution. */
-export interface StopHold {
-  executionId?: string;
-  targetMessageId?: string;
-  intent?: (typeof sendStops)[string];
-  asked?: boolean;
-  timer?: ReturnType<typeof setTimeout>;
-  check?: ReturnType<typeof setTimeout>;
-}
-const holds = new Map<string, StopHold>();
-export const stopHolds: ReadonlyMap<string, StopHold> = holds;
-
-export function startStopHold(sid: string, executionId?: string): StopHold {
-  const task = useSessionStore.getState().runningTasks[sid];
-  const intent = executionId ? undefined : sendStops[sid];
-  const prior = holds.get(sid);
-  if (prior) finishStopHold(sid);
-  const hold: StopHold = {
-    executionId: executionId || undefined,
-    targetMessageId: intent?.targetMessageId || task?.msg_id || undefined,
-    intent,
-  };
-  holds.set(sid, hold);
-  return hold;
-}
-
 /** A refusal or terminal receipt can arrive before Stop has an execution
- * to address. Retire only the hold created for that specific send. */
+ * to address. Retire only the Stop of that specific send. */
 export function finishStoppedSend(sid: string, requestId: string, executionId?: string): boolean {
-  const hold = holds.get(sid);
-  // Stop may follow a broadcast that already named the execution. This
-  // hold has an execution instead of a provisional request intent.
-  if (hold?.executionId && executionId) {
-    if (hold.executionId !== executionId) return false;
-    return finishStopHold(sid, { execution_id: executionId });
-  }
-  // A matching run broadcast can bind the intent to an execution before
-  // the receipt. The hold retains the intent after the optimistic UI drops it.
-  const stopped = sendStops[sid] ?? hold?.intent;
-  if (!requestId || stopped?.clientRequestId !== requestId) return false;
-  if (hold && (hold.intent !== stopped || (hold.executionId && hold.executionId !== executionId))) return false;
-  finishStopHold(sid);
-  if (sendStops[sid] === stopped) delete sendStops[sid];
+  // A matching run broadcast can bind the Stop to an execution before the receipt.
+  if (stoppingExecution(sid, executionId)) return true;
+  if (!requestId || sendStops[sid]?.clientRequestId !== requestId) return false;
+  delete sendStops[sid];
   return true;
 }
 
-/** A named clear must refer to the held operation. An authoritative idle
- * snapshot can also retire an unbound reservation. Avoid a delayed module
- * import here: a new Stop can replace the old one in the same event loop. */
-export function finishStopHold(sid: string, cleared?: ClearedTaskIdentity): boolean {
-  const hold = holds.get(sid);
-  if (!hold) return true;
-  if (cleared) {
-    if (hold.executionId && cleared.execution_id) {
-      if (hold.executionId !== cleared.execution_id) return false;
-    } else if (hold.targetMessageId) {
-      if (hold.targetMessageId !== cleared.msg_id) return false;
-    } else if (hold.executionId || hold.intent?.clientRequestId) {
-      return false;
-    }
-  }
-  if (hold.timer !== undefined) clearTimeout(hold.timer);
-  if (hold.check !== undefined) clearTimeout(hold.check);
-  holds.delete(sid);
-  // An idle snapshot taken before the ACK does not settle a local send.
-  if (hold.intent && sendStops[sid] === hold.intent
-    && (!hold.intent.clientRequestId || hold.intent.clientRequestId !== getPendingUserRequestId(sid))) {
-    delete sendStops[sid];
-  }
-  return true;
+/** The turn a Stop waited to address has ended (`cleared` names it), or the
+ * conversation is idle. A send without its ACK is not settled by either. */
+export function endPendingStop(sid: string, cleared?: ClearedTaskIdentity): void {
+  const stopped = sendStops[sid];
+  if (!stopped || (cleared && (!cleared.msg_id || stopped.targetMessageId !== cleared.msg_id))
+    || (stopped.clientRequestId && stopped.clientRequestId === getPendingUserRequestId(sid))) return;
+  delete sendStops[sid];
 }
 
 function sendOnSocket(payload: unknown): boolean {
@@ -113,11 +59,6 @@ export function bindPendingStop(
   } else if (source !== "ack") {
     return "unrelated";
   }
-  const hold = holds.get(sid);
-  if (hold?.intent === stopped) {
-    if (task.msg_id) hold.targetMessageId = task.msg_id;
-    if (eid) hold.executionId = eid;
-  }
   if (!eid) {
     // An ACK can give us the message before it gives us the execution.
     if (task.msg_id) stopped.targetMessageId = task.msg_id;
@@ -130,7 +71,6 @@ export function bindPendingStop(
   const commandId = stopped.commandId || crypto.randomUUID();
   const version = task.status_version ?? 0;
   if (!stopped.commandId && !sendExecutionCancel(sendOnSocket, eid, version, commandId)) {
-    if (hold?.intent === stopped) finishStopHold(sid);
     sayStopNotSent();
     return "failed";
   }

@@ -198,7 +198,6 @@ def lookup_model(ref: Any) -> Model:
     value = ref.strip()
     if value.startswith(REF_PREFIX):
         value = value[len(REF_PREFIX):]
-    value = unflat(value) or value
     value = unaliased(value) or value
     value = undashed(value) or value
     from openprogram.models.providers.catalog.models import get_model, split_model_ref
@@ -237,39 +236,6 @@ def searches(model: Model) -> bool:
         return False
 
 
-def ref_searches(ref: str) -> bool:
-    """:func:`searches` for the model ``ref`` names; False for one not set up."""
-    try:
-        return searches(resolve_model(ref))
-    except GatewayError:
-        return False
-
-
-#: Stands for each slash of a model ref in its flat spelling (magpie
-#: ``provider.FlatSep``): MiniMax Code takes a model under a custom provider
-#: only with one slash in the whole, so ``deepseek/deepseek-chat`` is written
-#: there as ``deepseek~deepseek-chat`` and taken back here.
-FLAT_SEP = "~"
-
-
-def flat_id(ref: str) -> str:
-    """``ref`` with no slash in it (magpie ``FlatID``)."""
-    return ref.replace("/", FLAT_SEP)
-
-
-def unflat(value: str) -> str:
-    """The enabled model whose flat spelling is ``value``, when exactly one
-    has it; ``""`` for any other (magpie ``Unflat``). An id with a slash, or
-    with no tilde, is never a flat one."""
-    if FLAT_SEP not in value or "/" in value:
-        return ""
-    try:
-        found = {row["id"] for row in enabled_model_refs() if flat_id(row["id"]) == value}
-    except Exception:  # noqa: BLE001 - no catalog: read as written
-        return ""
-    return found.pop() if len(found) == 1 else ""
-
-
 def unaliased(value: str) -> str:
     """The enabled model an alias Claude Desktop or Claude Code's discovery
     is shown it by stands for (``anthropic/openprogram-<n>``, magpie
@@ -299,8 +265,7 @@ def undashed(value: str) -> str:
 
 def stop_list(value: Any) -> list[str] | None:
     """A client's stop sequences (Chat's ``stop``, Anthropic's
-    ``stop_sequences``, Gemini's ``stopSequences``, Ollama's
-    ``options.stop``) as a list: one string is one sequence; empty ones and
+    ``stop_sequences``, Gemini's ``stopSequences``) as a list: one string is one sequence; empty ones and
     other values are dropped (magpie ``cRequest.Stop``)."""
     if isinstance(value, str):
         return [value] if value else None

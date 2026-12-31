@@ -11,7 +11,13 @@ def test_it_waits_until_turned_on_and_follows_changes(monkeypatch):
     ran, on = [], False
     monkeypatch.setattr(own_computers, "SETTLE_SECONDS", 0.01)
     monkeypatch.setattr(own_computers, "_is_on", lambda _machine: on)
-    monkeypatch.setattr(own_computers, "_run", ran.append)
+
+    def run(machine: str) -> None:
+        ran.append(machine)
+        if len(ran) == 2:
+            changes.signal("settings")  # The person changes another setting while the two are compared.
+
+    monkeypatch.setattr(own_computers, "_run", run)
 
     async def until(count: int) -> None:
         for _ in range(500):
@@ -31,13 +37,15 @@ def test_it_waits_until_turned_on_and_follows_changes(monkeypatch):
         changes.signal("own.computers")
         await until(1)
         await asyncio.sleep(0.1)
-        assert len(ran) == 1, "what a run writes does not start the next one"
+        assert len(ran) == 1
         changes.signal("settings")
-        await until(2)
+        await until(3)
+        await asyncio.sleep(0.1)
+        assert len(ran) == 3, "once more for the change made meanwhile, and no more"
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         changes.signal("settings")
         await asyncio.sleep(0.1)
-        assert len(ran) == 2
+        assert len(ran) == 3
 
     asyncio.run(connected())

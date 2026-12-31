@@ -6,7 +6,7 @@
 <thead><tr><th scope="col">Key</th><th scope="col">Action</th><th scope="col">Destination</th></tr></thead>
 <tbody>
 <tr><th scope="row">Enter</th><td>Steer</td><td>The exact active execution, at a supported safe point</td></tr>
-<tr><th scope="row">Cmd/Ctrl+Enter</th><td>Queue</td><td>One follow-up after the preceding turn ends</td></tr>
+<tr><th scope="row">Cmd/Ctrl+Enter</th><td>Queue</td><td>One follow-up after the preceding turn ends, also when no page is open</td></tr>
 <tr><th scope="row">Stop</th><td>Cancel</td><td>The composer's button for as long as the run lasts, and Esc; neither action above cancels</td></tr>
 </tbody>
 </table>
@@ -43,30 +43,29 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Entry kept until</th><td>A matching applied receipt confirms the user message is persisted; safe-point admission alone stays applying</td></tr>
-<tr><th scope="row">Command carries</th><td>Only message, exact execution identity, version, idempotency key. No permissions, models, tools or program changes</td></tr>
-<tr><th scope="row">Before posting</th><td>Keep the command ID, execution ID, action and expected version. Only the initial POST needs the payload.</td></tr>
-<tr><th scope="row">Lost acknowledgement</th><td>Keep the row visible. Confirm using a read of the original command ID, scoped to the conversation. An unknown outcome never authorizes another POST or ordinary delivery of that instruction. After the session is idle, an unconfirmed row does not block independent messages.</td></tr>
-<tr><th scope="row">Confirmation</th><td>One per row, asked again when its execution changes (<code translate="no">op:execution-update</code>), the session's run slot changes or the socket reopens; a transport failure or a receipt still pending after its turn left the slot waits on a timer, doubling to 30 s. A definitive receipt clears it</td></tr>
-<tr><th scope="row">Stale-version rejection</th><td>A direct rejection permits one new command against a fresh snapshot of the same execution. A receipt read cannot issue another command.</td></tr>
-<tr><th scope="row">Target</th><td>Bound when the user asks. A version retry refreshes the version and cannot select a replacement execution</td></tr>
-<tr><th scope="row">Unsupported or ended</th><td>Entry stays queued; idle reconciliation drains normal follow-ups FIFO. At execution end undelivered steering is rejected, and rows can resume queuing</td></tr>
-<tr><th scope="row">Stop</th><td>Keeps an in-flight instruction as an unsent draft, even before admission. An uncertain command stays immutable until a definitive receipt; Stop cannot erase it or allow ordinary dispatch</td></tr>
+<tr><th scope="row">Who hands it over</th><td>The Worker, for a message sent with <code translate="no">wait</code> and <code translate="no">now</code>: see <a href="#waiting-start">When it starts</a>.</td></tr>
+<tr><th scope="row">Command carries</th><td>Only message, files, exact execution identity, version, idempotency key. No permissions, models, tools or program changes</td></tr>
+<tr><th scope="row">Kept until</th><td>A matching applied receipt confirms the user message is persisted; safe-point admission alone stays applying</td></tr>
+<tr><th scope="row">Lost answer to the command</th><td>Confirm with a read of the original command ID, scoped to the conversation. An unknown outcome never authorizes another command or an ordinary send of that message</td></tr>
+<tr><th scope="row">Target</th><td>The execution that runs on the branch of the message. A stale version permits one new command for the same execution, never for a replacement</td></tr>
+<tr><th scope="row">Unsupported or ended</th><td>The message waits for the next turn</td></tr>
+<tr><th scope="row">Stop</th><td>The message is kept and not sent until the person releases it</td></tr>
 <tr><th scope="row">Tools</th><td>A completed tool batch is never skipped because steering arrived</td></tr>
 <tr><th scope="row">Owner expiry</th><td>Cannot authorize a late input write. Execution closure resolves undelivered commands, even awaiting effect reconciliation</td></tr>
 </tbody>
 </table>
-<p class="note">Errors are visible; injected flags are always released after transport failure. References: <a href="https://learn.chatgpt.com/docs/prompting#steering-and-queuing">Codex prompting</a>, <a href="https://learn.chatgpt.com/docs/app-server#steer-an-active-turn">App Server steering</a>, which binds to the expected turn with no runtime overrides. OpenProgram uses its execution command service and safe points, with no second session inbox, message broker or provider-specific transport.</p>
+<p class="note">References: <a href="https://learn.chatgpt.com/docs/prompting#steering-and-queuing">Codex prompting</a>, <a href="https://learn.chatgpt.com/docs/app-server#steer-an-active-turn">App Server steering</a>, which binds to the expected turn with no runtime overrides. OpenProgram uses its execution command service and safe points, with no second session inbox, message broker or provider-specific transport.</p>
 
 <h2 id="branch-destination">Branch ownership</h2>
-<p>Each queued draft belongs to the conversation and branch selected at submission. The client captures both before resolving mentions. Switching branches holds that draft and its attachments while allowing the selected branch’s own queue to advance.</p>
+<p>Each message belongs to the conversation and branch selected at submission. The client captures both before resolving mentions. Switching branches does not change where it goes: the Worker starts it on its own branch, with that branch’s settings.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Event</th><th scope="col">Delivery rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">First turn</th><td>A new conversation sends <code translate="no">expected_branch_id: null</code>. Only the matching request’s acknowledgement or admission receipt can bind its pending drafts to <code translate="no">admitted_branch_id</code>. A late receipt leaves a newer selection intact.</td></tr>
+<tr><th scope="row">First turn</th><td>A new conversation sends <code translate="no">expected_branch_id: null</code>. Only the matching request’s acknowledgement or admission receipt can bind the messages still in the send queue to <code translate="no">admitted_branch_id</code>. A late receipt leaves a newer selection intact.</td></tr>
 <tr><th scope="row">Checkout</th><td>Wait for the <a href="#branch-read">new branch to be read</a>. Permission versions apply within one branch. Normal sends name the captured branch in <code translate="no">expected_branch_id</code>. A refusal, Stop or reconnect preserves this destination.</td></tr>
-<tr><th scope="row">Steering</th><td>Check the draft against the selected branch and the execution snapshot before posting or retrying. A command already submitted keeps its receipt identity across a switch.</td></tr>
-<tr><th scope="row">Recovery</th><td>Switch back to resume eligible drafts. A restored message with no known owner stays on hold until the user edits it and explicitly chooses “Queue on this branch”.</td></tr>
+<tr><th scope="row">Steering</th><td>Only the turn on the branch of the message reads it</td></tr>
+<tr><th scope="row">A client that keeps the queue itself, or a paired computer with an older Worker</th><td>The message is held while another branch is selected, and goes when its branch is selected again</td></tr>
+<tr><th scope="row">Recovery</th><td>A restored message with no known branch stays on hold until the user edits it and explicitly chooses “Queue on this branch”</td></tr>
 </tbody>
 </table>
 <p>In the terminal client, an answer or broadcast about another branch does not change the mode shown, and no mode is written while the selected branch is being read. An answer to a change that came after the terminal stopped waiting for it makes the terminal read the mode again.</p>
@@ -78,7 +77,7 @@
 <thead><tr><th scope="col">Between the confirmation and the answer to this read</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Reads of the branch left</th><td>Dropped with their timers. A late answer or error changes nothing</td></tr>
-<tr><th scope="row">Send, queue, permission, sandbox</th><td>Held back. The mode, its version and the sandbox of the branch left are not used</td></tr>
+<tr><th scope="row">New message, permission, sandbox</th><td>Held back. A message submitted before goes to its own branch. The mode, its version and the sandbox of the branch left are not used</td></tr>
 <tr><th scope="row">Draft, files, queued messages</th><td>Stay, and can be edited and removed</td></tr>
 <tr><th scope="row">Transcript updates</th><td>Ignored: the answer contains them</td></tr>
 <tr><th scope="row">Version arrows</th><td>Wait for the branch and its settings. When the user accepts a return to the original branch, restore the arrows and the result on the same row. Cancel the version switch timeout</td></tr>
@@ -88,20 +87,26 @@
 </table>
 <p class="note">Code: <code translate="no">lib/runtime-bridge/session/checkout.ts</code>, <code translate="no">lib/runtime-bridge/session/session-load.ts</code>, <code translate="no">lib/agents/branch-settings.ts</code>, all in <code translate="no">apps/web</code>.</p>
 
-<h2 id="reconciliation">Racing deliveries</h2>
+<h2 id="web-queue">Send queue of the web page</h2>
+<p>Everything the web page and the desktop window send takes a row in the send queue first: a message, a command the Worker runs, a prompt from Quick Entry. The row is stored, then written under its <code translate="no">client_request_id</code> with <code translate="no">wait: true</code>, and removed with the Worker’s answer. The page does not decide when a turn starts.</p>
 <table class="stack fixed">
-<thead><tr><th scope="col">Event</th><th scope="col">Queue behaviour</th></tr></thead>
+<thead><tr><th scope="col">Event</th><th scope="col">Row</th></tr></thead>
 <tbody>
-<tr><th scope="row">Refusal before acknowledgement</th><td>Only a matching <code translate="no">run_active</code> can requeue local text automatically. Ignore it after execution starts. A stopped message, files or recording require explicit retry. Check the active turn when a follow-up is waiting.</td></tr>
-<tr><th scope="row">Steering</th><td>Capture the intended turn before resolving attachments and mentions. A different execution or a local Stop keeps the instruction as a draft. After Stop, Enter queues a new follow-up until the server releases the turn. Recheck the queue if the socket reopened during mention resolution.</td></tr>
-<tr><th scope="row">Replacement</th><td>Remember a replacement observed during preparation, confirmation or retry, even if its own turn also ends before the receipt arrives. Store this fact with an outstanding command across reloads. A positive receipt still removes the delivered row.</td></tr>
-<tr><th scope="row">Confirming idle</th><td>When a server snapshot already shows completion, ask for the selected branch’s run state. Only an idle response or a matching clear releases the normal queue. If a follow-up arrives after the stop check found no queue, it can still request that check.</td></tr>
-<tr><th scope="row">Missing notification</th><td>A command accepted after its execution left the slot may have missed the last notification. Confirm it with the same command ID and backoff. Never convert an uncertain receipt into an ordinary chat message.</td></tr>
-<tr><th scope="row">Deferred snapshot</th><td>Check the frame sequence again when applying a deferred session load or run state. A newer start or clear takes precedence while the queue module loads.</td></tr>
-<tr><th scope="row">Withdrawal</th><td>A withdrawal holds a draft until the user saves an edit or retries. Closing the editor or reloading cannot send the original. Editing waits for attachment restoration.</td></tr>
-<tr><th scope="row">Conversation not read yet</th><td>A message queued before the page first read the conversation has no branch. It goes to the first branch the Worker names. It stays on hold if the user switched branch before that read.</td></tr>
+<tr><th scope="row"><code translate="no">chat_ack</code>, <code translate="no">chat_waiting</code>, <code translate="no">request_admitted</code>, or the message appears in the transcript or in the Worker’s list</th><td>Removed</td></tr>
+<tr><th scope="row">Another row of the conversation has no answer yet</th><td>Waits for that answer: one message at a time, in order. Conversations do not wait for each other</td></tr>
+<tr><th scope="row">No connection, or the Worker has not announced its capabilities</th><td>Waits. The composer is free</td></tr>
+<tr><th scope="row">A refusal</th><td>Stays, marked Not sent with the reason. Try again sends it as a new request. The rows behind it go on</td></tr>
+<tr><th scope="row">No answer: the connection closed, or 20 s passed</th><td>Marked Delivery unconfirmed. Sent again on the next connection, unchanged in every field. A command waits for the person instead: what it did cannot be told</td></tr>
+<tr><th scope="row">Stop pressed before the answer</th><td>Kept as Not sent, or on the Worker’s list as held</td></tr>
+<tr><th scope="row"><code translate="no">run_active</code> from a paired computer with an older Worker</th><td>Stays, and goes when that conversation’s run ends and its branch is selected</td></tr>
+<tr><th scope="row">The page has not read the conversation</th><td>The branch is the first one the Worker names. If the user switched branch before that, the row stays on hold</td></tr>
+<tr><th scope="row">The page is reloaded or the App restarts</th><td>A window that starts takes over the rows of windows that are gone</td></tr>
 </tbody>
 </table>
+<p>The bubble is drawn at once when the message can start now on the branch shown. Any other message is shown in the <a href="#queue-card">queue card</a> until its turn starts.</p>
+<p>Rows an earlier version stored are taken over: a row without a request id gets one before it is sent.</p>
+<p>For a row that was handed to a running turn, the page asks the Worker to withdraw that command: a message the turn has read is removed, a withdrawn one is sent, and one with an unknown outcome waits for the person.</p>
+<p class="note">Code: <code translate="no">lib/chat/send/send-queue.ts</code>, <code translate="no">lib/chat/send/queue-storage.ts</code>, <code translate="no">lib/chat/send/waiting-messages.ts</code>, <code translate="no">components/chat/composer/submit/send-chat-message.ts</code>, all in <code translate="no">apps/web</code>.</p>
 
 <h2 id="send-refusal">Refusal before the handler</h2>
 <p>A send has two identifiers. <code translate="no">client_request_id</code> names the message and stays when it is repeated unchanged. <code translate="no">request_id</code> names one transmission and is new for each write. The Worker answers a send that its handler did not take with one of three frames:</p>
@@ -116,13 +121,13 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">What the frame says</th><th scope="col">Client</th></tr></thead>
 <tbody>
-<tr><th scope="row">First transmission, code in <code translate="no">SEND_REFUSALS</code>: nothing ran</th><td>Say so at once in the fixed words of the code. Give the text and all files back once, beside anything typed since. Send nothing by itself. The next send is a new one</td></tr>
+<tr><th scope="row">First transmission, code in <code translate="no">SEND_REFUSALS</code>: nothing ran</th><td>Say so at once in the fixed words of the code. Keep the text and all files once: in the queue on the web page, back in the editor in the terminal client. Send nothing by itself. The next send is a new one</td></tr>
 <tr><th scope="row">Any other code: the turn may be running</th><td>Say that delivery is unconfirmed. The message keeps its <code translate="no">client_request_id</code></td></tr>
 <tr><th scope="row">A repeat, any code: an earlier transmission may be running</th><td>The same as any other code</td></tr>
 </tbody>
 </table>
 <ul>
-<li>The codes are <code translate="no">forbidden</code>, <code translate="no">invalid_request</code>, <code translate="no">machine_unreachable</code>, <code translate="no">ui_verification_active</code>, <code translate="no">unknown_action</code> and <code translate="no">worker_stopping</code>.</li>
+<li>The codes are <code translate="no">forbidden</code>, <code translate="no">invalid_request</code>, <code translate="no">machine_unreachable</code>, <code translate="no">unknown_action</code> and <code translate="no">worker_stopping</code>.</li>
 <li>The frame’s own <code translate="no">detail</code> or <code translate="no">message</code> is not shown: it can name access rights and other conversations.</li>
 <li>A file or recording that cannot be used refuses the message with <code translate="no">chat_response</code>. No turn is admitted and no message is stored.</li>
 <li>The SDK raises <code translate="no">TurnRefused</code> for a refusal and <code translate="no">RequestError</code> with <code translate="no">admission_unknown</code> for an unknown outcome. Print mode reports <code translate="no">not_started</code> and <code translate="no">admission_unknown</code>.</li>
@@ -139,7 +144,7 @@
 <tr><th scope="row">Queued, running, or waiting for a restart</th><td><code translate="no">request_admitted</code> reports the original execution, message, status and version. When known, <code translate="no">admitted_branch_id</code> identifies the branch that accepted the send.</td></tr>
 <tr><th scope="row">The ID is reused with different input</th><td><code translate="no">request_conflict</code> prevents the second delivery. Review the original message before submitting a corrected draft.</td></tr>
 <tr><th scope="row">Ended, its message or reply stored</th><td>The same, also after a Worker restart, and when they were deleted since: a retry removes the failed turn it replaces</td></tr>
-<tr><th scope="row">Ended without storing the message</th><td>Admission stores the message in its own transaction, so only an earlier version left such a turn. <code translate="no">send_not_saved</code> returns the content to its original branch. An explicit new send takes a new ID.</td></tr>
+<tr><th scope="row">Ended without storing the message</th><td>Admission stores the message in its own transaction, so only an earlier version left such a turn. <code translate="no">send_not_saved</code> refuses the send, and the client keeps the content. An explicit new send takes a new ID.</td></tr>
 <tr><th scope="row">Conversation deleted, or being deleted</th><td><code translate="no">session_deleted</code>, for a first send too. The conversation is not created again, and attachments stored for the send are removed</td></tr>
 </tbody>
 </table>
@@ -158,25 +163,24 @@
 </ul>
 <p class="note">A Worker that follows these rules lists <code translate="no">repeat_send</code> in its capabilities. Clients repeat an id only to such a Worker. Code: <code translate="no">websocket_actions/chat/turn_repeat.py</code>.</p>
 <h3 id="client-request-id">Request id in the web client</h3>
-<p>A message gets its id at the first submit. The id stays with the message in the queue, in the composer it came back to, and on the row that says Not sent.</p>
+<p>A message gets its id at the first submit, and is stored with it before its first write. The id stays with the message in the send queue and on the Worker’s list.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">What happened</th><th scope="col">Next send of the message</th></tr></thead>
 <tbody>
-<tr><th scope="row">Connection closed before the answer, an internal error that does not say whether the turn was admitted, or a refused repeat</th><td>Use the same ID for unchanged text, files, recording, branch and settings. A change of selected branch alone cannot redirect a returned draft.</td></tr>
+<tr><th scope="row">Connection closed before the answer, an internal error that does not say whether the turn was admitted, or a refused repeat</th><td>The same id, branch, text, files and settings as the first write, whatever was chosen since</td></tr>
 <tr><th scope="row"><a href="#send-refusal">Definite refusal</a>, or Stop pressed on the send</th><td>New id</td></tr>
-<tr><th scope="row">The server's row for the id arrives, or <code translate="no">request_admitted</code></th><td>Settle a matching copy in the same conversation and branch. Preserve an edited copy. Only a receipt that matches the execution and message can finish an already identified send.</td></tr>
-<tr><th scope="row">Conversation deleted</th><td>None: its queued messages are removed first, so the end of its run sends nothing</td></tr>
-<tr><th scope="row">The page is reloaded or closed before the answer</th><td>As for a closed connection. The text, files and id go back to the stored draft or queue row while the page closes; a crash can still lose them</td></tr>
-<tr><th scope="row">The server answers that it does not know the conversation, for example one of another computer that is not connected yet</th><td>The typed text and the queue stay. A queued message goes out only on Retry</td></tr>
+<tr><th scope="row">The message was edited after a write</th><td>New id. A receipt for the old one does not remove the edited row</td></tr>
+<tr><th scope="row">The server’s row for the id arrives, or <code translate="no">request_admitted</code></th><td>None: the row is removed. Only a receipt that matches the execution and message can finish an already identified send</td></tr>
+<tr><th scope="row">Conversation deleted</th><td>None: its rows are removed first, so the end of its run sends nothing</td></tr>
+<tr><th scope="row">The server answers that it does not know the conversation, for example one of another computer that is not connected yet</th><td>The typed text and the rows stay. A row goes out only on Try again</td></tr>
 </tbody>
 </table>
 <ul>
-<li>The Worker announces its capabilities before it reads the first command of a connection. A repeat submitted before the announcement waits in the queue.</li>
-<li>A Worker that announces no <code translate="no">repeat_send</code> gets a new id for every resend.</li>
-<li>The first send might already be running, regardless of whether the Worker supports repeating an ID. An unanswered draft cannot steer a turn or answer a pending request. It stays in the editor while a decision is open. The user can answer the request directly or edit the text to write a new reply.</li>
+<li>The Worker announces its capabilities before it reads the first command of a connection. A row submitted before the announcement waits.</li>
+<li>To a Worker that announces no <code translate="no">repeat_send</code>, nothing without an answer is sent again by itself, and Try again uses a new id.</li>
 <li>The first message of a New chat: when the server lists that conversation after the reconnect, the client reads it, and the stored row settles the send.</li>
 </ul>
-<p class="note">Code: <code translate="no">lib/chat/send/returned-sends.ts</code>, <code translate="no">lib/net/ws/worker-capabilities.ts</code>, both in <code translate="no">apps/web</code>.</p>
+<p class="note">Code: <code translate="no">lib/chat/send/send-request.ts</code>, <code translate="no">lib/net/ws/worker-capabilities.ts</code>, both in <code translate="no">apps/web</code>.</p>
 
 <h3 id="terminal-repeat">Repeat in the terminal client</h3>
 <p>The terminal client can repeat the same message with its original request ID, up to three writes in total. If delivery remains uncertain, the client keeps the message and its attachments available for editing.</p>
@@ -196,8 +200,10 @@
 </table>
 <p>Startup, <code translate="no">/resume</code>, branch changes and reconnection use the same <code translate="no">load_session</code> request tracking. Each retry has a fresh request ID. A late response to an earlier attempt cannot replace the selected branch or its permission settings. The queue waits for the current read to identify the branch and its running turn.</p>
 <p>A slash command keeps its queue position while the Worker expands it. If expansion fails, edit the original command and attachments in the queue. Removing or editing that row discards a late expansion. Retrying an unchanged message after a lost acknowledgement reuses the expanded text.</p>
+<p>While a turn runs, a message goes to the Worker at once with <code translate="no">wait: true</code>, one after the other in the order typed. Its row stays the terminal's own until the answer; then the row comes from the <a href="#waiting-list">list of the Worker</a>, which also has the messages of other devices for this branch. <code translate="no">↑</code> withdraws a message of that list, and its text and files go into the input only after the Worker has confirmed it.</p>
+<p>Only commands that the terminal carries out itself wait in the terminal for the end of the turn. A Worker without <code translate="no">waiting_messages</code> answers <code translate="no">run_active</code>: the message stays in the terminal and is sent again after the turn.</p>
 <p><code translate="no">/exit</code>, <code translate="no">/quit</code> and two presses of Ctrl-C leave in each of these states. Messages that no Worker is known to have, the queue included, are kept as the conversation's draft; a conversation no Worker is known to have leaves its text to the next new one.</p>
-<p class="note">Code: <code translate="no">repl/turnLifecycle.ts</code>, <code translate="no">repl/sentMessage.ts</code>, <code translate="no">repl/useTurnQueue.ts</code>, <code translate="no">repl/useWsEvents.ts</code>, all in <code translate="no">apps/cli/src/screens</code>.</p>
+<p class="note">Code: <code translate="no">repl/turnLifecycle.ts</code>, <code translate="no">repl/sentMessage.ts</code>, <code translate="no">repl/useTurnQueue.ts</code>, <code translate="no">repl/useWaitingMessages.ts</code>, <code translate="no">repl/useWsEvents.ts</code>, all in <code translate="no">apps/cli/src/screens</code>.</p>
 
 <h3 id="send-errors">Errors that answer a send</h3>
 <p>The terminal client and the iPhone app give every transmission a new <code translate="no">request_id</code>. A repeat keeps the <code translate="no">client_request_id</code> within its conversation. An error frame answers an unacknowledged send only if all of these match:</p>
@@ -218,32 +224,117 @@
 <p>After <code translate="no">request_pending</code> both ask again when <code translate="no">retry_after_ms</code> has passed: the terminal client once, which counts as an attempt, and the iPhone app after every such answer, which does not count.</p>
 <p class="note">Code: <code translate="no">repl/sendRefusal.ts</code> and <code translate="no">TelegramWorld.swift</code>.</p>
 
-<h2 id="restart-undecided">Queue after a Worker restart</h2>
-<p>A restarted Worker decides some seconds after its start whether an interrupted turn goes on. No turn is reported running until then, but a message sent in that time replaces the interrupted turn. <code translate="no">session_loaded</code> and <code translate="no">run_state</code> therefore carry <code translate="no">restart_undecided: true</code> until the decision, and leave the field out otherwise.</p>
+<h2 id="waiting-messages">Messages kept by the Worker</h2>
+<p>A <code translate="no">chat</code> command with <code translate="no">wait: true</code> and a <code translate="no">client_request_id</code> whose branch is busy is kept by the Worker. The Worker starts it when the branch is free, also when no client is connected and after a restart. Without <code translate="no">wait</code>, a busy branch is answered <code translate="no">run_active</code>. A Worker that does this has the capability <code translate="no">waiting_messages</code>.</p>
+<h3 id="waiting-send">The send and its answers</h3>
 <table class="stack fixed">
-<thead><tr><th scope="col">Event</th><th scope="col">Queue in the web and terminal clients and in the iPhone app</th></tr></thead>
+<thead><tr><th scope="col">Answer</th><th scope="col">When</th></tr></thead>
 <tbody>
-<tr><th scope="row">A load or run state with the field</th><td>Waits</td></tr>
-<tr><th scope="row">The decision: the turn is continued, replaced, expired or given up</th><td>The Worker sends every client a <code translate="no">run_state</code> without the field. The queue follows the continued turn to its end, or goes on at once</td></tr>
-<tr><th scope="row">A message submitted by hand</th><td>Is sent at once and replaces the interrupted turn. On the iPhone it goes behind the messages already waiting, if there are any</td></tr>
-<tr><th scope="row">A load answered before the restarted Worker looked for interrupted turns names one as running</th><td>The queue waits for that turn. The Worker sends every client a <code translate="no">run_state</code> once it is known whether the turn goes on; one that names no such run ends it, and the terminal client loads the conversation again</td></tr>
-<tr><th scope="row">The decision is not heard</th><td>Both clients ask for run state after 15 seconds. After 60 seconds without an answer, the terminal requests a fresh conversation read and waits for it. The web client resumes its queue.</td></tr>
-<tr><th scope="row">The Worker sends no such field</th><td>As for a session that is idle or running</td></tr>
+<tr><th scope="row"><code translate="no">chat_ack</code></th><td>The branch was free: the turn starts</td></tr>
+<tr><th scope="row"><code translate="no">chat_waiting</code></th><td>The message is kept. <code translate="no">message</code> is its entry. A repeat with the same input has the same answer while it waits</td></tr>
+<tr><th scope="row"><code translate="no">request_admitted</code></th><td>A repeat of a message that has started or that the running turn has read</td></tr>
+<tr><th scope="row"><code translate="no">request_withdrawn</code></th><td>A repeat of a message that was withdrawn. Nothing is sent</td></tr>
+<tr><th scope="row"><code translate="no">waiting_full</code></th><td>50 messages wait in the conversation already</td></tr>
+<tr><th scope="row"><code translate="no">run_active</code></th><td>The conversation is not created yet, or the message cannot be kept. The client keeps it</td></tr>
+</tbody>
+</table>
+<p>The message goes to the branch in <code translate="no">branch_id</code>, else to the one in <code translate="no">expected_branch_id</code>, also when another branch was selected since. A command that starts no turn, such as <code translate="no">/goal pause</code>, never waits: it runs at once. <code translate="no">/skill</code>, <code translate="no">/task</code>, <code translate="no">/merge</code> and commands that start a turn wait like a message.</p>
+<h3 id="waiting-list">The list</h3>
+<p>Each change goes to every client as <code translate="no">waiting_messages</code>: the whole list in its order, with a <code translate="no">revision</code>. <code translate="no">session_loaded</code> has both in its field <code translate="no">waiting_messages</code>. A client ignores a list with a lower revision than the one it shows.</p>
+<p>The <code translate="no">id</code> of an entry is the <code translate="no">client_request_id</code> of its send. The message in the transcript carries it too, so a client hides an entry that the transcript already shows. <code translate="no">compare</code> names the models of a message sent to several.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">State</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">waiting</code></th><td><code translate="no">waits_for</code> says for what: <code translate="no">turn</code> (the branch is taken, or an earlier message goes first), <code translate="no">answer</code> (a question or an approval is open), <code translate="no">limit</code> (until the time in <code translate="no">until</code>), <code translate="no">archived</code>, <code translate="no">restart</code> (a restart has not decided about an interrupted turn). Without it, the message starts now</td></tr>
+<tr><th scope="row"><code translate="no">into_turn</code></th><td>The running turn is to read it at its next step</td></tr>
+<tr><th scope="row"><code translate="no">held</code></th><td>It does not start until the person releases it. <code translate="no">code</code> says why: <code translate="no">held</code>, <code translate="no">stopped</code>, <code translate="no">branch_gone</code>, <code translate="no">model_unavailable</code>, or the code its start was refused with; <code translate="no">note</code> is a sentence to show</td></tr>
+</tbody>
+</table>
+<h3 id="waiting-change">Changing a message</h3>
+<p><code translate="no">waiting_message</code> names the <code translate="no">id</code>, a <code translate="no">request_id</code> and what to <code translate="no">do</code>. The answer is the list with that <code translate="no">request_id</code>, and with <code translate="no">code</code> and <code translate="no">error</code> when nothing was changed.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col"><code translate="no">do</code></th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">edit</code></th><td>Without <code translate="no">text</code>, <code translate="no">files</code> and <code translate="no">attachments</code>: the message is open for editing and does not start until it is saved, released or the connection ends. With one of them: the new text, the paths of the files that stay, the files to add. It is saved and waits again</td></tr>
+<tr><th scope="row"><code translate="no">hold</code>, <code translate="no">release</code></th><td>Keep it from starting; let it wait again. <code translate="no">release</code> also gives up an edit</td></tr>
+<tr><th scope="row"><code translate="no">withdraw</code></th><td>Remove it</td></tr>
+<tr><th scope="row"><code translate="no">move</code></th><td>Put it before the message <code translate="no">before</code>; without that, at the end</td></tr>
+<tr><th scope="row"><code translate="no">now</code></th><td>The running turn reads it</td></tr>
+<tr><th scope="row"><code translate="no">start</code></th><td>It goes first and does not wait for a usage limit. An archived conversation is taken out of the archive</td></tr>
+</tbody>
+</table>
+<p>A message whose turn is starting is answered <code translate="no">waiting_message_gone</code>, one that the running turn has read <code translate="no">waiting_message_taken</code>. A caller with limited access changes only what it sent itself; else the answer is <code translate="no">forbidden</code>.</p>
+<h3 id="waiting-start">When it starts</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Several on a branch</th><td>In their order, one for each turn. One that is held or waits for a usage limit does not keep others back; one open for editing does</td></tr>
+<tr><th scope="row">Turns that nobody typed</th><td>A message that could start goes before a Goal’s next turn, a reminder and a notice of an agent</td></tr>
+<tr><th scope="row">A usage limit ended the turn</th><td>The continuation of that turn goes first</td></tr>
+<tr><th scope="row">The turn failed for want of a key, credit or sign-in</th><td>Every message waiting for the branch is held as <code translate="no">model_unavailable</code>, with one notice; each would fail the same way. One the person releases starts</td></tr>
+<tr><th scope="row">Settings</th><td>Those it was sent with. One changed since has its new value, the working folders, Web search and the knowledge collections included</td></tr>
+<tr><th scope="row">Files</th><td>Kept in the conversation when the message is sent or edited, also one attached by its path in a conversation on an SSH host</td></tr>
+<tr><th scope="row">A turn of another process has the branch, for example <code translate="no">openprogram --print --standalone</code></th><td>The Worker looks every two seconds whether it has ended</td></tr>
+<tr><th scope="row">The start fails</th><td>Tried again after growing pauses, eight times at most, then held. A command that has run, such as <code translate="no">/goal</code> with an objective, is not run again: only the message it sends is</td></tr>
+<tr><th scope="row">The start is refused, for example a file is gone</th><td>Held. The person is notified</td></tr>
+<tr><th scope="row">Stop of the turn</th><td>Waiting messages stay. One that the turn was to read is held</td></tr>
+<tr><th scope="row">Stop that names the <code translate="no">client_request_id</code></th><td>That message is held</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions stop</code></th><td>All of the conversation are held</td></tr>
+<tr><th scope="row"><code translate="no">now: true</code> with <code translate="no">wait</code>, or <code translate="no">do: now</code></th><td>Handed to the running turn as <code translate="no">execution.steer</code>. If the turn ends without reading it, or cannot (a command, more than 4,096 characters, an agent without steering), it starts the next turn</td></tr>
+<tr><th scope="row">A paired computer with an older Worker</th><td>Ignores <code translate="no">wait</code> and <code translate="no">now</code>, answers <code translate="no">run_active</code>. A message meant for the running turn becomes the next one</td></tr>
+</tbody>
+</table>
+<h3 id="waiting-once">Exactly once</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">The Worker ends</th><th scope="col">What the next one finds</th></tr></thead>
+<tbody>
+<tr><th scope="row">While the message waits</th><td>Its entry in the document <code translate="no">waiting.json</code> of the conversation</td></tr>
+<tr><th scope="row">While its turn is admitted</th><td>The entry is <code translate="no">starting</code>. The execution store has one execution for a request id: with one, the entry leaves the list; without, it waits again</td></tr>
+<tr><th scope="row">While it is handed to the running turn</th><td>The entry names the command, which is written after it. The status of the command says whether the turn has read the message</td></tr>
+</tbody>
+</table>
+<h3 id="waiting-iphone">In the iPhone app</h3>
+<p>While it is connected, the app sends every message at once with <code translate="no">wait: true</code>, plain text also with <code translate="no">now: true</code>. It keeps only what the Worker does not have yet. The list is Telegram's screen for scheduled messages, on every phone and for the messages of every device.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Event</th><th scope="col">What the app does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">chat_waiting</code></th><td>The message keeps the clock of a message being sent, until the transcript has a row with its <code translate="no">client_request_id</code></td></tr>
+<tr><th scope="row">An entry of this phone gets the state <code translate="no">held</code></th><td>The message is marked as not sent, and an alert shows its <code translate="no">note</code>, if there is one. Sending it again is <code translate="no">start</code></td></tr>
+<tr><th scope="row">An entry leaves the list and no row comes within 2 seconds</th><td>The app repeats the send under the same id. After <code translate="no">request_admitted</code> the message is shown as sent, after <code translate="no">request_withdrawn</code> it is removed</td></tr>
+<tr><th scope="row">The message is deleted in the conversation while it waits</th><td><code translate="no">withdraw</code>. If it has started, it stays as a sent message</td></tr>
+<tr><th scope="row">Edit, Send Now, Delete in the list</th><td><code translate="no">edit</code>; <code translate="no">now</code>, or <code translate="no">start</code> for a message that waits for no turn; <code translate="no">withdraw</code></td></tr>
+<tr><th scope="row">No connection, or the message before has no answer</th><td>The app keeps the message, in order and under its id, for 24 hours at most</td></tr>
+<tr><th scope="row">A Worker without <code translate="no">waiting_messages</code></th><td>The app keeps the message until the turn is over. After <code translate="no">run_active</code> it asks for the run state</td></tr>
+</tbody>
+</table>
+<p class="note">Code: <code translate="no">websocket_actions/chat/waiting.py</code> and <code translate="no">state/store/session/waiting_messages.py</code>. In the iPhone app: <code translate="no">TelegramWaiting.swift</code> and <code translate="no">TelegramWorld.swift</code>. The notice loop (<code translate="no">runtime/jobs/notices.py</code>) looks after each signal and when a limit resets.</p>
+
+<h2 id="restart-undecided">Messages after a Worker restart</h2>
+<p>A restarted Worker decides some seconds after its start whether an interrupted turn goes on. No turn is reported running until then. <code translate="no">session_loaded</code> and <code translate="no">run_state</code> therefore carry <code translate="no">restart_undecided: true</code> until the decision, and leave the field out otherwise.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Event</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">A message sent with <code translate="no">wait</code></th><td>The Worker keeps it until the decision (<code translate="no">waits_for: restart</code>), so no client holds it back</td></tr>
+<tr><th scope="row">A message sent without <code translate="no">wait</code></th><td>Starts at once and replaces the interrupted turn</td></tr>
+<tr><th scope="row">The decision: the turn is continued, replaced, expired or given up</th><td>The Worker sends every client a <code translate="no">run_state</code> without the field</td></tr>
+<tr><th scope="row">A load answered before the restarted Worker looked for interrupted turns names one as running</th><td>The Worker sends every client a <code translate="no">run_state</code> once it is known whether the turn goes on; one that names no such run ends it, and the terminal client loads the conversation again</td></tr>
+<tr><th scope="row">The iPhone app with a Worker that keeps no messages</th><td>The app keeps the message; the field counts as a running turn</td></tr>
 </tbody>
 </table>
 <p>The Worker reports the field for 120 s at most when no pass decides, and not at all for an intent that only the user can resolve, or for scheduled work and check-ins, which a message does not replace.</p>
-<p class="note">Code: <code translate="no">runtime/execution/recovery/restart.py</code>, <code translate="no">websocket_actions/session/run_state.py</code>, <code translate="no">lib/chat/send/send-queue.ts</code>, <code translate="no">TelegramWorld.swift</code>.</p>
+<p class="note">Code: <code translate="no">runtime/execution/recovery/restart.py</code>, <code translate="no">websocket_actions/session/run_state.py</code>, <code translate="no">TelegramWorld.swift</code>.</p>
 
 <h2 id="queue-card">Queue card</h2>
-<p>One raised card docked above the input box. The heading counts rows and how many join this turn, and collapses the card.</p>
+<p>One raised card docked above the input box. It shows the Worker’s list for the selected branch, the same on every device, then the rows the Worker has not taken. The heading counts both and how many join this turn, and collapses the card.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Row part</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Tag</th><td>This turn (steer in flight), Next turn (waiting), Not sent or Unconfirmed (after a failure)</td></tr>
+<tr><th scope="row">Tag</th><td>This turn, Next turn, Starting, Usage limit, Archived, On hold, or Not sent for a message on the Worker’s list; Sending, Waiting for connection, Not sent or Delivery unconfirmed for one it has not taken. A sentence below says what it waits for or why it was not sent</td></tr>
 <tr><th scope="row">Text</th><td>First line; clicking expands the full message and attachments</td></tr>
-<tr><th scope="row">Actions, on hover or keyboard focus</th><td>Add to this turn (non-cancelling), retry, edit, removal when delivery is not uncertain</td></tr>
-<tr><th scope="row">Clear all</th><td>One write removing every row except those being delivered or edited, so it never drains a row about to go</td></tr>
-<tr><th scope="row">Limits</th><td>Attachments keep their draft behavior; steering accepts text up to 4,096 Unicode code points</td></tr>
+<tr><th scope="row">Actions, on hover or keyboard focus</th><td>Add to this turn (non-cancelling), retry or send now, edit, remove. Each sends one <code translate="no">waiting_message</code>. When the Worker refuses the change, a notice says why</td></tr>
+<tr><th scope="row">Order</th><td>Drag a row, or Alt+↑ and Alt+↓, for messages on the Worker’s list</td></tr>
+<tr><th scope="row">Editing</th><td>The message is open for editing at the Worker, so it does not start. When it started or was removed meanwhile, the editor keeps the text and offers to send it as a new message. Closing the editor releases the message</td></tr>
+<tr><th scope="row">Clear all</th><td>Removes every row except those being sent or edited, from the last to the first, so none starts that is about to go</td></tr>
 </tbody>
 </table>
 
@@ -251,17 +342,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Data</th><th scope="col">Where</th></tr></thead>
 <tbody>
-<tr><th scope="row">Queue entries with their request ids</th><td><code translate="no">localStorage</code>, per window; restored after a reload. A message leaves the store just before it is sent</td></tr>
-<tr><th scope="row">Attachments of the composer and the queue</th><td>IndexedDB keeps file data until delivery is confirmed or the draft is removed. The queue stores the ordered attachment IDs alongside the message. After a reload or window change, the client verifies the complete set before sending. A failed read keeps the reference and allows later messages through. Retry reads the files again. Editing requires replacement files.</td></tr>
-<tr><th scope="row">Request id of a returned, unanswered draft</th><td><code translate="no">localStorage</code>, up to 50; removed when the draft is sent or settled</td></tr>
-<tr><th scope="row">Refused recording</th><td>Keep the recording reference and its display marker with the draft. Explicit retry sends the recording with the message, using the original request ID if delivery is uncertain. The command to add text to a running turn cannot send recordings.</td></tr>
-<tr><th scope="row">Pending text steering receipts, stopped or ended steering drafts</th><td>Same-window session storage; restored on refresh without replaying chat; best-effort, not a second command log</td></tr>
-<tr><th scope="row">Pending steering receipts</th><td>Store the command identity alongside the row. Read the compact receipt without the payload, actor or result. Verify the command, execution, action, expected version and status. The same authorization governs full and compact reads.</td></tr>
+<tr><th scope="row">Messages the Worker keeps</th><td>The document <code translate="no">waiting.json</code> of the conversation. The page keeps no copy across a reload</td></tr>
+<tr><th scope="row">Rows of the web send queue with their request ids</th><td><code translate="no">localStorage</code>, per window, from the submit to the Worker’s answer; a row without an answer also keeps the settings it was sent with</td></tr>
+<tr><th scope="row">Attachments of the composer and the send queue</th><td>IndexedDB keeps file data until the Worker has the message or it is removed. The queue stores the ordered attachment IDs alongside the message. After a reload or window change, the client verifies the complete set before sending. A failed read keeps the reference and allows later messages through. Try again reads the files again. Editing requires replacement files.</td></tr>
+<tr><th scope="row">Recording</th><td>The row keeps the recording reference and its display marker. A repeat sends the recording with the message</td></tr>
 <tr><th scope="row">Accepted command</th><td>Server, canonical acceptance</td></tr>
 <tr><th scope="row">Applied input</th><td>Persisted user message</td></tr>
 </tbody>
 </table>
-<p class="note">Pending steering cannot drain as ordinary messages until resolved. A steer settles when a read or transcript update delivers a row carrying its command id; after a read, unresolved commands are confirmed with their original identity.</p>
 
 <h2 id="history">History</h2>
 <ul>
@@ -277,31 +365,33 @@
 <ul>
 <li>Two queued follow-ups each start after the preceding turn ends.</li>
 <li>Text added while a tool runs: same execution and tool continue; the instruction reaches later model context.</li>
-<li>A lost acknowledgement or reload with attachments confirms by ID, with one initial POST. A mismatched or unavailable receipt cannot release the instruction.</li>
+<li>A lost acknowledgement or a reload repeats the same message under its id, with its files, and it runs once.</li>
 <li>Ended, unavailable and unsupported targets retain input and report state.</li>
 <li>Scope switching cannot steer another conversation.</li>
 </ul>
 <table class="stack">
 <thead><tr><th scope="col">Boundary</th><th scope="col">Behavior</th><th scope="col">Regression</th></tr></thead>
 <tbody>
-<tr><th scope="row">Input preparation</th><td>Expanded paste, attachments, 4,096 code points</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
-<tr><th scope="row">Target ownership</th><td>Session identity; snapshot replacement; same-execution version retry</td><td><code translate="no">submit-reliability.test.mjs</code>, <code translate="no">test_execution_cursor_auth_audit.py</code></td></tr>
-<tr><th scope="row">Duplicate and uncertain commands</th><td>One submission and bounded backoff for receipt reads</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
-<tr><th scope="row">Stop before admission</th><td>Snapshot and version-rejection races retain the draft</td><td><code translate="no">submit-reliability.test.mjs</code></td></tr>
-<tr><th scope="row">Stop while sending</th><td>Busy and terminal refusals, delayed cancellation receipts, earlier idle state, duplicate events, recovery of queued drafts and recordings</td><td><code translate="no">provisional-send.test.mjs</code></td></tr>
-<tr><th scope="row">Refresh and storage</th><td>Accepted, lost ACK and stopped commands; confirmation by ID; storage denial</td><td><code translate="no">test_queue_steer.py</code>, <code translate="no">submit-reliability.test.mjs</code></td></tr>
+<tr><th scope="row">Input preparation</th><td>Expanded paste, mentions, attachments, commands, the branch and conversation at submission</td><td><code translate="no">submit-reliability.test.mjs</code>, <code translate="no">send-preparation.test.mjs</code></td></tr>
+<tr><th scope="row">Web send queue</th><td>Order, stored before the write, refusal, rows of an earlier version, a Worker that keeps no messages</td><td><code translate="no">send-queue.test.mjs</code>, <code translate="no">queue-storage.test.mjs</code>, <code translate="no">queued-attachments-persist.test.mjs</code></td></tr>
+<tr><th scope="row">Queue card</th><td>The Worker’s list, an older revision, editing a message that has gone, order, Clear all</td><td><code translate="no">queued-messages.test.mjs</code></td></tr>
+<tr><th scope="row">Target ownership</th><td>Session identity; snapshot replacement</td><td><code translate="no">test_execution_cursor_auth_audit.py</code></td></tr>
+<tr><th scope="row">Stop while sending</th><td>Busy and terminal refusals, delayed cancellation receipts, earlier idle state, duplicate events</td><td><code translate="no">provisional-send.test.mjs</code></td></tr>
 <tr><th scope="row">Streaming</th><td>Text, reasoning and silent wait interrupt; partial content survives</td><td><code translate="no">test_streaming_steer.py</code></td></tr>
 <tr><th scope="row">Tools and pause</th><td>Whole tool batch completes; paused inputs enter continuation</td><td><code translate="no">test_safe_points.py</code>, <code translate="no">test_continue_step_steer.py</code></td></tr>
 <tr><th scope="row">Durable commands</th><td>Accepted order, idempotency, checkpoint rollback, owner expiry</td><td><code translate="no">test_safe_points.py</code>, <code translate="no">test_continue_step_steer.py</code></td></tr>
 <tr><th scope="row">Repeated send</th><td>While admitted, running, ended, and after a restart; message lost with the process; deleted conversation</td><td><code translate="no">test_repeated_and_deleted_sends.py</code></td></tr>
-<tr><th scope="row">Refusal before the handler</th><td>Every shared frame, on the first transmission and on a repeat; late, repeated and foreign frames</td><td><code translate="no">test_send_refusal_frames.py</code>, <code translate="no">test_turn_ownership.py</code>, <code translate="no">test_print_admission.py</code>, <code translate="no">returned-sends.test.mjs</code></td></tr>
+<tr><th scope="row">Refusal before the handler</th><td>Every shared frame, on the first transmission and on a repeat; late, repeated and foreign frames</td><td><code translate="no">test_send_refusal_frames.py</code>, <code translate="no">test_turn_ownership.py</code>, <code translate="no">test_print_admission.py</code>, <code translate="no">send-connection.test.mjs</code></td></tr>
 <tr><th scope="row">Reading the new branch</th><td>Late answer, error and missing conversation of the branch left, over the socket and HTTP; there and back; failed read; new connection; one read for each switch</td><td><code translate="no">branch-switch.test.mjs</code>, <code translate="no">permission-mode.test.mjs</code></td></tr>
 <tr><th scope="row">Repeated send, iOS</th><td>Lost acknowledgement, three attempts, a Worker without <code translate="no">repeat_send</code>, resend by hand</td><td><code translate="no">test_ios_send.py</code></td></tr>
 <tr><th scope="row">Errors that answer a send</th><td>Every shared frame; two conversations sending at once, also with the same <code translate="no">client_request_id</code>; late, repeated and unnamed errors; errors after the acknowledgement</td><td><code translate="no">sendRefusal.test.tsx</code>, <code translate="no">test_ios_send.py</code></td></tr>
 <tr><th scope="row">Permission per branch, terminal client</th><td>Checkout to another branch and back with late answers; a branch with a lower version; no write during a checkout; the mode of a new conversation</td><td><code translate="no">permissionSetting.test.tsx</code></td></tr>
-<tr><th scope="row">Repeated send, web client</th><td>Connection closed before and after acceptance; edited copy; Worker without <code translate="no">repeat_send</code>; reload before and after the answer is lost; deleted and unknown conversation</td><td><code translate="no">returned-sends.test.mjs</code>; reload with files in a browser: <code translate="no">test_send_page_close.py</code></td></tr>
+<tr><th scope="row">Repeated send, web client</th><td>Connection closed before and after acceptance; edited copy; Worker without <code translate="no">repeat_send</code>; reload before and after the answer is lost; deleted and unknown conversation</td><td><code translate="no">send-connection.test.mjs</code>; reload with files in a browser: <code translate="no">test_send_page_close.py</code></td></tr>
 <tr><th scope="row">Repeated send, terminal client</th><td>Lost before arrival, before the acknowledgement and after the turn ended, with and without <code translate="no">repeat_send</code>; three attempts; refusals; leaving in each state; no answer on an open connection, alive or dead</td><td><code translate="no">workerRestart.test.tsx</code></td></tr>
-<tr><th scope="row">Queue after a restart</th><td>The field until each of the four decisions; continued turn, then the queued message; message by hand; decision not heard; rows restored by a reload</td><td><code translate="no">test_restart_undecided.py</code>, <code translate="no">workerRestart.test.tsx</code>, <code translate="no">send-queue.test.mjs</code>, <code translate="no">restored-queue-run-state.test.mjs</code></td></tr>
+<tr><th scope="row">Messages kept by the Worker, terminal client</th><td>One send with <code translate="no">wait</code>; the list with messages of other devices; taking back, refused and with a lost answer; held messages; <code translate="no">/steer</code>; repeats; refusals</td><td><code translate="no">waitingMessages.test.tsx</code></td></tr>
+<tr><th scope="row">Queue after a restart</th><td>The field until each of the four decisions; a run named by a load that ends or goes on</td><td><code translate="no">test_restart_undecided.py</code>, <code translate="no">workerRestart.test.tsx</code></td></tr>
+<tr><th scope="row">Messages kept by the Worker</th><td>Start after the turn with no client; end of the Worker before and after the admission; the running turn reads one, refuses one, is stopped; edit, order, withdrawal; branch switched and deleted; limit, archive, failing start, also after a command has run; settings changed meanwhile; a file attached by its path; a turn of another process</td><td><code translate="no">test_waiting_messages.py</code></td></tr>
+<tr><th scope="row">Messages kept by the Worker, iPhone app</th><td>A busy conversation, also with the answer lost; edits and messages of another device; withdrawn and started messages; a message with the state <code translate="no">held</code> sent again; a message of an earlier app version</td><td><code translate="no">test_ios_send.py</code>, <code translate="no">test_ios_live_worker.py</code></td></tr>
 <tr><th scope="row">History</th><td>Cancelled partial reply; explicit next-turn predecessor; no head rewind</td><td><code translate="no">test_streaming_steer.py</code>, <code translate="no">test_queue_steer.py</code></td></tr>
 </tbody>
 </table>
@@ -309,4 +399,5 @@
 </details>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented: canonical execution commands, non-cancelling queue controls, automatic receipt confirmation, terminal assistant status notices, the lifecycle contract above. Static checks do not replace runtime acceptance in the App.</p>
+<p>Implemented: canonical execution commands, messages kept by the Worker, the web page, the desktop window, the terminal and the iPhone app on that list, terminal assistant status notices, the lifecycle contract above. Static checks do not replace runtime acceptance in the App.</p>
+<p>Not implemented: rows the Worker has not taken cannot be reordered. The terminal cannot reorder messages, change them in place or release one that is held; the iPhone app cannot reorder them.</p>

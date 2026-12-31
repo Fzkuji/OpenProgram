@@ -18,7 +18,7 @@ again before each write and only our own entry is added or removed. A run
 leaves a note in :func:`notes_folder` before it adds the entry and holds a lock
 on that note while it signs. The system releases the lock with the process: a
 note nobody holds is what a killed run left, and the next run, or
-:func:`clear` in a deploy, takes that entry off. Without a note :func:`clear`
+:func:`clear`, takes that entry off. Without a note :func:`clear`
 starts no program.
 
 This is the one module that runs ``security`` for signing. It imports the

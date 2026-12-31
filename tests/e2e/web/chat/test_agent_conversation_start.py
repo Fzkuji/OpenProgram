@@ -13,7 +13,10 @@ _ENTRY = r'''
 import {startAgentConversation} from './lib/agents/start-conversation';
 import {useSessionStore} from './lib/session-store';
 import {useCenterTabs} from './lib/tabs/center-tabs-store';
-import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
+import {sendChatMessage as writeRow} from './components/chat/composer/submit/send-chat-message';
+import {selectedSendBranch} from './lib/chat/send/send-queue';
+import {sendWith} from './tests/_support/direct-send.mjs';
+const sendChatMessage = sendWith(writeRow, selectedSendBranch);
 import {applyChatWsMessage} from './lib/net/ws/chat-stream';
 import { setSocket } from './lib/net/ws/socket';
 import {setNavigate} from './lib/nav/navigate';
@@ -27,7 +30,7 @@ const makeAgent=(id,model,effort)=>({id,name:id+' agent',description:'Saved',def
   session_idle_minutes:0,session_daily_reset:''});
 window.savedAgents={alpha:makeAgent('alpha','reasoning','high'),beta:makeAgent('beta','fast','')};
 window.httpCalls=[];window.wsFrames=[];window.navigations=[];window.unexpectedRequests=[];
-window.callbackCounts={sent:0,ack:0,reject:0};
+window.callbackCounts={ack:0,reject:0};
 window.fetch=async(input,options={})=>{
   const url=String(input),method=options.method||'GET';window.httpCalls.push({url,method});
   const reply=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
@@ -50,7 +53,7 @@ window.app={
   send(key,text='hello',background=false){
     const settings=useSessionStore.getState().composerSettingsBySession[key];
     return sendChatMessage({text,sessionId:key,thinking:settings.thinking,webSearchEnabled:settings.webSearch,background,
-      onSent:()=>window.callbackCounts.sent++,onAck:()=>window.callbackCounts.ack++,onReject:()=>window.callbackCounts.reject++});
+      onAck:()=>window.callbackCounts.ack++,onReject:()=>window.callbackCounts.reject++});
   },
   frame:applyChatWsMessage,
   state(){const s=useSessionStore.getState();return {settings:s.composerSettingsBySession,drafts:s.composerDrafts,
@@ -168,7 +171,7 @@ def test_agent_drafts_are_independent_and_background_send_uses_own_intent(conver
     persisted = page.evaluate('app.persisted().composerSettingsBySession')
     assert persisted[first]['agentInvocation']['agentId'] == 'alpha'
     assert persisted[second]['agentInvocation']['agentId'] == 'beta'
-    assert page.evaluate('callbackCounts') == {'sent': 1, 'ack': 0, 'reject': 0}
+    assert page.evaluate('callbackCounts') == {'ack': 0, 'reject': 0}
 
 
 def test_ack_consumes_only_matching_agent_intent(conversation_browser):

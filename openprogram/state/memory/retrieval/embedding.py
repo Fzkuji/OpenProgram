@@ -18,7 +18,7 @@ from typing import Any
 
 from ..workspace_layout import runtime_dir
 from .bm25 import MemoryBM25Index, limits, source_line
-from .embedding_model import configured_model_id, load_encoder
+from .embedding_model import configured_model_id, load_encoder, resolve_model_spec
 from .events import MemoryEvent, path_prefix_of, time_window
 from .index import EVENT, TopicIndex, event_of
 
@@ -69,7 +69,7 @@ def default_model_is_available() -> bool:
 
 
 class _DiskEmbeddingCache:
-    """The vectors of paragraphs as float32, by model and text, in SQLite or PostgreSQL."""
+    """The vectors of paragraphs as float32, by model and text, in SQLite."""
 
     _SCHEMA = """
         CREATE TABLE IF NOT EXISTS embeddings (
@@ -84,19 +84,7 @@ class _DiskEmbeddingCache:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
 
-    @staticmethod
-    def _is_postgres() -> bool:
-        from openprogram.state.relational import configured_relational_dialect
-
-        return configured_relational_dialect() == "postgres"
-
-    def _connect(self) -> Any:
-        if self._is_postgres():
-            from openprogram.state.relational import open_relational_store
-
-            rel = open_relational_store("memory_embeddings", self.db_path)
-            rel.execute(self._SCHEMA)
-            return rel
+    def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL")
@@ -106,8 +94,7 @@ class _DiskEmbeddingCache:
         return conn
 
     def get_many(self, keys: list[str]) -> dict[str, bytes]:
-        is_pg = self._is_postgres()
-        if not keys or (not is_pg and not self.db_path.exists()):
+        if not keys or not self.db_path.exists():
             return {}
         found: dict[str, bytes] = {}
         try:
@@ -145,17 +132,11 @@ class _DiskEmbeddingCache:
         try:
             conn = self._connect()
             try:
-                if self._is_postgres():
+                with conn:
                     conn.executemany(
                         upsert_sql,
-                        [(k, model_id, dim, bytes(blob), now) for k, model_id, dim, blob in entries],
+                        [(k, model_id, dim, blob, now) for k, model_id, dim, blob in entries],
                     )
-                else:
-                    with conn:
-                        conn.executemany(
-                            upsert_sql,
-                            [(k, model_id, dim, blob, now) for k, model_id, dim, blob in entries],
-                        )
             finally:
                 conn.close()
         except Exception as exc:
@@ -163,8 +144,6 @@ class _DiskEmbeddingCache:
 
     def keep_only(self, keys: list[str]) -> None:
         """Delete what no paragraph has any more, once it is more than what is in use."""
-        if self._is_postgres():
-            return      # one table for every workspace: these keys say nothing about the others
         try:
             conn = self._connect()
             try:
@@ -381,13 +360,14 @@ class MemoryEmbeddingIndex:
         date_from: str | None = None,
         date_to: str | None = None,
         path_prefix: str | None = None,
-        min_similarity: float = 0.25,
+        min_similarity: float | None = None,
         wait: float | None = None,
     ) -> list[dict[str, Any]]:
         """The events closest in meaning to ``query``.
 
         ``wait`` limits how long new paragraphs are read and encoded first; the
-        others are then found by a later search.
+        others are then found by a later search. ``min_similarity`` defaults to
+        the active embedding model's calibrated threshold.
         """
         query = str(query).strip()
         window = time_window(date_from, date_to)
@@ -398,6 +378,14 @@ class MemoryEmbeddingIndex:
             return []
 
         active_encoder = self.encoder  # Loaded first: where the packages are missing it says which.
+        if min_similarity is None:
+            encoder_floor = getattr(active_encoder, "min_similarity", None)
+            if isinstance(encoder_floor, (int, float)):
+                effective_min_similarity = float(encoder_floor)
+            else:
+                effective_min_similarity = resolve_model_spec().min_similarity
+        else:
+            effective_min_similarity = float(min_similarity)
         import numpy as np
 
         with self._lock:
@@ -416,7 +404,7 @@ class MemoryEmbeddingIndex:
             allowed = index.ask(lambda db: {number for number, in db.execute(f"SELECT id FROM event WHERE {where}", values)})
             similar = np.where([number in allowed for number in numbers], similar, -1.0)
         count = max(1, min(int(top_k), 50))
-        enough = [at for at in np.flatnonzero(similar >= min_similarity).tolist()]
+        enough = [at for at in np.flatnonzero(similar >= effective_min_similarity).tolist()]
         # Equal ones are ordered by their place, so every event as close as the last one shown is read.
         least = sorted((float(similar[at]) for at in enough), reverse=True)[:count][-1:]
         chosen = {numbers[at]: float(similar[at]) for at in enough if float(similar[at]) >= least[0]}

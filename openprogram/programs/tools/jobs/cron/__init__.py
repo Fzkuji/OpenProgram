@@ -5,6 +5,6 @@ is part of the runtime: ``openprogram.runtime.scheduler``.
 """
 
 from . import remind  # noqa: F401 -- registers the remind tool via function(...) on import
-from .cron import CRON_ALIAS_NAME, DESCRIPTION, NAME, SPEC, execute
+from .cron import DESCRIPTION, NAME, SPEC, execute
 
-__all__ = ["NAME", "CRON_ALIAS_NAME", "SPEC", "execute", "DESCRIPTION"]
+__all__ = ["NAME", "SPEC", "execute", "DESCRIPTION"]

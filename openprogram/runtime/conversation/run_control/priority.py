@@ -1,6 +1,8 @@
 """Human turns take priority over automatic continuations in a conversation.
 
-A client queue hint lives until admission or the grace period. An in-flight
+A message that waits in the conversation (``waiting_messages``) goes first for
+as long as it can start; the conversation says so, nothing is kept here. A
+client queue hint lives until admission or the grace period. An in-flight
 send has an exact lifetime. A wake that was waiting when a person sent or
 stopped a turn stays interrupted even if the queue is empty at its next poll.
 """
@@ -40,9 +42,18 @@ def note_user_waiting(session_id: str, waiting: bool) -> None:
             _waiting.pop(session_id, None)
 
 
-def user_waiting(session_id: str) -> bool:
+def _in_line(session_id: str, branch_id: str | None) -> bool:
+    """Whether a message waits for the branch. It reads the conversation: never under the priority lock."""
+    from openprogram.state.store.session import waiting_messages
+
+    return waiting_messages.in_line(session_id, branch_id)
+
+
+def user_waiting(session_id: str, branch_id: str | None = None) -> bool:
     with _lock:
-        return session_id in _waiting or session_id in _sending
+        if session_id in _waiting or session_id in _sending:
+            return True
+    return _in_line(session_id, branch_id)
 
 
 def _defer_locked(session_id: str, grace_s: float) -> bool:
@@ -62,9 +73,13 @@ def _defer_locked(session_id: str, grace_s: float) -> bool:
     return False
 
 
-def defer_for_user(session_id: str, grace_s: float) -> bool:
+def defer_for_user(session_id: str, grace_s: float, branch_id: str | None = None) -> bool:
+    """Whether a turn on ``branch_id`` (``None``: the selected branch) gives way. The grace period
+    limits only what a client said it has; a message the conversation keeps starts by itself."""
     with _lock:
-        return _defer_locked(session_id, grace_s)
+        if _defer_locked(session_id, grace_s):
+            return True
+    return _in_line(session_id, branch_id)
 
 
 @contextmanager
@@ -98,6 +113,8 @@ def pending_wake(session_id: str, owner: str, allowed: Callable[[], bool]) -> It
             interrupted.set()
         _wakes.setdefault(session_id, {})[owner] = interrupted
     try:
+        if _in_line(session_id, None):      # a wake runs on the selected branch
+            interrupted.set()
         yield give_up
     finally:
         with _lock:

@@ -42,7 +42,6 @@ and ``asyncio``.
 - **`clipboard.py`** — Putting text on the system clipboard with the tool each platform ships
 - **`cloud_files.py`** — Files whose content a cloud folder keeps elsewhere: iCloud Drive, OneDrive and others
 - **`command_shell.py`** — Which shell a command runs in, decided in one place
-- **`dev_releases.py`** — The releases of the development runtime (``~/.openprogram-dev/runtime``)
 - **`disk_space.py`** — How much space a disk has, what a folder takes on it, and which errors mean that it is full
 - **`environment.py`** — Platform environment
 - **`file_event_sources.py`** — How each platform tells of changed files: what :mod:`file_events` asks for its notices
@@ -53,7 +52,6 @@ and ``asyncio``.
 - **`git_locks.py`** — Lock files of git commands that are ended before they finish
 - **`host_facts.py`** — What the layers above tell the platform layer
 - **`json_codec.py`** — JSON of the logs, sockets, imports and transcripts: ``orjson`` with exact rules
-- **`keychain.py`** — macOS' keychain: the one way to it, and when it may be taken
 - **`language.py`** — The language a person reads: English or Chinese
 - **`lean_imports.py`** — Leave out what third-party packages import for features OpenProgram never uses
 - **`locking.py`** — Advisory file locking with the POSIX ``fcntl.flock`` surface on every platform

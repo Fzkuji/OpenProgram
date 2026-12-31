@@ -44,7 +44,7 @@ class WindowsComputer(Clipboard, Menus, Automation, Apps, AppWindows, WindowRead
                       PointInput):
     """One backend per worker; state is kept per (session, *App.state_key)."""
 
-    STATELESS = frozenset({"menu", "show_window", "wait"})
+    STATELESS = frozenset({"menu", "show_window"})
 
     AT_FOCUS = frozenset({"copy", "press_key", "type_text", "paste"})
 

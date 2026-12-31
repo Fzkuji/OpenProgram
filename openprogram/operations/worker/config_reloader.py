@@ -180,11 +180,6 @@ class ConfigReloader:
                         updated_cfg["spend"] = prev_snapshot["spend"]
                     else:
                         updated_cfg.pop("spend", None)
-                if "rate_limit_validation" in failed_sections:
-                    if "rate_limit" in prev_snapshot:
-                        updated_cfg["rate_limit"] = prev_snapshot["rate_limit"]
-                    else:
-                        updated_cfg.pop("rate_limit", None)
                 with self._lock:
                     self._last_config = updated_cfg
             self._taken = (file, registered) if file is not None and not errors else None
@@ -217,23 +212,6 @@ def _apply_spend_caps(cfg: dict[str, Any], _changed: tuple[str, ...]) -> None:
         session_cap_usd=spend.get("session_cap_usd"),
         window_seconds=spend.get("window_seconds"),
     )
-
-
-def _apply_rate_limit(cfg: dict[str, Any], _changed: tuple[str, ...]) -> None:
-    rl = cfg.get("rate_limit")
-    if rl is None:
-        return
-    if not isinstance(rl, dict):
-        raise ValueError("rate_limit config must be an object")
-    for field_name, default_val, min_val in (
-        ("rpm", 6000, 1),
-        ("burst", 500, 1),
-        ("max_concurrent", 256, 1),
-        ("tpm", 0, 0),
-    ):
-        raw = rl.get(field_name, default_val)
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw < min_val:
-            raise ValueError(f"rate_limit.{field_name} must be an integer >= {min_val}")
 
 
 def _section_changed(changed: tuple[str, ...], section: str) -> bool:
@@ -274,25 +252,11 @@ def _apply_sandbox_policy(_cfg: dict[str, Any], changed: tuple[str, ...]) -> Non
         bwrap_probe.cache_clear()
 
 
-def _apply_mesh_relays(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
-    if not _section_changed(changed, "mesh"):
-        return
-    from openprogram.operations.worker import control_plane_daemons as cpd
-    from openprogram.state.mesh_use import use_changed
-
-    use_changed()  # ``mesh.discoverable`` may start or end it.
-    daemons = getattr(cpd, "_DEFAULT_DAEMONS", None)
-    if daemons is not None:
-        daemons.trigger_mesh_sync()
-
-
 def install_default_reload_hooks(reloader: ConfigReloader) -> None:
     reloader.register_hook("spend_circuit_breaker", _apply_spend_caps)
-    reloader.register_hook("rate_limit_validation", _apply_rate_limit)
     reloader.register_hook("dlp_policy", _apply_dlp_policy)
     reloader.register_hook("hooks_registry", _apply_hooks_registry)
     reloader.register_hook("sandbox_policy", _apply_sandbox_policy)
-    reloader.register_hook("mesh_relays", _apply_mesh_relays)
 
 
 _RELOADER_LOCK = threading.Lock()

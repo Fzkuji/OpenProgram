@@ -126,7 +126,11 @@
 <tr><th scope="row">快照</th><td>快照按 agent 跟踪（<code translate="no">track</code> = <code translate="no">openprogram:&lt;agent&gt;</code>，以及每个 agent 自己的文档基线），所以一个 agent 看到的变化涵盖它上次查看之后的一切，包括其他 agent 做的。</td></tr>
 <tr><th scope="row">写入记录</th><td>每个标签页记录写操作及其执行者；自本 agent 上次结果以来有别的 agent 操作过该标签页时，结果会附上 <code translate="no">note</code>。</td></tr>
 <tr><th scope="row">所有者线程</th><td>只有单个页面调用在所有者线程上执行。</td></tr>
-<tr><th scope="row">轮询</th><td><code translate="no">wait</code> 和动作后的等待在调用方线程上轮询，每次只占用所有者线程很短的时间（<code translate="no">_shows</code>、<code translate="no">_activity</code>、<code translate="no">_loaded</code>），所以一个 agent 的等待不会挡住另一个 agent 在另一个标签页上的点击。</td></tr>
+<tr><th scope="row">轮询</th><td><code translate="no">wait</code> 和动作后的等待在调用方线程上轮询，每次只占用所有者线程很短的时间（<code translate="no">_shows</code>、<code translate="no">_look</code>），所以一个 agent 的等待不会挡住另一个 agent 在另一个标签页上的点击。</td></tr>
+<tr><th scope="row">动作后的等待</th><td>动作之后，页面已静止 <code translate="no">QUIET</code>（0.1 秒，文档读完且延迟脚本运行后，由 <code translate="no">page_quiet.js</code> 计数），并且动作已引起变化或已过了 <code translate="no">FIRST_CHANGE</code>（0.3 秒）时，<code translate="no">_settle</code> 返回。一直在变化的页面 0.5 秒后读取；动作发起的请求最多等 2 秒，它前往的文档最多等 3 秒，调用本身打开的文档最多等 10 秒。打字和设置文本值不等待。</td></tr>
+<tr><th scope="row">元素未就绪</th><td>被遮挡、被禁用或在移动的元素最多尝试 <code translate="no">ACTION_TIMEOUT_MS</code>（3 秒），每次尝试不超过 0.6 秒（<code translate="no">_takes</code>），其间所有者线程处理其他调用。一直移动的元素按当前位置点击。否则动作以 <code translate="no">not_actionable</code> 失败，附上 Playwright 给出的原因，并说明什么都没发出。</td></tr>
+<tr><th scope="row">没有响应的页面</th><td>下一个文档还没到达，或自身脚本一直占用时，Chrome 会搁置发给页面的所有脚本，而 <code translate="no">evaluate</code> 和 <code translate="no">title</code> 没有时限。因此 <code translate="no">_ready</code> 在动作前每次最多询问 0.25 秒；3 秒后以 <code translate="no">page_not_ready</code> 失败，什么都不发出；<code translate="no">navigate</code>、<code translate="no">back</code>、<code translate="no">forward</code> 和 <code translate="no">reload</code> 总能执行。</td></tr>
+<tr><th scope="row">导航</th><td>在所有者线程上最多用 0.25 秒发起，其余靠轮询等待。点击在输入送达后即算完成；它前往的页面没有及时到达时，结果说明仍在加载的地址，不附页面内容。</td></tr>
 </tbody>
 </table>
 
@@ -135,7 +139,7 @@
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row">重试</th><td>只有 <code translate="no">_page</code> 在任何输入之前抛出的 <code translate="no">tab_gone</code> 会让驱动重新列出标签页并再试一次。</td></tr>
-<tr><th scope="row">失败的动作</th><td>在 Playwright 可能已经发出输入之后失败的动作算作一次写操作；超时时错误会说明它可能已经生效，并附上页面当前状态；动作期间标签页关闭为 <code translate="no">tab_closed</code>。</td></tr>
+<tr><th scope="row">失败的动作</th><td>在 Playwright 可能已经发出输入之后失败的动作算作一次写操作；超时时错误会说明它可能已经生效，并附上 Playwright 给出的全部原因，页面有响应时还附上页面当前状态；动作期间标签页关闭为 <code translate="no">tab_closed</code>。</td></tr>
 <tr><th scope="row">成功之后</th><td>动作成功之后，等待或读取页面时的任何失败都作为带 <code translate="no">note</code> 的成功结果返回，绝不成为调用方会重试的错误。</td></tr>
 <tr><th scope="row">close_tab</th><td><code translate="no">close_tab</code> 把渲染进程的响应超时视为 <code translate="no">close_uncertain</code>，把过期绑定视为 <code translate="no">tab_gone</code>（什么都没发出），其他失败视为 <code translate="no">close_failed</code>。</td></tr>
 <tr><th scope="row">evaluate</th><td><code translate="no">evaluate</code> 算作写操作。</td></tr>

@@ -40,8 +40,6 @@ def test_new_turn_fits_only_the_generated_map_before_freezing_the_prompt(monkeyp
     monkeypatch.setattr(loop_runner, "_resolve_tools", lambda *a, **kw: [])
     monkeypatch.setattr(components, "assemble_sections", lambda *a, **kw: [
         ("agents_md", "Literal " + MAP), ("repo_map", MAP), ("plan_mode", "end")])
-    monkeypatch.setattr("openprogram.runtime.context.prompt_assembly.rollout_port.get_active_rollout_template",
-                        lambda: None)
 
     def turn():
         req = TurnRequest("budget", "hello", "main", "web", model_override="test/small")

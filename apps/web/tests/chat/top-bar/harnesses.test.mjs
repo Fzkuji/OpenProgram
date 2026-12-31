@@ -82,6 +82,7 @@ test("Antigravity effort-suffixed models and Orchestrator variants resolve label
     id: "antigravity", provider: "antigravity-harness", label: "Antigravity", installed: true, version: "2.43.1", signedIn: true,
     models: [
       { id: "gemini-4-neon", label: "Gemini Neon", default: true, efforts: ["low", "medium", "high", "xhigh"], default_effort: "high", provider: "google" },
+      { id: "gemini-helium", label: "Gemini Helium", default: false, efforts: ["low", "medium", "high"], default_effort: "high", provider: "google" },
       {
         id: "gemini-pro-orchestrator", label: "Orchestrator", default: false, efforts: [], provider: "antigravity-color",
         variants: [
@@ -108,6 +109,11 @@ test("Antigravity effort-suffixed models and Orchestrator variants resolve label
   assert.deepEqual(H.splitEffortModelId("gemini-4-hydrogen-tiered-high"), { base: "gemini-4-hydrogen", effort: "high" });
   assert.deepEqual(H.splitEffortModelId("Gemini Neon (XHigh)"), { base: "Gemini Neon", effort: "xhigh" });
   assert.equal(H.listedModel(antigravity, "Gemini Neon (XHigh)")?.id, "gemini-4-neon");
+  // Database model id alias (`gemini-4-helium` -> `gemini-helium`) resolves label and effort cleanly.
+  assert.equal(H.listedModel(antigravity, "gemini-4-helium")?.id, "gemini-helium");
+  assert.equal(H.listedModelLabel(antigravity, "gemini-4-helium"), "Gemini Helium");
+  assert.equal(H.listedModel(antigravity, "gemini-4-helium-high")?.id, "gemini-helium");
+  assert.equal(H.activeHarnessEffort(antigravity.models[1], "gemini-4-helium", "high", true), "high");
 
   const claudeCode = {
     id: "claude-code", provider: "claude-code-harness", label: "Claude Code", installed: true, version: "2.1.358", signedIn: true,

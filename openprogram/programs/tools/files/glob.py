@@ -66,7 +66,7 @@ def glob_tool(
         path: Absolute search dir (default cwd).
         include_ignored: Include ignored files.
     """
-    from ._remote import is_mesh_uri, mesh_glob, remote_target
+    from ._remote import remote_target
     _remote_fs = remote_target()
     from . import _remote
     # A folder attached to the conversation is on this computer, wherever the conversation works.
@@ -75,9 +75,6 @@ def glob_tool(
         path = kept
     elif _remote_fs is not None:
         return _remote.glob(_remote_fs, pattern, path, include_ignored=include_ignored)
-    if is_mesh_uri(path):
-        assert path is not None
-        return mesh_glob(pattern, path, include_ignored=include_ignored)
     from openprogram.state.worktree.path_resolve import resolve_root
     root, outside_warning = resolve_root(path)
     if not os.path.isabs(root):

@@ -124,4 +124,4 @@ def test_surfaces_send_execution_cancel_and_use_cancel_copy():
     assert "cancelling: true" not in composer
     stop_body = composer.split("export function stopSession", 1)[1]
     assert "stopOverlay" in stop_body
-    assert 'setRunningTaskFor(targetSessionId, null, "always")' in stop_body
+    assert 'setRunningTaskFor(targetSessionId, null)' in stop_body

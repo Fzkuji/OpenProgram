@@ -62,6 +62,12 @@ APP_DIRECTORIES = (
 )
 
 MAX_NODES = 1500
+# Elements visited in one read, with the unnamed containers that are not listed.
+MAX_VISITED = 6000
+# One read of a window (its windows, screenshot and tree) ends after READ_MAX seconds with what it has. An
+# element that has not answered after READ_ANSWER_TIMEOUT is asked again while time is left.
+READ_MAX = 5.0
+READ_ANSWER_TIMEOUT = 1.0
 MAX_DEPTH = 60
 MAX_DRAG_STEPS = 24
 # A cell lies this many levels at most below the row that selects it.

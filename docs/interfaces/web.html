@@ -75,7 +75,7 @@
 <tr><th scope="row">Open</th><td>Click <strong>Search</strong> under <strong>New chat</strong> in the top-left of the sidebar, or press <strong>⌘K</strong> (<strong>Ctrl+K</strong>) anywhere except a terminal; press again or Escape to close</td></tr>
 <tr><th scope="row"><strong>Categories</strong></th><td>Switch between <strong>All</strong>, <strong>Sessions</strong>, <strong>Projects</strong>, <strong>Programs</strong>, and <strong>Pages</strong> with the tab bar or <strong>←</strong>/<strong>→</strong></td></tr>
 <tr><th scope="row"><strong>Sessions</strong></th><td>Recent unarchived sessions first with project name and <strong>Running</strong> / relative time; typing searches titles, previews, projects, channels, plus message contents and archived history</td></tr>
-<tr><th scope="row"><strong>Actions</strong></th><td>New chat, projects, programs, all pages, and the pull requests of the chat's repository</td></tr>
+<tr><th scope="row"><strong>Actions</strong></th><td>New chat, projects, programs, all pages, every Settings page, and the pull requests of the chat's repository</td></tr>
 </tbody>
 </table>
 
@@ -139,12 +139,14 @@
 <thead class="sr"><tr><th scope="col">Queue item</th><th scope="col">Meaning or effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><strong>Next turn</strong></th><td>Waiting</td></tr>
+<tr><th scope="row"><strong>This turn</strong></th><td>The running turn reads it at its next step</td></tr>
+<tr><th scope="row"><strong>Usage limit</strong>, <strong>Archived</strong></th><td>Goes when the limit resets, or when the conversation leaves the archive. <strong>Send now</strong> does not wait</td></tr>
 <tr><th scope="row"><strong>Waiting for connection</strong></th><td>Goes out when the connection returns</td></tr>
-<tr><th scope="row"><strong>Not sent</strong>, <strong>Unconfirmed</strong></th><td>After a failure. Does not hold back later messages. Same command retried, never resent as a new turn.</td></tr>
+<tr><th scope="row"><strong>Not sent</strong>, <strong>Delivery unconfirmed</strong></th><td>After a failure, with the reason. Does not hold back later messages. An unconfirmed one is sent again unchanged and never starts a second turn</td></tr>
 <tr><th scope="row">Hover a line</th><td>Time and actions</td></tr>
 <tr><th scope="row">Click its text</th><td>Full message and attachments; click an attachment to preview</td></tr>
 <tr><th scope="row">Edit</th><td>Text and files; Save keeps its place, Cancel its content. Holds the message until done.</td></tr>
-<tr><th scope="row"><strong>Add to this turn</strong></th><td>Same as steering; shown as pending at the end of the running reply, then cannot be edited or removed</td></tr>
+<tr><th scope="row"><strong>Add to this turn</strong></th><td>Same as steering. Edit or remove it until the turn has read it</td></tr>
 <tr><th scope="row">Remove, <strong>Clear all</strong></th><td>One, or all except one being edited</td></tr>
 </tbody>
 </table>
@@ -162,12 +164,11 @@
 <tr><th scope="row">Knowledge</th><td><strong>Knowledge</strong> in the <code translate="no">+</code> menu chooses the <a href="../capabilities/knowledge.html">collections</a> this conversation searches</td></tr>
 <tr><th scope="row">Voice conversation</th><td><code translate="no">/voice</code>, Ctrl+Shift+; (⌘⇧; on macOS) or the wave button of an empty box starts it, also during a turn. See <a href="voice-input.html#voice-conversation">Voice conversation</a>.</td></tr>
 <tr><th scope="row">Commands that cannot run</th><td>A warning says why and the text stays in the box: <code translate="no">/skill</code> without a name, <code translate="no">/task</code> without a prompt, a conversation command in a new chat. Return on a bare <code translate="no">/</code> runs nothing.</td></tr>
-<tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
+<tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; a longer one goes to the next turn</td></tr>
 <tr><th scope="row">Steer attachments</th><td>Saved like a sent message's, read by path, shown to models that take images</td></tr>
-<tr><th scope="row">Queued text</th><td>Survives reload, closed windows and restart; the next window sends it in order when idle; two windows never send the same message</td></tr>
-<tr><th scope="row">Queued attachments</th><td>Saved on this device. If a file fails to load, the message stays in the queue. Choose <strong>Retry with attachments</strong> to load the files and send, or edit the message to attach the files again. Later messages can still go out.</td></tr>
-<tr><th scope="row">Pending steers, unconfirmed deliveries</th><td>Restore the same way, reusing the original command. Retries stay bound to the original execution; if replaced, the instruction stays unsent.</td></tr>
-<tr><th scope="row">After Stop</th><td>The queue waits for release, then goes in order. An instruction cancelled by Stop stays as an unsent draft.</td></tr>
+<tr><th scope="row">Queued text</th><td>Kept by the computer that runs the conversation: the same list on every device, and it goes in order also when no window is open. Before that computer has it, the window keeps it; a reload, a closed window or a restart loses nothing</td></tr>
+<tr><th scope="row">Queued attachments</th><td>Until the computer has the message, saved on this device. If a file fails to load, choose <strong>Retry with attachments</strong>, or edit the message to attach the files again. Later messages can still go out.</td></tr>
+<tr><th scope="row">After Stop</th><td>Waiting messages go in order. One the stopped turn was to read stays, marked <strong>Not sent</strong>.</td></tr>
 <tr><th scope="row">Consumed supplement</th><td>Between the earlier and later reply; before the reply in older history without a boundary</td></tr>
 <tr><th scope="row">Deleting a running conversation</th><td>Stops its turn, closes pending questions and approvals, discards its queue</td></tr>
 </tbody>
@@ -189,7 +190,7 @@
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">Behavior</th></tr></thead>
 <tbody>
 <tr><th scope="row">Sent message</th><td>Appears at once, pending until confirmed. A placeholder follows (double-ring mark, static with reduced motion); text, thinking and tool blocks stream in order. Replies from a non-default agent carry its name.</td></tr>
-<tr><th scope="row">Disconnected</th><td>A sent message queues. If the connection drops before confirmation, nothing is resent automatically: the text and files return to the input box, or to the queue. If the server has the message after all, the returned copy goes away. Sending the copy unchanged never starts a second turn.</td></tr>
+<tr><th scope="row">Disconnected</th><td>A sent message stays in the queue and goes when the connection returns. If the connection drops before confirmation, the message is sent again unchanged and never starts a second turn; a command such as <code translate="no">/rename</code> waits for you to retry it.</td></tr>
 <tr><th scope="row">Refresh</th><td>Restores the active execution and its controls, including after an approval wait. Silence does not end one; an obsolete worker registration cannot keep one active.</td></tr>
 <tr><th scope="row">Failed history read</th><td>Shows retry, keeps cached messages. Reads expire after 15 seconds; retrying does not resubmit; late responses cannot replace newer ones.</td></tr>
 <tr><th scope="row">Expired snapshot</th><td><strong>Retry history</strong> rereads the position, <strong>Go to latest history</strong> opens the latest</td></tr>
@@ -406,14 +407,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Behavior</th></tr></thead>
 <tbody>
-<tr><th scope="row">Start one</th><td>The ghost button above the composer of a new chat, <code translate="no">/private</code>, Cmd+Shift+N, or <strong>New private chat</strong> in the command palette. On a phone, <strong>Private chat</strong> in the settings of a new chat. A chat with messages cannot be turned into one.</td></tr>
+<tr><th scope="row">Start one</th><td><strong>Private chat</strong> in the <code translate="no">+</code> menu of a new chat, <code translate="no">/private</code>, Cmd+Shift+N, or <strong>New private chat</strong> in the command palette. On a phone, <strong>Private chat</strong> in the settings of a new chat. A chat with messages cannot be turned into one.</td></tr>
 <tr><th scope="row">Mark</th><td><strong>Private chat</strong> above the composer, and as the name of its tab</td></tr>
 <tr><th scope="row">Left out of</th><td>The chat list, search, Memory, automatic titles, exports, backups and the sync between computers. Memory is not read either, and the own memory of Claude Code and Codex is off.</td></tr>
-<tr><th scope="row">End it</th><td>Close its tab or click the mark. On a phone, tap the mark or <strong>End</strong> under <strong>Open private chats</strong> on the Projects page, which also opens a chat you went back from. One that no window has open also ends after 24 hours without a message.</td></tr>
+<tr><th scope="row">End it</th><td>Close its tab, click the mark, or choose <strong>Private chat</strong> in the <code translate="no">+</code> menu. On a phone, tap the mark or <strong>End</strong> under <strong>Open private chats</strong> on the Projects page, which also opens a chat you went back from. One that no window has open also ends after 24 hours without a message.</td></tr>
 <tr><th scope="row">Two windows</th><td>It stays while another window, browser or terminal has it open</td></tr>
 <tr><th scope="row">OpenProgram restarts or updates</th><td>It goes on in the windows that show it. One that no window shows is deleted five minutes after the start</td></tr>
 <tr><th scope="row">Deleted with it</th><td>Messages, attachments, the record of its commands and their output, its file history, chats its agent started, and the sessions kept for it by Claude Code, Codex, Antigravity CLI, Gemini CLI, Hermes, OpenCode and every other agent that offers deletion over ACP. Those sessions go a minute or more after the end.</td></tr>
-<tr><th scope="row">Stays</th><td>Files the agent wrote in your project, messages it sent to other chats or channels, token counts and cost, and what the model provider keeps. Cursor, the Antigravity app and other agents without a way to delete a session keep their copy; the hint of the button names the ones you have. Hermes and Gemini CLI have no switch for their own memory for one session: turn it off in their settings.</td></tr>
+<tr><th scope="row">Stays</th><td>Files the agent wrote in your project, messages it sent to other chats or channels, token counts and cost, and what the model provider keeps. Cursor, the Antigravity app and other agents without a way to delete a session keep their copy; the hint on <strong>Private chat</strong> names the ones you have. Hermes and Gemini CLI have no switch for their own memory for one session: turn it off in their settings.</td></tr>
 </tbody>
 </table>
 

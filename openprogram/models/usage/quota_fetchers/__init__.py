@@ -20,9 +20,12 @@ When an endpoint is read (never on a timer, never a paid request):
     once per key per :data:`STALE_AFTER_S`;
   * right after a key is added (``"key_added"``).
 
-One read is in flight per key. A 429 from the endpoint itself holds the key
-for its ``Retry-After``, or :data:`ENDPOINT_429_WAIT_S` without one (the
-Oh My Pi Claude fetcher's rule).
+Every key that is due is read at the same time, each request for at most
+:data:`TIMEOUT_S`. One read is in flight per key. A 429 from the endpoint
+itself holds the key for its ``Retry-After``, or :data:`ENDPOINT_429_WAIT_S`
+without one (the Oh My Pi Claude fetcher's rule). A key that is refused, or
+answered without any quota, twice in a row is asked again only after hours,
+unless the person asks.
 
 Each read is recorded in ``usage.db`` (``quota_reads``): when, its HTTP
 status, why it failed (cleared by a read that answered), the 429 hold and
@@ -72,12 +75,13 @@ _log = logging.getLogger(__name__)
 STALE_AFTER_S = 10 * 60
 #: Wait after the quota endpoint itself answered 429 without Retry-After.
 ENDPOINT_429_WAIT_S = 5 * 60
-#: Backoff after consecutive 401/403 refusals (manual / key_added still bypass).
+#: Backoff after consecutive 401/403 refusals or answers without a quota (manual / key_added still bypass).
 ENDPOINT_AUTH_HOLD_S = 6 * 3600
 #: Backoff after consecutive 5xx or unreachable failures (manual / key_added still bypass).
 ENDPOINT_ERROR_HOLD_S = 60 * 60
-#: A request's time budget.
-TIMEOUT_S = 10.0
+#: A request's time budget. Of 873 answers recorded, 99 % took less than 3.5 s.
+TIMEOUT_S = 5.0
+_NO_QUOTA = "no quota in the answer"
 
 REASONS = ("open", "manual", "failure", "key_added")
 
@@ -380,8 +384,25 @@ def fetch_one(
                     limits = extra
     if limits:
         default_store.observe(cred.provider, cred.account, limits, force_write=True, replace_source=True)
-    _note_read(*account, read_at=now, status=status, error=None if limits else "no quota in the answer", held_until=None)
-    return limits or None
+        _note_read(*account, read_at=now, status=status, error=None, held_until=None)
+        return limits
+    said = _vendor_words(payload)
+    again = str(prev.get("error") or "").startswith(_NO_QUOTA)
+    _note_read(*account, read_at=now, status=status, error=f"{_NO_QUOTA}: {said}" if said else _NO_QUOTA,
+               held_until=now + ENDPOINT_AUTH_HOLD_S if again else None)
+    return None
+
+
+def _vendor_words(payload: Any) -> str:
+    """What an answer without a quota says instead ("invalid api key"), if anything."""
+    from openprogram.state.secrets.removal import remove_secrets
+    if not isinstance(payload, dict) or payload.get("success") is True:
+        return ""
+    for part in (payload.get("base_resp"), payload.get("error"), payload):
+        words = (part.get("status_msg") or part.get("message") or part.get("msg")) if isinstance(part, dict) else part
+        if isinstance(words, str) and words.strip().lower() not in ("", "ok", "success"):
+            return remove_secrets(words.strip())[:200]
+    return ""
 
 
 def _is_spent_balance(body: object) -> bool:
@@ -431,30 +452,54 @@ def refresh(
     if reason not in REASONS:
         raise ValueError(f"unknown quota refresh reason {reason!r}")
     now = time.time() if now is None else now
-    modules = _modules()
-    names = list(providers) if providers is not None else list(modules)
-    answered: dict[str, int] = {}
-    for provider in names:
-        module = fetcher_for(provider)
-        if module is None:
-            continue
-        for cred in credentials(provider):
-            key = (cred.provider, cred.account)
-            with _policy.lock:
-                if not _due(cred, reason, now):
-                    continue
-                _policy.in_flight.add(key)
+    modules = {name: fetcher_for(name) for name in (providers if providers is not None else _modules())}
+    names = [name for name, module in modules.items() if module is not None]
+
+    def read(cred: FetchCredential) -> bool:
+        key = (cred.provider, cred.account)
+        with _policy.lock:
+            if not _due(cred, reason, now):
+                return False
+            _policy.in_flight.add(key)
+        try:
             if reason == "failure":
                 _note_read(*key, failure_read_at=now)
-            try:
-                if fetch_one(module, cred, http_get=http_get, http_post=http_post, now=now):
-                    answered[provider] = answered.get(provider, 0) + 1
-            except Exception:
-                _log.warning("quota read of %s failed", provider, exc_info=True)
-            finally:
-                with _policy.lock:
-                    _policy.in_flight.discard(key)
-    return answered
+            return bool(fetch_one(modules[cred.provider], cred, http_get=http_get, http_post=http_post, now=now))
+        except Exception:
+            _log.warning("quota read of %s failed", cred.provider, exc_info=True)
+            return False
+        finally:
+            with _policy.lock:
+                _policy.in_flight.discard(key)
+
+    answered: dict[str, int] = {}
+
+    def read_all(name: str) -> None:
+        answered[name] = sum(at_once(read, credentials(name)))
+
+    at_once(read_all, names)
+    return {name: count for name, count in answered.items() if count}
+
+
+def at_once(work: Callable[[Any], Any], items: Iterable[Any], *, wait_s: Optional[float] = None) -> list[Any]:
+    """``work`` of every item at the same time; the results of those done within ``wait_s``.
+
+    On daemon threads, not a thread pool: the process waits for a pool's
+    threads before it ends, so a slow endpoint would hold up a command that
+    has already answered."""
+    items, results = list(items), {}
+
+    def run(index: int) -> None:
+        results[index] = work(items[index])
+
+    threads = [threading.Thread(target=run, args=(index,), name="quota-refresh", daemon=True)
+               for index in range(len(items))]
+    for thread in threads:
+        thread.start()
+    end = None if wait_s is None else time.monotonic() + wait_s
+    for thread in threads:
+        thread.join(None if end is None else max(0.0, end - time.monotonic()))
+    return [results[index] for index in range(len(items)) if index in results]
 
 
 def refresh_later(providers: Optional[Iterable[str]] = None, *, reason: str) -> None:
@@ -502,6 +547,7 @@ __all__ = [
     "STALE_AFTER_S",
     "after_failure",
     "after_key_added",
+    "at_once",
     "credentials",
     "fetch_one",
     "fetcher_for",

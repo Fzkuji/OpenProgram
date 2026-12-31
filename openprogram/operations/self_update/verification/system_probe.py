@@ -91,65 +91,8 @@ class ProbeTarget:
     doctor_advisory: bool = False
 
 
-def probe_system(record: UpdateRecord) -> dict:
-    """Return an identity-bound receipt only after real observations pass.
-
-    This does not transition update state or commit an installation. The
-    external supervisor owns persistence, failure recovery and finalization.
-    """
-    return _probe_system(record, record.request.candidate_sha,
-                         min(60, record.request.created_at + record.request.timeout_seconds - time.time()),
-                         require_loaded=_restarts_worker(record))
-
-
-def probe_current_system(record: UpdateRecord) -> dict:
-    """Observe the old live revision; the source base is not its identity."""
-    return _probe_system(record, None,
-                         min(60, record.request.created_at + record.request.timeout_seconds - time.time()))
-
-
-def _restarts_worker(record: UpdateRecord) -> bool:
-    """Whether activation restarts the worker, so it must run the new code.
-
-    A hot swap keeps the worker process and replaces only files it reads per
-    request; its startup revision then stays at the previous commit.
-    """
-    from ..delivery.activation import load_plan
-    from ..store import SelfUpdateStore
-
-    try:
-        plan = load_plan(SelfUpdateStore().root / record.request.update_id)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SystemProbeError("system probe failed: activation plan") from exc
-    return plan is None or plan.restart != "hot"
-
-
-def probe_restored_system(record: UpdateRecord, revision: str) -> dict:
-    """Recovery has its own bounded window even if the update timed out."""
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}(?:-dirty)?", revision):
-        raise SystemProbeError("system probe failed: expected revision")
-    return _probe_system(record, revision, 60, require_loaded=_restarts_worker(record))
-
-
-def probe_committed_system(record: UpdateRecord) -> dict:
-    """Verify a previously committed candidate after its acceptance window ended."""
-    return _probe_system(record, record.request.candidate_sha, 60, require_loaded=_restarts_worker(record))
-
-
-def probe_unchanged_system(record: UpdateRecord) -> dict:
-    """Check the unchanged runtime after an aborted update's window expired."""
-    gate = _probe_system(record, None, 60)
-    if gate["candidate_sha"] == record.request.candidate_sha:
-        raise SystemProbeError("aborted update is running the candidate")
-    return gate
-
-
 def request_dispatch(record: UpdateRecord, *, timeout: float = 120, target: "ProbeTarget | None" = None) -> None:
-    """Ask the running worker to admit the verifier or diagnosis.
-
-    After a hot swap that is the worker this update changed; during a trial it
-    is the live worker named by ``target``, because the Job runs there.
-    """
+    """Ask the live worker, named by ``target``, to admit the trial's verifier."""
     from openprogram.host.security.backend_endpoint import read_active_web_access, read_web_token
     from openprogram.state.paths import get_active_profile
     from openprogram.host.security.safe_http import safe_client, OutboundSecurityConfig
@@ -176,7 +119,7 @@ def request_dispatch(record: UpdateRecord, *, timeout: float = 120, target: "Pro
         if response.status_code != 200 or response.json() != {"dispatched": True}:
             raise ValueError
     except Exception:
-        raise SystemProbeError("hot-swap dispatch failed") from None
+        raise SystemProbeError("verifier dispatch failed") from None
 
 
 def post_worker(path: str, target: ProbeTarget, *, timeout: float = 120) -> dict:
@@ -222,11 +165,9 @@ def observe_system(record: UpdateRecord, entry: str, *, timeout_seconds: float =
     """Read a reviewed local entry with identity checks before and after I/O."""
     if not observable(entry):
         raise ValueError("unsupported read-only observation entry")
-    target = trial_target(record)
     return _probe_system(record, record.request.candidate_sha,
                          min(60, timeout_seconds, record.request.created_at + record.request.timeout_seconds - time.time()),
-                         entry, max_output_bytes, require_loaded=target is not None or _restarts_worker(record),
-                         target=target)
+                         entry, max_output_bytes, require_loaded=True, target=trial_target(record))
 
 
 def probe_instance(record: UpdateRecord, target: ProbeTarget, *, revision: str | None = None,

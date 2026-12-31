@@ -79,7 +79,7 @@ def test_budget_band():
     assert chat.budget_band(_goal()) == "within"
     assert chat.budget_band(_goal(usage={"total_tokens": 750})) == "nearing"
     assert chat.budget_band(_goal(budget={"max_cost_usd": 10}, usage={"cost_usd": 8, "cost_known": True})) == "nearing"
-    assert chat.budget_band(_goal(budget={"max_cost_usd": 10}, usage={"cost_usd": 8})) == "within"
+    assert chat.budget_band(_goal(budget={"max_cost_usd": 10}, usage={"cost_usd": 8, "cost_known": False})) == "nearing"
 
 
 def test_the_todo_list_comes_back_after_ten_turns_without_todo_use(goal):

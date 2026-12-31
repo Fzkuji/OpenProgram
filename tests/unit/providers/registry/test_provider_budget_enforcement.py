@@ -230,19 +230,14 @@ def _bind_agent_provider(monkeypatch, provider):
     ("failure", "reason_code"),
     [
         ("token", "quota.token_exhausted"),
-        ("price", "quota.cost_unavailable"),
         ("accounting", "quota.accounting_unavailable"),
     ],
 )
 def test_agent_loop_default_provider_denial_precedes_config_credentials(
     wired, monkeypatch, failure, reason_code,
 ):
-    limits = (
-        ResourceLimits(max_cost_usd="1.00")
-        if failure == "price"
-        else ResourceLimits(max_total_tokens=1 if failure == "token" else 100_000)
-    )
-    model = _model(cost=ModelCost()) if failure == "price" else _model()
+    limits = ResourceLimits(max_total_tokens=1 if failure == "token" else 100_000)
+    model = _model()
     env = wired(limits=limits, model=model)
     if failure == "accounting":
         monkeypatch.setattr(
@@ -534,17 +529,15 @@ def test_budgeted_payload_mutator_fails_closed_before_provider(wired):
     assert env["provider"].seen_opts == []
 
 
-def test_cost_budget_with_unknown_price_fails_closed(wired):
-    """Unknown price is not zero: a configured cost budget refuses the call."""
+def test_cost_budget_never_refuses_an_unknown_price(wired):
+    """What the call costs is unknown: it runs, and the limit counts nothing for it."""
     env = wired(
         limits=ResourceLimits(max_cost_usd="1.00"),
         model=_model(cost=ModelCost()),  # source="unknown"
     )
-    with pytest.raises(QuotaExceeded) as excinfo:
-        _drain(env["model"], SimpleStreamOptions(session_id="s1"))
+    _drain(env["model"], SimpleStreamOptions(session_id="s1"))
 
-    assert excinfo.value.reason_code == "quota.cost_unavailable"
-    assert env["key_calls"] == []
+    assert len(env["provider"].seen_opts) == 1
 
 
 def test_accounting_outage_fails_closed_and_is_retryable(wired, monkeypatch):

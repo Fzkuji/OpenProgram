@@ -220,6 +220,11 @@ enum Api {
         struct Deleted { let messages: [Int32], pts, ptsCount: Int32 }
         struct ChannelTyping { let flags: Int32, channelId: Int64, topMsgId: Int32?, fromId: Peer, action: SendMessageAction }
         struct Typing { let flags: Int32, userId: Int64, topMsgId: Int32?, action: SendMessageAction }
+        struct TranscribedAudio { let flags: Int32, peer: Peer, msgId: Int32, transcriptionId: Int64, text: String }
+        struct NewScheduled { let message: Message }
+        struct ScheduledDeleted { let flags: Int32, peer: Peer, messages: [Int32], sentMessages: [Int32]? }
+        case updateNewScheduledMessage(NewScheduled)
+        case updateDeleteScheduledMessages(ScheduledDeleted)
         case updateUserStatus(Status)
         case updateServiceNotification(Notice)
         case updateNewChannelMessage(New)
@@ -239,6 +244,7 @@ enum Api {
         case updateDeleteMessages(Deleted)
         case updateChannelUserTyping(ChannelTyping)
         case updateUserTyping(Typing)
+        case updateTranscribedAudio(TranscribedAudio)
         case updateDialogFilters
     }
 
@@ -272,6 +278,11 @@ enum Api {
         enum AffectedMessages {
             struct Data { let pts, ptsCount: Int32 }
             case affectedMessages(Data)
+        }
+
+        enum TranscribedAudio {
+            struct Data { let flags: Int32, transcriptionId: Int64, text: String, trialRemainsNum: Int32?, trialRemainsUntilDate: Int32? }
+            case transcribedAudio(Data)
         }
     }
 

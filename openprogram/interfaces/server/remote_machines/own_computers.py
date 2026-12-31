@@ -61,9 +61,8 @@ async def while_connected(machine_id: str) -> None:
                 continue
             changed.clear()
             await asyncio.to_thread(_run, machine_id)
-            # What this run wrote here announced itself; it is no change of the person.
-            await asyncio.sleep(SETTLE_SECONDS)
-            changed.clear()
+            # A change made meanwhile goes next. What the run itself wrote here announces itself too: one more
+            # comparison, which finds nothing to write.
             try:
                 await asyncio.wait_for(changed.wait(), EVERY_SECONDS)
                 await asyncio.sleep(SETTLE_SECONDS)

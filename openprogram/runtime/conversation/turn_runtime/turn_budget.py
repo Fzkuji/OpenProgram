@@ -13,6 +13,8 @@ import logging
 import math
 from typing import Any, Sequence
 
+from openprogram.models.providers.charges import is_subscription
+
 _log = logging.getLogger(__name__)
 
 
@@ -30,24 +32,24 @@ def _execution_tree_ids(execution_id: str | None) -> frozenset[str]:
 
 
 def _ledger_cost_for_execution(execution_id: str | None) -> float:
-    """Total USD cost recorded in the usage ledger for ``execution_id``'s tree."""
+    """Dollars the calls of ``execution_id``'s tree were charged."""
     ids = _execution_tree_ids(execution_id)
     if not ids:
         return 0.0
     try:
         from openprogram.models.usage.ledger import default_ledger
 
-        rows = default_ledger.query(group_by=["call_kind"], execution_ids=ids)
+        return default_ledger.charged(execution_ids=ids).cost_total
     except Exception:  # noqa: BLE001 - fallback to message usage accounting
         _log.debug("budget guard ledger query failed for %s", execution_id, exc_info=True)
         return 0.0
-    return sum(float(getattr(row, "cost_total", 0.0) or 0.0) for row in rows)
 
 
 def _message_cost_usd(message: Any, fallback_model: Any = None) -> float:
-    """Best-effort USD cost of one completed ``AssistantMessage``."""
+    """Best-effort dollars one completed ``AssistantMessage`` was charged."""
     usage = getattr(message, "usage", None)
-    if usage is None:
+    provider = getattr(message, "provider", None) or getattr(fallback_model, "provider", None)
+    if usage is None or is_subscription(str(provider or "")):
         return 0.0
     reported = getattr(usage, "provider_cost_usd", None)
     if isinstance(reported, (int, float)) and not isinstance(reported, bool) and math.isfinite(reported) and reported > 0:

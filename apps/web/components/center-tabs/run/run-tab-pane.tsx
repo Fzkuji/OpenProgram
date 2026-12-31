@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 import {
+  createLiveReader,
   subscribeRunDagTurnEnd,
   subscribeRunDagUpdate,
   type RunDagPayload,
@@ -59,7 +60,6 @@ export function RunTabPane({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"graph" | "tree">("graph");
   const activeAbortRef = useRef<AbortController | null>(null);
-  const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasPayloadRef = useRef(false);
 
   useEffect(() => {
@@ -101,59 +101,26 @@ export function RunTabPane({
     setPayload(res);
   }, [sessionId, text]);
 
-  const scheduleRefetch = useCallback((targetRoot: string) => {
-    if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current);
-    refetchTimerRef.current = setTimeout(() => {
-      refetchTimerRef.current = null;
-      void fetchDag(targetRoot);
-    }, 250);
-  }, [fetchDag]);
-
+  // The graph of the chosen run, read now and again as the run goes on, when
+  // the turn ends, and after a reconnect for what was missed meanwhile.
   useEffect(() => {
     let cancelled = false;
+    const live = createLiveReader(() => fetchDag(selectedRoot));
     void Promise.resolve().then(() => {
       if (!cancelled) void fetchDag(selectedRoot);
     });
+    const offUpdate = subscribeRunDagUpdate((changed) => { if (changed === sessionId) live.request(); });
+    const offEnd = subscribeRunDagTurnEnd((event) => { if (event.sessionId === sessionId) live.request(); });
+    window.addEventListener("op:browser-connection", live.request);
     return () => {
       cancelled = true;
-      activeAbortRef.current?.abort();
-      if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current);
-    };
-    // Re-fetch when session or selected run root changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, selectedRoot]);
-
-  // Re-fetch on socket reconnect so a run that progressed while disconnected catches up.
-  useEffect(() => {
-    const onConnect = () => scheduleRefetch(selectedRoot);
-    window.addEventListener("op:browser-connection", onConnect);
-    return () => window.removeEventListener("op:browser-connection", onConnect);
-  }, [scheduleRefetch, selectedRoot]);
-
-  // Live updates from `tree_update` frames emitted during active program/workflow runs.
-  useEffect(() => {
-    const offTree = subscribeRunDagUpdate((event) => {
-      if (event.sessionId !== sessionId) return;
-      const matchesRoot = !selectedRoot
-        || event.tree.path === selectedRoot
-        || event.msgId === selectedRoot;
-      if (selectedRoot && matchesRoot) {
-        setPayload((current) => {
-          if (!current) return current;
-          return { ...current, tree: event.tree };
-        });
-      }
-      scheduleRefetch(selectedRoot);
-    });
-    const offEnd = subscribeRunDagTurnEnd((event) => {
-      if (event.sessionId !== sessionId) return;
-      scheduleRefetch(selectedRoot);
-    });
-    return () => {
-      offTree();
+      live.stop();
+      offUpdate();
       offEnd();
+      window.removeEventListener("op:browser-connection", live.request);
+      activeAbortRef.current?.abort();
     };
-  }, [scheduleRefetch, selectedRoot, sessionId]);
+  }, [fetchDag, selectedRoot, sessionId]);
 
   const layout = useMemo(
     () => layoutRunDag(payload?.tree ?? null, payload?.graph ?? []),

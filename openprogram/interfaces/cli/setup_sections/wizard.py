@@ -65,9 +65,9 @@ _ADVANCED_EXTRA_SECTIONS = [
       "Agent 按需加载的 SKILL.md 说明。快速设置会启用找到的全部技能。"),
      run_skills_section),
     ("channels", ("Chat-channel bots (optional)", "聊天渠道机器人（可选）"),
-     ("Let Telegram / Discord / Slack / WeChat users talk to your agent. "
+     ("Let Telegram / Discord / Slack / WeChat / Feishu / DingTalk users talk to your agent. "
       "Leave for later if you only want local chat.",
-      "让 Telegram、Discord、Slack 或微信用户与你的 Agent 对话。只在本机对话时可以以后再设置。"),
+      "让 Telegram、Discord、Slack、微信、飞书或钉钉用户与你的 Agent 对话。只在本机对话时可以以后再设置。"),
      run_channels_section),
     ("tts", ("Text-to-speech", "语音合成（TTS）"),
      ("Spoken replies in CLI chat. Providers: openai / elevenlabs. "

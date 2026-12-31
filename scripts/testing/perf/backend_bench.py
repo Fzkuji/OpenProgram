@@ -69,15 +69,14 @@ def _measure(name: str, iterations: int, fn: Callable[[int], Any]) -> BenchResul
 
 def run_benchmarks(*, scale: str = "small", work_dir: Path | None = None) -> dict[str, Any]:
     """Run all backend hot-path micro-benchmarks and return structured timings."""
-    from openprogram.interfaces.server.rate_limit import TenantQuotaPolicy, TenantRateLimiter
     from openprogram.interfaces.server.replay_buffer import FrameReplayBuffer
     from openprogram.operations.telemetry.metrics_export import RuntimeMetricsRegistry
     from openprogram.state.memory.retrieval.bm25 import MemoryBM25Index
     from openprogram.state.store.project.work_board import ProjectWorkBoard
 
     counts = {
-        "small": {"bm25_docs": 40, "bm25_q": 25, "replay": 100, "board": 30, "limiter": 200, "metrics": 200},
-        "medium": {"bm25_docs": 250, "bm25_q": 100, "replay": 1000, "board": 150, "limiter": 2000, "metrics": 2000},
+        "small": {"bm25_docs": 40, "bm25_q": 25, "replay": 100, "board": 30, "metrics": 200},
+        "medium": {"bm25_docs": 250, "bm25_q": 100, "replay": 1000, "board": 150, "metrics": 2000},
     }[scale if scale in {"small", "medium"} else "small"]
 
     results: list[BenchResult] = []
@@ -118,17 +117,7 @@ def run_benchmarks(*, scale: str = "small", work_dir: Path | None = None) -> dic
                 )
             )
 
-    # 4. TenantRateLimiter acquire + release
-    limiter = TenantRateLimiter(default_policy=TenantQuotaPolicy(rpm=100_000, burst=100_000, max_concurrent=100))
-    results.append(
-        _measure(
-            "tenant_rate_limiter_guard",
-            counts["limiter"],
-            lambda i: (limiter.acquire(f"t{i % 8}"), limiter.release(f"t{i % 8}")),
-        )
-    )
-
-    # 5. RuntimeMetricsRegistry counter + histogram
+    # 4. RuntimeMetricsRegistry counter + histogram
     reg = RuntimeMetricsRegistry()
     results.append(
         _measure(

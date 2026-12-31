@@ -12,8 +12,6 @@ import pytest
 from openprogram.interfaces.cli.parser import build_parser
 
 
-# ---- mesh exec ----------------------------------------------------------
-
 def _actions(parser):
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
@@ -24,22 +22,6 @@ def _actions(parser):
 
 def test_no_argument_replaces_the_name_of_the_top_level_command() -> None:
     assert [prog for prog, action in _actions(build_parser()) if action.dest == "command"] == []
-
-
-def test_mesh_exec_hands_over_the_command(monkeypatch) -> None:
-    from openprogram.interfaces.cli import application
-    from openprogram.interfaces.cli.commands.capabilities import mesh
-
-    seen = []
-    monkeypatch.setattr(mesh, "_cmd_exec", lambda **given: seen.append(given) or 0)
-    monkeypatch.setattr("sys.argv", ["openprogram", "mesh", "exec", "--timeout", "5", "git", "log", "-1"])
-    _parser, args = application._parse_arguments()
-    application._expand_short_ids(args)
-    assert args.command == "mesh"
-    with pytest.raises(SystemExit) as ended:
-        application._COMMAND_DISPATCH[args.command](args)
-    assert ended.value.code == 0
-    assert (seen[0]["command"], seen[0]["timeout_s"]) == (["git", "log", "-1"], 5.0)
 
 
 # ---- programs run, status, install --------------------------------------

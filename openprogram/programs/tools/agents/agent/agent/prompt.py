@@ -18,6 +18,18 @@ DESCRIPTION = (
     "- On failure, retry narrower via `send_message` or report to user; do not silently redo its work."
 )
 
+#: Added while another computer is paired.
+DEVICE_LINE = (
+    "\n- `device` starts it on another computer of the user instead: {named}. It works there with that computer's files, "
+    "sign-ins and Agents, `working_dir` is a folder there, and the call waits for its reply. Its result names a "
+    "conversation there; `device` with `start_from` naming that one continues it."
+)
+
+
+#: How much of an Agent's description its line has. The roster is in every
+#: request, and an Agent is chosen by what it is for, not by how it works.
+_ABOUT_CHARS = 48
+
 
 def roster_text(agents: list[tuple[str, str, str]]) -> str:
     """The list of Agents other agents may use: ``(id, name, description)``."""
@@ -26,9 +38,10 @@ def roster_text(agents: list[tuple[str, str, str]]) -> str:
     lines = ["", "", "Agents you can start with agent=…:"]
     for agent_id, name, description in agents:
         about = " ".join((description or "").split())
-        if len(about) > 160:
-            about = about[:159] + "…"
-        label = name or agent_id
-        ident = f" ({agent_id})" if name and name != agent_id else ""
-        lines.append(f"- {label}{ident}" + (f" — {about}" if about else ""))
+        if len(about) > _ABOUT_CHARS:
+            cut = about[:_ABOUT_CHARS]
+            about = (cut.rsplit(" ", 1)[0] if cut.isascii() else cut).rstrip(" ,;:，；：、") + "…"
+        # The name where the id does not say it already.
+        label = f" ({name})" if name and "-".join(name.casefold().split()) != agent_id.casefold() else ""
+        lines.append(f"- {agent_id}{label}" + (f": {about}" if about else ""))
     return "\n".join(lines)

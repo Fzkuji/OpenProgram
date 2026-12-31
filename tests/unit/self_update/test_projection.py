@@ -62,6 +62,30 @@ def test_terminal_history_survives_active_cleanup_and_is_session_scoped(tmp_path
     assert _snapshot(store.root) == before
 
 
+def test_a_record_of_the_previous_update_system_reads_without_a_change(tmp_path):
+    """Earlier updates wrote schema 1, replaced the App and named no controller version."""
+    store = SelfUpdateStore(tmp_path / "updates")
+    request = _request()
+    store.create(request)
+    for phase in (UpdatePhase.BUILDING, UpdatePhase.READY, UpdatePhase.ACTIVATING, UpdatePhase.VERIFYING):
+        store.transition(request.update_id, phase, detail={"previous_system_gate": _gate(request)})
+    directory = store.root / request.update_id
+    store.transition(request.update_id, UpdatePhase.ROLLED_BACK, detail={
+        "previous_system_gate": _gate(request), "transaction_dir": "/Applications/.openprogram-app-install.x"})
+    written = json.loads((directory / "request.json").read_text())
+    (directory / "request.json").write_text(json.dumps({**{
+        key: value for key, value in written.items()
+        if key not in {"protocol", "kind", "controller_version", "task", "candidate_version", "rebases"}},
+        "schema": 1, "app_path": "/Applications/OpenProgram.app"}))
+    state = json.loads((directory / "state.json").read_text())
+    (directory / "state.json").write_text(json.dumps({**state, "schema": 1}))
+    before = _snapshot(store.root)
+    row = list_status(store, session_id=request.session_id)["items"][0]
+    status = read_status(store, session_id=request.session_id, update_id=request.update_id)
+    assert row["phase"] == status["phase"] == "rolled_back" and status["rollback_available"] is False
+    assert running_status(store) == [] and _snapshot(store.root) == before
+
+
 def test_cursor_keeps_upper_bound_and_rejects_cross_session_replay(tmp_path):
     store = SelfUpdateStore(tmp_path / "updates")
     for n in range(3):

@@ -94,7 +94,6 @@ def test_the_build_and_the_updater_ask_the_interpreter(monkeypatch) -> None:
     "scripts/release/runtime-wheels.py",
     "scripts/release/verify-product-runtime.py",
     "openprogram/operations/self_update/official/repository.py",
-    "openprogram/operations/self_update/delivery/controller_bundle.py",
 ])
 def test_nothing_that_picks_a_package_reads_the_machine(relative: str) -> None:
     assert "machine()" not in (ROOT / relative).read_text(encoding="utf-8")

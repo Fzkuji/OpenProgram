@@ -30,6 +30,10 @@ fallback for anything the Worker does not name:
   of the first one, whatever became of it, and starts nothing
   (``websocket_actions/chat/turn_repeat.py``). A client that does not know
   whether its send arrived repeats the id only to a Worker that names this;
+* ``waiting_messages``: a ``chat`` command with ``wait: true`` is kept by the
+  Worker while its branch is busy and started when the branch is free
+  (``websocket_actions/chat/waiting.py``). A client that has no such Worker
+  keeps the message itself, as after ``run_active``;
 * ``remote_machine``: another computer's Worker may list this one's
   conversations and forward actions on them here
   (``remote_machines``); a Worker that does not name it is not connected.
@@ -74,7 +78,7 @@ HISTORY_PROTOCOL = 3
 
 #: What a ``chat`` turn's frames carry, beside the control capabilities.
 CHAT_CAPABILITIES = ("structured_output", "error_kind", "turn_overrides", "wire_facts",
-                     "no_web", "turn_print_controls", "repeat_send")
+                     "no_web", "turn_print_controls", "repeat_send", "waiting_messages")
 
 #: What another computer's Worker relies on to list and forward here.
 REMOTE_CAPABILITY = "remote_machine"

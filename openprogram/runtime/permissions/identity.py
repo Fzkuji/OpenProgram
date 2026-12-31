@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from typing import Any
 
 from openprogram.runtime.permissions import refusal, tool_profiles
@@ -168,10 +169,17 @@ def page_script(name: str, args: dict | None) -> bool:
     return bool(tool_profile and tool_profile.page_script and tool_profile.page_script(args))
 
 
-def path_is_safe(tool_name: str, args: dict, req: Any) -> bool:
+def temporary_folders() -> list[str]:
+    """Where programs keep files for a while; Sandbox lets commands write there too."""
+    return [tempfile.gettempdir(), *(["/tmp"] if os.name != "nt" else [])]
+
+
+def path_is_safe(tool_name: str, args: dict, req: Any, *, shell: str | None = None, temporary: bool = False) -> bool:
     """Whether every file a call writes stays in the working directories and off
-    the dangerous files and directories; the full rules are in file_safety."""
-    from openprogram.runtime.permissions.rule import parse_command
+    the dangerous files and directories; the full rules are in file_safety. A command
+    is judged by the files its text names (``command_acts.files_written``); what a script
+    does inside is not known here. ``temporary`` counts the folder for temporary files in."""
+    from openprogram.runtime.permissions.rule import files_written, is_command, parse_command
     from openprogram.runtime.permissions.file_safety import check_path_safety, written_targets
     from openprogram.state.worktree.context import current_worktree_path
     # 围栏基准与 system prompt 的 cwd 同源（_model_tools 同一 ContextVar）：
@@ -180,8 +188,14 @@ def path_is_safe(tool_name: str, args: dict, req: Any) -> bool:
     worktree = current_worktree_path() or os.getcwd()
     from openprogram.state.directory_references import writable_roots
     work_dirs = [worktree, *getattr(req, "additional_working_dirs", []), *writable_roots()]
+    if temporary:
+        work_dirs += temporary_folders()
+    named = [(tool_name, args, shell), *([(*later, None)] if (later := tool_profiles.later_call(tool_name, args)) else [])]
+    written = [path for tool, given, _ in named for path in written_targets(tool, given)]
+    written += [path for tool, given, its_shell in named if isinstance(given, dict) and is_command(tool, given)
+                for path in files_written(given, its_shell)]
     # Every tool's targets are read as the rules read the path of an edit.
-    targets = (parse_command("write", {"path": raw}) for raw in written_targets(tool_name, args))
+    targets = (parse_command("write", {"path": raw}) for raw in written)
     return all(check_path_safety(os.path.join(worktree, target), work_dirs)["safe"] for target in targets)
 
 

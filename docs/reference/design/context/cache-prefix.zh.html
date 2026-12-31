@@ -69,6 +69,7 @@
 <dd>变化的系统文本按节命名：两段文本在双方都有的节结束位置上共有的最长开头之后的第一节，例如 <code translate="no">system:open_work</code>。比上一次短的请求给出 <code translate="no">removed:&lt;label&gt;</code>。这一步不依赖 provider 的用量，所以不报缓存 token 的 provider 也一样检查。</dd>
 <dt>回复之后</dt>
 <dd><code translate="no">settle_check</code> 看缓存读取。请求完好、缓存读取比上一次下降超过 5% 且超过 2,000 token 时，若间隔超过缓存时长（5 分钟，或设置的 1 小时、24 小时），原因是 <code translate="no">ttl</code>，否则是 <code translate="no">server</code>。</dd>
+<dd>缓存读取没有下降，但在缓存时长之内仍不到上一次所发内容的一半、且相差超过 2,000 token 时，原因是 <code translate="no">history_not_cached</code>：工具和系统提示读到了缓存，对话历史从来没有。Worker 日志会写明这两个数。不报告缓存 token 的回复不作判断。</dd>
 <dd>随后这个得到回复的请求连同它的缓存读取成为通道的基线；没有得到回复的请求不改基线。</dd>
 <dt>日志</dt>
 <dd>没有预告的断点会在 Worker 日志里写一行：哪个单元、原因，以及两边文本从第一个不同字符开始的片段。Worker 在内存里为 16 个通道保留上一次得到回复的请求文本；用量库只存摘要。</dd>
@@ -112,8 +113,8 @@
 <thead class="sr"><tr><th scope="col">列</th><th scope="col">值</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">prefix_hash</code></th><td>请求设置和单元的哈希</td></tr>
-<tr><th scope="row"><code translate="no">break_at</code></th><td>第一个不同单元的序号；请求完好时，以及 <code translate="no">ttl</code>、<code translate="no">server</code> 时为空</td></tr>
-<tr><th scope="row"><code translate="no">break_cause</code></th><td>标签、设置、<code translate="no">ttl</code> 或 <code translate="no">server</code></td></tr>
+<tr><th scope="row"><code translate="no">break_at</code></th><td>第一个不同单元的序号；请求完好时，以及 <code translate="no">ttl</code>、<code translate="no">server</code>、<code translate="no">history_not_cached</code> 时为空</td></tr>
+<tr><th scope="row"><code translate="no">break_cause</code></th><td>标签、设置、<code translate="no">ttl</code>、<code translate="no">server</code> 或 <code translate="no">history_not_cached</code></td></tr>
 <tr><th scope="row"><code translate="no">expected</code></th><td>解释这次断开的预告原因，逗号分隔</td></tr>
 </tbody>
 </table>
@@ -138,8 +139,8 @@
 <tr><th scope="row">分支记录是提示的权威</th><td>对话自己一轮的 checkpoint 只存分支上记录的提示的哈希（<code translate="no">system_prompt_sha256</code>），不存正文；续跑从记录读正文，记录对不上就拒绝续跑。带正文的 checkpoint（旧的，或带自己提示的轮次）按正文续跑</td></tr>
 <tr><th scope="row">哈希对哈希</th><td>两份都按哈希指向提示的契约，比如加载 checkpoint 时拿它和自己比，按哈希比较（<code translate="no">runtime_contract.validate_runtime_contract</code>）。只有开始前分支上已有记录的轮次按哈希存；第一轮的记录在它自己的回复上，所以它的 checkpoint 存正文</td></tr>
 <tr><th scope="row">恢复时核对工具结果</th><td>工具结果日志必须指向当前决策中的调用。结果里的 <code translate="no">result.tool_call_id</code> 必须与该条记录的 <code translate="no">tool_call_id</code> 一致。标识缺失或不匹配时，重放停止，日志位置保持不变。</td></tr>
-<tr><th scope="row">运行时提示不是本轮的消息</th><td>当前权限模式的提示放在每次请求的最后，从不存储（<code translate="no">message_context.RuntimeNote</code>）。召回用这个人自己的话检索，日期和召回的记忆放在他的消息前面，和之后的轮次渲染的一样</td></tr>
-<tr><th scope="row">轮次中的运行时提示按原位回放</th><td>代理循环在两轮之间追加的合成提示（静默进度提示、工具循环警告、续写与恢复提示）记录为不向界面展示的 <code translate="no">note</code> part，并在后续轮次和续跑时按原位回放为 <code translate="no">synthetic_note</code> 用户消息，既保持缓存前缀一致，也不污染对话记录</td></tr>
+<tr><th scope="row">运行时提示不是本轮的消息</th><td>运行时提示是带 <code translate="no">synthetic_note</code> 标记的用户消息。一轮的缓存断点放在这个人的消息上，不放在提示上。召回用这个人自己的话检索，日期和召回的记忆放在他的消息前面，和之后的轮次渲染的一样</td></tr>
+<tr><th scope="row">轮次中的运行时提示按原位回放</th><td>代理循环在两轮之间追加的合成提示（静默进度提示、工具循环警告、续写与恢复提示、所有者设定的权限模式）记录为不向界面展示的 <code translate="no">note</code> part，并在后续轮次和续跑时按原位回放为 <code translate="no">synthetic_note</code> 用户消息，既保持缓存前缀一致，也不污染对话记录。权限模式只提示一次，改变时才再提示一次（<code translate="no">AgentLoopConfig.request_note</code>）</td></tr>
 <tr><th scope="row">不随版本变化的内置文档路径</th><td>在版本化运行时中，<code translate="no">product_docs</code> 和打包后的 <code translate="no">&lt;programs&gt;</code> 指南路径统一通过 <code translate="no">served_version.docs_dir()</code> 维护的稳定 <code translate="no">&lt;runtime&gt;/docs</code> 链接（或同级 <code translate="no">current</code> 链接）解析，使部署与不停服接管在读取当前版本文档的同时保持 L0 与 L1 提示缓存不变</td></tr>
 <tr><th scope="row">一次性调用只有一个 key</th><td>不属于任何对话的调用按 provider、模型、instructions 和工具名取 key（<code translate="no">providers.shared.cache_key</code>），无论经过 Runtime 还是直接调 adapter</td></tr>
 <tr><th scope="row">轮次中的引导消息按原位回放</th><td>在可见文本输出前被引导打断的响应不再注入合成的 <code translate="no">_INTERRUPTED</code> 占位消息（与 DAG 渲染丢弃空轮次保持一致）；已有部分可见文本时在回放中保留 <code translate="no">stop_reason="aborted"</code>；<code translate="no">steer</code> part 在回复轮次原位渲染，不再被挪到回复末尾</td></tr>
@@ -185,7 +186,7 @@ read from the cache by the next call             | new</code></pre>
 <tr><th scope="row">共享部分足够长</th><td>不足约 1,024 token 时服务商不存储。这一条由程序满足：写进提示、排在变化文字之后的内容永远不会被共享</td></tr>
 </tbody>
 </table>
-<p>因此程序能达到的命中率是共享部分除以整个输入，从缓存有效期内的第二次调用算起。在开发版账本上测得，凡是重复之前某个 1,024 token 以上请求的请求，都从缓存读取：</p>
+<p>因此程序能达到的命中率是共享部分除以整个输入，从缓存有效期内的第二次调用算起。在真实账本上测得，凡是重复之前某个 1,024 token 以上请求的请求，都从缓存读取：</p>
 <table class="stack">
 <thead><tr><th scope="col">服务商</th><th scope="col">重复请求的命中</th><th scope="col">单个请求读取的 token</th><th scope="col">全部调用的命中率及其限制</th></tr></thead>
 <tbody>
@@ -219,6 +220,9 @@ read from the cache by the next call             | new</code></pre>
 <h3 id="why-record">提示只有一份记录</h3>
 <p>Codex 从持久化的 <code translate="no">base_instructions</code> 恢复，Hermes 回放会话固定的提示和工具，直到压缩。两份副本（checkpoint 和分支）会在压缩、重启和续跑交错时分叉，所以正文只存在分支上，checkpoint 存一个哈希，由续跑检查比对。</p>
 
+<h3 id="why-last-message">历史之后不放未存储的内容</h3>
+<p>从 GPT-5.6 起，<a href="https://developers.openai.com/api/docs/guides/prompt-caching">OpenAI 的自动缓存</a>只把前缀存到最新一条消息的末尾；Anthropic 只存到有标记的位置。如果一段文字在这次请求里排在历史之后、下次请求里却没有，那么每个存下的前缀都以后续请求不会再发的内容结尾，能读到缓存的就只剩工具和系统提示。</p>
+<p>在一个带有这种提示的长对话里，只有 15% 的输入从缓存读取；同一模型上没有这种提示的对话是 81–99%。所以请求在历史之后携带的一切都会记录下来，并保持原位。</p>
 <h3 id="why-xai">xAI 在字节不变时也会未命中</h3>
 <p>在 Grok 订阅入口上实测：72 次前缀完好的请求里，约八分之一只从缓存读到开头的 1,152 个 token；同一个请求隔两秒再发，可能命中也可能不命中。用量事件把这些记为 <code translate="no">server</code>，长时间停顿后记为 <code translate="no">ttl</code>。</p>
 <p>xAI 文档提供 <code translate="no">x-grok-conv-id</code> 请求头，把一个对话路由到同一台服务器。和 <code translate="no">prompt_cache_key</code> 一起发送时没有差别：带它 36 次命中 31 次，不带 36 次命中 32 次。所以不加这个请求头。</p>

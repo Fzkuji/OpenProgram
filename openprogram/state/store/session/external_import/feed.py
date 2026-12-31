@@ -70,7 +70,7 @@ class Feed:
             opened_list = list(opened)
             if opened_list:
                 self._opened.update(opened_list)
-                # Ensure a newly opened conversation does not wait for a tapered 5s/15s hot poll.
+                # Ensure a newly opened conversation does not wait for a tapered 5s hot poll.
                 self._look_at = 0.0
             self._asked = max(self._asked, asked)
             self._cond.notify_all()
@@ -86,7 +86,8 @@ class Feed:
     def next(self, written: Optional[dict[str, Any]] = None,
              starting: Optional[Callable[[Optional[Path]], bool]] = None) -> dict[str, Any]:
         """Wait for something to say: a ``batch`` to write, or, once a pass is over, the
-        ``activity`` when it moved on, what the apps show (``standing``, after a full pass) and
+        ``activity`` when it moved on, what the apps show (``standing``, after a full pass
+        or when one shows or has archived others than before) and
         the number of the last pass asked for that is ``through``.
 
         ``written`` answers the batch before; without its ``wanted`` it was not written."""
@@ -188,7 +189,7 @@ class Feed:
         said: dict[str, Any] = {}
         if activity is not None or not self._said_activity:
             said["activity"], self._said_activity = self.follower.activity, True
-        if self._full:
+        if self._full or self.follower.shows_other:
             self._full = False
             said["standing"] = self.follower.standing()
         # A pass comes to an end with the last conversation it left for later.

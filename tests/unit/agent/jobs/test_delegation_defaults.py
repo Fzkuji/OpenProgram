@@ -212,7 +212,7 @@ def test_roster_lists_only_callable_agents_by_id():
                               _spec(id="off", delegation="off")])
     assert [r[0] for r in rows] == ["b", "z"]
     text = roster_text(rows)
-    assert "- Bee (b) — does a" in text and "off" not in text
+    assert "- b (Bee): does a" in text and "off" not in text
 
 
 def test_find_by_name_or_id():
@@ -342,12 +342,15 @@ def test_roster_render_is_stable():
     rows = delegation.roster([
         _spec(id="explorer", name="Explorer", description="Read-only scout.\n  Changes nothing."),
         _spec(id="main", name="Assistant", description="x" * 200),
+        _spec(id="pr-verifier", name="PR Verifier",
+              description="Checks a finished change against its specification, and says ship or not."),
         _spec(id="same", name="same", description=""),
     ])
     assert roster_text(rows) == (
         "\n\nAgents you can start with agent=…:\n"
-        "- Explorer (explorer) — Read-only scout. Changes nothing.\n"
-        "- Assistant (main) — " + "x" * 159 + "…\n"
+        "- explorer: Read-only scout. Changes nothing.\n"
+        "- main (Assistant): " + "x" * 48 + "…\n"
+        "- pr-verifier: Checks a finished change against its…\n"
         "- same"
     )
     assert roster_text([]) == ""

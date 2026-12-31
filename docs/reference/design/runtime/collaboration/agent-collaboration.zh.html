@@ -50,7 +50,6 @@
 <tr><th scope="row"><code translate="no">handoff</code></th><td>已移除。<code translate="no">send_message</code> 按标题解析对话、按名称解析 Agent</td></tr>
 <tr><th scope="row"><code translate="no">job_output</code>、<code translate="no">list_jobs</code></th><td><code translate="no">read_conversation(execution_id)</code>、<code translate="no">list_agents</code></td></tr>
 <tr><th scope="row"><code translate="no">archive_agent</code></th><td><code translate="no">close_agent</code></td></tr>
-<tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>需要时才开：不在 <code translate="no">full</code> 预设里，自动工具的 Agent 不带它；Agent 点名它或用 <code translate="no">mixture_of_agents</code> 预设才有。它让几个模型合出一个答案，不是协作；而且每个列出的工具都占前缀 token（Pi 出于同样原因保持工具列表很短）。</td></tr>
 </tbody>
 </table>
 <p class="note">已存的隐藏工具调用仍能显示和重放。后台调用返回 <code translate="no">execution_id</code>，等于 <code translate="no">Job.id</code>。界面和 API 通过 <code translate="no">execution.command</code> 信封取消（<a href="../execution/control.zh.html">执行控制</a>）。</p>
@@ -74,11 +73,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent</code> 参数</th><td><code translate="no">prompt</code>、<code translate="no">description</code>、<code translate="no">agent</code>、<code translate="no">start_from="fresh"</code>、<code translate="no">run_in_background=False</code>、<code translate="no">isolation=""</code>、<code translate="no">archive_when_done=False</code>、<code translate="no">new_session=False</code>、<code translate="no">working_dir=""</code>、<code translate="no">budget=None</code>、<code translate="no">node_id=""</code>。没有单次调用的模型参数。</td></tr>
+<tr><th scope="row"><code translate="no">agent</code> 参数</th><td><code translate="no">prompt</code>、<code translate="no">description</code>、<code translate="no">agent</code>、<code translate="no">start_from="fresh"</code>、<code translate="no">run_in_background=False</code>、<code translate="no">isolation=""</code>、<code translate="no">archive_when_done=False</code>、<code translate="no">new_session=False</code>、<code translate="no">working_dir=""</code>、<code translate="no">budget=None</code>、<code translate="no">device=""</code>（有已启用的<a href="../../integrations/remote-openprogram.zh.html#commands">配对电脑</a>时）。没有单次调用的模型参数。</td></tr>
 <tr><th scope="row"><code translate="no">send_message</code> 参数</th><td><code translate="no">to</code>、<code translate="no">message=""</code>、<code translate="no">notify_when_idle=False</code>、<code translate="no">steer=False</code>、<code translate="no">wait_for_reply=False</code>、<code translate="no">timeout_seconds=300</code>。未开启 <code translate="no">notify_when_idle=True</code> 时，空 <code translate="no">message</code> 在 <code translate="no">claim_send</code> 之前被拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">manage_session</code> 参数</th><td><code translate="no">action</code>（<code translate="no">harnesses</code>、<code translate="no">inspect</code>、<code translate="no">create</code>、<code translate="no">update</code>、<code translate="no">sync</code>）、<code translate="no">session_id</code>、<code translate="no">title</code>、<code translate="no">harness</code>、<code translate="no">model</code>、<code translate="no">working_dir</code>、<code translate="no">agent_id</code>、<code translate="no">permission_mode</code>、<code translate="no">archived</code>、<code translate="no">refresh</code>。写入存储前校验所有输入；<code translate="no">working_dir</code> 重新绑定项目（<code translate="no">project_workdir_for</code>）；<code translate="no">MODE_RANK</code> 禁止把 <code translate="no">permission_mode</code> 放宽到高于调用方当前模式；<code translate="no">harnesses</code> 和 <code translate="no">inspect</code> 为 <code translate="no">reads_only</code>。</td></tr>
 <tr><th scope="row"><code translate="no">start_from</code></th><td><code translate="no">fresh</code>（默认）：只有 prompt。<code translate="no">fork</code>：调用方的历史与记录下的系统提示逐字节相同（<code translate="no">loop_runner.forked_prompt</code>），共用服务商的提示缓存；换用其他 Agent 时退回全新并说明。<code translate="no">SID:MSG</code>：从该节点分叉。<code translate="no">inherit</code> 和 <code translate="no">clean</code> 仍为兼容别名；<code translate="no">new_session=True</code> 要求 <code translate="no">fresh</code>。</td></tr>
-<tr><th scope="row"><code translate="no">agent</code></th><td>工具说明末尾名单里某个保存的 Agent，或 Markdown Agent 文件定义的 Agent（<a href="#agent-settings">保存的 Agent 设置</a>），按 id 或名称。留空：调用方自己的 Agent。关闭了委派的 Agent 被拒绝，除非是调用方自己的。没有同名的已保存 Agent 时，<code translate="no">antigravity</code> 或 <code translate="no">agy</code> 指 Antigravity 的 agy，装了它就列在名单上。</td></tr>
+<tr><th scope="row"><code translate="no">agent</code></th><td>工具说明末尾名单里某个保存的 Agent，或 Markdown Agent 文件定义的 Agent（<a href="#agent-settings">保存的 Agent 设置</a>），按 id 或名称。名单每个 Agent 一行：id、名称和用途（48 个字符）。留空：调用方自己的 Agent。关闭了委派的 Agent 被拒绝，除非是调用方自己的。没有同名的已保存 Agent 时，<code translate="no">antigravity</code> 或 <code translate="no">agy</code> 指 Antigravity 的 agy，装了它就列在名单上。</td></tr>
 <tr><th scope="row"><code translate="no">isolation</code></th><td><code translate="no">worktree</code>、<code translate="no">none</code>，或留空按<a href="#agent-settings">保存的 Agent 设置</a>里的规则</td></tr>
 <tr><th scope="row">何时派生</th><td>基础指令（<code translate="no">runtime/context/prompt_assembly/guides/base.md</code>）禁止派生，除非用户、AGENTS.md 或技能明确要求子 Agent、委派或并行工作，与 Codex 相同。这条规则保持不变。</td></tr>
 <tr><th scope="row">O(1) <code translate="no">to</code> 解析</th><td>精确 <code translate="no">session_id</code>（<code translate="no">get_session_meta</code> / <code translate="no">listed_session</code>）和 <code translate="no">SID:HEAD</code> 在查找分支名前以 O(1) 直接解析；仅当 <code translate="no">get_session_meta(prefix)</code> 存在时才把 <code translate="no">:</code> 拆为 <code translate="no">SID:HEAD</code>，保留含冒号的标题。名称查找跨未归档的 <code translate="no">addressable_conversation</code> 会话读取 <code translate="no">meta["branches"]</code> 与 <code translate="no">jobs.json</code>（<code translate="no">agent_tips</code>），不读取它们的节点，并在真实的 <code translate="no">parent_session_id</code> 中解析跨会话派生的标签。随后匹配精确标题与保存的 Agent。</td></tr>
@@ -95,7 +94,7 @@
 <tbody>
 <tr><th scope="row">深度 1</th><td>Codex <code translate="no">agent_max_depth=1</code></td><td>Claude Code 也不让助手再派生；OpenCode 和 Hermes 允许嵌套且默认不设上限。一层就能并行分工，成本和审查都可追溯；设置可以调高。</td></tr>
 <tr><th scope="row">每个对话同时运行 6 个，其余排队</th><td>Codex <code translate="no">agent_max_threads=6</code></td><td>Claude Code 只靠工具循环限制并发；Kimi 超出池子就排队。排队保留每个请求，不需要重试。</td></tr>
-<tr><th scope="row">每棵委派树 $2</th><td>Pi 按子 Agent 报告成本、Codex 应用的用量警告</td><td>没有同类默认按花费停止；按树而不是按单个助手设上限，限制的是整次分工。未知价格不估算。</td></tr>
+<tr><th scope="row">每棵委派树 $20</th><td>Pi 按子 Agent 报告成本、Codex 应用的用量警告</td><td>没有同类默认按花费停止；按树而不是按单个助手设上限，限制的是整次分工。只计实际花费：订阅覆盖的调用和未知价格不计。</td></tr>
 <tr><th scope="row">10 分钟算卡住，2 小时强制停止</th><td>ZCode 的卡住检测；Kimi Code 两小时的单项上限</td><td>卡住只报告不停止：长时间运行的工具可以安静且正确。强制停止兜住永远不结束的助手。</td></tr>
 <tr><th scope="row">默认全新，要求时分叉</th><td>Claude Code 子 Agent（全新）和它的 fork（共用前缀）</td><td>Codex 默认分叉，要为历史付费；全新的说明更便宜，也逼出清楚的任务。分叉共用缓存前缀，需要时也便宜。</td></tr>
 <tr><th scope="row">统一的结果形状</th><td>Claude Code <code translate="no">task-notification</code></td><td>OpenCode 只推送子 Agent 的文字；带上用量和文件，不读记录就能核对结果。</td></tr>
@@ -110,7 +109,7 @@
 <tr><th scope="row">回合中途引导按关系触发或显式精确匹配</th><td>Hermes <code translate="no">action: steer</code>、Grok 的 steer 投递</td><td>启动运行中助手的那一轮自动在下一个工具边界引导它；跨会话或兄弟调用方显式传 <code translate="no">steer=True</code>，只匹配目标 <code translate="no">tip</code> 或活动分支前台执行（<code translate="no">active_steerable_execution</code>），无精确匹配时进入 <code translate="no">inbox.json</code> 排队，绝不误引导无关分支。</td></tr>
 <tr><th scope="row">后台写入者用 worktree</th><td>Claude Code <code translate="no">isolation: worktree</code></td><td>两个写入者共用一个文件夹会互相破坏修改；前台助手有调用方在等，所以共用。</td></tr>
 <tr><th scope="row">合并和丢弃等助手结束</th><td>Kimi Tower（一个 worktree 一个写入者）</td><td>助手还在写时合并 worktree，会丢掉它剩下的工作或合进半个修改。助手的 Job 结束前，合并和丢弃以 <code translate="no">owner_running</code> 被拒绝；助手自己的结束和没能启动的派生传 <code translate="no">owner_done</code>。</td></tr>
-<tr><th scope="row">助手没有排程、频道和写记忆的工具</th><td>Hermes 的委派黑名单，缩减版</td><td>助手负责报告；排程、发帖和写记忆由启动它的 Agent 做。<code translate="no">scheduler</code>（及旧名 <code translate="no">cron</code>）、<code translate="no">remind</code>、<code translate="no">save_routine</code>、<code translate="no">always_on_schedule</code>、<code translate="no">chat_send</code> 和 <code translate="no">memory_update</code> 不在全新助手的列表里；分叉助手保留列出但拒绝调用，让列表和调用方逐字节相同。</td></tr>
+<tr><th scope="row">助手没有排程、频道和写记忆的工具</th><td>Hermes 的委派黑名单，缩减版</td><td>助手负责报告；排程、发帖和写记忆由启动它的 Agent 做。<code translate="no">scheduler</code>、<code translate="no">remind</code>、<code translate="no">save_routine</code>、<code translate="no">always_on_schedule</code>、<code translate="no">chat_send</code> 和 <code translate="no">memory_update</code> 不在全新助手的列表里；分叉助手保留列出但拒绝调用，让列表和调用方逐字节相同。</td></tr>
 <tr><th scope="row">调用方的记录只增不改</th><td>Claude Code 一次调用给出结果；OpenCode 的子会话</td><td>后台助手的卡片在它运行时写入，只按写入时的内容渲染（名称、任务、<code translate="no">execution_id</code>）；状态、回复和用量留在节点上给界面用，结果以通知送达。结束时重新渲染卡片会改动调用方缓存前缀中间的字节。这样的卡片标有 <code translate="no">result_in="notice"</code>；没有标记的旧卡片仍渲染自己的报告。</td></tr>
 <tr><th scope="row">读取 Markdown Agent 文件</th><td>Kimi CLI 读取同类的 Agent 文件</td><td>项目里的 <code translate="no">.claude/agents</code> 或 <code translate="no">.agents/agents</code> 在打开它的每个工具里都能用。这里只读：要改就改文件本身。</td></tr>
 <tr><th scope="row">Activity 把助手画成启动它的那一步，没有助手列表</th><td>Claude Code 的后台任务列表和它给已完成子 Agent 的一行“Done”；Codex 的 <code translate="no">/agent</code> 切换器</td><td>Claude Code 只在后台工作运行时列出它，已完成的子 Agent 收成一行；Codex 列出打开着的 Agent 线程；OpenCode 的子会话不进会话列表。没有哪家把已完成的助手一直摊开。工作图上，助手是启动它的那一步里的一行：已完成的不另占地方，失败的留在失败的位置。等用户处理的事是助手图标上的红色计数。</td></tr>
@@ -260,7 +259,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tbody>
 <tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>3</td><td>链上的代数：默认允许助手按需向下委派最多三层（设为 1 则助手不能再派生）。分叉保留 <code translate="no">agent</code> 工具，使工具列表与调用方的缓存前缀一致；超出上限的派生在运行时被拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_running_agents</code></th><td>6</td><td>一个对话同时运行的 Job；其余排队等待。显式设置的 <code translate="no">resource_limits.max_live_per_session</code> 优先。</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>20.0</td><td>从一个回合启动的所有助手及其后代的已知价格花费</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>20.0</td><td>从一个回合启动的所有助手及其后代的实际花费</td></tr>
 <tr><th scope="row"><code translate="no">agent.stall_minutes</code></th><td>10</td><td>没有模型或工具活动多少分钟后报告助手卡住，只报一次</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_agent_hours</code></th><td>2</td><td>助手最多运行几小时，之后被停止</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>8</td><td>消息沿链被转交的次数</td></tr>
@@ -269,7 +268,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>0（关）</td><td>旧的链上消息预算；设置了仍然生效</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">0</code> 关闭该限制。花费、卡住和时长三项在 Job 之外监视（<code translate="no">runtime/jobs/delegation_watch.py</code>，每 5 秒），而不是设成资源治理限制：治理限制会让 Job 变为严格模式，拒绝所有同步工具和价格未知的模型，适合有意设置的限制，不适合默认值（<a href="../reliability/agent-resource-governance.zh.html">资源治理</a>）。</p>
+<p class="note"><code translate="no">0</code> 关闭该限制。花费、卡住和时长三项在 Job 之外监视（<code translate="no">runtime/jobs/delegation_watch.py</code>，每 5 秒），而不是设成资源治理限制：治理限制会让 Job 变为严格模式，拒绝所有同步工具，适合有意设置的限制，不适合默认值（<a href="../reliability/agent-resource-governance.zh.html">资源治理</a>）。</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">用尽时</th><th scope="col">结果</th></tr></thead>

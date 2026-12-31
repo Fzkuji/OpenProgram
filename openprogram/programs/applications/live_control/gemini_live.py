@@ -34,7 +34,7 @@ DEFAULT_CONNECT_TIMEOUT_S = 10.0
 DEFAULT_IDLE_DISCONNECT_S = 100.0
 RESUME_HANDLE_TTL_S = 7200.0  # Gemini Live resumption handles remain valid for 2 hours.
 
-NON_BLOCKING_TOOLS = frozenset({"annotate", "remain_silent"})
+NON_BLOCKING_TOOLS = frozenset({"show", "remain_silent"})
 # The end of a connection that says nothing about the service itself; another one is opened.
 CONNECTION_LOST_CODES = frozenset({None, 1000, 1001, 1006, 1012})
 _NON_GEMINI_PROVIDERS = frozenset({
@@ -562,7 +562,8 @@ class GeminiLiveBackend:
                 "response": payload,
             }
             if tool_name in NON_BLOCKING_TOOLS:
-                fn_response["scheduling"] = "SILENT"
+                # A drawing that failed has to be told or tried again.
+                fn_response["scheduling"] = "SILENT" if payload.get("ok", True) else "WHEN_IDLE"
             try:
                 await self._session.send_tool_response(function_responses=[fn_response])
                 delivered = True

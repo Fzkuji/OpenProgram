@@ -39,7 +39,8 @@ def desktop(monkeypatch):
     voice = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=executor)
 
     def act(action, app="Demo", **more):
-        return asyncio.run(voice._handle_tool("app_action", {"action": action, "app": app, **more}))
+        names = " ".join(f'"{name}"' for name in (app, *more.values()))
+        return asyncio.run(voice._handle_tool("act", {"lines": [f"{action} {names}"]}))
 
     return act, executor, comp, target, running
 

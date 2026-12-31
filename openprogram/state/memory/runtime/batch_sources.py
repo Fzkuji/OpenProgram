@@ -12,7 +12,9 @@ from ..waiting_turns import (
     IMPORTED_SOURCE,
     WRITTEN_NODE_MARKER,
     WRITTEN_SOURCE_VERSION,
+    WRITTEN_WORKSPACES_MARKER,
     current_marker,
+    current_workspace_marks,
     source_version,
 )
 from .state import ChatTurn
@@ -29,19 +31,57 @@ def marked_ids(messages: list[dict], workspace_id: str) -> set[str]:
     }
 
 
+def partially_marked_workspaces(
+    messages: list[dict], batch: list[ChatTurn] | tuple[ChatTurn, ...],
+) -> set[str]:
+    """Workspace IDs already recorded on every turn in ``batch`` via partial dual-layer marks."""
+    if not batch:
+        return set()
+    by_id = {str(row.get("id")): row for row in messages if row.get("id")}
+    sets: list[frozenset[str]] = []
+    for record in batch:
+        row = by_id.get(record.message_id)
+        if row is None:
+            return set()
+        sets.append(current_workspace_marks(row))
+    return set.intersection(*(set(s) for s in sets)) if sets else set()
+
+
 def pending_turns(records: list[ChatTurn], messages: list[dict], workspace_id: str) -> list[ChatTurn]:
-    """A corrected source predating the branch's receipt is pending as well."""
+    """Every unmarked or revised source record on the branch, in chronological order.
+
+    Modern per-node receipts carry ``WRITTEN_SOURCE_VERSION`` on every node of
+    a committed batch, so any earlier unmarked node is included instead of
+    being stranded. Legacy watermark receipts (carrying only
+    ``WRITTEN_NODE_MARKER`` without ``WRITTEN_SOURCE_VERSION``) still cover
+    their unmarked ancestors for backwards compatibility.
+    """
     from .online import unwritten_turns
 
     current = marked_ids(messages, workspace_id)
-    revised = {str(row["id"]) for row in messages
-               if row.get("id") and row.get(WRITTEN_NODE_MARKER) == workspace_id
-               and str(row["id"]) not in current}
-    suffix = unwritten_turns(records, current)
-    if not revised:
-        return suffix
-    earlier = records[:len(records) - len(suffix)]
-    return [row for row in earlier if row.message_id in revised] + suffix
+    by_id = {str(row["id"]): row for row in messages if row.get("id")}
+    # Check whether the newest marked record is a legacy watermark (no version hash).
+    legacy_cut = -1
+    for idx in range(len(records) - 1, -1, -1):
+        mid = records[idx].message_id
+        if mid in current:
+            row = by_id.get(mid) or {}
+            if WRITTEN_SOURCE_VERSION not in row:
+                legacy_cut = idx
+            break
+    if legacy_cut >= 0:
+        revised_earlier = {
+            str(row["id"]) for row in messages
+            if row.get("id") and row.get(WRITTEN_NODE_MARKER) == workspace_id
+            and str(row["id"]) not in current
+        }
+        earlier = [
+            record for record in records[:legacy_cut]
+            if record.message_id in revised_earlier
+        ]
+        suffix = unwritten_turns(records[legacy_cut + 1:], current)
+        return earlier + suffix
+    return unwritten_turns(records, current)
 
 
 def _changed() -> TransactionError:
@@ -115,15 +155,88 @@ class BatchSources:
         if self._current() != (set(self.versions) if self.marked and self.stored else set()):
             raise _changed()
 
-    def mark(self, batch: tuple[ChatTurn, ...]) -> None:
+    def validate_secondary(self) -> None:
+        """Validate source versions, policy, and enablement for a secondary dual-layer leg.
+
+        Runs while ``project_layer.use_personal`` temporarily switches the active
+        root away from ``self.destination``, so it checks everything except the
+        primary destination pointer.
+        """
+        policy.check(write=True)
+        if not self.stored and self.db.get_session(self.session_id):
+            raise _changed()
+        if self._receipts() != (set(self.versions) if self.marked and self.stored else set()):
+            raise _changed()
+
+    def already_marked_workspaces(
+        self,
+        batch: list[ChatTurn] | tuple[ChatTurn, ...],
+        fallback_messages: list[dict] | None = None,
+    ) -> set[str]:
+        """Workspace IDs already completed on every turn in ``batch`` from live DB rows."""
+        if not batch:
+            return set()
         if self.stored:
-            patches = {
-                record.message_id: {
+            rows = self.db.get_messages_by_id(
+                self.session_id, [record.message_id for record in batch],
+            )
+            return partially_marked_workspaces(rows, batch)
+        return partially_marked_workspaces(fallback_messages or [], batch)
+
+    def mark_partial_workspace(
+        self, batch: tuple[ChatTurn, ...], completed_workspace_id: str,
+    ) -> None:
+        """Record that ``completed_workspace_id`` finished its leg of a dual-layer write.
+
+        Leaves ``WRITTEN_NODE_MARKER`` unset so the remaining leg still runs if
+        this batch retries after a transient failure.
+        """
+        if not self.stored or not completed_workspace_id:
+            return
+        try:
+            with self.db._conversation_write_lock(self.session_id, timeout=0):
+                if self._receipts():
+                    raise _changed()
+                existing_rows = {
+                    str(row.get("id")): row
+                    for row in self.db.get_messages_by_id(
+                        self.session_id, [r.message_id for r in batch],
+                    )
+                }
+                patches: dict[str, dict[str, Any]] = {}
+                for record in batch:
+                    row = existing_rows.get(record.message_id) or {}
+                    marks = sorted(current_workspace_marks(row) | {completed_workspace_id})
+                    patches[record.message_id] = {
+                        WRITTEN_WORKSPACES_MARKER: marks,
+                        WRITTEN_SOURCE_VERSION: self.versions[record.message_id],
+                    }
+                self.db.merge_node_metadata_batch(self.session_id, patches)
+        except TimeoutError as exc:
+            raise _changed() from exc
+        except OSError as exc:
+            raise TransactionError(
+                "COMMIT_REJECTED", "could not persist partial memory workspace marks", retryable=True,
+            ) from exc
+
+    def mark(
+        self,
+        batch: tuple[ChatTurn, ...],
+        *,
+        completed_workspaces: tuple[str, ...] | None = None,
+    ) -> None:
+        if self.stored:
+            patches = {}
+            for record in batch:
+                patch: dict[str, Any] = {
                     WRITTEN_NODE_MARKER: self.workspace_id,
                     WRITTEN_SOURCE_VERSION: self.versions[record.message_id],
                 }
-                for record in batch
-            }
+                if completed_workspaces:
+                    patch[WRITTEN_WORKSPACES_MARKER] = sorted(
+                        set(completed_workspaces) | {self.workspace_id}
+                    )
+                patches[record.message_id] = patch
             # A foreground edit can land between validation and the merge.
             # Recheck under the store's lock. Yield immediately to a busy
             # conversation and never hold its lock across workspace edits.

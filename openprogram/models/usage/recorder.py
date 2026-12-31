@@ -123,14 +123,6 @@ def build_message_event(
     eff_multiplier = float(getattr(ctx, "cost_multiplier", 1.0))
     if (ctx.call_kind or "").strip().lower() == "batch" and eff_multiplier == 1.0:
         eff_multiplier = BATCH_COST_MULTIPLIER
-    msg_markup = getattr(message, "markup_bps", None)
-    if msg_markup is not None:
-        try:
-            mbps = int(msg_markup)
-            if mbps > 0:
-                eff_multiplier = round(eff_multiplier * (1.0 + float(mbps) / 10000.0), 6)
-        except (TypeError, ValueError):
-            pass
     raw_cost, cost_source = _cost_from_model(model, usage, cost_multiplier=1.0)
     base_cost_total = float(raw_cost.get("cost_total") or 0.0)
     cost = _scale_cost_dict(raw_cost, eff_multiplier)
@@ -149,12 +141,6 @@ def build_message_event(
     # session even when its own options carried no session_id.
     eff_session = ctx.session_id or session_id
     cred_id = getattr(message, "credential_id", None)
-    msg_bmode = getattr(message, "billing_mode", None)
-    billing_mode = (
-        (str(msg_bmode).strip().lower() if isinstance(msg_bmode, str) and msg_bmode.strip() else None)
-        or getattr(ctx, "billing_mode", None)
-        or ("byok" if str(cred_id or "").startswith(("byok:", "pool:byok:")) else "platform")
-    )
 
     return UsageEvent(
         **({"event_id": request_id} if request_id else {}),
@@ -168,7 +154,7 @@ def build_message_event(
         tenant_id=getattr(ctx, "tenant_id", None),
         org_id=getattr(ctx, "org_id", None),
         workspace_id=getattr(ctx, "workspace_id", None),
-        billing_mode=str(billing_mode),
+        billing_mode=str(getattr(ctx, "billing_mode", None) or "platform"),
         base_cost_total=base_cost_total,
         call_kind=ctx.call_kind or CALL_KIND_DIRECT,
         call_label=ctx.call_label,

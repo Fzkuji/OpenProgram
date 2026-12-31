@@ -28,17 +28,14 @@ def test_adaptive_hot_polling_tiers_and_reset_on_change(tmp_path: Path) -> None:
 
     # Freshly touched (<= 60s): poll at 1.0s
     assert follower.hot_interval(now) == live.HOT_SECONDS
-    # Warm (60s < age <= 180s): taper to 5.0s
+    # Warm (60s < age): taper to 5.0s
     follower._hot_touched_at[target] = now - 90.0
     assert follower.hot_interval(now) == live.HOT_WARM_SECONDS
-    # Cool (180s < age <= 600s): taper to 15.0s
-    follower._hot_touched_at[target] = now - 240.0
-    assert follower.hot_interval(now) == live.HOT_COOL_SECONDS
     # Open conversation forces fast 1.0s polling even if file mtime is older
     follower._open[(CLAUDE_CODE, "s1")] = {"state": "thinking"}
     assert follower.hot_interval(now) == live.HOT_SECONDS
     follower._open.clear()
-    assert follower.hot_interval(now) == live.HOT_COOL_SECONDS
+    assert follower.hot_interval(now) == live.HOT_WARM_SECONDS
 
     # Detecting a write resets the interval immediately back to 1.0s
     target.write_text('{"a": 1}\n{"a": 2}\n', encoding="utf-8")

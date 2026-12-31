@@ -1,18 +1,14 @@
 """Read execution and session logs after the runtime process has exited."""
 from __future__ import annotations
 
-import asyncio
-from contextlib import closing
 from pathlib import Path
 
 from openprogram.runtime.context.session_database import default_db
-from openprogram.runtime.evals import EvalAssertion, EvalCase, EvalRunner
-from openprogram.runtime.evals.metrics import recorded_cost
-from openprogram.runtime.evals.store import EvalStore
 from openprogram.runtime.execution import AttemptStore, DurableWaitStore, default_store
 from openprogram.runtime.execution.model import (
     CommandKind, CommandStatus, ExecutionStatus, TERMINAL_EXECUTION_STATUSES,
 )
+from openprogram.runtime.execution.trajectory import export_execution_trajectory, measurement
 
 from . import SESSION
 from .approval import STAGES, project_matches, requested_write
@@ -87,35 +83,37 @@ def _checks(task, index, disabled, obs, bundle, rows, attempts):
         raise ValueError("unknown scenario")
 
 
+def _recorded_cost(bundle):
+    # The total is zero even if nobody reported a price.
+    return measurement(bundle.total_cost_usd) if bundle.metadata["cost_observed"] else None
+
+
+def _tool_error(step):
+    return (step.status.lower() in {"failed", "error", "not_committed"}
+            or isinstance(step.output_data, dict) and bool(step.output_data.get("is_error")))
+
+
 def evaluate(task, index, disabled, obs):
     executions = default_store()
     execution, = executions.list_for_session(SESSION)
+    bundle = export_execution_trajectory(executions, execution.execution_id, include_audit=False)
     rows = default_db().get_messages(SESSION)
-    result = {"tool_calls": sum(row["role"] == "tool" for row in rows)}
+    attempts = len(AttemptStore(executions).list_for_execution(bundle.execution_id))
     failures = []
-
-    def rubric(bundle):
-        result["cost_usd"] = recorded_cost(bundle)
-        result["attempts"] = len(AttemptStore(executions).list_for_execution(bundle.execution_id))
-        if bundle.status != ExecutionStatus.COMPLETED:
-            failures.append(bundle.status if bundle.status in TERMINAL_EXECUTION_STATUSES else "abandoned")
-        checks = _checks(task, index, disabled, obs, bundle, rows, result["attempts"])
-        failures.extend(name for name, passed in checks if not passed)
-        return not failures, float(not failures), ",".join(failures)
-
-    with closing(EvalStore("score.sqlite")) as evaluator:
-        suite = evaluator.create_suite(task, [
-            EvalCase(task, execution.execution_id, (EvalAssertion("no_tool_errors"),)),
-        ])
-        report = asyncio.run(EvalRunner(store=evaluator).evaluate_suite(
-            suite.suite_id, execution_store=executions, custom_rubric=rubric,
-        ))
-    metrics = report.metadata["execution_metrics"]
-    result["duration_ms"] = metrics["p50_ms"]
-    result["passed"] = metrics["successes"] == 1 and report.passed_cases == 1
-    if not result["passed"] and not failures:
+    if bundle.status != ExecutionStatus.COMPLETED:
+        failures.append(bundle.status if bundle.status in TERMINAL_EXECUTION_STATUSES else "abandoned")
+    checks = _checks(task, index, disabled, obs, bundle, rows, attempts)
+    failures.extend(name for name, passed in checks if not passed)
+    if not failures and any(map(_tool_error, bundle.steps)):
         failures.append("failed_assertion")
-    result["failures"] = failures
+    result = {
+        "tool_calls": sum(row["role"] == "tool" for row in rows),
+        "cost_usd": _recorded_cost(bundle),
+        "attempts": attempts,
+        "duration_ms": measurement(bundle.metadata.get("duration_ms")),
+        "passed": not failures,
+        "failures": failures,
+    }
     for name in ("prefetch_seen", "summary_seen", "model_requests", "approvals"):
         result[name] = obs[name]
     return result

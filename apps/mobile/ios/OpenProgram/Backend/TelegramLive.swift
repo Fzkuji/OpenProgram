@@ -73,7 +73,79 @@ extension TelegramServer {
         }
         self.on("messages.editMessage") { [weak self] request, reply in
             catalogue.whenReady {
-                self?.change(request, reply: reply)
+                if request["schedule_date"] != nil {
+                    self?.changeWaiting(request, reply: reply)
+                } else {
+                    self?.change(request, reply: reply)
+                }
+            }
+        }
+        self.on("messages.transcribeAudio") { request, reply in
+            catalogue.whenReady {
+                let msgId = request.int32("msg_id")
+                guard let named = catalogue.named(request["peer"]),
+                      let chat = catalogue.chat(named, message: msgId),
+                      let found = chat.world.audioAttachment(in: chat, side: named.side, telegramMessageId: msgId) else {
+                    reply(.error(400, "MSG_ID_INVALID"))
+                    return
+                }
+                let attachment = found.attachment
+                if attachment.status == "completed", !attachment.text.isEmpty {
+                    reply(value(Api.messages.TranscribedAudio.transcribedAudio(.init(
+                        flags: 0,
+                        transcriptionId: attachment.transcriptionId,
+                        text: attachment.text,
+                        trialRemainsNum: nil,
+                        trialRemainsUntilDate: nil
+                    ))))
+                    return
+                }
+                if attachment.status == "pending" || attachment.status == "transcribing" || chat.transcribingAttachments.contains(attachment.attachmentId) {
+                    reply(value(Api.messages.TranscribedAudio.transcribedAudio(.init(
+                        flags: bits(0),
+                        transcriptionId: attachment.transcriptionId,
+                        text: attachment.text,
+                        trialRemainsNum: nil,
+                        trialRemainsUntilDate: nil
+                    ))))
+                    return
+                }
+                let segmentAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+                func encodeSegment(_ raw: String) -> String? {
+                    guard !raw.isEmpty, raw != ".", raw != "..",
+                          !raw.contains("/"), !raw.contains("\\"),
+                          let encoded = raw.addingPercentEncoding(withAllowedCharacters: segmentAllowed),
+                          !encoded.isEmpty else {
+                        return nil
+                    }
+                    return encoded
+                }
+                guard let encodedSession = encodeSegment(chat.id),
+                      let encodedAttachment = encodeSegment(attachment.attachmentId) else {
+                    reply(.error(400, "MSG_ID_INVALID"))
+                    return
+                }
+                let path = "/api/sessions/\(encodedSession)/audio/\(encodedAttachment)/transcribe"
+                let attachmentId = attachment.attachmentId
+                chat.transcribingAttachments.insert(attachmentId)
+                chat.world.connection.http(path, body: ["force": true], timeout: 120) { response in
+                    chat.transcribingAttachments.remove(attachmentId)
+                    guard let payload = response as? [String: Any],
+                          let raw = (payload["public_attachment"] as? [String: Any]) ?? (payload["attachment"] as? [String: Any]),
+                          let updated = TelegramWorld.AudioAttachment(raw) else {
+                        reply(.error(500, "TRANSCRIPTION_FAILED"))
+                        return
+                    }
+                    chat.world.applyAudioAttachmentUpdate(chat, msgId: found.rowId, attachment: updated)
+                    let display = updated.telegramDisplay ?? (flags: Int32(0), text: updated.text)
+                    reply(value(Api.messages.TranscribedAudio.transcribedAudio(.init(
+                        flags: display.flags,
+                        transcriptionId: updated.transcriptionId,
+                        text: display.text,
+                        trialRemainsNum: nil,
+                        trialRemainsUntilDate: nil
+                    ))))
+                }
             }
         }
         // A forum joined, renamed or left, as Telegram is told of a group
@@ -250,17 +322,16 @@ extension TelegramServer {
             return
         }
         let nowSec = Int32(Date().timeIntervalSince1970)
-        let tempId = max(chat.world.top(of: chat, named.side), 1) + 10_000_000 + Int32.random(in: 1 ... 999_999)
-        var updates = openings
-        if let random = randoms.first {
-            updates.append(.updateMessageID(.init(id: tempId, randomId: random)))
+        let first = max(chat.world.top(of: chat, named.side), 1) + 10_000_000 + Int32.random(in: 1 ... 999_999)
+        let ids = randoms.indices.map { first + Int32($0) }
+        var updates = openings + zip(ids, randoms).map { .updateMessageID(.init(id: $0, randomId: $1)) }
+        for id in ids {
+            let msg = chat.world.message(chat, named.side, id: id, out: true, text: text, date: nowSec)
+            let pts = self.catalogue.nextPts(channel: place.sequence)
+            updates.append(named.side == .forum ? .updateNewChannelMessage(.init(message: msg, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: msg, pts: pts, ptsCount: 1)))
         }
-        let msg = chat.world.message(chat, named.side, id: tempId, out: true, text: text, date: nowSec)
-        let pts = self.catalogue.nextPts(channel: place.sequence)
-        let update: Api.Update = named.side == .forum ? .updateNewChannelMessage(.init(message: msg, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: msg, pts: pts, ptsCount: 1))
-        updates.append(update)
         reply(value(Api.Updates.updates(.init(updates: updates, users: self.catalogue.users, chats: self.catalogue.forums(named), date: nowSec, seq: 0))))
-        self.pushGone([tempId], named.side, channel: chat.channel)
+        self.pushGone(ids, named.side, channel: chat.channel)
     }
 
     /// The command of the app that `text` is, which opens a screen of the chat.
@@ -274,7 +345,7 @@ extension TelegramServer {
     private static func refusal(_ request: TelegramRequest, _ files: [TelegramUpload]) -> String? {
         let zh = TelegramCatalogue.zh
         if request["schedule_date"] != nil {
-            return zh ? "消息未发送：电脑不会定时发送消息。" : "Message not sent. The computer does not send messages at a set time."
+            return (zh ? "消息未发送：" : "Message not sent. ") + self.untimed
         }
         if request["rich_message"] != nil && request.string("message").isEmpty {
             return zh ? "消息未发送：电脑只接收文字和文件。" : "Message not sent. The computer takes text and files only."
@@ -383,6 +454,11 @@ extension TelegramServer {
                     }
                     let quote = answered.flatMap { $0.chat.world.quote(of: $0.id, words: $0.words, in: $0.chat, $0.side) }
                     chat.world.send(chat, side, text: [quote, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), files: files, random: randoms.first ?? 0) { sent in
+                        if let sent, sent.ids.isEmpty, chat.world.place(chat, side) != nil {
+                            // Withdrawn on another device, or the chat was put away with it.
+                            self.ackAndDiscardTransient(text: text, chat: chat, named: named, randoms: randoms, after: openingUpdates, reply: reply)
+                            return
+                        }
                         let entries = sent.map { sent in chat.world.messages(of: chat, side).filter({ sent.ids.contains($0.id) }) } ?? []
                         guard let sent, let place = chat.world.place(chat, side), let last = entries.last else {
                             TelegramServerLog.write("deliver: MESSAGE_NOT_TAKEN side=\(side) chat=\(chat.id.suffix(6)) within=\(String(describing: within)) sent=\(sent != nil) entries=\(entries.count)")
@@ -446,6 +522,7 @@ extension TelegramServer {
             chat.isRecounted = false
             self.catalogue.recount(self.catalogue.rows(of: chat))
         }
+        chat.world.pushAudioTranscriptions(chat)
     }
 
     private func sync(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side) {
@@ -573,6 +650,7 @@ extension TelegramServer {
         for id in gone {
             chat[keyPath: side.told][id] = nil
         }
+        chat.clearPushedTranscriptions(for: side, ids: gone)
         self.pushGone(gone, side, channel: chat.channel)
     }
 
@@ -686,6 +764,8 @@ extension TelegramServer {
         let gone = held.sorted()
         TelegramServerLog.write("forget \(side) \(chat.id.suffix(6)): \(gone)")
         chat[keyPath: side.told] = [:]
+        chat.clearPushedTranscriptions(for: side)
+        self.forgetWaiting(chat, side)
         if side == .forum && self.catalogue.project(channel: chat.channel) == nil {
             return
         }

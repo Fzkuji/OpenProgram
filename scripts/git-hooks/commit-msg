@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installed into .git/hooks by scripts/git-hooks/install.sh, on every deploy and publish.
+# Installed into .git/hooks by scripts/git-hooks/install.sh, on every stable update and publish.
 # A commit says what changed, never which AI tool wrote it: tools add such lines by
 # themselves, so they are taken out here instead of being left to memory.
 set -eu

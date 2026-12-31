@@ -2,10 +2,10 @@
 
 After yetone/magpie ``internal/update/shellfn.go``, ``shellfn_other.go``,
 ``shellfn_windows.go`` and ``cli_path.go`` ``cliProfile`` (MIT License,
-Copyright (c) yetone). agy takes the gateway, its key and the model only
-from how it is started (``agy.py``), so OpenProgram puts a function named
-``agy`` in the profile of each shell the user has, which starts it through
-OpenProgram (no command to copy at each start). The function sits in a block
+Copyright (c) yetone). The Codex CLI takes the gateway only from how it is
+started (``codex_cli.py``), so OpenProgram puts a function named ``codex`` in
+the profile of each shell the user has, which starts it through OpenProgram
+(no command to copy at each start). The function sits in a block
 of its own between two marked lines, which is all OpenProgram ever writes or
 takes out of the profile; the rest of the file is the user's.
 
@@ -397,21 +397,6 @@ def shell_function_unread(name: str) -> bool:
         and bool(shell_function_in_at(_unread_profiles(profiles), name))
 
 
-def tilde_home(path: str) -> str:
-    """``path`` with the home as ``~``, for a message."""
-    home = _home()
-    if home and (path == home or path.startswith(home.rstrip(os.sep) + os.sep)):
-        return "~" + path[len(home.rstrip(os.sep)):]
-    return path
-
-
-# Starting an agent through its function (magpie plugged_launch.go
-# launchSpec, cli/agy_cli.go): what agy's and Dim's functions run. A start
-# is a dict: ``bin``, its variables ``env``, the flags put before the user's
-# arguments with their values ``args``, the model's ``flag`` ("" none), the
-# ``plain`` arguments that start it as it is, and the ``model``, "" while
-# the agent isn't on OpenProgram's models.
-
 def posix_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
@@ -441,119 +426,3 @@ def ps_literal(value: str) -> str:
     if value.isascii():
         return ps_quote(value)
     return f"([uri]::UnescapeDataString({ps_quote(ps_escaped(value))}))"
-
-
-def ps_read_env(words: str, sub: str) -> str:
-    """The PowerShell line that fills ``$start`` from ``<words> <sub> env
-    --escaped`` (magpie ``psReadEnv``), ASCII since PowerShell decodes what a
-    program prints in the console's code page. The call is piped on: PowerShell runs a Windows
-    GUI program that ends its pipeline in the background, neither waiting for
-    it nor reading what it prints (``foreach ($l in @(& …))`` left ``$start``
-    empty), and never one in the middle of a pipeline."""
-    return (f"        & {words} {sub} env --escaped | ForEach-Object "
-            "{ $k, $v = \"$_\" -split '=', 2; if ($v) { $start[$k] = [uri]::UnescapeDataString($v) } }")
-
-
-def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
-    """The function named ``start["bin"]`` in a shell of ``kind`` (magpie
-    ``launchSpec.function``): it runs ``prog`` (this OpenProgram) ``sub
-    run``, which starts the real command on the gateway, and the command on
-    PATH when ``prog`` is gone. PowerShell's asks ``prog sub env`` for the
-    variables, the flags' values and the model, since a GUI program it would
-    run isn't waited for; it runs npm's ``.ps1`` before its ``.cmd``, as
-    typing the name does, since cmd.exe reads line breaks, ``%`` and ``&`` in
-    the arguments."""
-    bin = start["bin"]
-    exe = prog[0]
-    if kind == "fish":
-        words = " ".join(fish_quote(p) for p in prog)
-        return (f"function {bin}\n    if test -x {fish_quote(exe)}\n        {words} {sub} run $argv\n"
-                f"    else\n        command {bin} $argv\n    end\nend")
-    if kind == "powershell":
-        words = " ".join(ps_literal(p) for p in prog)
-        names = ", ".join(ps_quote(n) for n in sorted(start.get("env") or {}))
-        args = start.get("args") or []
-        pre = "".join(f" {args[i]} $start['{args[i].lstrip('-')}']" for i in range(0, len(args) - 1, 2))
-        flag = start.get("flag") or ""
-        run = f"        & $real{pre} @args\n"
-        if flag:
-            name = re.escape(flag.lstrip("-"))
-            run = (f"        if (@($args | Where-Object {{ \"$_\" -match '^--?{name}(=|$)' }}).Count) "
-                   f"{{ & $real{pre} @args }} else {{ & $real{pre} {flag} $start.model @args }}\n")
-        plain = ""
-        if start.get("plain"):
-            alts = "|".join(re.escape(a) for a in start["plain"])
-            plain = f" -or @($args | Where-Object {{ \"$_\" -match '^({alts})(=|$)' }}).Count"
-        return (f"function {bin} {{\n"
-                f"    $real = Get-Command {bin} -CommandType ExternalScript,Application -ErrorAction SilentlyContinue | Select-Object -First 1\n"
-                f"    if (-not $real) {{ Write-Error '{bin} is not installed'; return }}\n"
-                "    $start = @{}\n"
-                f"    if (Test-Path -LiteralPath {ps_literal(exe)}) {{\n"
-                f"{ps_read_env(words, sub)}\n"
-                "    }\n"
-                f"    if (-not $start.model{plain}) {{ & $real @args; return }}\n"
-                f"    $names = @({names})\n"
-                "    $was = @{}\n"
-                "    foreach ($n in $names) { $was[$n] = [Environment]::GetEnvironmentVariable($n, 'Process'); "
-                "[Environment]::SetEnvironmentVariable($n, $start[$n], 'Process') }\n"
-                "    try {\n" + run +
-                "    } finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $was[$n], 'Process') } }\n"
-                "}")
-    words = " ".join(posix_quote(p) for p in prog)
-    # "bin() {", which dash takes too (a ~/.profile that reads ~/.bashrc is
-    # read by sh -lc), not bash's "function bin {"; an alias of its name is
-    # taken out first on a line of its own, as a shell expands aliases a
-    # line at a time
-    return (f"unalias {bin} 2>/dev/null || true\n{bin}() {{\n"
-            f"  if [ -x {posix_quote(exe)} ]; then {words} {sub} run \"$@\"; else command {bin} \"$@\"; fi\n}}")
-
-
-def launch_env_lines(start: dict, escaped: bool = False) -> list[str]:
-    """``openprogram <agent> env``: the variables, each flag's value
-    (``settings=<file>``) and the model, a ``NAME=value`` a line; nothing
-    while the agent isn't on OpenProgram's models. The values are ``escaped``
-    (:func:`ps_escaped`) for PowerShell's function."""
-    if not start.get("model"):
-        return []
-    lines = [f"{k}={v}" for k, v in (start.get("env") or {}).items()]
-    args = start.get("args") or []
-    lines += [f"{args[i].lstrip('-')}={args[i + 1]}" for i in range(0, len(args) - 1, 2)]
-    lines.append(f"model={start['model']}")
-    return [ps_escaped(line) for line in lines] if escaped else lines
-
-
-def run_launch(start: dict, args: list[str]) -> int:
-    """``openprogram <agent> run [args…]``: the command on PATH, given
-    OpenProgram's variables, flags and model while ``start`` has a model, and
-    as it is otherwise or with one of its ``plain`` arguments. Every argument
-    is the agent's, ``--help`` too."""
-    bin = start["bin"]
-    path = shutil.which(bin)
-    if not path:
-        sys.stderr.write(f"{bin} isn't installed, or isn't on your PATH\n")
-        return 1
-    env = dict(os.environ)
-    flag = start.get("flag") or ""
-    flags = (flag, flag[1:]) if flag.startswith("--") else (flag,)
-    model = start.get("model") or ""
-    if any(arg.split("=", 1)[0] in tuple(start.get("plain") or ()) for arg in args):
-        model = ""
-    if model:
-        for name in start.get("env") or {}:
-            for key in [k for k in env if k.upper() == name.upper()]:
-                env.pop(key)
-        env.update(start.get("env") or {})
-        if flag and not any(arg.split("=", 1)[0] in flags for arg in args):
-            args = [flag, model, *args]
-        args = [*(start.get("args") or []), *args]
-    if sys.platform == "win32":
-        import subprocess
-        from openprogram.host._platform.terminal import executable_cmd
-        try:
-            return subprocess.call(executable_cmd([path, *args]), env=env)
-        except ValueError as exc:
-            # a line break no batch file takes
-            sys.stderr.write(f"{bin}: {exc}\n")
-            return 1
-    os.execve(path, [bin, *args], env)
-    return 0  # not reached

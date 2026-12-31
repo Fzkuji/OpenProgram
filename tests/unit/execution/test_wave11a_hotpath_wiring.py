@@ -1,4 +1,4 @@
-"""Wave 11A tests verifying hot-path wiring across routing, loop, webhooks, reloader, fork & broadcasts."""
+"""Wave 11A tests verifying hot-path wiring across routing, loop, reloader & broadcasts."""
 from __future__ import annotations
 
 import asyncio
@@ -8,17 +8,7 @@ import time
 from types import SimpleNamespace
 from typing import Any
 
-from fastapi import FastAPI
-import httpx
-import pytest
-
-from openprogram.interfaces.server.rate_limit import (
-    TenantQuotaPolicy,
-    get_default_rate_limiter,
-    reset_default_rate_limiter,
-)
 from openprogram.interfaces.server.replay_buffer import FrameReplayBuffer
-from openprogram.interfaces.server.routes.execution import lifecycle as lifecycle_routes
 import openprogram.interfaces.server.server as server_mod
 from openprogram.interfaces.server.server_runtime import broadcasts
 from openprogram.models.providers.failures.circuit_breaker import get_circuit_breaker
@@ -51,17 +41,6 @@ from openprogram.operations.worker.config_reloader import (
 from openprogram.runtime.agent.loop import agent_loop
 from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
 from openprogram.models.providers.structured_output import normalize_response_format
-from openprogram.runtime.events import bus as bus_mod
-from openprogram.runtime.events.bus import WS_FRAME_EVENT, get_event_bus, make_event
-from openprogram.runtime.events.webhooks import (
-    WebhookDeliveryWorker,
-    WebhookDispatcher,
-    WebhookStore,
-    install_webhook_bus_bridge,
-    uninstall_webhook_bus_bridge,
-)
-from openprogram.runtime.execution.counterfactual import fork_execution_live
-from openprogram.runtime.execution.store import ExecutionStore
 from openprogram.state.store.session.files import spill as _spill
 
 
@@ -251,182 +230,31 @@ def test_agent_loop_json_repair_and_headroom_spill() -> None:
     assert cap_high < cap_low
 
 
-def test_webhook_bus_bridge_and_config_reloader_live_wiring(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(bus_mod, "_event_bus", bus_mod.create_event_bus())
-    uninstall_webhook_bus_bridge()
-    reset_default_rate_limiter()
+def test_config_reloader_watcher_calls_hooks_on_a_change() -> None:
+    cfg_box = {"limits": {"cap": 120}}
+    seen: list[int] = []
+    updated_ev = threading.Event()
+
+    def _hook(cfg, _changed):
+        seen.append(cfg["limits"]["cap"])
+        if cfg["limits"]["cap"] == 300:
+            updated_ev.set()
+
+    reloader = ConfigReloader(reader=lambda: dict(cfg_box))
     try:
-        sd = tmp_path / "state"
-        sd.mkdir()
-        wh = WebhookStore(sd / "webhooks.db", state_dir=sd)
-        sub, _ = wh.create_subscription("https://93.184.216.34/hook", workspace_id="ws-a", event_types=("turn.*",))
+        install_default_reload_hooks(reloader)
+        server_mod.register_server_reload_hooks(reloader)
+        reloader.register_hook("test_signal", _hook)
+        reloader.reload()
+        assert seen == [120]
 
-        delivered: list[tuple[str, dict]] = []
-
-        def fake_sender(url: str, headers: dict[str, str], body: bytes):
-            delivered.append((url, json.loads(body.decode("utf-8"))))
-            return 200, None
-
-        dispatcher = WebhookDispatcher(wh, sender=fake_sender)
-        # Calling install twice is idempotent (no duplicate deliveries)
-        install_webhook_bus_bridge(dispatcher)
-        install_webhook_bus_bridge(dispatcher)
-
-        bus = get_event_bus()
-        # Noisy ws.frame is ignored unless explicitly subscribed
-        bus.emit(make_event(WS_FRAME_EVENT, "server", {"workspace_id": "ws-a", "frame": {"type": "ping"}}))
-        # Different workspace event is isolated
-        bus.emit(make_event("turn.done", "loop", {"workspace_id": "ws-b", "answer": 2}))
-        # Matching workspace & pattern is queued
-        bus.emit(make_event("turn.done", "loop", {"workspace_id": "ws-a", "answer": 42}))
-
-        worker = WebhookDeliveryWorker(wh, dispatcher)
-        outcomes = worker.run_once()
-        assert len(outcomes) == 1
-        assert len(delivered) == 1
-        assert delivered[0][1]["type"] == "turn.done"
-        assert delivered[0][1]["payload"]["answer"] == 42
-        assert sub.webhook_id
-        wh.close()
-
-        # ConfigReloader watcher + server tenant_rate_limiter hook
-        cfg_box = {"rate_limit": {"rpm": 120, "burst": 10, "max_concurrent": 8, "tpm": 0}}
-        reloader = ConfigReloader(reader=lambda: dict(cfg_box))
-        try:
-            install_default_reload_hooks(reloader)
-            server_mod.register_server_reload_hooks(reloader)
-            reloader.reload()
-            assert get_default_rate_limiter().snapshot("t1")["policy"]["rpm"] == 120
-
-            updated_ev = threading.Event()
-            reloader.register_hook(
-                "test_signal",
-                lambda cfg, _changed: updated_ev.set() if cfg.get("rate_limit", {}).get("rpm") == 300 else None,
-            )
-            reloader.start_watcher(interval_s=0.05)
-            assert reloader.watcher_running() is True
-            cfg_box["rate_limit"] = {"rpm": 300, "burst": 20, "max_concurrent": 8, "tpm": 0}
-            assert updated_ev.wait(timeout=2.0) is True
-            assert get_default_rate_limiter().snapshot("t1")["policy"]["rpm"] == 300
-        finally:
-            reloader.stop_watcher(timeout_s=1.0)
-            assert reloader.watcher_running() is False
+        reloader.start_watcher(interval_s=0.05)
+        assert reloader.watcher_running() is True
+        cfg_box["limits"] = {"cap": 300}
+        assert updated_ev.wait(timeout=2.0) is True
     finally:
-        uninstall_webhook_bus_bridge()
-        reset_default_rate_limiter()
-
-
-def test_fork_execution_live_continue_mode_and_rest_validation(tmp_path, monkeypatch) -> None:
-    store = ExecutionStore(tmp_path / "exec.db")
-    rev = store.create_revision(manifest={"kind": "agent", "version": 1})
-    ex_no_ckpt = store.create_execution(session_id="sess-no", revision_id=rev.revision_id)
-
-    with pytest.raises(ValueError, match="checkpoint_required"):
-        asyncio.run(fork_execution_live(ex_no_ckpt.execution_id, store=store, mode="continue"))
-
-    # Seed execution with input + published checkpoint
-    ex = store.admit_execution(
-        session_id="sess-1",
-        revision_id=rev.revision_id,
-        input_ref="msg:u1",
-        input_hash="h1",
-        entrypoint="chat",
-        trusted_actor={"speaker_id": "owner"},
-        config_snapshot_ref="cfg:1",
-        user_message_id="u1",
-        assistant_message_id="a1",
-    )
-    from openprogram.runtime.execution.attempts import AttemptStore
-    from openprogram.runtime.execution.recovery.checkpoints import ExecutionCheckpointStore
-
-    att_store = AttemptStore(store)
-    att, ex_leased = att_store.lease(
-        ex.execution_id,
-        expected_version=ex.status_version,
-        owner_id="worker:test",
-    )
-    att, ex_active = att_store.activate(
-        att.attempt_id,
-        generation=att.generation,
-        expected_execution_version=ex_leased.status_version,
-    )
-    ckpt, _updated_ex = ExecutionCheckpointStore(store).publish(
-        ex.execution_id,
-        expected_version=ex_active.status_version,
-        revision_id=rev.revision_id,
-        parent_checkpoint_id=None,
-        frontier=[{"step": 0, "name": "plan"}],
-        state_refs={"step": 0},
-        completed_actions=[],
-        effect_receipts=[],
-        child_frontier={},
-        pending_command_ids=[],
-        created_by_attempt_id=att.attempt_id,
-    )
-
-    activated: list[tuple[str, dict]] = []
-
-    async def fake_activator(branch_id: str, cloned: dict):
-        activated.append((branch_id, cloned))
-        return {"attempt_id": f"att_{branch_id}", "started": True}
-
-    res = asyncio.run(
-        fork_execution_live(
-            ex.execution_id,
-            store=store,
-            fork_at_step=0,
-            override_model="claude-sonnet-4",
-            override_prompt="Try safer refactor",
-            mode="continue",
-            activator=fake_activator,
-            actor={"speaker_id": "api-key:k1"},
-        )
-    )
-    assert res["mode"] == "continue"
-    assert res["status"] == "running"
-    assert res["source_checkpoint_id"] == ckpt.checkpoint_id
-    assert res["continuation_ready"] is True
-    assert res["cloned_input"]["cloned"] is True
-    assert res["cloned_input"]["overrides"]["model"] == "claude-sonnet-4"
-    assert res["continuation"]["started"] is True
-    assert len(activated) == 1
-
-    child = store.get_execution(res["branch_execution_id"])
-    assert child is not None and child.parent_execution_id == ex.execution_id
-    assert child.source_checkpoint_id == ckpt.checkpoint_id
-    child_input = store.get_execution_input(child.execution_id)
-    assert child_input is not None and child_input.assistant_message_id == f"{child.execution_id}_reply"
-
-    # REST route returns 400 when checkpoint_required
-    app = FastAPI()
-    monkeypatch.setattr(lifecycle_routes, "run_for_conversation", lambda *a, **kw: None, raising=False)
-    import openprogram.runtime.execution as exec_pkg
-
-    monkeypatch.setattr(exec_pkg, "default_store", lambda: store)
-    import openprogram.interfaces.server.rbac as rbac_mod
-
-    monkeypatch.setattr(
-        rbac_mod,
-        "authorize_route_actor",
-        lambda req, scope: ({"speaker_kind": "owner", "speaker_id": "owner"}, None, 0),
-    )
-    monkeypatch.setattr(lifecycle_routes, "_authorize_read", lambda *a, **kw: True)
-    lifecycle_routes.register(app)
-
-    async def _post_missing_ckpt():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            r = await client.post(
-                f"/api/executions/{ex_no_ckpt.execution_id}/fork-live",
-                json={"mode": "continue"},
-            )
-            assert r.status_code == 400
-            r_bad = await client.post(
-                f"/api/executions/{ex.execution_id}/fork-live",
-                json={"mode": "bogus"},
-            )
-            assert r_bad.status_code == 400
-
-    asyncio.run(_post_missing_ckpt())
+        reloader.stop_watcher(timeout_s=1.0)
+        assert reloader.watcher_running() is False
 
 
 def test_broadcast_prepare_and_record_single_serialization(monkeypatch) -> None:
@@ -470,10 +298,10 @@ def test_broadcast_prepare_and_record_single_serialization(monkeypatch) -> None:
 
     # Fail-closed WS tenant check still enforces workspace_id isolation
     ws_other = SimpleNamespace(
-        scope={"state": {"authority": {"speaker_kind": "api_key", "scopes": ["executions:read"], "workspace_id": "ws-beta"}}}
+        scope={"state": {"authority": {"speaker_kind": "oauth_client", "scopes": ["executions:read"], "workspace_id": "ws-beta"}}}
     )
     ws_same = SimpleNamespace(
-        scope={"state": {"authority": {"speaker_kind": "api_key", "scopes": ["executions:read"], "workspace_id": "ws-alpha"}}}
+        scope={"state": {"authority": {"speaker_kind": "oauth_client", "scopes": ["executions:read"], "workspace_id": "ws-alpha"}}}
     )
     assert broadcasts._ws_allows_broadcast(ws_other, prepared.envelope, sid, ws_id) is False
     assert broadcasts._ws_allows_broadcast(ws_same, prepared.envelope, sid, ws_id) is True

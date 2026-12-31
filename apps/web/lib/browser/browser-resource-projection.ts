@@ -24,11 +24,7 @@ import { useStartupReady } from "@/lib/net/use-startup-ready";
 import { useSessionStore } from "@/lib/session-store";
 import { closedHiddenPageTabs } from "@/lib/browser/web-tab/web-page-management";
 import { desktopBridge, wakeShownWebViews } from "@/lib/desktop/desktop-bridge";
-import {
-  clearYieldingOnDisconnect,
-  settlePendingClose,
-  useBrowserControlStore,
-} from "@/lib/browser/control/browser-control";
+import { clearMarkersOnDisconnect } from "@/lib/browser/control/browser-control";
 
 export { recoverSessionResources };
 
@@ -151,7 +147,7 @@ export function closePagePreview(): void {
 
 export function applyBrowserConnection(connected: boolean): void {
   setBrowserConnection(connected);
-  if (!connected) clearYieldingOnDisconnect();
+  if (!connected) clearMarkersOnDisconnect();
 }
 
 /** The branch list each conversation's resources were last read for. */
@@ -224,7 +220,6 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
   const followEpoch = useBrowserResourceStore(s => s.followEpoch);
   const viewedBranch = useBrowserResourceStore(s => s.viewedBranch);
   const rows = useBrowserResourceStore(s => s.rows);
-  const pendingCloses = useBrowserControlStore(s => s.pendingCloses);
   // The first read of a start waits for the conversation, unless the right
   // sidebar shows the resources.
   const started = useStartupReady();
@@ -236,10 +231,6 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
   useEffect(() => {
     applyFollowPreview(sessionId, tabs);
   }, [sessionId, tabs, preferences, followEpoch, viewedBranch, besideKey, rows]);
-
-  useEffect(() => {
-    settlePendingClose(id => useCenterTabs.getState().closeTab(id));
-  }, [rows, pendingCloses]);
 
   useEffect(() => {
     const store = useCenterTabs.getState();

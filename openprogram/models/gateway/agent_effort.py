@@ -2,15 +2,12 @@
 
 After yetone/magpie ``internal/provider/agenteffort.go`` and the agent's pick
 in ``internal/gateway/gateway.go`` (MIT License, Copyright (c) yetone). An
-agent whose config has no effort for the gateway's models (Antigravity CLI:
-its ``/effort`` is turned away for every custom model, and ``settings.json``
-has no key for it; Cursor Private Inference, whose environment can't say
-one; Antigravity, for a model its picker offers no levels of) has one picked in its row, a kept choice field ``effort`` that outlives
-disconnecting (``kept_picks.py``), and the gateway asks the agent's
-requests to a model that reasons for it, in place of the level the agent
-sent. A level the request names itself (agy's ``--effort``, or ``/effort``
-on a Google model it knows) is the user's pick of the moment and wins. None
-picked, the agent's requests go as it asks.
+agent whose config has no effort for the gateway's models (Antigravity, for a
+model its picker offers no levels of) has one picked in its row, a kept choice
+field ``effort`` that outlives disconnecting (``kept_picks.py``), and the
+gateway asks the agent's requests to a model that reasons for it, in place of
+the level the agent sent. A level the request names itself is the user's pick
+of the moment and wins. None picked, the agent's requests go as it asks.
 """
 from __future__ import annotations
 
@@ -49,8 +46,7 @@ def picked_efforts(models: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 def effort_options(agent: str) -> list[tuple[str, str]]:
     """The effort choices of an agent's row (magpie ``pickedEfforts``),
-    offered only while it is on OpenProgram (Cursor Private Inference,
-    Antigravity)."""
+    offered only while it is on OpenProgram (Antigravity)."""
     from . import stash
     try:
         if stash.entry(agent) is None:

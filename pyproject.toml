@@ -105,7 +105,7 @@ dependencies = [
     # Built-in terminal chat falls back to the Python Rich REPL when the Ink
     # bundle or Node runtime is unavailable (including managed releases).
     "rich>=13.0",
-    # Built-in `pdf` and `read` tools extract text with pypdf. This is a
+    # The `read` and `web_fetch` tools extract the text of PDFs with pypdf. This is a
     # complete-product capability, so release runtimes must always carry it.
     "pypdf>=6.19.0",
     # Scales a large image to what a model sees; imported by the first image
@@ -232,23 +232,6 @@ channels = [
 browser = [
     "playwright>=1.45.0",
 ]
-# Optional horizontal HA / production database, coordination & object-storage backends.
-postgres = [
-    "psycopg[binary]>=3.2.0",
-    "psycopg_pool>=3.2.0",
-]
-redis = [
-    "redis>=5.0.0",
-]
-storage = [
-    "boto3>=1.34.0",
-]
-ha = [
-    "psycopg[binary]>=3.2.0",
-    "psycopg_pool>=3.2.0",
-    "redis>=5.0.0",
-    "boto3>=1.34.0",
-]
 all = [
     # LLM provider SDKs are in base `dependencies` now — not repeated here.
     # Channels
@@ -312,6 +295,7 @@ include = ["openprogram", "openprogram.*"]
     "host/sandbox/shims/*.py",
     "host/sandbox/shims/*.sh",
     "programs/applications/browser/*.cjs",
+    "programs/applications/browser/page_quiet.js",
     # The plugin that tells what is selected in the ONLYOFFICE editor (office_editor/host.py).
     "programs/applications/office_editor/selection/*",
     # The Meetings application package: manifest, backend and its built window
@@ -335,13 +319,8 @@ include = ["openprogram", "openprogram.*"]
     "models/providers/adapters/*/provider.json",
     # The models Codex currently offers (runtime/harnesses/codex/maintenance.py).
     "runtime/harnesses/codex/model-manifest.json",
-    # The model-list plugin written beside OpenCode's config (models/gateway/agents/opencode_format.py).
-    "models/gateway/agents/opencode_models.js",
     # The tap a Claude plan run's interactive mode preloads (models/gateway/claude_plan_tui.py).
     "models/gateway/claude_plan_tap.js",
-    # An artifact page's runtime and its viewer's shell (models/gateway/artifact_page.py).
-    "models/gateway/artifact_runtime/*.js",
-    "models/gateway/artifact_runtime/*.css",
 ]
 "openprogram.interfaces.server" = [
     "routes/application-sdk.js",
@@ -429,7 +408,6 @@ extend-immutable-calls = [
 # line format) and the upgrade commands.
 "openprogram/interfaces/cli/**" = ["T201"]
 "openprogram/extensions/skills/builtin/**" = ["T201"]
-"openprogram/operations/self_update/control/dev_release.py" = ["T201"]
 "openprogram/operations/worker/lifecycle.py" = ["T201"]
 "openprogram/operations/worker/runner.py" = ["T201"]
 "openprogram/operations/worker/startup_log.py" = ["T201"]

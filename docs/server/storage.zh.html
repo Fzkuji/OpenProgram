@@ -7,7 +7,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">显示的内容</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>设置 → 存储</strong>，在 App、浏览器或手机中</th><td>可用空间、每类数据的大小，以及按大小排列的对话。首次打开时会自动统计；之后立即显示上次的结果，超过一天的结果会重新统计。<strong>取消</strong>会结束统计，保留上次的结果</td></tr>
+<tr><th scope="row"><strong>设置 → 存储</strong>，在 App、浏览器或手机中</th><td>可用空间、每类数据的大小、<a href="../capabilities/self-update.zh.html#data">更新</a>前的数据副本，以及按大小排列的对话。首次打开时会自动统计；之后立即显示上次的结果，超过一天的结果会重新统计。<strong>取消</strong>会结束统计，保留上次的结果</td></tr>
 <tr><th scope="row"><a href="../interfaces/tui.zh.html">终端对话</a>中的 <code translate="no">/storage</code></th><td>内容相同，可以清除，也可以查看对话</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage</code><span class="arg"><code translate="no">--measure</code> 立即统计</span><span class="arg"><code translate="no">--json</code></span></th><td>以表格显示相同的内容</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>，默认 20</span></th><td>最大的对话。用 <code translate="no">openprogram sessions delete ID</code> 删除其中一个</td></tr>
@@ -25,7 +25,7 @@
 <tr><th scope="row"><code translate="no">logs</code></th><td>OpenProgram 及其后台服务的日志</td><td>问题报告将无法说明此前发生的情况。安全审计日志会保留</td></tr>
 <tr><th scope="row"><code translate="no">trash</code></th><td>Agent 和文件页删除的文件、已合并或丢弃的 worktree 中被 Git 忽略的文件，以及已删除的其他 Agent 的对话。最近十分钟内删除的内容会保留</td><td>将无法再恢复</td></tr>
 <tr><th scope="row"><code translate="no">snapshots</code></th><td>命令前后的<a href="backup.zh.html#project-snapshots">项目文件夹副本</a></td><td>回退将无法恢复命令和 Agent 到目前为止改动的内容</td></tr>
-<tr><th scope="row"><code translate="no">backups</code></th><td>自动<a href="backup.zh.html">备份</a>和恢复之前创建的备份，保留其中最新的一份</td><td>这些归档文件。你自己创建或添加的备份不受影响</td></tr>
+<tr><th scope="row"><code translate="no">backups</code></th><td>自动<a href="backup.zh.html">备份</a>和恢复之前创建的备份，保留其中最新的一份；更新前的数据副本，保留最新的一份</td><td>这些归档文件和副本。你自己创建或添加的备份不受影响</td></tr>
 <tr><th scope="row"><code translate="no">browser</code></th><td>Agent 的屏幕和声音录制</td><td>这些录制。登录信息、历史记录和草稿不受影响，可以在 App 的<strong>设置 → 浏览器</strong>里清除</td></tr>
 <tr><th scope="row"><code translate="no">former</code></th><td>对话转换为当前格式之前的文件</td><td>只有较早的版本才能打开它们。还有对话等待转换时不能清除</td></tr>
 </tbody>
@@ -58,9 +58,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">数据</th><th scope="col">保留</th></tr></thead>
 <tbody>
-<tr><th scope="row">回收站</th><td>30 天（<code translate="no">execution.trash_retention_days</code>），最多 5 GB（<code translate="no">execution.trash_max_mb</code>）</td></tr>
+<tr><th scope="row">回收站</th><td>30 天（<code translate="no">execution.trash_retention_days</code>），最多 5 GB（<code translate="no">execution.trash_max_mb</code>）。最近 24 小时内删除的内容无论多大都会保留</td></tr>
 <tr><th scope="row">项目快照</th><td>30 天，最多 5 GB</td></tr>
-<tr><th scope="row">自动备份</th><td>最新的五份</td></tr>
+<tr><th scope="row">自动备份</th><td>最新的两份</td></tr>
+<tr><th scope="row">改写数据的更新之前创建的副本</th><td>最新的一份。新版本运行满两天后删除更早的</td></tr>
 <tr><th scope="row">OpenProgram 的版本</th><td>正在使用的版本和最近的五个版本</td></tr>
 <tr><th scope="row">日志</th><td>每个 16 MB，超过后写入新文件；前一个文件保留到下次更换</td></tr>
 <tr><th scope="row">预览图</th><td>200 MB，最早的先清除</td></tr>

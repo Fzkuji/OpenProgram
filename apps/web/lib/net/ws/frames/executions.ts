@@ -51,12 +51,6 @@ function updateExecution(msg: Frame, recovered: boolean): void {
     messageIds,
   )) return;
   const observedRunningExecution = useSessionStore.getState().runningTasks[String(execution.session_id || "")]?.execution_id === eid;
-  if (execution.session_id) {
-    const attentionSessionId = String(execution.session_id);
-    const attentionStatus = execution.status;
-    void import("@/lib/desktop/attention").then(({ reportExecutionStatus }) =>
-      reportExecutionStatus(eid, attentionSessionId, attentionStatus));
-  }
   restoreForegroundExecutionTask(d?.foreground_task ?? execution.foreground_task, execution);
   const store = useSessionStore.getState();
   const sid = String(execution.session_id || "");
@@ -77,7 +71,7 @@ function updateExecution(msg: Frame, recovered: boolean): void {
     store.setRunningTaskFor(sid, {
       ...task,
       status_version: execution.status_version,
-    }, "never");
+    });
   }
   const matches = task?.execution_id === eid;
   // cancelling 中间态不写回 runningTask（不许留 cancelling:true，
@@ -183,7 +177,7 @@ export function handleExecutionCommandUpdated(frame: unknown): void {
           ...current,
           execution_id: executionId,
           status_version: resultVersion,
-        }, "never");
+        });
       }
     }
     // A stop's command answers that the stop is in force, not that the
@@ -247,7 +241,7 @@ export function handleExecutionCommandUpdated(frame: unknown): void {
     status_version: snapshotVersion,
     cancelling: false,
   };
-  store.setRunningTaskFor(snapshotSessionId, ownsForeground ? restoredTask : null, "never");
+  store.setRunningTaskFor(snapshotSessionId, ownsForeground ? restoredTask : null);
   // The row keeps its server status; only what was drawn over it goes.
   store.applyLocalChange(snapshotSessionId, { kind: "overlay_command_rejected", commandId });
   if (snapshotSessionId === useSessionStore.getState().currentSessionId) {

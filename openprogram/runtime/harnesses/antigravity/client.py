@@ -255,16 +255,6 @@ def update_annotations(
     return True
 
 
-def set_archived(cid: str, archived: bool, *, app_home: Optional[Path] = None,
-                 timeout: float = 15.0) -> Optional[bool]:
-    """Archive or unarchive conversation ``cid`` via the running app's local server.
-
-    Returns ``True`` when applied, or ``None`` when the app is not currently running
-    (never launches the app just to sync an archive flag).
-    """
-    return update_annotations(cid, {"archived": bool(archived)}, app_home=app_home, timeout=timeout)
-
-
 def list_annotations(
     *,
     app_home: Optional[Path] = None,

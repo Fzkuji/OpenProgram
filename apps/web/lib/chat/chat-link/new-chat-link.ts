@@ -25,8 +25,6 @@ export interface NewChatLink {
   tooLong: boolean;
 }
 
-const SCHEMES = new Set(["openprogram:", "openprogram-dev:"]);
-
 // Control characters but the line break and the tab, soft hyphen, zero-width and
 // direction marks, tag characters, variation selectors beyond emoji's, and the
 // private characters the message box marks pasted blocks with. Zero-width joiners
@@ -65,7 +63,7 @@ export function parseNewChatLink(raw: string): NewChatLink | null {
   const path = [url.hostname, ...url.pathname.split("/")].filter(Boolean);
   const here = (url.protocol === "http:" || url.protocol === "https:")
     && url.pathname.replace(/\/+$/, "") === "/chat" && url.searchParams.has("new");
-  if (!here && !(SCHEMES.has(url.protocol) && path.length === 1 && path[0]!.toLowerCase() === "new")) return null;
+  if (!here && !(url.protocol === "openprogram:" && path.length === 1 && path[0]!.toLowerCase() === "new")) return null;
   const message = clean(url.searchParams.get("message") ?? "");
   const tooLong = Array.from(message).length > MAX_LINK_MESSAGE;
   const name = (key: string) => clean(url.searchParams.get(key) ?? "").replace(/\s+/g, " ").slice(0, MAX_NAME);

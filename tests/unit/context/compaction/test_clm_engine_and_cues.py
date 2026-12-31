@@ -960,3 +960,67 @@ def test_clm_fallback_caps_summarizer_max_tokens_to_working_state_limit(
         assert seen_max_tokens[-1] is not None and seen_max_tokens[-1] <= 3072
     finally:
         store.close()
+
+
+def test_a_summary_over_the_working_state_limit_is_shortened_not_refused(tmp_path, monkeypatch):
+    """The rewrite reads the long summary, not the conversation again, and the
+    staged notes added to the result stay within the limit."""
+    store, head = _seed_conversation(tmp_path, monkeypatch, sid="shorten")
+    try:
+        _set_compaction_mode(monkeypatch, "clm_epoch", clm_max_working_state_tokens=2_000)
+        staging.stage_note("shorten", "staged finding " * 200, db=store)
+        sources: list[str] = []
+
+        async def _reply(_model_, context, _options):
+            sources.append(context.messages[-1].content[0].text)
+            body = "long finding " * 500 if len(sources) == 1 else "short finding " * 60
+            return AssistantMessage(
+                content=[TextContent(text=_sectioned(body))], api="openai-responses", provider="openai",
+                model="gpt-5-fixture", stop_reason="stop", timestamp=0,
+            )
+
+        install_summary_reply(monkeypatch, _reply)
+        res = asyncio.run(DefaultContextEngine().compact(
+            agent=None, session_id="shorten", model=_model(), user_initiated=True,
+            keep_recent_tokens=10, head_id=head,
+        ))
+        assert res.summary_id, res.error
+        assert len(sources) == 2 and "User turn" in sources[0] and "User turn" not in sources[1]
+        state = epoch.render_epoch_v2(store.get_node("shorten", res.summary_id))
+        assert "short finding" in state and "staged finding" in state and "long finding" not in state
+    finally:
+        store.close()
+
+
+def test_a_failed_compaction_inside_a_turn_ends_the_compacting_state(tmp_path, monkeypatch):
+    store, head = _seed_conversation(tmp_path, monkeypatch, sid="mid_fail", turns=2, words_per_msg=20)
+    try:
+        _set_compaction_mode(monkeypatch, "clm_epoch")
+        eng, events = DefaultContextEngine(), []
+
+        async def _fails(**_kw):
+            raise RuntimeError("provider down")
+
+        monkeypatch.setattr(eng.summarizer, "summarise_intra_turn", _fails)
+        writer = SessionNodeWriter(store, "mid_fail", advance_head=False)
+        messages: list = [UserMessage(content="go", timestamp=1)]
+        for k in range(4):
+            writer.append(Call(id=f"{head}_t_r{k}", role=ROLE_CODE, name="bash", caller=head,
+                               output=f"out {k}", metadata={"tool_call_id": f"r{k}"}))
+            messages += [
+                AssistantMessage(content=[ToolCall(id=f"r{k}", name="bash", arguments={})],
+                                 api="openai-responses", provider="openai", model="gpt-5-fixture",
+                                 stop_reason="toolUse", timestamp=k),
+                ToolResultMessage(tool_call_id=f"r{k}", tool_name="bash",
+                                  content=[TextContent(text="detail " * 250)], timestamp=k),
+            ]
+        tc = TurnCompaction(
+            engine=eng, req=SimpleNamespace(session_id="mid_fail", user_msg_id="u1", branch_id=None),
+            db=store, agent_profile={}, model=_model(), tools=[], system_prompt="sys", render_kwargs={},
+            turn_tip=head, prefix_len=0, on_event=lambda e: events.append(e["data"]["type"]),
+            cancel_event=threading.Event(),
+        )
+        assert asyncio.run(tc._compact_intra_turn_rounds(messages, "mid_turn")) is None
+        assert events == ["compaction_started", "compaction_failed"]
+    finally:
+        store.close()

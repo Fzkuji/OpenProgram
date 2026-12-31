@@ -92,7 +92,7 @@ export function useBranchWorktree(sessionId: string | null, branchId: string | n
   return row;
 }
 
-type Reply = Pick<WorktreeRow, "results" | "results_at" | "results_in_trash"> & { worktree_id?: string | null; status?: string | null; error?: string | null };
+type Reply = Pick<WorktreeRow, "results" | "results_at" | "results_in_trash" | "discarded_commits"> & { worktree_id?: string | null; status?: string | null; error?: string | null };
 
 async function act(sessionId: string, action: string, payload: Record<string, unknown>, responseType: string, worktreeId: string): Promise<string | null> {
   const reply = await wsRequest<Reply>(action, payload, responseType, (data) => data.worktree_id === worktreeId, 120000);

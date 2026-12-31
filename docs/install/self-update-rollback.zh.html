@@ -12,7 +12,7 @@
 <tr><th scope="row">时间</th><td>最多回退后五分钟，原期限更早时取更早。重启不重新计时，也不重跑已结束的 Job。</td></tr>
 <tr><th scope="row">停止</th><td>Job 取消或 <code translate="no">self_update(action="cancel")</code>。新更新会取代它。</td></tr>
 <tr><th scope="row">无法运行</th><td>模型不可用或证据无效只停止诊断，不限制服务。</td></tr>
-<tr><th scope="row">结果</th><td>有结果时在 <code translate="no">self-update status --json</code> 的 <code translate="no">diagnosis_result</code>。</td></tr>
+<tr><th scope="row">结果</th><td>有结果时在 <code translate="no">self_update()</code> 的 <code translate="no">diagnosis</code>。</td></tr>
 </tbody>
 </table>
 <h2>回退后源码修正</h2>
@@ -21,7 +21,7 @@
 <tbody>
 <tr><th scope="row">批准</th><td>首次批准包含隔离修正和所列 <code translate="no">required_tests</code>。默认模式再次安装前需另行批准；显式批准的 <code translate="no">bounded_auto</code> 允许在限制内再次安装。</td></tr>
 <tr><th scope="row">触发</th><td>implementation 或 test 诊断可触发一个只读模型 Job 提出文本编辑。</td></tr>
-<tr><th scope="row">应用</th><td>控制器逐项校验，新建 linked worktree 和 commit，在无网络、无 App 写权限的原生沙箱里运行冻结测试。你的 worktree 不变。</td></tr>
+<tr><th scope="row">应用</th><td>控制器逐项校验，新建 linked worktree 和 commit，在无网络、不能写到外面的原生沙箱里运行冻结测试。你的 worktree 不变。</td></tr>
 <tr><th scope="row">范围</th><td>原改动文件，或 <code translate="no">bounded_auto</code> 批准的路径模式。你的候选已改而修正未动的文件保持批准时的状态。</td></tr>
 <tr><th scope="row">不自动修改</th><td>受保护的 runtime、审批、安装器、依赖和 Git 文件。无效路径或 old_text 不唯一会停止修正。</td></tr>
 <tr><th scope="row">时间</th><td>修正和测试共用回退后最多十分钟，原期限更早时取更早。新更新、取消或过期会停止它们。重启不重放。</td></tr>

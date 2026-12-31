@@ -552,8 +552,6 @@ def test_a_shared_link_is_answered_only_for_what_the_sidecar_marks(monkeypatch, 
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"the copy"})
     monkeypatch.setattr(share_app, "_builtin", links)
-    # A refused request looks for the agent it came from, which starts processes: here they are the sidecar's fakes.
-    monkeypatch.setattr("openprogram.models.gateway.agents.reasonix_wsl.distros", lambda: [])
     app = FastAPI()
     app.add_middleware(OwnerAuthMiddleware, auth_state=auth)
     client = TestClient(app, base_url=PUBLIC)

@@ -544,12 +544,6 @@ class SessionsOperations:
             if not self._explicit_root:
                 from openprogram.state.secrets import hidden
                 hidden.forget_session(session_id)
-                # The shadow repositories live beside the default store only.
-                try:
-                    from openprogram.state.store.shadow_git.store import release_session
-                    release_session(session_id)
-                except Exception:  # noqa: BLE001 — the start-up sweep takes it
-                    shared._log.warning("file history of %s not released", session_id, exc_info=True)
             with self._index_lock:
                 self._running_here.discard(session_id)
                 self._own_rows[session_id] = None

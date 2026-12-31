@@ -65,7 +65,7 @@ async def _validate_local_surface(ws, surface_ref: dict | None, session_id: str)
             isinstance(_surface_window, str)
             and bool(_surface_window)
             and any(
-                owner is ws and window_id == _surface_window
+                owner is getattr(ws, "window", ws) and window_id == _surface_window
                 for owner, window_id, _revision
                 in webtab.registered_desktop_windows()
             )
@@ -157,10 +157,7 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
 def _may_run_commands(ws) -> bool:
     """Whether the sender may run the commands that act here, not in a turn: ``/references``
     and ``/keybindings`` change the owner's settings. A turn, ``/goal``'s too, has its sender's authority."""
-    from openprogram.runtime.permissions.authority import restricted_mesh_peer_authority
-
-    return (restricted_mesh_peer_authority() is not None
-            or authority_of(getattr(ws, "scope", None))["authority_tier"] == "owner")
+    return authority_of(getattr(ws, "scope", None))["authority_tier"] == "owner"
 
 
 async def _run_local_command(ws, req: _ChatRequest) -> bool:
@@ -232,4 +229,5 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
     if not _send_text:
         return False
     req.text = str(_send_text)
+    req.command_ran = True
     return True

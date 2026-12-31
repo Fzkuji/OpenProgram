@@ -793,8 +793,7 @@ def _handle_sandbox(console) -> bool:
 # --- Channel attach / detach / login --------------------------------------
 
 def _handle_login(args: list[str], console, agent) -> bool:
-    """Create a channel account if needed, prompt for credentials
-    (QR for WeChat; token paste for the rest), and wire inbound
+    """Sign a channel account in, adding it when it is new, and wire inbound
     messages from it to the current agent.
     """
     positional, flags = _parse_kv_args(args)
@@ -808,74 +807,15 @@ def _handle_login(args: list[str], console, agent) -> bool:
     account_id = flags.get("id", "default")
 
     try:
-        from openprogram.interfaces.channels import accounts as _accts
         from openprogram.interfaces.channels import bindings as _bindings
+        from openprogram.interfaces.cli.commands.background_processes.channels import _login_account
         from openprogram.operations.worker import current_worker_pid, spawn_detached
     except Exception as e:  # noqa: BLE001
         console.print(tr(f"[red]channel modules missing: {e}[/]", f"[red]缺少渠道模块：{e}[/]"))
         return False
 
-    if _accts.get(channel, account_id) is None:
-        _accts.create(channel, account_id)
-        console.print(tr(f"[dim]Created {channel}:{account_id}[/]", f"[dim]已创建 {channel}:{account_id}[/]"))
-
-    if channel == "wechat":
-        from openprogram.interfaces.channels.implementations.wechat import login_account
-        console.print(
-            tr(f"[cyan]Opening WeChat QR for account `{account_id}`. "
-               "Scan with your phone's WeChat and confirm on the device.[/]",
-               f"[cyan]正在打开账号 `{account_id}` 的微信二维码。请用手机微信扫描，并在手机上确认。[/]")
-        )
-        creds = login_account(account_id)
-        if not creds:
-            console.print(tr("[red]WeChat login cancelled / failed.[/]", "[red]微信登录已取消或失败。[/]"))
-            return False
-    else:
-        from openprogram.interfaces.cli.terminal import read_secret
-        if channel == "slack":
-            bot = read_secret(tr("Slack bot token (xoxb-...): ", "Slack Bot Token（xoxb-...）："))
-            app = read_secret(tr("Slack app-level token (xapp-...): ", "Slack App-Level Token（xapp-...）："))
-            patch: dict = {}
-            if bot:
-                patch["bot_token"] = bot
-            if app:
-                patch["app_token"] = app
-            if not patch:
-                console.print(tr("[yellow]No token entered.[/]", "[yellow]没有输入 token。[/]"))
-                return False
-            _accts.update_credentials(channel, account_id, patch)
-        elif channel == "feishu":
-            app_id = read_secret(tr("Feishu / Lark App ID (cli_...): ", "飞书 / Lark App ID（cli_...）："))
-            app_secret = read_secret(tr("Feishu / Lark App Secret: ", "飞书 / Lark App Secret："))
-            patch = {}
-            if app_id:
-                patch["app_id"] = app_id
-            if app_secret:
-                patch["app_secret"] = app_secret
-            if not patch:
-                console.print(tr("[yellow]No credentials entered.[/]", "[yellow]没有输入凭据。[/]"))
-                return False
-            _accts.update_credentials(channel, account_id, patch)
-        elif channel == "dingtalk":
-            app_key = read_secret(tr("DingTalk AppKey: ", "钉钉 AppKey："))
-            app_secret = read_secret(tr("DingTalk AppSecret: ", "钉钉 AppSecret："))
-            patch = {}
-            if app_key:
-                patch["app_key"] = app_key
-            if app_secret:
-                patch["app_secret"] = app_secret
-            if not patch:
-                console.print(tr("[yellow]No credentials entered.[/]", "[yellow]没有输入凭据。[/]"))
-                return False
-            _accts.update_credentials(channel, account_id, patch)
-        else:
-            label = {"telegram": "Telegram", "discord": "Discord"}[channel]
-            tok = read_secret(tr(f"{label} bot token: ", f"{label} Bot Token："))
-            if not tok:
-                console.print(tr("[yellow]No token entered.[/]", "[yellow]没有输入 token。[/]"))
-                return False
-            _accts.update_credentials(channel, account_id, {"bot_token": tok})
-        console.print(tr(f"[green]{channel}:{account_id} credentials saved.[/]", f"[green]{channel}:{account_id} 的凭据已保存。[/]"))
+    if not _login_account(channel, account_id):
+        return False
 
     if agent is not None:
         already = any(

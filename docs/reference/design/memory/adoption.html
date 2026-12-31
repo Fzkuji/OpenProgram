@@ -53,14 +53,14 @@
 <thead><tr><th scope="col"></th><th scope="col">openclaw</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
 <tr><th scope="row">Who writes</th><td>Automatic promotion and hand edits, in one file</td><td>Writers and people edit <code translate="no">topics/core.md</code>; the Runtime renders the section</td></tr>
-<tr><th scope="row">Limit</th><td>10000 characters</td><td>Render budget <code translate="no">core_max_tokens</code>, 2000</td></tr>
-<tr><th scope="row">When full</th><td>Removes oldest automatic paragraphs, keeps hand-written ones (<code translate="no">memory-budget.ts</code>)</td><td>Renders in file order until the next paragraph does not fit; a heading left with nothing under it goes too</td></tr>
-<tr><th scope="row">Removal destroys content</th><td>Yes, so ownership must be tracked</td><td>No: the rest stays in the source, indexed and citing its evidence</td></tr>
-<tr><th scope="row">Runs</th><td>During writes</td><td>After each write, with <code translate="no">timeline/</code>, <code translate="no">recent_events.jsonl</code> and <code translate="no">relations.json</code></td></tr>
-<tr><th scope="row">Reports</th><td>Removed dates, to the caller</td><td>Rendered tokens and left-out block IDs, on <code translate="no">last_core_block</code></td></tr>
+<tr><th scope="row">Limit</th><td>10000 characters</td><td>Configurable render budget <code translate="no">memory.core.max_tokens</code> (default 2000 tokens, measured on footnote-stripped injected text)</td></tr>
+<tr><th scope="row">When full</th><td>Removes oldest automatic paragraphs, keeps hand-written ones (<code translate="no">memory-budget.ts</code>)</td><td>Renders explicitly pinned blocks (<code translate="no">core-pins.json</code>) first, then remaining paragraphs in file order until the next does not fit; a heading left with nothing under it goes too</td></tr>
+<tr><th scope="row">Removal destroys content</th><td>Yes, so ownership must be tracked</td><td>No: the rest stays in the source, indexed and citing its evidence; <code translate="no">topics/core.md</code> is also exempt from staleness decay</td></tr>
+<tr><th scope="row">Runs</th><td>During writes</td><td>After each write and pin toggle, with <code translate="no">timeline/</code>, <code translate="no">recent_events.jsonl</code> and <code translate="no">relations.json</code></td></tr>
+<tr><th scope="row">Reports</th><td>Removed dates, to the caller</td><td>Stripped injected tokens, master source tokens, pinned IDs and left-out block IDs on <code translate="no">CoreBlock</code>, <code translate="no">GET /api/memory/core</code>, the Web UI and <code translate="no">openprogram memory core</code></td></tr>
 </tbody>
 </table>
-<p class="note">To keep a paragraph resident, move it earlier in the file. No marker exists for this.</p>
+<p class="note">To keep a paragraph resident, pin it in the Memory UI (stored in <code translate="no">core-pins.json</code>) or move it earlier in <code translate="no">topics/core.md</code>.</p>
 
 <details>
 <summary>Why a derived section, and a budget rather than a limit that rejects</summary>
@@ -138,7 +138,7 @@
 <thead><tr><th scope="col">Path</th><th scope="col">Role</th></tr></thead>
 <tbody>
 <tr><th scope="row" colspan="2">Derived core</th></tr>
-<tr><th scope="row"><code translate="no">runtime/derived_views.py</code></th><td><code translate="no">render_core_block</code></td></tr>
+<tr><th scope="row"><code translate="no">runtime/derived_views.py</code>, <code translate="no">runtime/core_pins.py</code></th><td><code translate="no">render_core_block</code> and explicit pin persistence</td></tr>
 <tr><th scope="row"><code translate="no">runtime/memory_guide.py</code></th><td>Writes the core between its markers in <code translate="no">MEMORY.md</code></td></tr>
 <tr><th scope="row"><code translate="no">management/block_views.py</code></th><td>Calls the render after the other views</td></tr>
 <tr><th scope="row"><code translate="no">management/transaction.py</code></th><td>Writable paths</td></tr>
@@ -157,7 +157,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Derived core, all-branch writes at session boundaries, unreadable state as empty state, node markers, <code translate="no">changed_files</code></td></tr>
-<tr><th scope="row">Not yet</th><td>A minimum result score; search that does not rebuild the scoring corpus; a writer notified directly by head changes (post-turn thresholds and the idle watcher trigger writes)</td></tr>
+<tr><th scope="row">Implemented</th><td>Derived core with stripped-token budget, dropped-block reporting and explicit pinning (<code translate="no">core-pins.json</code>); persistent SQLite inverted index (<code translate="no">topics.sqlite</code>) and minimum recall score/coverage floors; all-branch writes at session boundaries; unreadable state as empty state; node markers; <code translate="no">changed_files</code></td></tr>
+<tr><th scope="row">Not yet</th><td>A writer notified directly by head changes (post-turn thresholds and the idle watcher trigger writes)</td></tr>
 </tbody>
 </table>

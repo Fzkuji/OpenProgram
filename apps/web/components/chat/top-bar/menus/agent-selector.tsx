@@ -107,7 +107,7 @@ type EnabledModel = Awaited<ReturnType<typeof api.listEnabledModels>>[number];
 const fetchStatus = () => cachedFetch<ProviderStatusPayload>(PROVIDER_STATUS_URL);
 
 /** The model list and the pick, for whichever menu shows them: the
- *  dropdown below, or the phone app's iOS menu (phone-composer-bar.tsx). */
+ *  dropdown below, or the phone's settings popup (phone-composer-bar.tsx). */
 export function useModelPicker({
   currentProvider,
   currentModel,

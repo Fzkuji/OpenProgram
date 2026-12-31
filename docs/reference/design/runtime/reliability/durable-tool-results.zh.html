@@ -46,7 +46,7 @@
 <thead><tr><th scope="col">工具</th><th scope="col">报错情形</th><th scope="col">保持不变</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>Python 非零退出或超时，保留 stdout、stderr 和退出码或超时</td><td>成功结果；结构化沙箱拒绝；不重试、不重复子进程、后端选择不变。超时适配保留部分输出。</td></tr>
-<tr><th scope="row"><code translate="no">image_analyze</code>、<code translate="no">image_generate</code>、<code translate="no">mixture_of_agents</code></th><td>Provider 或模型不可用、显式模型引用无效、Provider 调用失败、保存失败、全部参考失败、汇总失败</td><td>部分参考失败保留其汇总或单参考回答。普通 <code translate="no">execute</code> 的签名和字符串返回不变；注册的工具是 <code translate="no">_execute_result</code>。</td></tr>
+<tr><th scope="row"><code translate="no">image_analyze</code>、<code translate="no">image_generate</code></th><td>Provider 或模型不可用、显式模型引用无效、Provider 调用失败、保存失败</td><td>普通 <code translate="no">execute</code> 的签名和字符串返回不变；注册的工具是 <code translate="no">_execute_result</code>。</td></tr>
 <tr><th scope="row">Canvas</th><td>校验、路径策略、权限、块不存在</td><td>成功读取的块正文。普通 <code translate="no">execute</code> 同上。别名、路径准入、取消。</td></tr>
 <tr><th scope="row"><code translate="no">ask_user_question</code></th><td>问题无效、基础设施不可用、无交互前端，均保留原始文字</td><td>有效答案仍是字符串；拒绝和超时；同一个装饰后的 <code translate="no">AgentTool</code>、名称、schema、元数据和 interaction manifest。不自动回答，不改审批策略。</td></tr>
 </tbody>

@@ -37,9 +37,9 @@
 <tr><th scope="row">Scrolling and paste</th><td>Scrolling uses <code translate="no">page_actions.SCROLL_SCRIPT</code>, and <code translate="no">paste</code> uses <code translate="no">PASTE_SCRIPT</code>.</td></tr>
 <tr><th scope="row">Coordinates</th><td>A click by <code translate="no">x</code>,<code translate="no">y</code> maps screenshot pixels to CSS pixels with the ratio measured when the screenshot was taken, if the screenshot is still current (<a href="tab-driver.html#coordinates">Coordinates</a>).</td></tr>
 <tr><th scope="row">Cursor</th><td>Before a click, the App's agent cursor is armed and placed on the element.</td></tr>
-<tr><th scope="row">Navigation</th><td>After an action, the driver waits up to 0.3 s for a navigation to start.</td></tr>
-<tr><th scope="row">Load</th><td>If one starts, it waits for <code translate="no">domcontentloaded</code>.</td></tr>
-<tr><th scope="row">Requests</th><td>It then waits up to 2 s for fetch/XHR requests the action started.</td></tr>
+<tr><th scope="row">Page at rest</th><td>After an action, the driver reads the page once it is quiet and has shown a change, or after 0.3 s without one; after typing it reads at once.</td></tr>
+<tr><th scope="row">Load</th><td>A document the action leads to is waited for up to 3 s, one the call opens up to 10 s. If it has not arrived, the result names the address still loading.</td></tr>
+<tr><th scope="row">Requests</th><td>Requests the action started are waited for up to 2 s (<a href="tab-driver.html">limits and polling</a>).</td></tr>
 <tr><th scope="row">Return</th><td>Then it returns the changes, or the whole page when the URL changed or the document is new.</td></tr>
 <tr><th scope="row">Exception</th><td>An exception becomes a result with a reason code and the page as it is now, never a raw error.</td></tr>
 </tbody>

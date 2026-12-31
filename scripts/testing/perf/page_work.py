@@ -7,7 +7,7 @@ the replayed Worker the scenario gate uses (``replay.py``, ``world.py``), and
 the scenario gate's own probe counts React's commits. So the counts are those
 of the scenario gate for the same steps, taken in seconds and the same in
 every run. Layout, painting and scrolling have no place here: ``scenarios.py``
-holds those in a real browser before a deployment.
+holds those in a real browser.
 
 ==========================  ==================================================
 ``page_code_root``          code of the root layout, which every window loads

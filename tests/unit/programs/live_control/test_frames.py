@@ -85,17 +85,8 @@ def test_diff_box_cell_fraction_on_opposite_corners_and_pure_python_fallback(mon
     assert frac_static == 0.0 and box_static is None
 
 
-def test_crop_jpeg_and_ring_clear():
-    from openprogram.programs.applications.live_control.frames import crop_jpeg
-
+def test_ring_clear():
     src = _jpeg((0.1, 0.1, 0.1), rect=(40, 30, 140, 110))
-    cropped = crop_jpeg(src, (40, 30, 100, 80))
-    assert cropped is not None and len(cropped) > 50
-    nsdata = AppKit.NSData.dataWithBytes_length_(cropped, len(cropped))
-    rep = AppKit.NSBitmapImageRep.imageRepWithData_(nsdata)
-    assert rep is not None
-    assert int(rep.pixelsWide()) == 100 and int(rep.pixelsHigh()) == 80
-
     ring = FrameRing(maxlen=4)
     ring.push(jpeg=src, width=320, height=200)
     assert ring.newest() is not None
@@ -129,7 +120,7 @@ def test_a_frame_that_comes_later_is_waited_for():
     asyncio.run(scenario())
 
 
-def test_quick_step_never_reuses_a_vanished_target_but_ignores_a_ticking_clock(monkeypatch):
+def test_act_never_reuses_a_vanished_target_but_ignores_a_ticking_clock(monkeypatch):
     from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
     from openprogram.programs.applications.live_control.realtime import RealtimeLiveSession
     from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
@@ -147,7 +138,7 @@ def test_quick_step_never_reuses_a_vanished_target_but_ignores_a_ticking_clock(m
         sent.append(cmd.raw)
         return ExecResult(ok=True, via="test", cursor=(90.0, 80.0))
 
-    async def fresh(*args):
+    async def fresh(*args, **_):
         show((240, 0, 248, 6))
         return True
 
@@ -155,14 +146,14 @@ def test_quick_step_never_reuses_a_vanished_target_but_ignores_a_ticking_clock(m
         rt.executor.execute = execute
         rt._fresh_view = fresh
         show((234, 0, 242, 6))
-        result = await rt._handle_tool("quick_step", {"line": "double 90 80"})
+        result = await rt._handle_tool("act", {"lines": ["double 90 80"]})
         assert result["effect"] == "unchanged" and result["nearby"][0]["label"] == "Open"
         show((234, 0, 242, 6))
-        result = await rt._handle_tool("quick_step", {"line": "double #1"})
+        result = await rt._handle_tool("act", {"lines": ["double #1"]})
         assert result["effect"] == "unchanged"
         show((80, 65, 110, 95))
         rt.ring.push(jpeg=_jpeg((0.1, 0.15, 0.2)), width=320, height=200)
-        assert not (await rt._handle_tool("quick_step", {"line": "double 90 80"}))["ok"]
+        assert not (await rt._handle_tool("act", {"lines": ["double 90 80"]}))["ok"]
         # A third frame can arrive while the first two are being compared off the event loop.
         from openprogram.programs.applications.live_control import pointing
         compare = pointing.target_changed
@@ -175,7 +166,7 @@ def test_quick_step_never_reuses_a_vanished_target_but_ignores_a_ticking_clock(m
             return compare(*args)
 
         monkeypatch.setattr(pointing, "target_changed", during_comparison)
-        assert not (await rt._handle_tool("quick_step", {"line": "double 90 80"}))["ok"]
+        assert not (await rt._handle_tool("act", {"lines": ["double 90 80"]}))["ok"]
         assert sent == ["double 90 80", "double #1"]
 
     asyncio.run(run())
@@ -211,7 +202,7 @@ def test_unrelated_change_does_not_confirm_a_click(monkeypatch):
         sent.append(cmd.raw)
         return ExecResult(ok=True, via="test", cursor=(90.0, 80.0))
 
-    async def fresh(*args):
+    async def fresh(*args, **_):
         show(changes.pop(0))
         return True
 
@@ -221,11 +212,11 @@ def test_unrelated_change_does_not_confirm_a_click(monkeypatch):
 
     async def run():
         show()
-        result = await rt._handle_tool("quick_step", {"line": "click 90 80"})
+        result = await rt._handle_tool("act", {"lines": ["click 90 80"]})
         assert result["ok"] and result["effect"] == "changed_elsewhere"
         assert result["changed_near_input"] == [False] and "away from the target" in result["status"]
         show()
-        result = await rt._handle_tool("quick_step", {"line": "click 90 80"})
+        result = await rt._handle_tool("act", {"lines": ["click 90 80"]})
         assert result["effect"] == "changed"
         assert len(sent) == 2
 
@@ -247,7 +238,7 @@ def test_drag_result_locates_both_ends_and_distinguishes_the_drop(monkeypatch):
         calls.append(cmd.verb)
         return ExecResult(ok=True, via="test", cursor=(260.0, 90.0))
 
-    async def fresh(*args):
+    async def fresh(*args, **_):
         show(260 if len(calls) == 1 else 160)
         return True
 
@@ -257,7 +248,7 @@ def test_drag_result_locates_both_ends_and_distinguishes_the_drop(monkeypatch):
     async def run():
         for at_drop in (True, False):
             show(60)
-            result = await rt._handle_tool("quick_step", {"line": "drag 60 90 260 90"})
+            result = await rt._handle_tool("act", {"lines": ["drag 60 90 260 90"]})
             assert result["input_pixels"] == [(60, 90), (260, 90)]
             assert result["changed_near_input"] == [True, at_drop]
             assert ("both the start and drop point" if at_drop else "the start only") in result["status"]
@@ -281,7 +272,7 @@ def test_quick_drag_does_not_infer_a_drop_from_dispatch(monkeypatch, new_view):
         calls.append(cmd.verb)
         return ExecResult(True, "test")
 
-    async def fresh(*args):
+    async def fresh(*args, **_):
         if new_view == "missing":
             return False
         origin = (100, 38) if new_view == "switched" else (0, 0)
@@ -290,7 +281,7 @@ def test_quick_drag_does_not_infer_a_drop_from_dispatch(monkeypatch, new_view):
 
     monkeypatch.setattr(rt.executor, "execute", execute)
     monkeypatch.setattr(rt, "_fresh_view", fresh)
-    result = asyncio.run(rt._handle_tool("quick_step", {"line": "drag 60 90 260 90"}))
+    result = asyncio.run(rt._handle_tool("act", {"lines": ["drag 60 90 260 90"]}))
     assert calls == ["drag"] and result["ok"] and not result["verified"]
     assert result["input_pixels"] == [(60, 90), (260, 90)]
     assert result["dispatched"] and "Drop unverified" in result["status"]

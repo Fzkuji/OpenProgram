@@ -20,7 +20,7 @@
 <tr><th scope="row">Stopped in the Web UI</th><td><code translate="no">[cancelled]</code> on stderr, exit code 130; the partial reply stays in the session</td></tr>
 <tr><th scope="row">Worker error</th><td>Printed to stderr, exit code 1</td></tr>
 <tr><th scope="row">The turn's end cannot be recorded (a full disk)</th><td>After 30 seconds the reason goes to stderr, exit code 1; the worker goes on trying</td></tr>
-<tr><th scope="row">Worker restart (deploy, update)</th><td>The command reconnects and follows the same turn to its end</td></tr>
+<tr><th scope="row">Worker restart (an update)</th><td>The command reconnects and follows the same turn to its end</td></tr>
 <tr><th scope="row">No worker back within three minutes, or the turn was interrupted</th><td>The command says so; the Web UI session shows where it stopped</td></tr>
 </tbody>
 </table>

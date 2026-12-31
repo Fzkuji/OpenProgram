@@ -405,3 +405,114 @@ test("a successful read in a second pane invalidates an open local chooser in th
     } finally { await other.unmount(); }
   } finally { globalThis.projectList = previous; await view.unmount(); }
 });
+
+test("creating a brand-new project in a draft keeps the pending project even when the cached list predates creation", async () => {
+  forgetProjectLists();
+  resetFolders({});
+  const previous = globalThis.projectList;
+  const { ProjectMenu } = await import("../../../components/chat/top-bar/menus/project-menu.tsx");
+  const { useMachines } = await import("../../../lib/machines/store.ts");
+  const LOCAL = {
+    id: "local", name: "This computer", enabled: true, status: { state: "connected" },
+    connection: { kind: "local", label: "", where: "", known: true },
+    shell: { remote_files: false, instance_scope: "machine" },
+  };
+  useMachines.setState({ items: [LOCAL], kinds: [], loaded: true });
+  let serverProjects = [
+    { id: "default", name: "Home", path: "/Users/me", is_default: true },
+  ];
+  globalThis.projectList = (sid) => ({
+    session_id: sid, current_project_id: null, projects: [...serverProjects],
+  });
+  const view = await render(h(SessionScopeProvider, { sid: "local_pcloud_draft" },
+    h(EnvironmentRow, { sessionId: null }),
+    h(ProjectMenu, {
+      onClose() {},
+      pickFolder: async () => null,
+      openOn: async (machine) => {
+        // Simulate server persisting the newly created project on create_project.
+        serverProjects = [
+          ...serverProjects,
+          { id: "proposed", name: "Research Assistant Professor", path: "/Users/me/pCloud Drive/Archive/3. PhD/Research Assistant Professor", is_default: false },
+        ];
+        return { path: "/Users/me/pCloud Drive/Archive/3. PhD/Research Assistant Professor", machineId: machine.id };
+      },
+    }),
+  ));
+  try {
+    assert.equal(view.container.querySelector(".project-badge .badge-short").textContent, "Home");
+    await view.act(() => view.container.querySelector("button[data-open-folder]").click());
+    assert.deepEqual(useSessionStore.getState().pendingProjectsByChat, { local_pcloud_draft: "proposed" });
+    assert.equal(view.container.querySelector(".project-badge .badge-short").textContent, "Research Assistant Professor");
+  } finally {
+    globalThis.projectList = previous;
+    forgetProjectLists();
+    await view.unmount();
+  }
+});
+
+test("a draft worktree creating a brand-new project not yet in cache keeps the pending project", async () => {
+  forgetProjectLists();
+  resetFolders({}, { local_wt_draft: "p" });
+  const previous = globalThis.projectList;
+  let serverProjects = [
+    { id: "p", name: "P", path: "/project", is_default: false, source_folders: [] },
+  ];
+  let created = false;
+  globalThis.projectList = (sid) => ({
+    session_id: sid,
+    current_project_id: null,
+    projects: created
+      ? [...serverProjects, { id: "proposed", name: "Proposed", path: "/new-worktree", is_default: false }]
+      : [...serverProjects],
+  });
+  const view = await render(pane("local_wt_draft"));
+  try {
+    assert.equal(view.container.querySelector(".project-badge .badge-short").textContent, "P");
+    created = true;
+    await view.act(() => view.container.querySelector('[data-worktree="0"]').click());
+    assert.deepEqual(useSessionStore.getState().pendingProjectsByChat, { local_wt_draft: "proposed" });
+    assert.equal(view.container.querySelector(".project-badge .badge-short").textContent, "Proposed");
+  } finally {
+    globalThis.projectList = previous;
+    forgetProjectLists();
+    await view.unmount();
+  }
+});
+
+test("WorkingDirChips reconciles a genuinely missing draft project against a fresh server list, but keeps it when the re-read fails", async () => {
+  forgetProjectLists();
+  const previous = globalThis.projectList;
+  let listCalls = 0;
+  let serverProjects = [
+    { id: "default", name: "Home", path: "/Users/me", is_default: true },
+  ];
+  globalThis.projectList = (sid) => {
+    listCalls += 1;
+    return { session_id: sid, current_project_id: null, projects: [...serverProjects] };
+  };
+  resetFolders({}, { local_reconcile: "default" });
+  const view = await render(pane("local_reconcile"));
+  try {
+    assert.equal(listCalls, 1);
+    // Case 1: pending project was created elsewhere before projects_changed invalidated cache.
+    serverProjects = [...serverProjects, { id: "fresh-remote", name: "Fresh", path: "/work/fresh", is_default: false }];
+    await view.act(() => useSessionStore.getState().setPendingProject("local_reconcile", "fresh-remote"));
+    assert.equal(useSessionStore.getState().pendingProjectsByChat.local_reconcile, "fresh-remote");
+    assert.equal(view.container.querySelector(".project-badge .badge-short").textContent, "Fresh");
+
+    // Case 2: pending project is missing from cache AND confirmation re-read fails -> keep choice.
+    globalThis.projectList = () => null;
+    await view.act(() => useSessionStore.getState().setPendingProject("local_reconcile", "deleted-offline"));
+    assert.equal(useSessionStore.getState().pendingProjectsByChat.local_reconcile, "deleted-offline");
+
+    // Case 3: server answers with a fresh list that genuinely omits the pending project -> clear choice.
+    globalThis.projectList = (sid) => ({ session_id: sid, current_project_id: null, projects: [...serverProjects] });
+    await view.act(() => window.dispatchEvent(new Event("project-changed")));
+    assert.equal(useSessionStore.getState().pendingProjectsByChat.local_reconcile, undefined);
+  } finally {
+    globalThis.projectList = previous;
+    forgetProjectLists();
+    await view.unmount();
+  }
+});

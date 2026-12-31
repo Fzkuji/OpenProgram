@@ -5,29 +5,21 @@
  *
  * `submit` first recognizes a whole-input registered function expression,
  * then a slash command (during a run and while a request waits too), then
- * a reply to a waiting request, a mid-run queue/steer decision, or a normal
- * turn. A normal turn
- * expands long-paste tokens and `@path` mentions, converts pending docs
- * into path mentions plus `type:"document"` attachments, and hands the
- * payload to `sendChatMessage` — the bridge that fires the optimistic user
- * bubble, welcome-hide and running flip before the WS write. With the
- * socket closed the message waits in the send queue instead and goes out
- * after the reconnect.
- *
- * A send whose connection closed before the server answered comes back into
- * the draft. Sent again unedited, by either path, it repeats its request id
- * (returned-sends.ts).
+ * a reply to a waiting request, or a message. A message has its long-paste
+ * tokens and `@path` mentions expanded and goes to the send queue
+ * (lib/chat/send/send-queue.ts), which writes it to the socket at once when it
+ * can and keeps it until the Worker has it. During a run the Worker adds it to
+ * the running turn or keeps it for the next one.
  *
  * `stop` sends `execution.cancel` for the current execution, patches the
  * live assistant to cancelled, and clears runningTask so the composer is
- * free at once. The send queue waits until the server releases the turn.
- * Server cancelled still wins on reload.
+ * free at once. Server cancelled still wins on reload.
  */
 import { sayStopNotSent, sayStopRequested } from "@/lib/chat/run/stop-notices";
 import { executionStops, sendStops } from "@/lib/chat/run/stop-records";
 import { sendExecutionCancel, sendRequestCancel } from "@/lib/execution/cancel-execution";
-import { getPendingUserRequestId, type SendRejection } from "@/lib/chat/send/pending-user-text";
-import { useCallback, useEffect } from "react";
+import { getPendingUserRequestId } from "@/lib/chat/send/pending-user-text";
+import { useCallback } from "react";
 
 import { addToDraft } from "@/lib/chat/add-to-draft";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
@@ -36,31 +28,24 @@ import { getSocket } from "@/lib/net/ws/socket";
 import { parseFunctionInvocation } from "@/lib/execution/function-invocation";
 import { showToast } from "@/lib/format-utils/toast";
 import { awaitingAdmission } from "@/lib/chat/send/chat-admission";
-import { captureSendBranch, enqueueMessage, selectedSendBranch, holdDrainAfterStop, holdSteeringForStop, settleDeliveredDrafts, stopPending, useSendQueue } from "@/lib/chat/send/send-queue";
-import { observeSteerTarget, steerQueuedMessage } from "@/lib/chat/send/steer-message";
+import { captureSendBranch, enqueueMessage, selectedSendBranch } from "@/lib/chat/send/send-queue";
+import { STOPPED } from "@/lib/chat/send/queue-storage";
 import { openDecisionFor, protectedFormOpen, sendWaitAnswer } from "@/lib/chat/decisions/answer-wait";
 import { translateText } from "@/lib/i18n";
-import { sendRefusalNotice } from "@/lib/chat/send/send-refusal-notice";
-import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useFunctions } from "@/lib/abilities/functions-store";
-import { queuedMessagePayload } from "@/lib/chat/send/queued-attachments";
 import { attachmentsBlockSend } from "../attach/attachment-session-cache";
 import { expandAtMentions, type MentionScope } from "../attach/mention/at-mention";
 import { expandPasteTokens, expandPasteTokensDelimited, missingPasteIds, takePastedSpans } from "../paste/paste-store";
 import { elementsForBody } from "@/lib/chat/send/paste-elements";
-import {
-  awaitsRepeatSupport, forgetReturnedDrafts, holdComposer, mayBeRunning, unansweredDraft, type ReturnedDraft, type SendSettings,
-} from "@/lib/chat/send/returned-sends";
-import { sendChatMessage } from "./send-chat-message";
+import "./send-chat-message";
 import { composerKey, recordingPlaceholder, useRecordingStore } from "@/lib/recording/recording-store";
 import { defaultScrollerKey, noteTakeLatest } from "@/lib/chat/history/chat-scroll";
 import { resolveFnFormSessionId } from "../modes/fn-form/session-target";
-import type { SubmittedAttachments, useComposerAttachments } from "../attach/use-composer-attachments";
+import type { useComposerAttachments } from "../attach/use-composer-attachments";
 import type { useSlashMenu } from "../slash/use-slash-menu";
 import type { FunctionDispatcher } from "../modes/fn-form/use-function-dispatch";
 import { isSettled } from "@/lib/chat/transcript/model/row-status";
 import { chosenComparison, closeCompare, compareCode, loadCompareCode, toggleCompare } from "@/lib/chat/compare/compare-state";
-import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
 import { operationCancelCommand } from "@/lib/chat/run/run-operation";
 import { beginsReply } from "@/lib/research/command";
 
@@ -81,8 +66,6 @@ export interface ChatSubmitOptions {
   pendingImages: Attachments["pendingImages"];
   pendingDocs: Attachments["pendingDocs"];
   clearAttachmentsAfterSubmit: Attachments["clearAfterSubmit"];
-  detachAttachmentsForSubmit: Attachments["detachForSubmit"];
-  attachmentIds: Attachments["attachmentIds"];
   thinking: string;
   webSearchEnabled: boolean;
   fastEnabled: boolean;
@@ -95,8 +78,8 @@ export interface ChatSubmitOptions {
 }
 
 /** Where a message typed during a run goes: `steer` adds it to the current
- *  turn at its next safe point (Enter, the send button); `queue` holds it
- *  for the next turn (⌘/Ctrl+Enter). */
+ *  turn at its next step (Enter, the send button); `queue` keeps it for the
+ *  next turn (⌘/Ctrl+Enter). */
 export type RunningSendMode = "queue" | "steer";
 
 /** A message that does not come from the composer: it is sent as typed text
@@ -108,8 +91,7 @@ export interface SubmitPayload {
 
 // Preparation belongs to the draft owner across focused and bound composers.
 const preparingSends = new Map<string | null, {
-  token: symbol; intent: string; preserveDraft: boolean;
-  stopped?: boolean; branch?: ReturnType<typeof captureSendBranch>;
+  intent: string; stopped: boolean; keepDraft: boolean; branch: ReturnType<typeof captureSendBranch>;
 }>();
 
 function socketOpen(): boolean {
@@ -126,33 +108,6 @@ const sayStillPreparing = () => showToast(translateText(
   "上一条消息仍在准备中，这份草稿没有发送。请在准备完成后重新发送。",
 ), { tone: "error" });
 
-/** A command given while a turn runs goes beside it, outside the wait of an
- *  ordinary send. The Worker answers it only when it did not take it. */
-function sendCommandBesideTurn(owner: string | null, text: string): boolean {
-  if (!socketOpen()) return false;
-  void wsRequest<{ status?: string; error_code?: string }>(
-    "chat", { ...(owner ? { session_id: owner } : {}), text }, "chat_ack", { requestId: true },
-  ).then((reply) => {
-    if (reply?.status !== "error") return;
-    const refusal = sendRefusalNotice(reply.error_code, translateText);
-    showToast(refusal ?? translateText("Delivery unconfirmed", "发送结果待确认"), { tone: "error", sessionId: owner ?? undefined });
-    if (refusal) addToDraft(owner, text);
-  });
-  return true;
-}
-
-/** The settings a composer's send carries. A resend under other settings is
- *  another request. */
-function sendSettings(owner: string | null, controls: { thinking: string; webSearchEnabled: boolean; serviceTier: string }, compare?: CompareRequest): SendSettings {
-  const stored = useSessionStore.getState().composerSettingsBySession[owner ?? "__new__"];
-  return {
-    thinking: controls.thinking, webSearch: controls.webSearchEnabled, serviceTier: controls.serviceTier,
-    permission: stored?.permission_mode || null, sandbox: stored?.sandbox ?? null,
-    agent: stored?.agentInvocation ? JSON.stringify(stored.agentInvocation) : null,
-    compare: compare ? JSON.stringify(compare) : null,
-  };
-}
-
 export function useChatSubmit({
   bound,
   input: draftInput,
@@ -168,8 +123,6 @@ export function useChatSubmit({
   pendingImages: draftImages,
   pendingDocs: draftDocs,
   clearAttachmentsAfterSubmit,
-  detachAttachmentsForSubmit,
-  attachmentIds,
   thinking,
   webSearchEnabled,
   fastEnabled,
@@ -178,117 +131,30 @@ export function useChatSubmit({
   mentionScope = null,
   toggleVoice,
 }: ChatSubmitOptions) {
-  const owner = activeChatKey ?? currentSessionId;
-  // Lets the server's answer to a returned send take its copy out again.
-  useEffect(() => {
-    if (!owner) return;
-    const recording = () => useRecordingStore.getState().pending[composerKey(bound)]?.id ?? null;
-    return holdComposer(owner, {
-      fileIds: attachmentIds,
-      recording,
-      clear: (sessionId, draft) => {
-        clearAttachmentsAfterSubmit(sessionId, { imageIds: draft.fileIds, docIds: draft.fileIds });
-        if (draft.recording && recording() === draft.recording) {
-          useRecordingStore.getState().setPending(composerKey(bound), null);
-        }
-      },
-    });
-  }, [owner, bound, attachmentIds, clearAttachmentsAfterSubmit]);
-  useEffect(() => { if (owner) settleDeliveredDrafts(owner); }, [owner, draftImages, draftDocs]);
-
   const serviceTier = fastEnabled && fastSupported ? "priority" : "default";
-  /** The id a slash command sent now repeats, and its way back into the
-   *  composer, which it leaves when it is sent. Beside a newer draft a
-   *  command with a row is retried there; one without is added after it. */
-  const commandRequest = useCallback((sessionId: string, text: string, hasRow: boolean) => {
-    const draft: ReturnedDraft = {
-      text, fileIds: [], recording: null, settings: sendSettings(sessionId, { thinking, webSearchEnabled, serviceTier }),
-    };
-    return {
-      request: unansweredDraft(sessionId, selectedSendBranch(sessionId), draft),
-      onReject: ({ code, request, leaving }: SendRejection = {}) => {
-        if (code === "session_deleted") return;
-        if (request && (code === "request_conflict" || request.branchId !== selectedSendBranch(sessionId))) {
-          enqueueMessage(sessionId, {
-            text, branchId: request.branchId, request, thinking, webSearchEnabled, serviceTier,
-            background: bound !== null, deliveryError: true,
-            deliveryReason: code === "request_conflict" ? code : request.outcome === "unanswered" ? "unconfirmed" : undefined,
-          });
-          return;
-        }
-        if (!draftOf(sessionId).trim()) setComposerInputFor(sessionId, text);
-        else if (!hasRow || leaving) addToDraft(sessionId, text);
-        return draft;
-      },
-    };
-  }, [bound, thinking, webSearchEnabled, serviceTier, setComposerInputFor]);
 
-  // A chat-type slash command (/skill, /task, /merge) is an ordinary turn:
-  // it takes the same path as a typed message, and during a run, while a
-  // request waits or while disconnected it waits in the send queue.
-  const sendSlashChat = useCallback((text: string): boolean => {
+  // A slash command belongs to this composer's conversation like a typed
+  // message does, and takes the same way: a draft's local_* id and its
+  // permission mode, Agent, project and folders ride along. One that is an
+  // ordinary turn (/skill, /task, /merge) waits for a running one. One the
+  // server runs (`command`: /goal, /rename …) runs beside it, and has no
+  // bubble until the server says it is a message: a command that only
+  // answers (/goal status) leaves just its reply line.
+  const sendSlash = useCallback((text: string, command: boolean): boolean => {
     const owner = activeChatKey ?? currentSessionId;
-    if (!owner || selectedSendBranch(owner) === undefined) return false;
-    const settings = {
-      thinking,
-      webSearchEnabled,
-      serviceTier,
-      background: bound !== null,
-    };
-    const { request, onReject } = commandRequest(owner, text, true);
-    if (request && request.branchId !== selectedSendBranch(owner)) return false;
-    if (isRunning || awaitingAdmission(owner) || stopPending(owner)
-      || openDecisionFor(owner) || !socketOpen() || awaitsRepeatSupport(request)) {
-      const queuedId = enqueueMessage(owner, { text, ...settings, injecting: false, ...(request ? { request } : {}) });
-      if (queuedId) {
-        forgetReturnedDrafts(owner, selectedSendBranch(owner));
-        // Held only for the Worker's announcement: the drain asks for it.
-        if (awaitsRepeatSupport(request)) useSendQueue.getState().drain(owner);
-        noteTakeLatest({
-          sessionId: owner,
-          scrollerKey: defaultScrollerKey(owner, bound !== null),
-          turnSeed: `queue:${queuedId}`,
-          reason: "send",
-        });
-      }
-      return Boolean(queuedId);
-    }
-    const handled = sendChatMessage({ text, sessionId: owner, ...settings, request, onReject });
-    if (handled) forgetReturnedDrafts(owner, selectedSendBranch(owner));
-    return handled;
-  }, [activeChatKey, currentSessionId, thinking, webSearchEnabled, serviceTier, bound, isRunning, commandRequest]);
-
-  // A backend-run command (/goal, /rename …) belongs to this composer's
-  // conversation like a typed message does. When idle it takes the same
-  // send: a draft's local_* id and its permission mode, Agent, project and
-  // folders ride along, so the server runs it in the draft (creating the
-  // conversation under that id when it starts a turn) and the bubble shows
-  // as soon as the server accepts it as a message (chat_ack): a command
-  // that only answers (/goal status) leaves its reply line and no bubble.
-  // During a run or a waiting request it goes now, beside the turn: the
-  // server runs it before it reserves one.
-  const sendSlashCommand = useCallback((text: string): boolean => {
-    const owner = activeChatKey ?? currentSessionId;
-    if (isRunning || openDecisionFor(owner)) {
-      return sendCommandBesideTurn(owner, text);
-    }
-    const returned = owner ? commandRequest(owner, text, false) : undefined;
-    // Whether the first attempt ran is not known yet: the text stays.
-    if (returned?.request && (returned.request.branchId !== selectedSendBranch(owner)
-      || awaitsRepeatSupport(returned.request))) return false;
-    const handled = sendChatMessage({
-      text,
-      sessionId: owner,
-      thinking,
-      webSearchEnabled,
-      serviceTier,
-      background: bound !== null,
-      bubble: false,
-      ...returned,
+    const branchId = selectedSendBranch(owner);
+    if (!owner || branchId === undefined) return false;
+    const queuedId = enqueueMessage(owner, {
+      text, branchId, thinking, webSearchEnabled, serviceTier, background: bound !== null, ...(command ? { command } : {}),
     });
-    if (handled) forgetReturnedDrafts(owner, selectedSendBranch(owner));
-    return handled;
-  }, [activeChatKey, currentSessionId, thinking, webSearchEnabled, serviceTier, bound, isRunning, commandRequest]);
+    noteTakeLatest({
+      sessionId: owner,
+      scrollerKey: defaultScrollerKey(owner, bound !== null),
+      turnSeed: `queue:${queuedId}`,
+      reason: "send",
+    });
+    return Boolean(queuedId);
+  }, [activeChatKey, currentSessionId, thinking, webSearchEnabled, serviceTier, bound]);
 
   /** Run `text` as a slash command. False when it names no command; true
    *  when it was one (the draft is cleared only when it ran). For a command
@@ -298,8 +164,8 @@ export function useChatSubmit({
     const owner = activeChatKey ?? currentSessionId;
     const outcome = slash.runCommand(text, {
       busy: isRunning || Boolean(openDecisionFor(owner)),
-      sendChat: sendSlashChat,
-      sendCommand: sendSlashCommand,
+      sendChat: (command) => sendSlash(command, false),
+      sendCommand: (command) => sendSlash(command, true),
       toggleVoice: () => { if (owner) toggleVoice?.(owner); },
       toggleCompare: (keep) => { if (owner) toggleCompare(owner, keep); },
       ...(own ? { setInput: (value: string) => addToDraft(owner, value) } : {}),
@@ -313,7 +179,7 @@ export function useChatSubmit({
     if (outcome === "ran" || outcome === "filled") setHistoryIndex(-1);
     slash.close();
     return true;
-  }, [activeChatKey, currentSessionId, slash, isRunning, sendSlashChat, sendSlashCommand, setComposerInputFor, setHistoryIndex, toggleVoice]);
+  }, [activeChatKey, currentSessionId, slash, isRunning, sendSlash, setComposerInputFor, setHistoryIndex, toggleVoice]);
 
   /** Send the draft, or `own` in its place. False when nothing was sent and
    *  `own` is still the caller's to keep; the draft then stays in its box. */
@@ -326,21 +192,8 @@ export function useChatSubmit({
     const running = isRunning || Boolean(own && submitOwnerKey && useSessionStore.getState().runningTasks[submitOwnerKey]);
     // The models chosen above the box are for the draft; text sent for it goes to one.
     const compare = own ? undefined : chosenComparison(submitOwnerKey);
-    const settings = sendSettings(submitOwnerKey, { thinking, webSearchEnabled, serviceTier }, compare);
-    const submitted: ReturnedDraft = {
-      text: input,
-      fileIds: [...pendingImages, ...pendingDocs].map(({ id }) => id),
-      recording: own ? null : useRecordingStore.getState().pending[composerKey(bound)]?.id ?? null,
-      settings,
-    };
-    const repeats = own ? undefined : unansweredDraft(submitOwnerKey, selectedSendBranch(submitOwnerKey), submitted);
-    if (repeats && repeats.branchId !== selectedSendBranch(submitOwnerKey)) {
-      showToast(translateText(
-        "Switch back to the original branch to retry, or edit this draft to send a new message.",
-        "请切回原分支重试，或编辑草稿后在当前分支发送新消息。",
-      ));
-      return false;
-    }
+    const recordingKey = composerKey(bound);
+    const recording = own ? null : useRecordingStore.getState().pending[recordingKey];
     const trimmed = input.trim();
     const invocation = parseFunctionInvocation(
       trimmed,
@@ -383,13 +236,12 @@ export function useChatSubmit({
     // It comes before the run and request checks below: `/compact 5000`
     // typed during a run is still a command, not text for the model.
     // The question of a research goes the way of a message, with its pasted
-    // text and its files, and waits in the queue while a turn runs. The
-    // Worker runs the command.
+    // text and its files, and waits while a turn runs. The Worker runs the
+    // command.
     const asMessage = beginsReply(trimmed);
     if (trimmed.startsWith("/") && !asMessage && runSlash(trimmed, Boolean(own))) return true;
     // What is typed here goes to the agent, and while a protected form is open
-    // it may be the password. The run is still going then, so this comes
-    // before the queue as well.
+    // it may be the password.
     if (!own && protectedFormOpen(submitOwnerKey)) {
       showToast(translateText(
         "Text typed here goes to the agent. Fill in the protected form above, or cancel it first.",
@@ -399,19 +251,11 @@ export function useChatSubmit({
     // A run that waits on a request in this conversation takes what is typed
     // here as the reply to it (the card's "tell the agent instead"): a new
     // turn would leave that run waiting behind it.
-    // The send can reach the socket before React delivers isRunning.
-    // A second submit in that gap has its own place in the FIFO.
-    const awaitingRelease = Boolean(submitOwnerKey
-      && (stopPending(submitOwnerKey) || (!running && awaitingAdmission(submitOwnerKey))));
-    const waiting = !running && !awaitingRelease && !asMessage ? openDecisionFor(submitOwnerKey) : null;
+    // The send can reach the socket before React delivers isRunning: a second
+    // submit in that gap is a message of its own.
+    const taken = running || Boolean(submitOwnerKey && awaitingAdmission(submitOwnerKey));
+    const waiting = !taken && !asMessage ? openDecisionFor(submitOwnerKey) : null;
     if (waiting && submitOwnerKey) {
-      if (mayBeRunning(repeats)) {
-        showToast(translateText(
-          "This message may already have been sent. Answer the request above or edit the draft to reply.",
-          "这条消息可能已经发出。请先处理上方的请求，或编辑草稿后再回复。",
-        ));
-        return false;
-      }
       if (!trimmed) return false;
       if (pendingImages.length > 0 || pendingDocs.length > 0) {
         showToast(translateText(
@@ -444,304 +288,116 @@ export function useChatSubmit({
       return Boolean(sent);
     }
     if (compare && compareCode()?.comparisonReady(submitOwnerKey, pendingImages.length > 0) === false) return false;
+    if (!submitOwnerKey) return false;
     const branch = captureSendBranch(submitOwnerKey);
     if (branch() === undefined) {
       showToast(translateText("Wait for this branch’s settings to load before sending.", "请等当前分支的设置加载后再发送。"));
       return false;
     }
-    // During a run every plain-text send first gets one retained queue row.
-    // A queue send leaves it there; a steer send marks that same row injecting
-    // until the durable command receipt accepts it or releases it for normal drain.
-    // Attachments travel with either: saved to the session and named by path.
-    // With the socket closed a message waits in the same queue, and the
-    // reconnect sends it. So does one that may repeat an unanswered send,
-    // until the Worker said whether it recognises a repeat. `own` text always
-    // takes a row: one that is refused or gets no answer stays in the queue,
-    // and the composer keeps its draft.
-    const waits = !socketOpen() || awaitsRepeatSupport(repeats) || Boolean(own)
-      || (asMessage && Boolean(openDecisionFor(submitOwnerKey)));
-    if (running || awaitingRelease || waits) {
-      if (submitted.recording) {
-        showToast(running || awaitingRelease
-          ? translateText("Send the recording after the current turn finishes.", "请在当前轮次结束后再发送录音。")
-          : translateText("Not connected. Send the recording after the connection is back.", "未连接。请在连接恢复后再发送录音。"), { tone: "error" });
-        return false;
-      }
-      if ((!trimmed && pendingImages.length === 0 && pendingDocs.length === 0) || !submitOwnerKey) return false;
-      if (!running && noEnabledModels) {
-        promptNeedModel();
-        return false;
-      }
-      if (attachmentsBlockSend(pendingImages, pendingDocs)) return false;
-      // Queue and steer bypass the ordinary send below. Capture the full
-      // paste now: clearing the draft may GC its backing entry, and neither
-      // queue drain nor steer may send an unresolved placeholder.
-      if (missingPasteIds(trimmed).size > 0) return false;
-      const intent = JSON.stringify({ queue: input, branch: branch(),
-        images: pendingImages.map(({ id }) => id), docs: pendingDocs.map(({ id }) => id) });
-      if (!own && preparingSends.has(submitOwnerKey)) {
-        if (preparingSends.get(submitOwnerKey)!.intent !== intent) {
-          sayStillPreparing();
-        }
-        return false;
-      }
-      const preparationToken = Symbol("queue preparation");
-      // Several models answer a message of their own, not one added to this turn.
-      const steer = running && !awaitingRelease && !compare && runningMode === "steer" && !asMessage && !mayBeRunning(repeats);
-      const observed = steer
-        ? observeSteerTarget(submitOwnerKey, useSessionStore.getState().runningTasks[submitOwnerKey] ?? null)
-        : null;
-      const preparation = { token: preparationToken, intent, preserveDraft: false, stopped: false, branch };
-      if (!own) preparingSends.set(submitOwnerKey, preparation);
-      try {
-        // The queued text is what a sent message would carry: `@path`
-        // mentions resolved, pasted spans recorded to show collapsed.
-        let body = expandPasteTokensDelimited(trimmed);
-        try {
-          body = (await expandAtMentions(body, mentionScope)).text;
-        } catch {
-          /* network blip — queue the raw text */
-        }
-        const pasted = takePastedSpans(body);
-        const textElements = asMessage && pendingImages.length + pendingDocs.length > 0 ? [] : elementsForBody(pasted.text, pasted.spans);
-        const queuedId = enqueueMessage(submitOwnerKey, {
-          branchId: branch(),
-          text: pasted.text,
-          ...(textElements.length > 0 ? { textElements } : {}),
-          images: pendingImages,
-          docs: pendingDocs,
-          thinking,
-          webSearchEnabled,
-          serviceTier,
-          background: bound !== null,
-          injecting: false,
-          ...(observed?.replaced ? { steerError: "ended" as const } : {}),
-          ...(steer && preparation.stopped ? { steerError: "cancelled" as const } : {}),
-          ...(repeats ? { request: repeats } : {}),
-          ...(compare ? { compare } : {}),
-        }, pendingImages.length + pendingDocs.length);
-        if (!queuedId) return false;
-        if (compare && submitOwnerKey) closeCompare(submitOwnerKey);
-        if (!own) {
-          forgetReturnedDrafts(submitOwnerKey, branch());
-          clearAttachmentsAfterSubmit(submitOwnerKey, {
-            imageIds: pendingImages.map(image => image.id),
-            docIds: pendingDocs.map(doc => doc.id),
-          });
-          // Text typed while the mentions resolved stays in the box.
-          if (draftOf(submitOwnerKey) === input) setComposerInputFor(submitOwnerKey, "");
-          setHistoryIndex(-1);
-        }
-        // This accepted submit does not reach sendChatMessage until queue drain
-        // (and a successful steer may never reach it). Follow the submitting
-        // scroller now, even though messageOrder/lastId has not changed yet.
-        noteTakeLatest({
-          sessionId: submitOwnerKey,
-          scrollerKey: defaultScrollerKey(submitOwnerKey, bound !== null),
-          turnSeed: `queue:${queuedId}`,
-          reason: "send",
-        });
-        if (observed && !observed.replaced && !preparation.stopped) {
-          void steerQueuedMessage(submitOwnerKey, queuedId, observed.target);
-        } else if (running || socketOpen()) {
-          // The run may have ended or the socket reopened during preparation.
-          useSendQueue.getState().drain(submitOwnerKey);
-        }
-      } finally {
-        observed?.close();
-        if (preparingSends.get(submitOwnerKey)?.token === preparationToken) {
-          preparingSends.delete(submitOwnerKey);
-        }
-      }
-      return true;
+    if (recording && (running || !socketOpen())) {
+      showToast(running
+        ? translateText("Send the recording after the current turn finishes.", "请在当前轮次结束后再发送录音。")
+        : translateText("Not connected. Send the recording after the connection is back.", "未连接。请在连接恢复后再发送录音。"), { tone: "error" });
+      return false;
     }
     // Allow image-only submits — the LLM can answer "describe this
     // screenshot" without text. Otherwise require at least one of
     // text, an attached image or a recording.
-    const recordingKey = composerKey(bound);
-    const recording = useRecordingStore.getState().pending[recordingKey];
-    if (!trimmed && pendingImages.length === 0 && pendingDocs.length === 0 && !recording) {
-      return false;
-    }
+    if (!trimmed && pendingImages.length === 0 && pendingDocs.length === 0 && !recording) return false;
     // No enabled model → don't send. Routing a turn with nothing
     // enabled would silently run on a pinned default (the user disabled
     // everything on purpose). Point them at the top-bar picker instead.
-    if (noEnabledModels) {
+    if (!running && noEnabledModels) {
       promptNeedModel();
       return false;
     }
     // Block submit while any attachment is still being decoded or a
     // read failed. Sending would drop the item or deliver an empty
     // payload; keep the draft so the user can wait, retry, or remove.
-    if (attachmentsBlockSend(pendingImages, pendingDocs)) {
-      return false;
-    }
+    if (attachmentsBlockSend(pendingImages, pendingDocs)) return false;
     // Block submit if any paste token in the draft has lost its
-    // backing content. The chip row renders these in red and the
-    // ``sendDisabled`` guard below also disables the send button, but
-    // re-check here so an Enter-key submit can't slip through if the
-    // chip refresh hadn't fired yet.
+    // backing content. The chip row renders these in red and the send
+    // button is disabled, but an Enter-key submit can come before that.
     if (missingPasteIds(trimmed).size > 0) return false;
-    const intent = JSON.stringify({ input, branch: branch(),
-      images: pendingImages.map(({ id, order, sourcePath }) => ({ id, order, sourcePath })),
-      docs: pendingDocs.map(({ id, order, sourcePath }) => ({ id, order, sourcePath })), thinking, compare,
-      webSearchEnabled, fastEnabled, fastSupported });
-    const previous = preparingSends.get(submitOwnerKey);
+    const intent = JSON.stringify({ input, branch: branch(), thinking, compare, webSearchEnabled, serviceTier,
+      images: pendingImages.map(({ id }) => id), docs: pendingDocs.map(({ id }) => id) });
+    const previous = own ? undefined : preparingSends.get(submitOwnerKey);
     if (previous) {
       if (previous.intent !== intent) {
-        previous.preserveDraft = true;
+        // This draft was not sent, even when its text is the same.
+        previous.keepDraft = true;
         sayStillPreparing();
       }
       return false;
     }
-    const preparationToken = Symbol("send preparation");
-    const preparation = { token: preparationToken, intent, preserveDraft: false };
-    preparingSends.set(submitOwnerKey, preparation);
+    const preparation = { intent, stopped: false, keepDraft: false, branch };
+    if (!own) preparingSends.set(submitOwnerKey, preparation);
     try {
-      // Expand long-paste tokens (``[Pasted #N +M lines]``) back into
-      // the outgoing text so the LLM receives the real content. The
-      // entries stay in the store — they're now GC'd by the
-      // composerDrafts effect once no draft references them anymore.
+      // Expand long-paste tokens (``[Pasted #N +M lines]``) back into the
+      // outgoing text: clearing the draft may drop their stored content.
       // Pasted spans stay delimited until every rewrite has run, so their
       // final position can be recorded for the collapsed bubble.
-      let expanded = expandPasteTokensDelimited(trimmed);
+      let body = expandPasteTokensDelimited(trimmed);
       // Then resolve ``@path`` mentions to references via the worker's
-      // HTTP API. Mentions that fail to resolve stay as the
-      // original ``@path`` token (no silent data loss).
+      // HTTP API. Mentions that fail to resolve stay as the original
+      // ``@path`` token (no silent data loss).
       try {
-        const mentionResult = await expandAtMentions(expanded, mentionScope);
-        expanded = mentionResult.text;
+        body = (await expandAtMentions(body, mentionScope)).text;
       } catch {
-        /* network blip — fall through with raw text */
+        /* network blip — send the raw text */
       }
-      const pasted = takePastedSpans(expanded);
-      expanded = pasted.text;
-      // Measured on the body: attachment markers are prepended below, and
-      // the records count from the end of the message.
-      // Behind the command of a research its files stand at the end instead.
-      const textElements = asMessage && pendingImages.length + pendingDocs.length > 0 ? [] : elementsForBody(expanded, pasted.spans);
-      // Attached docs are referenced by PATH, never inlined. Electron files
-      // use the original native path captured at drop/pick time. Plain-browser
-      // files have no source path, so their bytes ride as a document attachment
-      // and the backend appends the saved session-workdir path. Images retain
-      // their multimodal payload and get an original-path marker when available.
-      const demonstration = recording ? { id: recording.id, placeholder: recordingPlaceholder(recording) } : undefined;
-      const payload = queuedMessagePayload({
-        text: expanded, images: pendingImages, docs: pendingDocs, recording: demonstration,
-      });
-      const capturedAttachmentIds = {
-        imageIds: pendingImages.map((image) => image.id),
-        docIds: pendingDocs.map((doc) => doc.id),
-      };
-      const originalDraft = input;
-      // Its pasted spans in full: their content may be dropped once no draft
-      // names them, before a rejection gives the draft back.
-      const expandedDraft = expandPasteTokens(input);
-      const hasSubmittedAttachments = pendingImages.length + pendingDocs.length > 0;
-      // Set once the socket accepts the frame: the files leave the composer
-      // with the text, and only an ACK or a rejection decides their fate.
-      let submittedAttachments: SubmittedAttachments | null = null;
-      if (branch() !== selectedSendBranch(submitOwnerKey)) {
-        showToast(translateText("Branch changed. Review the draft before sending.", "分支已切换，请确认草稿后再发送。"));
-        return false;
-      }
-      const branchId = branch();
-      /** The rejected message as a row of the queue, to retry or to edit. */
-      const keepInQueue = (sessionId: string, code: string | undefined, request: SendRejection["request"]): void => {
-        enqueueMessage(sessionId, {
-          branchId, recording: demonstration, text: pasted.text, textElements, images: pendingImages, docs: pendingDocs,
-          thinking, webSearchEnabled, background: bound !== null,
-          serviceTier, request, deliveryError: true, ...(compare ? { compare } : {}),
-          deliveryReason: code === "request_conflict" ? code : request?.outcome === "unanswered" ? "unconfirmed" : undefined,
-        });
-        submittedAttachments?.release();
-      };
-      const handled = sendChatMessage({
-        branchId,
-        recording: payload.recording,
-        text: payload.text,
-        textElements: textElements.length > 0 ? textElements : undefined,
-        sessionId: submitOwnerKey,
-        // A bound (split-pane) composer writes the same payload but must not
-        // flip the focused shell's welcome/run singletons.
-        background: bound !== null,
-        attachments: payload.attachments.length > 0 ? payload.attachments : undefined,
+      const pasted = takePastedSpans(body);
+      // Measured on the body: attachment markers are prepended when it is
+      // sent, and the records count from the end of the message. Behind the
+      // command of a research its files stand at the end instead.
+      const textElements = asMessage && pendingImages.length + pendingDocs.length > 0 ? [] : elementsForBody(pasted.text, pasted.spans);
+      const queuedId = enqueueMessage(submitOwnerKey, {
+        branchId: branch(),
+        text: pasted.text,
+        ...(textElements.length > 0 ? { textElements } : {}),
+        images: pendingImages,
+        docs: pendingDocs,
+        ...(recording ? { recording: { id: recording.id, placeholder: recordingPlaceholder(recording) } } : {}),
         thinking,
         webSearchEnabled,
         serviceTier,
-        request: repeats,
+        // A bound (split-pane) composer writes the same payload but must not
+        // flip the focused shell's welcome/run singletons.
+        background: bound !== null,
         ...(compare ? { compare } : {}),
-        // Native path-only docs have no inline WS attachment payload, but they
-        // still belong to this attachment turn for run_active handling.
-        hasAttachments: hasSubmittedAttachments,
-        onAck: () => {
-          if (!submitOwnerKey && recording && useRecordingStore.getState().pending[recordingKey]?.id === recording.id) {
-            useRecordingStore.getState().setPending(recordingKey, null);
-          }
-          // Remove only the submitted attachments; keep newer draft edits.
-          if (submittedAttachments) submittedAttachments.release();
-          else clearAttachmentsAfterSubmit(submitOwnerKey, capturedAttachmentIds);
-        },
-        onSent: () => {
-          // The main composer's recording slot is shared across chats.
-          // Once written to the socket, only this send owns the reference.
-          if (submitOwnerKey && recording && useRecordingStore.getState().pending[recordingKey]?.id === recording.id) {
-            useRecordingStore.getState().setPending(recordingKey, null);
-          }
-          if (hasSubmittedAttachments) {
-            submittedAttachments = detachAttachmentsForSubmit(submitOwnerKey, capturedAttachmentIds);
-          }
-          const currentDraft = submitOwnerKey
-            ? useSessionStore.getState().composerDrafts[submitOwnerKey] ?? ""
-            : useSessionStore.getState().composerDrafts.__new__ ?? "";
-          if (!preparation.preserveDraft && currentDraft === originalDraft) {
-            setComposerInputFor(submitOwnerKey, "");
-          }
-          if (compare && submitOwnerKey) closeCompare(submitOwnerKey);
-        },
-        onReject: ({ code, request, leaving } = {}) => {
-          if (code === "session_deleted") {
-            submittedAttachments?.release();
-            return;
-          }
-          // Another branch or composer may now own the visible draft.
-          // Preserve files and recordings with the original request.
-          if (submitOwnerKey && (demonstration || code === "request_conflict" || branchId !== selectedSendBranch(submitOwnerKey))) {
-            keepInQueue(submitOwnerKey, code, request);
-            return;
-          }
-          const text = missingPasteIds(originalDraft).size > 0 ? expandedDraft : originalDraft;
-          // What was written since is another message: this one, with its
-          // files, waits beside it in the queue for a retry or an edit.
-          if (submitOwnerKey && !leaving && (draftOf(submitOwnerKey) || attachmentIds(submitOwnerKey)?.length)) {
-            keepInQueue(submitOwnerKey, code, request);
-            return;
-          }
-          submittedAttachments?.restore();
-          if (compare && submitOwnerKey && !leaving) compareCode()?.openCompare(submitOwnerKey, compare);
-          if (!draftOf(submitOwnerKey)) setComposerInputFor(submitOwnerKey, text);
-          // Its "Not sent" row, which keeps it beside newer text, ends with the page.
-          else if (leaving) addToDraft(submitOwnerKey, text);
-          return { ...submitted, text };
-        },
+        // Several models answer a message of their own, not one added to this turn.
+        ...(running && runningMode === "steer" && !compare && !asMessage ? { now: true } : {}),
+        ...(preparation.stopped ? { deliveryError: true, deliveryReason: STOPPED } : {}),
+      }, pendingImages.length + pendingDocs.length);
+      if (!queuedId) return false;
+      if (compare) closeCompare(submitOwnerKey);
+      if (recording && useRecordingStore.getState().pending[recordingKey]?.id === recording.id) {
+        useRecordingStore.getState().setPending(recordingKey, null);
+      }
+      if (!own) {
+        // Files and text added while the mentions resolved stay in the box.
+        clearAttachmentsAfterSubmit(submitOwnerKey, {
+          imageIds: pendingImages.map((image) => image.id),
+          docIds: pendingDocs.map((doc) => doc.id),
+        });
+        if (!preparation.keepDraft && draftOf(submitOwnerKey) === input) setComposerInputFor(submitOwnerKey, "");
+        setHistoryIndex(-1);
+        slash.close();
+      }
+      // The submitting scroller follows now: a message that waits changes no
+      // transcript row yet.
+      noteTakeLatest({
+        sessionId: submitOwnerKey,
+        scrollerKey: defaultScrollerKey(submitOwnerKey, bound !== null),
+        turnSeed: `queue:${queuedId}`,
+        reason: "send",
       });
-      // The bridge already writes this exact socket. A false result means the
-      // write did not complete; keep the captured draft + attachments intact so
-      // the user can retry after reconnect instead of writing the same socket
-      // again through the raw helper.
-      if (!handled) return false;
-      forgetReturnedDrafts(submitOwnerKey, branch());
-      setHistoryIndex(-1);
-      slash.close();
       return true;
     } finally {
-      if (preparingSends.get(submitOwnerKey)?.token === preparationToken) {
-        preparingSends.delete(submitOwnerKey);
-      }
+      if (preparingSends.get(submitOwnerKey) === preparation) preparingSends.delete(submitOwnerKey);
     }
   }, [
     clearAttachmentsAfterSubmit,
-    detachAttachmentsForSubmit,
     activeChatKey,
     currentSessionId,
     draftInput,
@@ -754,8 +410,6 @@ export function useChatSubmit({
     slash,
     thinking,
     webSearchEnabled,
-    fastEnabled,
-    fastSupported,
     dispatchFunction,
     bound,
     setHistoryIndex,
@@ -783,8 +437,7 @@ export function useChatSubmit({
  * the composer and the queued-row "cancel current and send now" action.
  * Occupancy is released on cancel intent (Claude Code): the assistant is
  * patched to cancelled and runningTask is cleared at 0ms so the composer
- * is free at once. Queued messages wait until the server has released the
- * turn (holdDrainAfterStop); sent earlier, the server refuses them.
+ * is free at once. The Worker starts what waits when the turn has let go.
  * A server cancelled record still wins on reload.
  */
 export function stopSession(
@@ -807,9 +460,8 @@ export function stopSession(
       sayStopNotSent();
       return;
     }
-    holdDrainAfterStop(targetSessionId);
     sayStopRequested();
-    store.setRunningTaskFor(targetSessionId, null, "never");
+    store.setRunningTaskFor(targetSessionId, null);
     return;
   }
   const waiting = task ? null : openDecisionFor(targetSessionId);
@@ -821,7 +473,6 @@ export function stopSession(
       return;
     }
     store.dequeueDecision(waiting.id);
-    holdDrainAfterStop(targetSessionId, waiting.executionId);
     sayStopRequested();
     return;
   }
@@ -881,11 +532,9 @@ export function stopSession(
   }
   if (task) {
     const preparation = preparingSends.get(targetSessionId);
-    if (preparation?.branch && preparation.branch() === selectedSendBranch(targetSessionId)) preparation.stopped = true;
-    holdSteeringForStop(targetSessionId);
-    holdDrainAfterStop(targetSessionId, executionId);
+    if (preparation && preparation.branch() === selectedSendBranch(targetSessionId)) preparation.stopped = true;
+    sayStopRequested();
   }
-  if (task) sayStopRequested();
   // 2. Patch the live assistant to cancelled. Keep streamed text.
   //    Only the server-issued execution identity can identify the exact
   //    assistant message. A message id is not an execution owner.
@@ -895,13 +544,13 @@ export function stopSession(
     if (s !== "done" && s !== "completed" && s !== "cancelled" && s !== "error") {
       store.applyLocalChange(targetSessionId, stopOverlay(executionId, stopClears));
     }
-    store.setRunningTaskFor(targetSessionId, null, "always");
+    store.setRunningTaskFor(targetSessionId, null);
     return;
   }
   if (optimisticMessage) {
     store.applyLocalChange(targetSessionId, stopOverlay(optimisticMessage.id, stopClears));
   }
-  // 3. Drop the running task so the send queue drains immediately.
+  // 3. Drop the running task so the composer is free.
   //    Leaving a cancelling flag on the task was the composer lock.
-  store.setRunningTaskFor(targetSessionId, null, "always");
+  store.setRunningTaskFor(targetSessionId, null);
 }

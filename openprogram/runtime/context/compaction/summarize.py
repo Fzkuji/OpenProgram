@@ -24,11 +24,14 @@ from openprogram.runtime.context.compaction.prompts import (
     CLM_WORKING_STATE_SYSTEM_PROMPT,
     FORK_SUMMARY_PROMPT,
     NUDGE,
+    SHORTEN_PROMPT,
     SUMMARY_PROMPT,
     SYSTEM_PROMPT,
+    length_limit,
     missing_sections,
 )
 from openprogram.runtime.context.token_accounting.tokens import (
+    _text_tokens,
     estimate_message_tokens,
 )
 
@@ -161,6 +164,7 @@ class Summarizer:
                         + staged_notes.strip()
                         + "\n</staged-notes>"
                     )
+                fork_prompt += "\n\n" + length_limit(effective_max_tokens)
                 try:
                     text = await summarize_by_fork(
                         fork, model, prompt=fork_prompt, nudge=NUDGE,
@@ -186,6 +190,8 @@ class Summarizer:
                     if max_tokens_override and _accepts_kwarg(self._llm_summary, "max_tokens_override"):
                         llm_kwargs["max_tokens_override"] = effective_max_tokens
                 text = await self._llm_summary(**llm_kwargs)
+            if max_tokens_override:
+                text = await self._shortened(text, model, effective_max_tokens, cancel_event)
             fell_back = False
             err: Optional[str] = None
         except asyncio.CancelledError:
@@ -282,6 +288,20 @@ class Summarizer:
 
     # ---- LLM call ------------------------------------------------------
 
+    @staticmethod
+    async def _shortened(text: str, model: Any, limit: int, cancel_event: threading.Event | None) -> str:
+        """``text`` within ``limit`` tokens. An epoch over it is refused whole,
+        so a longer summary is rewritten from itself, not from the conversation."""
+        if _text_tokens(text) <= limit:
+            return text
+        from openprogram.models.providers.types import SimpleStreamOptions
+        shorter = await summarize_text(text, model, SimpleStreamOptions(signal=cancel_event),
+                                       instruction=SHORTEN_PROMPT, max_tokens=limit)
+        lost = set(missing_sections(shorter)) - set(missing_sections(text))
+        if lost:
+            raise SummaryIncomplete("Shortened summary is missing sections: " + ", ".join(sorted(lost)))
+        return shorter
+
     async def _llm_summary(self,
                            *,
                            prefix: list[dict],
@@ -358,13 +378,16 @@ class Summarizer:
         cap = min(4_096, self.max_summary_tokens)
         if max_tokens_override and int(max_tokens_override) > 0:
             cap = min(cap, int(max_tokens_override))
-        return await summarize_text(
+        text = await summarize_text(
             source,
             model,
             options,
             instruction=instruction,
             max_tokens=cap,
         )
+        if max_tokens_override:
+            text = await self._shortened(text, model, int(max_tokens_override), cancel_event)
+        return text
 
     # ---- Helpers -------------------------------------------------------
 

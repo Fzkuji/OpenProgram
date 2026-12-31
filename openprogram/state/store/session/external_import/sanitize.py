@@ -261,3 +261,18 @@ def remove_secret_values(value: Any, clean: Callable[[str], str] = _without_secr
 
 #: How a title taken from a message sent in OpenProgram's speaker envelope begins.
 ENVELOPE_TITLE = '{"speaker_kind"'
+
+
+def is_scaffolding_title(title: str) -> bool:
+    """Whether ``title`` holds an unwrapped speaker envelope, host tag, or file-reference scaffolding."""
+    stripped = (title or "").strip()
+    if not stripped:
+        return False
+    if stripped.startswith(ENVELOPE_TITLE):
+        return True
+    if any(stripped.startswith(f"<{tag}") for tag in _HOST_TAGS):
+        return True
+    if clean_user_text(stripped) != stripped:
+        return True
+    from .timeparse import strip_title_file_scaffolding
+    return strip_title_file_scaffolding(stripped) != stripped

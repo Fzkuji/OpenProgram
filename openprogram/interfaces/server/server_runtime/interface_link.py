@@ -27,23 +27,7 @@ def broadcast(frame: dict) -> None:
 
 
 def broadcast_chat_response(session_id: str, msg_id: str, response: dict) -> None:
-    payload_copy = dict(response) if isinstance(response, dict) else {}
     _server()._broadcast_chat_response(session_id, msg_id, response)
-    try:
-        from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
-        from openprogram.runtime.conversation.run_control import is_cancelled
-
-        if is_cancelled(session_id) and not (
-            payload_copy.get("type") == "status" and bool(payload_copy.get("stopped"))
-        ):
-            return
-        broker = get_mesh_turn_stream_broker()
-        if broker.has_session_followers(session_id):
-            broker.mirror_local_chat_response(session_id, msg_id, payload_copy)
-    except Exception:
-        import logging
-
-        logging.getLogger(__name__).debug("mirror_local_chat_response skipped for %s", session_id, exc_info=True)
 
 
 def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
@@ -84,6 +68,12 @@ def session_on_screen(session_id: str) -> bool:
     )
 
 
+def tell_owner(kind: str, key: str, body: str, *, title: str, session_id: str, urgent: bool) -> None:
+    from openprogram.interfaces.server import owner_notices
+
+    owner_notices.tell(kind, key, body, title=title, session_id=session_id, urgent=urgent)
+
+
 def document_file(page: str) -> str:
     """The built Markdown copy in the served export, else the HTML source."""
     from openprogram.host._platform.served_version import docs_dir
@@ -109,3 +99,9 @@ def run_state_changed(session_id: str) -> None:
 
     # Marked, since a client takes the plain frame as the answer to its command.
     broadcast({"type": "run_state", "broadcast": True, "data": run_state_data(_server(), session_id)})
+
+
+def start_waiting_messages() -> float | None:
+    from openprogram.interfaces.server.websocket_actions.chat.waiting import sweep
+
+    return sweep()

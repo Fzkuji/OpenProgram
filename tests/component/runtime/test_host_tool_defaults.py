@@ -35,7 +35,7 @@ from openprogram.models.providers.types import (
     TextContent,
 )
 from openprogram.runtime.agent import engine_link
-from openprogram.runtime.agent.runtime.shared import _current_stream_fn
+from openprogram.runtime.agent.runtime.shared import _current_instructions, _current_stream_fn
 from openprogram.runtime.agent.scopes.runtime import execution_scope, runtime_scope
 from openprogram.runtime.agent.scopes.site import bind_entry, bind_site
 from openprogram.runtime.agent.tool_defaults import _host_default_toolset, host_tool_default
@@ -184,6 +184,16 @@ def test_worker_turn_bindings_grants_default_tools_and_resets(
                 "ping", stream_fn=_stream_capturing(seen_tools)
             )
             assert len(seen_tools[0]) > 0
+
+            # Its own instructions are its whole prompt, which names the tools it can load.
+            offered, _ = runtime._resolve_request_tools(runtime.api_model)
+            instructions = _current_instructions.set("Worker.")
+            try:
+                with runtime_scope(runtime), bind_site(CallSite((SiteFrame("f", "doc", "m"),))):
+                    _role, prompt = runtime._compose_system_prompt(offered)
+            finally:
+                _current_instructions.reset(instructions)
+            assert prompt.startswith("Worker.\n\n") and "web_fetch" in prompt
 
             # Explicit opt-out still wins inside a host binding.
             Agent(instructions="Text only.", tools=[], runtime=runtime)(

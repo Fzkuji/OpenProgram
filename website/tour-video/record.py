@@ -1,9 +1,10 @@
-"""Record the tour video's app footage from the development instance.
+"""Record the tour video's app footage from a Worker of the profile ``dev``.
 
 Every shot is a frame sequence in fx/<dir>/NNNN.jpg (30 fps), captured in a
-headless Chromium signed in to the dev instance (profile ``dev``, port 18200).
+headless Chromium signed in to that Worker on port 18200, which holds none of
+the usual profile's conversations.
 Nothing opens on screen and no existing conversation is touched: each shot
-works in fresh conversations inside the dev sample projects
+works in fresh conversations inside its sample projects
 (~/.openprogram-dev/samples), and ``cleanup`` deletes what the recording made.
 
 Usage (from the repo root, with the project venv):

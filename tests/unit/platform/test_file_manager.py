@@ -52,3 +52,46 @@ def test_the_reveal_action_answers_with_the_reason_instead_of_an_errno(monkeypat
     monkeypatch.setattr(file_manager.sys, "platform", "win32")
     assert mutations.reveal_in_file_manager(r"C:\Users\Ada Lovelace\plan.md") == {"ok": True}
     assert started == [r'explorer.exe /select,"C:\Users\Ada Lovelace\plan.md"']
+
+
+def test_open_folder_command_per_platform(tmp_path):
+    plain = tmp_path / "2026-12-30_RAP_Appointment"
+    plain.mkdir()
+    assert file_manager.open_folder_command(str(plain), "darwin") == ["open", "-b", "com.apple.finder", str(plain)]
+
+    # macOS bundles fall back to revealing in Finder so a folder click never launches an app.
+    app_bundle = tmp_path / "Demo.app"
+    app_bundle.mkdir()
+    assert file_manager.open_folder_command(str(app_bundle), "darwin") == ["open", "-R", str(app_bundle)]
+    plist_bundle = tmp_path / "CustomBundle"
+    (plist_bundle / "Contents").mkdir(parents=True)
+    (plist_bundle / "Contents" / "Info.plist").write_text("<plist/>", encoding="utf-8")
+    assert file_manager.open_folder_command(str(plist_bundle), "darwin") == ["open", "-R", str(plist_bundle)]
+
+    assert file_manager.open_folder_command(r"C:\Users\Ada, B\notes", "win32") == r'explorer.exe "C:\Users\Ada, B\notes"'
+    assert file_manager.open_folder_command("C:/Users/Ada Lovelace/notes", "win32") == r'explorer.exe "C:\Users\Ada Lovelace\notes"'
+    with pytest.raises(ValueError, match="quotes"):
+        file_manager.open_folder_command('C:\\bad"dir', "win32")
+
+    found = {"which": lambda name: f"/usr/bin/{name}", "environ": {"DISPLAY": ":0"}}
+    assert file_manager.open_folder_command(str(plain), "linux", **found) == ["/usr/bin/xdg-open", str(plain)]
+    with pytest.raises(file_manager.NoFileManager, match="no graphical session"):
+        file_manager.open_folder_command(str(plain), "linux", which=lambda name: name, environ={})
+    with pytest.raises(file_manager.NoFileManager, match="needs xdg-open"):
+        file_manager.open_folder_command(str(plain), "linux", which=lambda _name: None, environ={"DISPLAY": ":0"})
+
+
+def test_open_folder_in_file_manager_reports_errors_and_launches(monkeypatch, tmp_path):
+    from openprogram.interfaces.server.websocket_actions.files import mutations
+
+    started = []
+    monkeypatch.setattr(mutations.subprocess, "Popen", lambda command: started.append(command))
+    monkeypatch.setattr(file_manager.sys, "platform", "linux")
+    monkeypatch.setattr(file_manager.shutil, "which", lambda _name: None)
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert mutations.open_folder_in_file_manager(str(tmp_path)) == {
+        "error": "Opening a folder on Linux needs xdg-open (the xdg-utils package)."}
+    assert started == []
+    monkeypatch.setattr(file_manager.sys, "platform", "darwin")
+    assert mutations.open_folder_in_file_manager(str(tmp_path)) == {"ok": True}
+    assert started == [["open", "-b", "com.apple.finder", str(tmp_path)]]

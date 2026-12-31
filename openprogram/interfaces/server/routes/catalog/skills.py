@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.host._platform.filesystem import (
     deep_directory, filesystem_path, name_kept_by_windows,
 )
@@ -225,11 +226,11 @@ def _switch(name: str, body: dict) -> JSONResponse:
 
 
 def _trust(request: Request, name: str, body: dict) -> JSONResponse:
-    """The person's word on a skill that comes with a project, or on one
-    whose text differs from the version installed. ``sha256`` is of the
+    """The person's word on a skill that comes with a project, or on one from
+    elsewhere that waits for it (``trust.refusal``). ``sha256`` is of the
     text they were shown: when the file has changed since, nothing is
     trusted (409). ``{"trusted": false}`` takes the trust back."""
-    from openprogram.extensions.skills.trust import may_open, pinned, trust, withdraw
+    from openprogram.extensions.skills.trust import may_open, trust, withdraw
 
     project, error = requested_project(request, str(body.get("project_id") or ""), scope="projects:write")
     if error is not None:
@@ -237,8 +238,6 @@ def _trust(request: Request, name: str, body: dict) -> JSONResponse:
     s = _named(name, project, str(body.get("source") or ""))
     if s is None:
         return JSONResponse(content={"error": "not found"}, status_code=404)
-    if not pinned(s.source):
-        return JSONResponse(content={"error": f"source {s.source!r} needs no trust"}, status_code=400)
     want = body.get("trusted") is not False
     if not want and s.source != "project":
         # The others were installed on request; removing them undoes that.
@@ -440,6 +439,8 @@ def register(app):
     def get_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
         from openprogram.extensions.skills.loader import disabled_names, skill_resource_tree, text_sha256
         from openprogram.extensions.skills.tool import _read_skill_text
+        from openprogram.extensions.skills.trust import held
+        from openprogram.state.safeguards.skill_scanner import what
         project, error = requested_project(request, project_id)
         if error is not None:
             return error
@@ -451,7 +452,8 @@ def register(app):
         if not s.trusted:
             # The whole text, front matter included: what trusting it pins.
             text = _read_skill_text(s)
-            shown = {"sha256": text_sha256(text), "text": text}
+            shown = {"sha256": text_sha256(text), "text": text, "held": [
+                {**found, "what": said(what(found))} for found in held(s)]}
         return JSONResponse(content={
             "name": s.name,
             "description": s.description,

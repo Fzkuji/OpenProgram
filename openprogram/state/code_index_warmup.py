@@ -253,10 +253,6 @@ def _index_already_present(resolved: Path) -> bool:
     an empty, partial/capped, or pre-metadata SQLite file never blocks full
     background warmup. Keeps ``openprogram.state.code_index`` unimported.
     """
-    from openprogram.state.relational import configured_relational_dialect
-
-    if configured_relational_dialect() == "postgres":
-        return False
     db_file = repo_index_db_path(resolved)
     try:
         if not db_file.is_file() or db_file.stat().st_size <= 0:

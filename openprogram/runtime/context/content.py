@@ -40,14 +40,16 @@ def render_blocks(context: Context) -> list:
 def add_to_messages(context: Context, messages, *, blocks=None, carrier: list | None = None):
     """Add the named content to the last user message, never to system authority.
 
+    A runtime note after that message does not take the content from it.
+
     ``carrier`` is the caller's place for the message that carries it: the
     same content on the same message is the same object in its next request.
     """
-    from openprogram.models.providers.shared.message_history import history, is_user
+    from openprogram.models.providers.shared.message_history import history, is_from_someone
     from openprogram.models.providers.types import TextContent
     blocks = render_blocks(context) if blocks is None else blocks
     result = list(messages)
-    users = history(result).where(is_user)[0] if blocks else []
+    users = history(result).where(is_from_someone)[0] if blocks else []
     if users:
         message = result[users[-1]]
         if not (carrier and carrier[0] is message and carrier[1] == blocks):

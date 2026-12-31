@@ -182,7 +182,6 @@ def test_trust_is_for_one_text_of_one_file(worker):
 
 
 def test_an_installed_skill_warns_by_default_and_blocks_under_strict_mode(worker, monkeypatch, caplog):
-    from openprogram.extensions.skills import discovery
     from openprogram.extensions.skills.tool import invoke
 
     cache = loader.remote_cache_dir()
@@ -203,7 +202,7 @@ def test_an_installed_skill_warns_by_default_and_blocks_under_strict_mode(worker
         invoke("pdf")
     # What the person installs or updates is the text they asked for.
     write(cache, "pdf", "reads pdf", body="v2")
-    discovery._pin_installed(["pdf"])
+    trust.pin_installed("remote-cache", "pdf", cache / "pdf" / "SKILL.md")
     assert "v2" in invoke("pdf")
 
 

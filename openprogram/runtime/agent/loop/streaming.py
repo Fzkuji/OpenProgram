@@ -53,44 +53,10 @@ from openprogram.runtime.agent.loop.lifecycle import (
     _job_operation_timeout,
     _record_job_activity,
 )
+from openprogram.runtime.agent.turns.request import get_turn_request
 import logging
 
 _log = logging.getLogger(__name__)
-
-
-def _steer_authorized_by_lease(session_id: str | None, probe: dict[str, Any]) -> bool:
-    """Verify collaborative fencing-token & role authorization before steering preemption."""
-    if not session_id:
-        return True
-    try:
-        from openprogram.state.session_collab import (
-            STEER_ELIGIBLE_ROLES,
-            get_session_collab_store,
-            has_initialized_collab_store,
-        )
-
-        if not has_initialized_collab_store():
-            return True
-        store = get_session_collab_store()
-        principal_id = probe.get("steer_principal_id")
-        fencing_token = probe.get("fencing_token")
-        if isinstance(principal_id, str) and principal_id.strip():
-            collab = store.get_collaborator(session_id, principal_id.strip())
-            if collab is not None and collab["role"] not in STEER_ELIGIBLE_ROLES:
-                _log.info("steer rejected for non-steering role %s on session %s", collab["role"], session_id)
-                return False
-        ok, reason = store.verify_steering_authorization(
-            session_id,
-            principal_id=str(principal_id).strip() if isinstance(principal_id, str) and principal_id.strip() else None,
-            fencing_token=int(fencing_token) if fencing_token is not None and not isinstance(fencing_token, bool) else None,
-        )
-        if not ok:
-            _log.info("steer rejected on session %s (%s)", session_id, reason)
-            return False
-        return True
-    except Exception:
-        _log.debug("steer lease check failed closed on session %s", session_id, exc_info=True)
-        return False
 
 
 def _instant_steer_enabled() -> bool:
@@ -176,11 +142,9 @@ def _note_tool_loaded(config: Any, messages: Any) -> None:
     from openprogram.models.providers.settings.tool_search_spec import model_tool_search_form
     from openprogram.models.providers.shared.tool_loads import loaded_names
 
-    from openprogram.runtime.agent.loop.message_context import RuntimeNote
-
     native = model_tool_search_form(getattr(config, "model", None)) is not None
     for message in reversed(list(messages or ())):
-        if isinstance(message, RuntimeNote):
+        if getattr(message, "synthetic_note", False):
             continue
         if getattr(message, "role", None) != "toolResult":
             break
@@ -258,7 +222,11 @@ async def _prepare_llm_messages(
         if latest_user_text:
             try:
                 from openprogram.state.memory import get_backend
-                prefetch_block = get_backend().search(latest_user_text)
+                prefetch_block = get_backend().search(
+                    latest_user_text,
+                    session_id=config.session_id or "",
+                    tier=getattr(get_turn_request(), "authority_tier", None) or None,
+                )
             except Exception as exc:
                 from openprogram.state.memory.policy import require_or_empty
                 require_or_empty(exc)
@@ -268,33 +236,7 @@ async def _prepare_llm_messages(
     if _memory_policy() is not None and not _memory_allowed():
         prefetch_block = ""
     if anchored is None:
-        latest_text = _latest_user_text(llm_messages)
-        if latest_text and getattr(config, "recall", True):
-            from openprogram.runtime.agent.loop.bandit_hook import prefetch_promoted_playbooks
-            from openprogram.runtime.agent.loop.memory_cache_hook import (
-                prefetch_knowledge_graph_context,
-                resolve_loop_scope,
-            )
-
-            scope = resolve_loop_scope(config)
-            pb_ws = scope["workspace_id"]
-            if not (_memory_policy() is not None and not _memory_allowed()):
-                meta = getattr(config, "metadata", None) or {}
-                if not (isinstance(meta, dict) and meta.get("kg_recall") is False):
-                    kg_block = await asyncio.to_thread(
-                        prefetch_knowledge_graph_context,
-                        latest_text,
-                        workspace_id=pb_ws,
-                        user_id=scope["user_id"],
-                        project_id=scope["project_id"],
-                        agent_id=scope["agent_id"],
-                    )
-                    if kg_block:
-                        prefetch_block = f"{prefetch_block}\n\n{kg_block}" if prefetch_block else kg_block
-            pb_block = prefetch_promoted_playbooks(latest_text, workspace_id=pb_ws)
-            if pb_block:
-                prefetch_block = f"{prefetch_block}\n\n{pb_block}" if prefetch_block else pb_block
-        anchored = context._prefetch_anchor = (latest_text, prefetch_block)
+        anchored = context._prefetch_anchor = (_latest_user_text(llm_messages), prefetch_block)
         if context.current_date is None:
             from openprogram.runtime.context.prompt_assembly.components import current_date_note
             context.current_date = current_date_note() if getattr(config, "dated", False) else ""
@@ -354,8 +296,6 @@ def _build_request_context(
     _provider_tools = _loop_hooks.annotate_tools(_provider_tools, context.tools)
     _note_tool_loaded(config, llm_messages)
     if config.session_id and not str(config.session_id).startswith("op-"):
-        from openprogram.runtime.agent.turns.request import get_turn_request
-
         _active_req = get_turn_request()
         _is_standalone_req = (
             getattr(_active_req, "agent_id", None) == "standalone"
@@ -684,7 +624,7 @@ async def _poll_steerable_event(
                 probe: dict = {}
                 await config.safe_point_hook("provider.poll", probe)
                 next_steer_check = time.monotonic() + poll_interval
-                if probe.get("steer_pending") and _steer_authorized_by_lease(config.session_id, probe):
+                if probe.get("steer_pending"):
                     interrupt = True
                     break
             if deadline is not None and now >= deadline:
@@ -1428,28 +1368,12 @@ async def _stream_in_conversation(
                 history=context.messages,
                 on_speculative_start=_on_speculative_start)
     llm_context = _build_request_context(context, config, structured_plan, llm_messages, sys_prompt)
-    _bandit_dec = None
-    if stream_fn is None:
-        from openprogram.models.providers.catalog.api_registry import resolve_api_provider_snapshot
-        from openprogram.models.providers.streaming.native_bandit import should_use_bandit_routing
-
-        if should_use_bandit_routing(config.model, config):
-            from openprogram.runtime.agent.loop.bandit_hook import resolve_loop_bandit_route
-
-            routed_model, _bandit_dec, _esc_models = resolve_loop_bandit_route(
-                context, config, llm_context, config,
-            )
-            if _bandit_dec is not None and routed_model is not config.model:
-                config = config.model_copy(update={"model": routed_model})
-                provider_snapshot = resolve_api_provider_snapshot(routed_model)
     fn, dispatch_models, dispatch_snapshots, supports_idem = _build_stream_dispatch(
         context, config, stream_fn, structured_plan, provider_snapshot,
     )
     stream_opts = await _build_stream_options(
         config, cancel_event, stream_fn, structured_plan, supports_idem,
     )
-    if _bandit_dec is not None:
-        stream_opts = stream_opts.model_copy(update={"bandit_cascade": False, "routing_policy": None})
 
     from openprogram.runtime.context.compaction.request import RequestCompactor
     if context._request_compactor is None:
@@ -1520,32 +1444,8 @@ async def _stream_in_conversation(
                 exec_id, steer_wake.set, loop=asyncio.get_running_loop(),
             )
 
-    context._last_cache_hit = None
-    cache_ctx = None
-    cached_hit = None
-    if structured_plan is None:
-        from openprogram.runtime.agent.loop.memory_cache_hook import (
-            build_loop_cache_context,
-            lookup_loop_semantic_cache,
-            replay_cached_response_stream,
-            store_loop_semantic_cache,
-        )
-
-        cache_ctx = build_loop_cache_context(
-            config,
-            llm_context,
-            stream_opts,
-            raw_messages=context.messages,
-        )
-        if cache_ctx is not None:
-            cached_hit = await asyncio.to_thread(lookup_loop_semantic_cache, cache_ctx)
-
     with provider_response(emit_safe) as response:
-        if cached_hit is not None:
-            context._last_cache_hit = cached_hit
-            response_stream = replay_cached_response_stream(cached_hit, model=config.model)
-        else:
-            response_stream = fn(config.model, llm_context, stream_opts)
+        response_stream = fn(config.model, llm_context, stream_opts)
         iterator = response_stream.__aiter__()
         reader_left = False
         next_steer_check = 0.0
@@ -1644,13 +1544,6 @@ async def _stream_in_conversation(
                         added_partial=added_partial, anchor=anchor,
                     )
                     _keep_answering(config, final_msg, dispatch_models)
-                    if (
-                        cached_hit is None
-                        and cache_ctx is not None
-                        and event.type == "done"
-                        and structured_plan is None
-                    ):
-                        await asyncio.to_thread(store_loop_semantic_cache, cache_ctx, final_msg)
                     if (
                         event.type == "done"
                         and speculative_pool is not None

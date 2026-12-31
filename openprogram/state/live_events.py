@@ -18,16 +18,6 @@ class SSEConnectionLimitError(RuntimeError):
     """Raised when global or per-workspace concurrent SSE stream capacity is exhausted."""
 
 
-def workflow_channel(workspace_id: str | None, run_id: str) -> str:
-    ws = str(workspace_id or "default").strip() or "default"
-    return f"wf:{ws}:{run_id}"
-
-
-def swarm_channel(workspace_id: str | None, swarm_id: str) -> str:
-    ws = str(workspace_id or "default").strip() or "default"
-    return f"swm:{ws}:{swarm_id}"
-
-
 def parse_last_event_id(raw: str | None) -> int:
     if not raw or not isinstance(raw, str):
         return 0
@@ -275,6 +265,4 @@ __all__ = [
     "get_live_event_bus",
     "parse_last_event_id",
     "reset_live_event_bus",
-    "swarm_channel",
-    "workflow_channel",
 ]

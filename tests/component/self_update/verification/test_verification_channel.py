@@ -2,12 +2,14 @@
 import asyncio
 from dataclasses import replace
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
 
 from tests.component.agent import async_job_support as _async_job_support
 from tests.component.self_update.verification import test_system_probe as _test_system_probe
+from tests.component.self_update.verification.test_system_probe import probe_system
 from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase
 from openprogram.operations.self_update.verification import verification_channel as channel
 
@@ -26,15 +28,12 @@ def verifier(store_fixture, live, monkeypatch, request):
         reset_turn_request,
     )
     from openprogram.programs import get_agent_tool
-    from openprogram.operations.self_update.verification.system_probe import probe_system
     from openprogram.operations.self_update.verification.verifier_config import freeze_verifier_config
     from openprogram.operations.self_update.verification.verifier_config import config_evidence
-    from openprogram.operations.self_update.control.recovery import recover_pending_updates
-
-    monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda *_a, **_k: None)
+    from openprogram.operations.self_update.control.recovery import dispatch_hot_update
 
     plan = getattr(request, "param", None)
-    original, flags, _ = live
+    original, flags, state = live
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store_fixture)
     monkeypatch.setattr("openprogram.runtime.conversation.model_tools.load_agent_profile", lambda _: {"id": "main", "system_prompt": "verify"})
     monkeypatch.setattr("openprogram.runtime.conversation.model_tools.resolve_model", lambda *a: SimpleNamespace(
@@ -57,13 +56,18 @@ def verifier(store_fixture, live, monkeypatch, request):
         repair_config = freeze_repair(request, config, candidate_path=worktree.worktree_path, branch_name=worktree.branch_name)
         request = replace(request, pre_update_evidence=(*request.pre_update_evidence, repair_evidence(repair_config)))
     store.create(request, verifier_config=config, source_repair_config=repair_config)
-    for phase in (UpdatePhase.BUILDING, UpdatePhase.READY, UpdatePhase.ACTIVATING):
+    for phase in (UpdatePhase.BUILDING, UpdatePhase.TRIAL):
         store.transition(request.update_id, phase)
+    # The trial observed here is this process: its listener, its state directory and its worker.
+    profile = store.root.parent
+    (profile / "owner.json").write_text(json.dumps({"version": 1, "principal_id": authority.owner_principal_id()}))
+    (profile / "worker.lock").write_text(str(os.getpid()))
     gate = probe_system(store.load(request.update_id))
     grant = channel.issue_grant(store, request.update_id, gate)
-    store.transition(request.update_id, UpdatePhase.VERIFYING,
-                     detail={"system_gate": gate, "verifier_grant_sha256": channel._digest(grant),
-                             "previous_system_gate": {"candidate_sha": "3" * 40}})
+    store.record_detail(request.update_id, UpdatePhase.TRIAL, detail={
+        "system_gate": gate, "verifier_grant_sha256": channel._digest(grant),
+        "trial": {"port": state.port, "state_dir": str(profile), "worker_pid": gate["worker_pid"], "host_pid": os.getpid(),
+                  "version_dir": str(profile / "runtime/versions/v1")}})
     control = {"status": "pass", "entry": "/api/diagnostics"}
     def dispatch(req):
         control["prompt"] = req.user_text
@@ -101,7 +105,7 @@ def verifier(store_fixture, live, monkeypatch, request):
     runner = JobRunner(max_workers=1)
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)
     def run():
-        assert recover_pending_updates() is True
+        assert dispatch_hot_update(request.update_id) is True
         job = runner.await_job(grant["job_id"], timeout=10)
         assert job is not None, "verifier did not finish"
         return job
@@ -236,16 +240,15 @@ def test_observer_does_not_accept_unreviewed_entries(verifier, entry):
     assert consume(v)["verdict"] == "inconclusive"
 
 
-def test_rollback_during_network_observation_cannot_publish_evidence(verifier, monkeypatch):
+def test_an_update_that_ends_during_an_observation_cannot_publish_evidence(verifier, monkeypatch):
     from openprogram.operations.self_update.verification import system_probe
-    from openprogram.operations.self_update.control.rollback_intent import begin_rollback
     v = verifier
     original = system_probe.observe_system
-    def observe_then_restore(*args):
+    def observe_then_end(*args):
         result = original(*args)
-        begin_rollback(v.store, v.request.update_id, "test failure")
+        v.store.transition(v.request.update_id, UpdatePhase.ABORTED)
         return result
-    monkeypatch.setattr(system_probe, "observe_system", observe_then_restore)
+    monkeypatch.setattr(system_probe, "observe_system", observe_then_end)
     v.run()
     assert v.control["tool_result"].is_error
     assert not (v.store.root / v.request.update_id / "observations").exists()
@@ -337,23 +340,6 @@ def test_symlink_evidence_cannot_pass(verifier, tmp_path):
     path.unlink()
     path.symlink_to(outside)
     assert consume(v)["verdict"] == "inconclusive"
-
-
-def test_supervisor_times_out_a_missing_job_without_accepting_it(verifier, monkeypatch):
-    import time
-    from openprogram.operations.self_update.control import supervisor
-    v = verifier
-    calls = []
-    def rollback(store, update_id, digest, error, *, verdict=None):
-        calls.append((str(error), verdict))
-        store.transition(update_id, UpdatePhase.ROLLED_BACK)
-    monkeypatch.setattr(supervisor, "_rollback", rollback)
-    monkeypatch.setattr(supervisor, "leave_maintenance", lambda _: None)
-    # Shorten only the controller's waiting budget; actual grant validation and
-    # missing-Job reads still run. Physical rollback has native integration tests.
-    deadline = {**v.grant, "deadline": time.time() + 0.01}
-    assert supervisor._finish_verification(v.store, v.request.update_id, "a" * 64, deadline) == 1
-    assert calls == [("verifier timed out", "inconclusive")]
 
 
 @pytest.mark.parametrize("name", ["read", "grep", "glob", "list"])

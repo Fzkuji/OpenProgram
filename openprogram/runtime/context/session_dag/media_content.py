@@ -57,7 +57,7 @@ def as_references(text_blocks: list[Any], records: Any, session_dir: Any = None)
     if not names:
         return text_blocks
     has_pdf = any(isinstance(r, dict) and str(r.get("mime") or "") == "application/pdf" for r in records)
-    hint = "read/pdf or image_analyze" if has_pdf else "image_analyze"
+    hint = "read or image_analyze" if has_pdf else "image_analyze"
     note = ("[Attachments of this earlier message, no longer attached to save context; "
             f"open them with {hint} if they are needed again: " + "; ".join(names) + "]")
     return [*text_blocks, TextContent(type="text", text=note)]

@@ -2,7 +2,8 @@
 
 Budgeting a request needs a conservative upper bound on what it can cost:
 the input tokens it carries, the output cap it may use and, when the
-model's price is known, the cost of both. This module computes that bound
+model's price is known, the cost of both. An unknown price never refuses
+the request. This module computes that bound
 without contacting a provider or a ledger; the Goal budget
 (``models.usage.request``) and the Job resource governor
 (``runtime.jobs.resource_governance``) both reserve against it.
@@ -12,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
 from typing import Any
+
+from openprogram.models.providers.charges import is_subscription
 
 
 @dataclass(frozen=True)
@@ -34,7 +37,6 @@ def plan_request_reservation(
     requested_max_output_tokens: int,
     remaining_token_budget: int | None,
     model: Any,
-    cost_budget_configured: bool = False,
 ) -> RequestReservation:
     """Return safe request bounds without contacting a provider or ledger.
 
@@ -73,11 +75,9 @@ def plan_request_reservation(
                                   token_reservation, False, None)
     pricing = getattr(model, "cost", None)
     price_known = pricing is not None and bool(getattr(pricing, "is_known", lambda: False)())
-    if cost_budget_configured and not price_known:
-        return RequestReservation(
-            False, "quota.cost_unavailable", input_token_upper_bound, output_cap,
-            token_reservation, False, None,
-        )
+    if is_subscription(getattr(model, "provider", "") or ""):
+        # A plan covers the call, so nothing is held against a cost limit.
+        return RequestReservation(True, None, input_token_upper_bound, output_cap, token_reservation, True, 0)
     estimated_cost = None
     if price_known:
         estimated_cost = int((

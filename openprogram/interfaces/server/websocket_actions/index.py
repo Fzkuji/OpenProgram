@@ -58,6 +58,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
     "chat": (
         "chat", "compact", "operation.cancel", "retry_function", "rewind", "rewind_list",
         "rewind_marks", "rewind_redo", "rewind_undo", "sandbox", "set_conversation_channel",
+        "waiting_message",
     ),
     "compare": (
         "compare_options", "compare_retry", "compare_state", "compare_stop", "compare_take",
@@ -120,7 +121,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
     ),
     "interface": (
         "application_windows", "changes_since", "client_language", "framework_interface_register",
-        "framework_interface_result", "reminder_shown",
+        "framework_interface_result",
     ),
     "embedded_window": (
         "embedded_window_attach", "embedded_window_detach", "embedded_window_input",

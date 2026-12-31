@@ -315,22 +315,6 @@ def test_scoped_start_needs_an_explicit_target_session(worker, scoped, monkeypat
     assert worker.form.goals.load_goal(worker.sid) is None
 
 
-@pytest.mark.parametrize("verb", ["start", "resume"])
-def test_paired_device_remains_restricted_at_goal_admission(worker, monkeypatch, verb):
-    from openprogram.runtime.permissions import authority
-
-    peer = authority.mesh_peer_authority("synthetic", "Paired")
-    monkeypatch.setattr(authority, "restricted_mesh_peer_authority", lambda: peer)
-    response = _submit_control(worker, worker.client, verb)
-    assert response.status_code == 200
-    assert worker.form.reached.wait(5)
-    eid = worker.form.goals.load_goal(worker.sid)["execution_id"]
-    actor = worker.form.store.get_execution_input(eid).trusted_actor
-    request = worker.form.store.get_agent_turn_input(eid)["request"]
-    assert actor["speaker_id"] == request["speaker_id"] == peer["speaker_id"]
-    assert actor["authority_tier"] == request["authority_tier"] == "paired"
-
-
 @pytest.mark.parametrize("case", ["ordinary", "client_fields", "wrong_identity", "cancelled"])
 def test_noninteractive_chat_never_takes_a_goal_from_request_fields_alone(worker, scoped, case):
     from openprogram.runtime.agent.turns.request import TurnRequest

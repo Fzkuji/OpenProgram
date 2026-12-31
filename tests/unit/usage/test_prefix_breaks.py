@@ -127,6 +127,27 @@ def test_an_announced_break_is_recorded_as_expected(ledger):
     assert _check(_request("hi", "changed"), ledger, now=1002.0).expected is None
 
 
+def test_a_history_that_never_enters_the_cache_is_reported(ledger, caplog):
+    """Cached input that stays at the tools and the system prompt never falls."""
+    sent, causes = ["hi"], []
+    for step, usage in enumerate((Usage(input=58_000), Usage(input=42_000, cache_read=19_000),
+                                  Usage(input=43_000, cache_read=19_000), Usage(input=500, cache_read=62_000))):
+        check = _unsettled(_request(*sent), ledger, now=1000.0 + 10 * step)
+        causes.append(prefix.settle_check(check, usage, ledger=ledger).break_cause)
+        sent.append(f"step {step}")
+        prefix._memory.clear()  # as another process reads it
+    assert causes == [None, "history_not_cached", "history_not_cached", None]
+    assert "19000 tokens read of the 61000" in caplog.text
+    # After the cache lifetime, and with a provider that reports no cache tokens, it says nothing.
+    late = _unsettled(_request(*sent), ledger, now=2000.0)
+    assert prefix.settle_check(late, Usage(input=70_000, cache_read=61_000), ledger=ledger).break_cause is None
+    sent.append("more")
+    silent = _unsettled(_request(*sent), ledger, context=VERIFY, now=2001.0)
+    prefix.settle_check(silent, Usage(input=70_000), ledger=ledger)
+    silent = _unsettled(_request(*sent, "again"), ledger, context=VERIFY, now=2002.0)
+    assert prefix.settle_check(silent, Usage(input=70_000), ledger=ledger).break_cause is None
+
+
 def _unsettled(request, ledger, context=MAIN, now=1000.0):
     return prefix.check_request(request, context=context, ledger=ledger, now=now)
 
@@ -311,19 +332,6 @@ def test_an_announced_break_is_not_written_to_the_log(ledger, caplog):
     with caplog.at_level("INFO", logger=prefix.__name__):
         _check(_request("summary"), ledger, now=1010.0)
     assert "prompt prefix broke" not in caplog.text
-
-
-def test_trailing_runtime_permission_note_does_not_report_a_prefix_break(ledger, caplog):
-    prefix._texts.clear()
-    note = "[Runtime permission setting, owner-confirmed version 1] The current permission mode is bypass."
-    _check(_request("hi", note), ledger)
-    with caplog.at_level("INFO", logger=prefix.__name__):
-        ok = _check(_request("hi", "assistant-or-user-step", note), ledger, now=1005.0)
-    assert (ok.break_at, ok.break_cause) == (None, None)
-    assert "prompt prefix broke" not in caplog.text
-
-    broken = _check(_request("HI-CHANGED", "assistant-or-user-step", note), ledger, now=1010.0)
-    assert broken.break_cause == "history:user"
 
 
 def test_a_reply_writes_the_part_of_its_baseline_that_changed(ledger, monkeypatch):

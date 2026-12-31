@@ -1006,7 +1006,8 @@ def use_library(pid: str) -> dict[str, Any]:
         return {"ok": False, "error": library_note(pid)}
     _tags[pid] = now
     notes = (("kept as yours: ", "保留你自己的：", result.get("kept")),
-             ("left out, this computer cannot store a name in them: ", "未加入，因为这台电脑不能存储其中的名称：", result.get("left_out")))
+             ("left out, this computer cannot store a name in them: ", "未加入，因为这台电脑不能存储其中的名称：", result.get("left_out")),
+             ("not offered until you trust them on the Skills page: ", "在技能页信任后才会提供：", result.get("held")))
     _notes[pid] = ("; ".join(en + ", ".join(names) for en, _zh, names in notes if names),
                    "；".join(zh + "、".join(names) for _en, zh, names in notes if names))
     return {"ok": True, **result}

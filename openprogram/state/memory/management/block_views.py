@@ -232,6 +232,9 @@ class BlockViewsMixin:
                 rendered.append(block_link.sub(replace_block, line))
             normalized = "\n".join(rendered).rstrip() + "\n"
             if normalized != read_topic_text(path):
+                before_write = getattr(self, "_before_probe_write", None)
+                if before_write is not None:
+                    before_write(path)
                 path.write_text(normalized, encoding="utf-8")
 
     @staticmethod
@@ -396,10 +399,20 @@ class BlockViewsMixin:
             (self.stage_dir / "core.md").unlink(missing_ok=True)
             if (self.stage_dir / memory_guide.GUIDE_FILE).is_file():
                 memory_guide.write_core(self.stage_dir, "")
+        # Keep staged core-pins.json synced with the live workspace right
+        # before deterministic core rendering so pins updated while a writer
+        # was running survive staged topic commits (Contract #1).
+        live_rt = runtime_dir(self.memory_dir)
+        staged_pins = self.stage_dir / live_rt.name / "core-pins.json"
+        live_pins = live_rt / "core-pins.json"
+        if live_pins.is_file():
+            staged_pins.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(live_pins, staged_pins)
+        elif staged_pins.exists():
+            staged_pins.unlink(missing_ok=True)
         self.last_core_block = render_core_block(
             self.stage_dir,
             budget_tokens=self.config.core_max_tokens,
-            usage_scores=recall_usage.block_utilities(self.memory_dir),
         )
         # The map is the memory agents' to keep; the Runtime only writes a
         # first one for a workspace that has none, takes out the lines of
@@ -506,7 +519,6 @@ class BlockViewsMixin:
             inspect.follow_files(self.memory_dir, _INDEX_WAIT)
         except Exception:  # noqa: BLE001 - the files are installed; the next search reads them
             _log.warning("the memory index of %s was not updated", self.memory_dir, exc_info=True)
-        self.pending.clear()
         self.committed = True
         self._refresh_stage()
         return f"committed {count} {noun}"

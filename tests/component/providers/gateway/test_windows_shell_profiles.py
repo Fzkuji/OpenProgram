@@ -1,4 +1,4 @@
-"""The functions codex and agy in PowerShell's profiles: in the Documents
+"""The functions OpenProgram puts in PowerShell's profiles: in the Documents
 folder Windows keeps, wherever it is, and out of the profiles PowerShell
 doesn't read (``shellfn.py``)."""
 from __future__ import annotations
@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from openprogram.models.gateway.agents import agy, codex_cli, engine, lifecycle, shellfn, user_folders
+from openprogram.models.gateway.agents import codex_cli, engine, lifecycle, shellfn, user_folders
 from tests.component.providers.gateway.test_agent_codex_parity import homes  # noqa: F401
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="PowerShell's profiles")
@@ -93,18 +93,16 @@ def test_codex_disconnected_under_restricted_leaves_nothing(homes, windows, monk
 
 def test_a_function_in_the_wrong_profile_moves_as_openprogram_starts(homes, windows, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setattr(codex_cli, "installed", lambda: True)
-    monkeypatch.setattr(agy, "shell", lambda on: shellfn.shell_function("agy", _body))
     good, wrong = windows["docs"] / FIVE, windows["home"] / "Documents" / FIVE
     windows["docs"] = windows["home"] / "Documents"
     engine.connect("codex_cli", {"model": "openrouter/x"})
     shellfn.shell_function("agy", _body)
     assert wrong.is_file()
     windows["docs"] = good.parents[1]
-    real = engine.owned
-    monkeypatch.setattr(engine, "owned", lambda agent: agent == "agy" or real(agent))
     lifecycle.rewire()
     assert not wrong.exists()
-    assert shellfn.shell_function_in("codex") == [str(good)] == shellfn.shell_function_in("agy")
+    # agy's, which an earlier version put there, is taken out
+    assert shellfn.shell_function_in("codex") == [str(good)] and shellfn.shell_function_in("agy") == []
     # taken out by the user there: it stays out
     good.write_text("mine\n")
     lifecycle.rewire()

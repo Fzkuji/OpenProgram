@@ -49,6 +49,7 @@ import type {
   AgentInfo,
   BranchRow,
   ChannelAccountRow,
+  ChannelForms,
   HarnessRow,
   PendingAttach,
   PickerKind,
@@ -86,6 +87,7 @@ export interface PickerCtx {
   harnessesList?: HarnessRow[];
   projectsList?: ProjectRow[];
   channelAccounts: ChannelAccountRow[];
+  channelForms: ChannelForms;
   branchesList: BranchRow[];
   registerForm: RegisterForm;
   qrAscii: string | undefined;

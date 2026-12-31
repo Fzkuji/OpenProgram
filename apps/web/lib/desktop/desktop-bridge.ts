@@ -31,7 +31,6 @@ export type {
   DesktopTransferReceipt,
 } from "@/lib/desktop/desktop-transfer-types";
 export {
-  type DesktopReopenState,
   type DesktopBridge,
   type QuickEntryAppContext,
   type QuickEntryDeliverPayload,
@@ -61,6 +60,7 @@ export {
 export {
   desktopTerminalId,
   destroyStaleTerminals,
+  workbenchTerminals,
 } from "./bridge/bridge-terminals";
 export {
   installDesktopMenuHandlers,

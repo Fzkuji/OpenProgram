@@ -26,6 +26,8 @@ class Attachment(TypedDict):
     media_type: NotRequired[str]
     filename: NotRequired[str]
     source_path: NotRequired[str]
+    voice: NotRequired[bool]
+    duration_ms: NotRequired[int]
 
 
 class CompareColumn(TypedDict):
@@ -51,6 +53,12 @@ class ChatCommand(TypedDict):
     request_id: NotRequired[str]
     # Identifies the logical send (1 to 128 characters) across retries.
     client_request_id: NotRequired[str]
+    # The Worker keeps the message while its branch is busy (capability
+    # ``waiting_messages``). Read only with ``client_request_id``. The branch
+    # it goes to is ``branch_id``, else ``expected_branch_id``.
+    wait: NotRequired[bool]
+    # With ``wait``: the running turn reads the message at its next step.
+    now: NotRequired[bool]
     client: NotRequired[ClientIdentity]
     agent_id: NotRequired[str]
     project_id: NotRequired[str]
@@ -84,7 +92,6 @@ class ChatCommand(TypedDict):
     response_format: NotRequired[Any]
     max_iterations: NotRequired[int]
     idempotency_key: NotRequired[str]
-    fencing_token: NotRequired[int]
     # A conversation with an Agent that is tried out or runs with other settings.
     agent_trial: NotRequired[bool]
     agent_config: NotRequired[dict[str, Any]]
@@ -93,6 +100,27 @@ class ChatCommand(TypedDict):
     channel: NotRequired[str]
     account_id: NotRequired[str]
     peer: NotRequired[str]
+
+
+class WaitingMessageCommand(TypedDict):
+    """Change one message that waits. Answered by ``waiting_messages`` with the same ``request_id``."""
+
+    action: Literal["waiting_message"]
+    session_id: str
+    # The ``client_request_id`` of the message.
+    id: str
+    request_id: str
+    # ``edit`` without ``text``, ``files`` and ``attachments`` opens an edit: the message does not start until an
+    # ``edit`` with one of them, any other change or the end of the connection. ``release`` also gives an edit up.
+    do: Literal["edit", "hold", "release", "withdraw", "move", "now", "start"]
+    # ``edit``: the whole new text.
+    text: NotRequired[str]
+    # ``edit``: the ``path`` of each file that stays; left out, all stay.
+    files: NotRequired[list[str]]
+    # ``edit``: files to add.
+    attachments: NotRequired[list[Attachment]]
+    # ``move``: the id of the message it is put before; left out, it goes to the end.
+    before: NotRequired[str]
 
 
 class MyDevicesCommand(TypedDict):
@@ -175,6 +203,7 @@ class ChatAck(TypedDict):
     client_request_id: NotRequired[str]
     # The message as stored.
     text: NotRequired[str]
+    audioAttachments: NotRequired[list[dict[str, Any]]]
     reply_id: NotRequired[str]
     execution_id: NotRequired[str]
     status_version: NotRequired[int]
@@ -190,6 +219,66 @@ class ChatAck(TypedDict):
     # The background job whose turn it is.
     job_id: NotRequired[str]
     machine_id: NotRequired[str]
+
+
+class WaitingFile(TypedDict):
+    name: str
+    # Where the Worker has it, as the marker in the text names it.
+    path: str
+    media_type: NotRequired[str]
+    size: NotRequired[int]
+
+
+class WaitingMessage(TypedDict):
+    """A person's message that waits for its turn. Its ``id`` is the send's ``client_request_id``; the message
+    in the transcript has the same one, so a client hides an entry it already shows there."""
+
+    id: str
+    # "" in a conversation without a recorded branch.
+    branch_id: str
+    # With a marker for each file, as a message in the transcript has it.
+    text: str
+    files: list[WaitingFile]
+    # The models it goes to, when it goes to several.
+    compare: NotRequired[CompareRequest]
+    # Seconds.
+    queued_at: float
+    # ``into_turn``: the running turn is to read it. ``held``: it does not start until the person releases it.
+    state: Literal["waiting", "into_turn", "held"]
+    # What it waits for; left out when it starts now. ``answer``: a question or an approval is open.
+    waits_for: NotRequired[Literal["turn", "answer", "limit", "archived", "restart"]]
+    # With ``limit``: when it goes on, in seconds.
+    until: NotRequired[float]
+    # Why it is held: ``held`` and ``stopped`` (a person did that), ``branch_gone``, or the code its start was refused with.
+    code: NotRequired[str]
+    # A sentence to show: why it is held, or why it did not go into the running turn.
+    note: NotRequired[str]
+    # A client has it open for editing.
+    editing: NotRequired[bool]
+
+
+class ChatWaiting(TypedDict):
+    """The Worker keeps the message until its branch is free. Instead of ``chat_ack``."""
+
+    session_id: str
+    client_request_id: str
+    message: WaitingMessage
+
+
+class WaitingMessages(TypedDict):
+    """All messages of a person that wait in a conversation, in their order. ``session_loaded`` has ``revision``
+    and ``messages`` in its field ``waiting_messages``."""
+
+    session_id: str
+    # Only grows. An older list than the one shown is ignored.
+    revision: int
+    messages: list[WaitingMessage]
+    # In the answer to ``waiting_message`` only.
+    request_id: NotRequired[str]
+    # The change was not made: ``waiting_message_gone`` (it started or was withdrawn), ``waiting_message_taken`` (the
+    # running turn has read it), ``forbidden``, or the refusal of the new text or files.
+    code: NotRequired[str]
+    error: NotRequired[str]
 
 
 class ChatRefusal(TypedDict):
@@ -226,7 +315,7 @@ class AccessRefusal(TypedDict):
 
     The identifiers are the command's own, each only when it carried a usable
     one. A frame of this type with ``data`` is something else: a turn's stream
-    error on a computer in the mesh. ``interfaces/send_refusal.py`` reads it."""
+    error on another paired computer. ``interfaces/send_refusal.py`` reads it."""
 
     type: Literal["error"]
     error: Literal["forbidden"]
@@ -261,6 +350,8 @@ class TurnResult(TypedDict):
     structured_output: NotRequired[Any]
     structured_output_mode: NotRequired[str]
     usage: NotRequired[TurnUsage]
+    # A stop hook goes on in another turn: the run is not over.
+    turn_continues: NotRequired[bool]
     wire_facts: NotRequired[list[Any]]
     branch_id: NotRequired[str]
     timestamp: NotRequired[float]
@@ -556,6 +647,16 @@ class NumberedFrame(TypedDict):
 class ChatAckFrame(NumberedFrame):
     type: Literal["chat_ack"]
     data: ChatAck
+
+
+class ChatWaitingFrame(NumberedFrame):
+    type: Literal["chat_waiting"]
+    data: ChatWaiting
+
+
+class WaitingMessagesFrame(NumberedFrame):
+    type: Literal["waiting_messages"]
+    data: WaitingMessages
 
 
 class ChatRefusalFrame(NumberedFrame):

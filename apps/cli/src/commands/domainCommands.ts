@@ -3,6 +3,7 @@ import { branchDeletedOutcome } from '../screens/repl/wsHandlers/branchDeleted.j
 import type { BranchRow, HarnessRow, PickerKind, ProjectRow } from '../screens/repl/types.js';
 import { backendBase, backendFetch } from '../utils/backend.js';
 import { redactionCommand } from './redactionCommand.js';
+import { SLASH_COMMANDS } from './registry.js';
 import { EVENT_VERBS, eventTaskCommand, type EventVerb } from './eventTasks.js';
 import { padCells } from '../theme/paint.js';
 import { stringWidth } from '../runtime/ink/stringWidth.js';
@@ -12,7 +13,7 @@ import {
 import { countText, dateText } from '../../../web/lib/i18n/format.ts';
 import { tr } from '../i18n.js';
 
-/** Slash commands safe or needed mid-turn so they run immediately instead of waiting in the queue. */
+/** Slash commands safe or needed mid-turn so they run immediately instead of waiting for its end. */
 export const URGENT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'steer',
   'goal',
@@ -64,6 +65,12 @@ export function isUrgentSlashCommand(text: string): boolean {
   // Its panel does not touch the turn; with words it is a command of the Worker, sent as a message.
   if (/^\/import$/i.test(trimmed)) return true;
   return URGENT_SLASH_COMMANDS.has(cmd);
+}
+
+/** A command that the terminal carries out itself, once the turn that runs has ended. */
+export function waitsForTurn(text: string): boolean {
+  const name = /^\/(\S+)/.exec(text)?.[1]?.toLowerCase();
+  return !isUrgentSlashCommand(text) && SLASH_COMMANDS.some((command) => command.name === name);
 }
 
 export interface SessionPickerContext extends ControlContext {

@@ -14,7 +14,6 @@ from fastapi.responses import JSONResponse
 from openprogram.interfaces.server.rbac import authorize_route_actor, require_owner_route
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.safeguards.mcp_supply_chain import get_mcp_supply_chain_store
-from openprogram.state.org_hierarchy import workspace_belongs_to_org
 from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger
 
 router = APIRouter()
@@ -33,13 +32,7 @@ def _resolve_workspace(actor: dict[str, Any] | None, requested_ws: str | None) -
     eff_ws = str(requested_ws or "").strip() or str((actor or {}).get("workspace_id") or "").strip() or "default"
     if not _is_scoped(actor):
         return eff_ws, True
-    actor_ws = (actor or {}).get("workspace_id")
-    actor_org = (actor or {}).get("org_id")
-    if isinstance(actor_ws, str) and actor_ws:
-        return (eff_ws, actor_ws == eff_ws)
-    if isinstance(actor_org, str) and actor_org:
-        return (eff_ws, workspace_belongs_to_org(eff_ws, actor_org))
-    return (None, False)
+    return eff_ws, (actor or {}).get("workspace_id") == eff_ws
 
 
 def _resolve_scope(

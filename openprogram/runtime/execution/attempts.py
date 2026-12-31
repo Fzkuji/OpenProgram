@@ -43,7 +43,7 @@ def stored_failure_text(text: str | None) -> str | None:
     from openprogram.models.auth.redaction import redact_text
     from .audit import redact_audit_payload
 
-    return redact_audit_payload({"failure_text": redact_text(text[:_SCRUBBED_FAILURE_CHARS])[:FAILURE_TEXT_CHARS]})["failure_text"]
+    return redact_audit_payload({"failure_text": redact_text(text[:_SCRUBBED_FAILURE_CHARS], prose=True)[:FAILURE_TEXT_CHARS]})["failure_text"]
 
 
 class AttemptStatus(str, Enum):

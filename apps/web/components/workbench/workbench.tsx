@@ -172,7 +172,10 @@ export function Workbench({
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    const observer = new ResizeObserver(([entry]) => setSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
+      // A hidden tab measures 0 × 0: the board keeps its last size, so its cards stay drawn.
+      if (width && height) setSize({ width, height });
+    });
     observer.observe(root);
     return () => observer.disconnect();
   }, []);

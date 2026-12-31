@@ -435,9 +435,11 @@ class LiveHost:
 
         Nothing writes meanwhile, so the folders, with the record of each
         conversation, and ``revisions.jsonl`` beside them are copied as files; each
-        other database is then replaced by a consistent backup.
+        other database is then replaced by a consistent backup. The lists made from
+        those records are left out: ``versions restore-data`` has them made again.
         """
         from openprogram.runtime.execution.store.run_records import RunRecords
+        from ..trial.data_copy import DERIVED
 
         # The copies lie deeper than the data, some of them past Windows' MAX_PATH.
         state = filesystem.deep_directory(self.state_dir)
@@ -450,7 +452,7 @@ class LiveHost:
         if revisions.is_file():
             shutil.copy2(revisions, target / revisions.name)
         backups, root = state / "backups", filesystem.deep_directory(self.layout.root)
-        for source in state.rglob("*.db"):
+        for source in (*state.rglob("*.db"), *(path for path in state.glob("*.sqlite") if path.name not in DERIVED)):
             if backups in source.parents or root in source.parents:
                 continue
             relative = source.relative_to(state)
@@ -1238,7 +1240,7 @@ def clear_finished_admission(store: SelfUpdateStore, layout: Layout) -> bool:
     try:
         with store._locked():
             marker = load_maintenance(store)
-            if marker is None or "deadline" not in marker or not is_terminal(store._load_unlocked(marker["update_id"]).state.phase):
+            if marker is None or not is_terminal(store._load_unlocked(marker["update_id"]).state.phase):
                 return False
     except (RuntimeError, ValueError, OSError):
         return False  # Not this function's to judge; the marker's deadline still applies.

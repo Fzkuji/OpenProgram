@@ -33,7 +33,7 @@
   <li class="flow-end"><strong>模型服务</strong><p class="refused">上下文溢出：响应式压缩，重试一次</p></li>
 </ol>
 </figure>
-<p class="note">DAG 渲染是唯一流程，渲染失败时本轮明确失败。辅助调用（摘要、记忆整理、分支摘要、mixture-of-agents）绕过 <code translate="no">engine.prepare</code>，自建最小 <code translate="no">Context</code>：一段系统提示和一条用户消息，不带工具。</p>
+<p class="note">DAG 渲染是唯一流程，渲染失败时本轮明确失败。辅助调用（摘要、记忆整理、分支摘要）绕过 <code translate="no">engine.prepare</code>，自建最小 <code translate="no">Context</code>：一段系统提示和一条用户消息，不带工具。</p>
 
 <details>
 <summary><code translate="no">engine.prepare</code> 做什么</summary>

@@ -99,14 +99,6 @@ export type ResourceGroup = {
   rows: SessionResource[];
 };
 
-export type ResourceControlRequest = {
-  conversationSessionId: string;
-  resourceId: string;
-  action: "pause" | "resume";
-  commandId: string;
-  generation: number;
-};
-
 const PREF_STORAGE = "openprogram.resource-preview";
 /** Preview targets naming a native app window or a Desktop Terminal rather
  *  than a web Page. Terminal targets match the terminal rows' ids. */
@@ -1048,25 +1040,6 @@ export function showResourcePreview(sessionId: string, branchId: string | null):
 export function togglePreviewExpanded(sessionId: string, branchId: string | null): PreviewPreference {
   const pref = getPreviewPreference(sessionId, branchId);
   return writePref(sessionId, branchId, { expanded: !pref.expanded });
-}
-
-export async function requestResourceControl(
-  input: ResourceControlRequest,
-  post?: (url: string, init: RequestInit) => Promise<unknown>,
-): Promise<BackendResource> {
-  const send = post ?? (await import("../../net/fetch-client.ts")).jsonFetch;
-  const body = {
-    action: input.action,
-    command_id: input.commandId,
-    generation: input.generation,
-  };
-  const data = await send(
-    `/api/session/${encodeURIComponent(input.conversationSessionId)}/resources/${encodeURIComponent(input.resourceId)}/control`,
-    { method: "POST", body: JSON.stringify(body) },
-  );
-  const row = unwrapResourcePayload(data);
-  if (row) ingestBrowserResource(row, input.conversationSessionId, { origin: "event" });
-  return row || (data as BackendResource);
 }
 
 export function previewTabId(row: SessionResource | undefined): string | null {
