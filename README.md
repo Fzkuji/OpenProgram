@@ -125,6 +125,7 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2027-01-01 · [v1.18.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.18.1)** — Voice notes on iOS and Web, Memory overhaul, CLM-Epoch and provider-native compaction with deferred tool schemas, Workbench V2 with Run DAG and Session Overview, rich mentions and split-diff review/rewind, Feishu/DingTalk gateways, Worker-held waiting queues, fast native folder picking, and a lean SQLite-only runtime with an updated Desktop App shell.
 - **2026-12-28 · [v1.18.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.18.0)** — Simultaneous background multi-app control and faster visual targeting in Live Control, thinking-level and fast-tier updates for GPT-6.x and Claude 5.x models, streamlined personal permission defaults, major runtime performance fixes, desktop worker-switch recovery, and iOS branch-scoped controls.
 - **2026-12-26 · [v1.17.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.17.1)** — Project access restrictions, terminal approvals, branch-specific context usage and concurrent voice tasks.
 - **2026-12-25 · [v1.17.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.17.0)** — One list of your own devices, sharing by link, knowledge collections and research with numbered sources, a project board, a protected form for passwords, voice conversations and dictation, and a rewind that also covers what commands changed.
