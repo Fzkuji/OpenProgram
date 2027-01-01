@@ -84,7 +84,9 @@ describe("OVLY-01 & OVLY-09: ToastHost + ConnectionBanner collision, solid popov
     assert.doesNotMatch(toastCss, /--glass-surface|backdrop-filter/);
     assert.match(toastCss, /background:\s*var\(--popover\)/);
     assert.match(toastCss, /box-shadow:\s*var\(--popover-shadow\)/);
-    assert.match(toastCss, /top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*56px\s*\+\s*var\(--connection-banner-offset,\s*0px\)\)/);
+    assert.match(toastCss, /top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*56px\)/);
+    assert.match(toastCss, /transform:\s*translate3d\(-50%,\s*var\(--connection-banner-offset,\s*0px\),\s*0\)/);
+    assert.match(toastCss, /transition:\s*transform\s+var\(--motion-medium\)\s+var\(--ease-standard\)/);
     const errorRule = toastCss.match(/\.error\s*\{[^}]*\}/)?.[0] ?? "";
     assert.doesNotMatch(errorRule, /color:\s*var\(--accent-red\)/, "error toast body text must remain bright (--text-bright), not dim --accent-red");
 

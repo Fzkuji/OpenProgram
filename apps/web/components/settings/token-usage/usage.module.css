@@ -160,13 +160,15 @@
   border-radius: var(--radius-xs);
   background: var(--bg-hover);
   overflow: hidden;
+  contain: layout style paint;
 }
 
 .barFill {
+  width: 100%;
   height: 100%;
   border-radius: var(--radius-xs);
   background: var(--text-muted);
-  transition: width var(--motion-slow) var(--ease-standard);
+  transition: transform var(--motion-slow) var(--ease-standard);
 }
 
 .barValue {

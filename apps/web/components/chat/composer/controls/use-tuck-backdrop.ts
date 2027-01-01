@@ -21,7 +21,7 @@
  * toggle (the box and its rows only) and after the slide.
  */
 import { useLayoutEffect, type RefObject } from "react";
-import { useReducedMotion } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import {
   COMPOSER_TUCK_SHIFT_EVENT,
   COMPOSER_TUCK_SHIFT_VAR,
@@ -48,7 +48,7 @@ export function tuckedShift(area: HTMLElement): number {
 }
 
 export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: TuckStore, enabled: boolean) {
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
 
   useLayoutEffect(() => {
     const area = areaRef.current;

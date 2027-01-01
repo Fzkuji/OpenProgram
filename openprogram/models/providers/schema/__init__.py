@@ -96,6 +96,22 @@ def strict_tools_enabled() -> bool:
     )
 
 
+def strict_tools_explicitly_enabled() -> bool:
+    """Whether ``OPENPROGRAM_STRICT_TOOLS`` was explicitly opted into in env."""
+    raw = os.environ.get("OPENPROGRAM_STRICT_TOOLS")
+    if raw is None:
+        return False
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _local_provider_disables_strict(provider_id: str | None) -> bool:
+    if not provider_id or strict_tools_explicitly_enabled():
+        return False
+    from openprogram.models.providers.catalog.local import is_local_provider
+
+    return is_local_provider(provider_id)
+
+
 def anthropic_supports_strict(model_id: str | None) -> bool:
     """Whether an Anthropic model supports strict tool use.
 
@@ -126,18 +142,27 @@ def anthropic_supports_strict(model_id: str | None) -> bool:
     return minor >= floor
 
 
-def dialect_for(api: str | None, model_id: str | None = None) -> DialectName:
+def dialect_for(
+    api: str | None,
+    model_id: str | None = None,
+    *,
+    provider_id: str | None = None,
+) -> DialectName:
     """Pick the schema dialect for ``(api, model_id)``.
 
     Returns ``"openai_strict"`` for the OpenAI family and for
     strict-capable Anthropic models (when the env toggle is on),
-    otherwise ``"passthrough"``. Gemini's two modes
+    otherwise ``"passthrough"``. Local OpenAI-compatible servers
+    default to ``"passthrough"`` unless ``OPENPROGRAM_STRICT_TOOLS=1``
+    is set explicitly. Gemini's two modes
     (``gemini_openapi`` vs ``passthrough``) are chosen at the call site
     via an explicit ``normalize(schema, "gemini_openapi")`` because the
     choice is request-time (``use_parameters``), not derivable from the
     api id alone.
     """
     if not api:
+        return "passthrough"
+    if _local_provider_disables_strict(provider_id):
         return "passthrough"
     if strict_tools_enabled():
         if api in _OPENAI_STRICT_APIS:
@@ -176,13 +201,22 @@ def _requires_passthrough_cached(schema: Any) -> bool:
     return requires_tool_passthrough(schema)
 
 
-def wants_strict_flag(api: str | None, model_id: str | None = None, schema: Any = None) -> bool:
+def wants_strict_flag(
+    api: str | None,
+    model_id: str | None = None,
+    schema: Any = None,
+    *,
+    provider_id: str | None = None,
+) -> bool:
     """Use strict when the API/model supports it and all tool values can be constrained.
 
     Omitting schema retains the existing API/model capability query used by
     structured response negotiation.
     """
-    return dialect_for(api, model_id) == "openai_strict" and not _requires_passthrough_cached(schema)
+    return (
+        dialect_for(api, model_id, provider_id=provider_id) == "openai_strict"
+        and not _requires_passthrough_cached(schema)
+    )
 
 
 def normalize(schema: Any, dialect: DialectName) -> Any:
@@ -209,9 +243,15 @@ def normalize(schema: Any, dialect: DialectName) -> Any:
         ) from e
 
 
-def normalize_for(api: str | None, schema: Any, model_id: str | None = None) -> Any:
+def normalize_for(
+    api: str | None,
+    schema: Any,
+    model_id: str | None = None,
+    *,
+    provider_id: str | None = None,
+) -> Any:
     """Normalize a tool schema without narrowing dynamic keys or arbitrary JSON values."""
-    dialect = dialect_for(api, model_id)
+    dialect = dialect_for(api, model_id, provider_id=provider_id)
     if dialect == "openai_strict" and _requires_passthrough_cached(schema):
         dialect = "passthrough"
     return normalize(schema, dialect)

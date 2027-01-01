@@ -148,9 +148,12 @@ export function ToastHost() {
     const host = hostRef.current;
     if (!host || !newestId) return;
     const anchor = toastAnchor(document, useCenterTabs.getState(), newestSession);
+    let lastX: number | null = null;
     const place = () => {
       const box = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
       const x = toastCentreX(box, document.documentElement.clientWidth, host.offsetWidth);
+      if (x === lastX) return;
+      lastX = x;
       host.style.left = `${x}px`;
     };
     place();

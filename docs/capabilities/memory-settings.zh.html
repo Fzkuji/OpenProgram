@@ -24,7 +24,7 @@
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><strong>检索方法</strong></th><td><strong>自动</strong>（默认）：本机嵌入可用时自动启用混合检索，否则回退到 BM25 + 中日韩分词。<strong>Agent</strong>：不自动加入，模型用工具读取。<strong>关键词</strong>：BM25。<strong>语义</strong>：embedding。<strong>混合</strong>：两者经校准融合合并。</td></tr>
-<tr><th scope="row"><strong>嵌入模型</strong></th><td>可在设置页直接选择本机 ONNX 预设（<code translate="no">memory.retrieval.embedding_model</code>）：默认 <code translate="no">all-MiniLM-L6-v2</code>（仅英文，启用时会显示提示徽章）、<code translate="no">multilingual-e5-small</code>（推荐中英双语/多语）、<code translate="no">bge-small-zh</code>、<code translate="no">paraphrase-multilingual-minilm</code>，或通过配置指定 Hugging Face 仓库 ID / 本机 ONNX 目录。</td></tr>
+<tr><th scope="row"><strong>嵌入模型</strong></th><td>可在设置页直接选择本机 ONNX 预设（<code translate="no">memory.retrieval.embedding_model</code>）：默认 <code translate="no">all-MiniLM-L6-v2</code>（仅英文，启用时会显示提示徽章）、<code translate="no">multilingual-e5-small</code>（推荐中英双语/多语）、<code translate="no">bge-small-zh</code>、<code translate="no">paraphrase-multilingual-minilm</code>，或通过配置指定 Hugging Face 仓库 ID、本机 ONNX 目录，或本地向量服务如 <code translate="no">ollama/nomic-embed-text</code>（可配合 <code translate="no">memory.retrieval.embedding_base_url</code>）。</td></tr>
 <tr><th scope="row"><strong>混合权重</strong></th><td><strong>关键词优先</strong> 70/30，<strong>均衡</strong> 50/50，<strong>语义优先</strong> 30/70。<strong>自动</strong>：消息含日期、引号短语或名称时偏向关键词，否则均衡。仅混合时生效。</td></tr>
 <tr><th scope="row"><strong>同主题加权</strong></th><td>一个 Topic 有多段匹配时提高排名。默认开启。仅混合时生效。</td></tr>
 <tr><th scope="row"><strong>检索数量</strong></th><td>每轮最多加入的记录数：3、5、8 或 10</td></tr>

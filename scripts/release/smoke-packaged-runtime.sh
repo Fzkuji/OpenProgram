@@ -14,8 +14,14 @@ state_home="$temp_root/home"
 # Every exit, including a check that fails before the worker starts, removes the
 # temporary HOME; once a worker is started, stop_worker stops it first.
 stop_worker() { :; }
+unregister_macos_bundles() {
+  local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  test "$(uname -s)" = Darwin && test -x "$lsregister" && test -d "$1" || return 0
+  find "$1" -depth -type d -name '*.app' -exec "$lsregister" -u {} \; >/dev/null 2>&1 || true
+}
 cleanup() {
   stop_worker
+  unregister_macos_bundles "$temp_root"
   rm -rf "$temp_root"
 }
 trap cleanup EXIT

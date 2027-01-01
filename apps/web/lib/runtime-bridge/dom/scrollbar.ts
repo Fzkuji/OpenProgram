@@ -25,6 +25,10 @@
  * edge such as the width handle on the Agents page's divider.
  */
 
+import { afterNextPaint } from "../../nav/after-paint.ts";
+import { canvasPanesMoving, onCanvasMotionChange } from "../../tabs/canvas/canvas-motion.ts";
+import { onRailMotionChange, railsMoving } from "../../tabs/canvas/rail-motion.ts";
+
 const FADE_DELAY = 900;
 const MIN_THUMB = 32;
 // A scroll this soon after the box changed size is the content settling at
@@ -34,6 +38,45 @@ const RESIZE_SCROLL_MS = 200;
 type Axis = "y" | "x";
 
 const installed = new Map<Element, () => void>();
+const pausedForMotion = new Set<() => void>();
+let motionSubscribed = false;
+let sweepDeferredForMotion = false;
+let scheduleSweepFn: (() => void) | null = null;
+
+const layoutMoving = (): boolean => railsMoving() || canvasPanesMoving();
+
+/** Zero-layout-cost check for disconnected or hidden/content-visibility:hidden
+ *  panes so background tabs never force Blink to lay out skipped subtrees. */
+function isHiddenBox(el: HTMLElement): boolean {
+  if (!el.isConnected) return true;
+  if (el.closest?.('[data-file-pane-hidden], [data-rail-hidden], [hidden], [aria-hidden="true"], [inert]')) {
+    return true;
+  }
+  for (let node: HTMLElement | null = el; node && node !== document.body; node = node.parentElement) {
+    const s = node.style;
+    if (s && (s.display === "none" || s.contentVisibility === "hidden")) return true;
+  }
+  return false;
+}
+
+function ensureMotionFlush(): void {
+  if (motionSubscribed) return;
+  motionSubscribed = true;
+  const onMotionEnd = () => {
+    if (layoutMoving()) return;
+    if (pausedForMotion.size > 0) {
+      const due = [...pausedForMotion];
+      pausedForMotion.clear();
+      for (const flush of due) flush();
+    }
+    if (sweepDeferredForMotion) {
+      sweepDeferredForMotion = false;
+      scheduleSweepFn?.();
+    }
+  };
+  onRailMotionChange(onMotionEnd);
+  onCanvasMotionChange(onMotionEnd);
+}
 
 /** The vertical thumb runs down the container's right edge. When that edge
  *  is a rounded card's (a canvas pane, the centre column), the track stops
@@ -189,6 +232,13 @@ function axisThumb(el: HTMLElement, axis: Axis, eager: boolean) {
 
   return {
     get visible() { return !!thumb?.classList.contains("visible"); },
+    hideNow(): void {
+      if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+      if (thumb) {
+        thumb.classList.remove("visible");
+        thumb.style.display = "none";
+      }
+    },
     measure(): (reveal: boolean) => void {
       if (!model.overflows()) {
         return () => { if (thumb) thumb.style.display = "none"; };
@@ -241,27 +291,94 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
   let rafPending = false;
   let reveal = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelPostPaint: (() => void) | null = null;
   let frameId = 0;
+  let boxZero = false;
   let disposed = false;
+
+  const clearPending = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    if (rafPending) { cancelAnimationFrame(frameId); rafPending = false; }
+    if (cancelPostPaint) { cancelPostPaint(); cancelPostPaint = null; }
+  };
+
+  const hideThumbs = () => {
+    clearPending();
+    reveal = false;
+    thumbs.forEach((t) => t.hideNow());
+  };
+
+  function measureNow(shown: boolean): void {
+    if (disposed) return;
+    if (boxZero || isHiddenBox(el)) {
+      thumbs.forEach((t) => t.hideNow());
+      return;
+    }
+    if (layoutMoving()) {
+      resizedAt = performance.now();
+      ensureMotionFlush();
+      pausedForMotion.add(flushMotion);
+      return;
+    }
+    // Moving one thumb dirties layout for the next axis's overflow check.
+    const placements = thumbs.map((t) => t.measure());
+    for (const place of placements) place(shown);
+  }
 
   function frame(show: boolean): void {
     reveal = reveal || show;
-    if (rafPending || disposed) return;
+    if (disposed) return;
+    if (boxZero || isHiddenBox(el)) {
+      hideThumbs();
+      return;
+    }
+    const active = reveal || thumbs.some((t) => t.visible);
+    if (!active) {
+      // Hidden thumb (opacity: 0, pointer-events: none): run post-paint once
+      // Blink's layout tree is already clean so tab switches incur 0 forced layout.
+      if (rafPending || cancelPostPaint) return;
+      cancelPostPaint = afterNextPaint(() => {
+        cancelPostPaint = null;
+        const shown = reveal;
+        reveal = false;
+        measureNow(shown);
+      });
+      return;
+    }
+    if (cancelPostPaint) { cancelPostPaint(); cancelPostPaint = null; }
+    if (rafPending) return;
     rafPending = true;
     frameId = requestAnimationFrame(() => {
       rafPending = false;
       const shown = reveal;
       reveal = false;
-      // Moving one thumb dirties layout for the next axis's overflow check.
-      const placements = thumbs.map((t) => t.measure());
-      for (const place of placements) place(shown);
+      measureNow(shown);
     });
   }
 
+  const flushMotion = () => {
+    if (disposed) return;
+    schedule(false);
+  };
+
   function schedule(show: boolean): void {
+    if (boxZero || isHiddenBox(el)) {
+      hideThumbs();
+      return;
+    }
+    // While a sidebar or canvas pane is opening, closing, or being dragged,
+    // every frame resizes/reflows scrollers; measuring thumbs per frame forces
+    // synchronous layouts (27x per collapse, 45x per split drag, traced).
+    // Defer until motion ends.
+    if (layoutMoving()) {
+      resizedAt = performance.now();
+      clearPending();
+      ensureMotionFlush();
+      pausedForMotion.add(flushMotion);
+      return;
+    }
     if (show || thumbs.some((t) => t.visible)) {
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = null;
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
       frame(show);
       return;
     }
@@ -278,18 +395,35 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
   // resizing it or the window, and content changes just re-measure it. A
   // resize re-wraps the text and so moves the offset too, once a frame
   // through a whole sidebar drag; those scrolls measure, they do not reveal.
-  let size = `${el.clientWidth}x${el.clientHeight}`;
+  let size = "";
   let boxSize = "";
   let resizedAt = -Infinity;
   const onScroll = () => schedule(performance.now() - resizedAt > RESIZE_SCROLL_MS);
   const onMeasure = () => schedule(false);
+  const onMutation = () => {
+    // Hidden thumbs are invisible and non-interactive; skip DOM-mutation
+    // re-measurements during tab switches / streaming until a thumb is visible.
+    if (boxZero || !thumbs.some((t) => t.visible)) return;
+    schedule(false);
+  };
   const onResize = (entries?: ResizeObserverEntry[]) => {
+    if (isHiddenBox(el)) {
+      hideThumbs();
+      return;
+    }
     const rect = entries?.[entries.length - 1]?.contentRect;
     if (typeof rect?.width === "number" && typeof rect?.height === "number") {
+      if (rect.width <= 0 || rect.height <= 0) {
+        boxZero = true;
+        hideThumbs();
+        return;
+      }
+      boxZero = false;
       const next = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
-      if (boxSize && next !== boxSize) resizedAt = performance.now();
+      if (boxSize === next) return;
+      if (boxSize) resizedAt = performance.now();
       boxSize = next;
-    } else {
+    } else if (!layoutMoving()) {
       const next = `${el.clientWidth}x${el.clientHeight}`;
       if (next !== size) {
         size = next;
@@ -303,7 +437,7 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
 
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
   resize?.observe(el);
-  const mutations = typeof MutationObserver !== "undefined" ? new MutationObserver(onMeasure) : null;
+  const mutations = typeof MutationObserver !== "undefined" ? new MutationObserver(onMutation) : null;
   mutations?.observe(el, { childList: true, subtree: true });
 
   const onDragMove = (e: MouseEvent) => thumbs.forEach((t) => t.move(e));
@@ -315,7 +449,8 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    cancelAnimationFrame(frameId);
+    pausedForMotion.delete(flushMotion);
+    clearPending();
     installed.delete(el);
     el.classList.remove("scroll-overlay");
     el.removeEventListener("scroll", onScroll);
@@ -324,7 +459,6 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
     mutations?.disconnect();
     window.removeEventListener("mousemove", onDragMove);
     window.removeEventListener("mouseup", onDragEnd);
-    if (idleTimer) clearTimeout(idleTimer);
     thumbs.forEach((t) => t.dispose());
   };
   installed.set(el, dispose);
@@ -347,7 +481,7 @@ export function initOverlayScrollbars(): void {
   // the first real scroll of any box installs its thumbs and shows them.
   document.addEventListener("scroll", (e) => {
     const el = e.target;
-    if (!(el instanceof HTMLElement) || installed.has(el)) return;
+    if (!(el instanceof HTMLElement) || installed.has(el) || isHiddenBox(el)) return;
     // A canvas ghost is a still copy of a leaving pane, gone in a moment.
     if (el.closest("[data-canvas-ghost]")) return;
     // A box that asks for none gets none: the message rail, whose ticks
@@ -357,25 +491,37 @@ export function initOverlayScrollbars(): void {
     // (base/phone-app.css): a page set to its place mid-transition is
     // no scroll to show.
     if (el.closest(".phone-app")) return;
-    // A box whose first scroll comes from a sidebar drag is no scroll either.
-    install(el, ["y", "x"], !document.querySelector('.rail-resize-handle[data-resizing="true"]'));
+    // A box whose first scroll comes from a rail or split-pane move/drag is no scroll either.
+    install(el, ["y", "x"], !layoutMoving() && !document.querySelector('.rail-resize-handle[data-resizing="true"]'));
   }, { capture: true, passive: true });
   // A box that left the DOM takes its thumbs with it. rAF-coalesced so a
-  // burst of React commits costs one pass.
+  // burst of React commits costs one pass, and deferred while a rail or pane moves.
   if (typeof MutationObserver !== "undefined") {
     let sweepPending = false;
-    new MutationObserver(() => {
-      if (sweepPending) return;
+    const scheduleSweep = () => {
+      if (sweepPending || installed.size === 0) return;
       sweepPending = true;
       requestAnimationFrame(() => {
         sweepPending = false;
         installed.forEach((dispose, el) => { if (!el.isConnected) dispose(); });
       });
+    };
+    scheduleSweepFn = scheduleSweep;
+    new MutationObserver(() => {
+      if (installed.size === 0) return;
+      if (layoutMoving()) {
+        sweepDeferredForMotion = true;
+        ensureMotionFlush();
+        return;
+      }
+      scheduleSweep();
     }).observe(document.documentElement, { childList: true, subtree: true });
   }
   window.addEventListener("resize", () => {
     installed.forEach((_dispose, el) => {
-      el.dispatchEvent(new Event("overlay-scrollbar:measure"));
+      if (el instanceof HTMLElement && !isHiddenBox(el)) {
+        el.dispatchEvent(new Event("overlay-scrollbar:measure"));
+      }
     });
   });
 }

@@ -177,10 +177,7 @@ def embedding_is_available() -> bool:
         from . import embedding_model
     except Exception:
         return False
-    return (
-        embedding_model.model_is_cached()
-        and embedding_model.packages_available()
-    )
+    return embedding_model.semantic_available()
 
 
 def list_files(

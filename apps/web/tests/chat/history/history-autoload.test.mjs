@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { startHistoryAutoload } from '../../../lib/chat/history/history-autoload.ts';
+import { setRailTransitioning } from '../../../lib/tabs/canvas/rail-motion.ts';
+import { setCanvasAnimating } from '../../../lib/tabs/canvas/canvas-motion.ts';
 
 function fixture(t, metrics = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -162,4 +164,48 @@ test('a resize checks in the observer, after layout, and never again in a frame'
  // Resized so that the top comes within reach: it loads, as from a frame before.
  f.area.scrollTop=100;phase='observer';f.resize();
  assert.equal(f.requests.length,1);assert.equal(f.requests[0].direction,'older');
+});
+
+test('skips scroll & resize layout reads during railsMoving()/canvasPanesMoving() and checks cleanly on settle', t => {
+ const token = Symbol('autoload-motion');
+ const f = fixture(t, { scrollHeight: 10000 });
+ f.frame();
+ let reads = 0;
+ let top = 4000;
+ let height = 10000;
+ Object.defineProperties(f.area, {
+  scrollTop: { configurable: true, get() { reads += 1; return top; }, set(v) { top = v; } },
+  scrollHeight: { configurable: true, get() { reads += 1; return height; } },
+  clientHeight: { configurable: true, get() { reads += 1; return 500; } },
+ });
+ t.after(() => { setRailTransitioning(token, false); setCanvasAnimating(false); });
+
+ // 1. Rail motion active: reflow scrolls and ResizeObserver ticks read 0 layout metrics.
+ setRailTransitioning(token, true);
+ top = 100;
+ for (let i = 0; i < 6; i += 1) {
+  f.area.dispatchEvent(new Event('scroll'));
+  f.resize();
+  f.frame();
+ }
+ assert.equal(reads, 0, 'history-autoload must not read scrollTop/scrollHeight/clientHeight while railsMoving()');
+ assert.equal(f.requests.length, 0);
+
+ // 2. Settling runs one clean check and prefetches older history near the top.
+ setRailTransitioning(token, false);
+ f.frame();
+ assert.ok(reads > 0, 'checks once after rail settles');
+ assert.equal(f.requests.length, 1);
+ assert.equal(f.requests[0].direction, 'older');
+
+ // 3. Same protection during canvasPanesMoving().
+ reads = 0;
+ setCanvasAnimating(true);
+ f.area.dispatchEvent(new Event('scroll'));
+ f.resize();
+ f.frame();
+ assert.equal(reads, 0, 'zero layout reads while canvasPanesMoving()');
+ setCanvasAnimating(false);
+ f.frame();
+ assert.ok(reads > 0, 'flushes cleanly after canvas motion settles');
 });

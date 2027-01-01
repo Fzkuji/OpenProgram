@@ -20,10 +20,11 @@
  * prepared one per task (./warm). Until its shape is ready, and on the
  * server, a character is its flat glyph in its own colours.
  */
-import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties } from "react";
+import { createElement, useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { motion, useAnimation } from "framer-motion";
 import type { MountedAvatar } from "open-bot-avatar/dom";
 
+import { usePrefersReducedMotion } from "../../../lib/reduced-motion";
 import { HOVER_POP, HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "../../ui/hover-pop";
 
 import { BOT_COLORS, BOT_EYE_COLOR, DEFAULT_BOT_COLOR, botFit, botMarkFit, isBotColor } from "./catalog";
@@ -56,20 +57,32 @@ export interface BotAvatarProps {
 
 export type BotFitRule = "avatar" | "mark";
 
-const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+/** Shared post-layout scheduler for first-time `mountAvatar` calls so
+ *  `open-bot-avatar/dom` never forces layout during React's commit phase. */
+const pendingMounts = new Map<HTMLElement, () => void>();
+let mountObserver: ResizeObserver | null = null;
+const dropMount = (element: HTMLElement) => {
+  if (!pendingMounts.delete(element)) return;
+  mountObserver?.unobserve(element);
+  if (!pendingMounts.size) { mountObserver?.disconnect(); mountObserver = null; }
+};
 
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
-const reducedMotionQuery = () => (typeof matchMedia === "undefined" ? null : matchMedia(REDUCED_MOTION));
-
-function watchReducedMotion(onChange: () => void): () => void {
-  const query = reducedMotionQuery();
-  query?.addEventListener("change", onChange);
-  return () => query?.removeEventListener("change", onChange);
-}
-
-/** Whether the system asks for reduced motion; false on the server. */
-function useReducedMotion(): boolean {
-  return useSyncExternalStore(watchReducedMotion, () => reducedMotionQuery()?.matches ?? false, () => false);
+function scheduleAvatarMount(element: HTMLElement, mount: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") {
+    if (typeof requestAnimationFrame !== "function") { mount(); return () => {}; }
+    const id = requestAnimationFrame(mount);
+    return () => cancelAnimationFrame(id);
+  }
+  mountObserver ??= new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const target = entry.target as HTMLElement;
+      const run = pendingMounts.get(target);
+      if (run) { dropMount(target); run(); }
+    }
+  });
+  pendingMounts.set(element, mount);
+  mountObserver.observe(element);
+  return () => dropMount(element);
 }
 
 export function BotAvatar({ shape, color, size, live = false, mood = "idle", label = "", className, fit: fitRule = "avatar", sample = false }: BotAvatarProps) {
@@ -91,7 +104,7 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
     if (existing) startWarming(existing);
     else void loadBotRuntime().then(startWarming).catch(() => {});
   }, [prepared, shape, sample]);
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
   const moving = live && !reduced;
 
   const still = useMemo(() => {
@@ -100,7 +113,7 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }, [runtime, drawn, moving, shape, hex, mood]);
 
-  useBrowserLayoutEffect(() => {
+  useEffect(() => {
     const element = host.current;
     if (!runtime || !element || !drawn || !moving) {
       mounted.current?.destroy();
@@ -116,8 +129,14 @@ export function BotAvatar({ shape, color, size, live = false, mood = "idle", lab
       followPointer: false,
       label,
     };
-    if (mounted.current) mounted.current.update(options);
-    else mounted.current = runtime.mountAvatar(element, options);
+    if (mounted.current) {
+      mounted.current.update(options);
+      return;
+    }
+    return scheduleAvatarMount(element, () => {
+      if (host.current !== element || mounted.current) return;
+      mounted.current = runtime.mountAvatar(element, options);
+    });
   }, [runtime, drawn, shape, hex, mood, moving, label]);
 
   // Glances only while idle: a working or happy character has its own pose.

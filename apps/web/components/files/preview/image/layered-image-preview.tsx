@@ -201,27 +201,48 @@ export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: {
       downloadName={fileName(path)}
       extraToolbar={extraToolbar}
     >
-      {({ fit, scale }) => (
-        <div className="flex flex-col items-center gap-3">
+      {({ fit, scale }) => {
+        const scaledWidth = Math.max(1, Math.round(data.width * scale));
+        const scaledHeight = Math.max(1, Math.round(data.height * scale));
+        const canvasEl = (
           <canvas
             ref={canvasRef}
             aria-label={path}
             style={
               fit
                 ? { maxWidth: "100%", height: "auto", imageRendering: "auto", display: "block" }
-                : { width: Math.max(1, Math.round(data.width * scale)), maxWidth: "none", height: "auto", imageRendering: "auto", display: "block" }
+                : {
+                    width: data.width,
+                    height: data.height,
+                    maxWidth: "none",
+                    imageRendering: "auto",
+                    display: "block",
+                    transform: `scale(${scale})`,
+                    transformOrigin: "top left",
+                    willChange: "transform",
+                  }
             }
           />
-          {data.layers.length ? (
-            <div className="w-full max-w-md rounded-md border border-(--border-light) bg-(--bg-secondary) p-3 text-fs-xs">
-              <p className="mb-1 font-medium text-(--text-primary)">{text("Layers", "图层")}</p>
-              <ul className="list-disc space-y-0.5 pl-4 text-(--text-secondary)">
-                {data.layers.map((layer, index) => <li key={`${layer}-${index}`}>{layer}</li>)}
-              </ul>
+        );
+        return (
+          <div className="flex flex-col items-center gap-3">
+            <div
+              data-zoom-stage=""
+              style={!fit ? { width: scaledWidth, height: scaledHeight, position: "relative", flexShrink: 0 } : undefined}
+            >
+              {canvasEl}
             </div>
-          ) : null}
-        </div>
-      )}
+            {data.layers.length ? (
+              <div className="w-full max-w-md rounded-md border border-(--border-light) bg-(--bg-secondary) p-3 text-fs-xs">
+                <p className="mb-1 font-medium text-(--text-primary)">{text("Layers", "图层")}</p>
+                <ul className="list-disc space-y-0.5 pl-4 text-(--text-secondary)">
+                  {data.layers.map((layer, index) => <li key={`${layer}-${index}`}>{layer}</li>)}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        );
+      }}
     </ImageZoomShell>
   );
 }

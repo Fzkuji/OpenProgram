@@ -22,8 +22,9 @@
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, type HTMLAttributes, type MouseEvent } from "react";
-import { motion, useAnimation, useReducedMotion, type Transition, type Variants } from "framer-motion";
+import { motion, useAnimation, type Transition, type Variants } from "framer-motion";
 
+import { prefersReducedMotion, usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { cn } from "@/lib/utils";
 import type { AnimatedNavIconHandle } from "@/components/animated-icons/_shared";
 import { HOVER_FILL_SCALE, HOVER_POP, HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "@/components/ui/hover-pop";
@@ -75,23 +76,56 @@ export interface SolarIconProps extends HTMLAttributes<HTMLSpanElement> {
   fit?: SolarIconFit;
 }
 
-export const SolarIcon = forwardRef<AnimatedNavIconHandle, SolarIconProps>(function SolarIcon(
-  { name, size = 16, motionPreset = "pop", fit = "viewBox", className, onMouseEnter, onMouseLeave, ...props },
+const NOOP_HANDLE: AnimatedNavIconHandle = {
+  startAnimation: () => {},
+  stopAnimation: () => {},
+};
+
+const StaticSolarIcon = forwardRef<AnimatedNavIconHandle, SolarIconProps>(function StaticSolarIcon(
+  { name, size = 16, fit = "viewBox", className, onMouseEnter, onMouseLeave, ...props },
+  ref,
+) {
+  useImperativeHandle(ref, () => NOOP_HANDLE, []);
+  const filled = fit === "fill";
+  return (
+    <span
+      {...props}
+      className={cn("inline-flex shrink-0", className)}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={filled ? solarFillViewBox(name) : SOLAR_VIEWBOXES[name] ?? "0 0 24 24"}
+        fill="currentColor"
+        aria-hidden="true"
+        xmlns="http://www.w3.org/2000/svg"
+        style={filled ? { display: "block", flexShrink: 0, width: size, height: size, overflow: "visible" } : { display: "block", flexShrink: 0 }}
+        data-icon-fit={filled ? "fill" : undefined}
+        dangerouslySetInnerHTML={{ __html: SOLAR_BODIES[name] }}
+      />
+    </span>
+  );
+});
+
+const AnimatedSolarIcon = forwardRef<AnimatedNavIconHandle, SolarIconProps & { motionPreset: Exclude<SolarMotionPreset, "none"> }>(function AnimatedSolarIcon(
+  { name, size = 16, motionPreset, fit = "viewBox", className, onMouseEnter, onMouseLeave, ...props },
   ref,
 ) {
   const controls = useAnimation();
   const isControlledRef = useRef(false);
-  const reduced = useReducedMotion();
-  const animated = motionPreset !== "none" && !reduced;
+  const reduced = usePrefersReducedMotion();
+  const animated = !reduced;
   const filled = fit === "fill";
 
   useImperativeHandle(ref, () => {
     isControlledRef.current = true;
     return {
-      startAnimation: () => { if (animated) void controls.start("animate"); },
-      stopAnimation: () => { if (animated) void controls.start("normal"); },
+      startAnimation: () => { if (!prefersReducedMotion()) void controls.start("animate"); },
+      stopAnimation: () => { if (!prefersReducedMotion()) void controls.start("normal"); },
     };
-  }, [animated, controls]);
+  }, [controls]);
 
   // Uncontrolled: follow the hover of the nearest clickable ancestor
   // (or the icon itself when it has none).
@@ -128,10 +162,22 @@ export const SolarIcon = forwardRef<AnimatedNavIconHandle, SolarIconProps>(funct
         data-icon-fit={filled ? "fill" : undefined}
         initial="normal"
         animate={controls}
-        variants={motionPreset === "none" ? undefined : (filled ? FILL_PRESETS : PRESETS)[motionPreset]}
+        variants={(filled ? FILL_PRESETS : PRESETS)[motionPreset]}
         transition={motionPreset === "pulse" ? PULSE : SPRING}
         dangerouslySetInnerHTML={{ __html: SOLAR_BODIES[name] }}
       />
     </span>
   );
+});
+
+export const SolarIcon = forwardRef<AnimatedNavIconHandle, SolarIconProps>(function SolarIcon(
+  { motionPreset = "pop", fit = "viewBox", ...props },
+  ref,
+) {
+  // Purely decorative glyphs skip Framer Motion VisualElement + useAnimation
+  // overhead completely while rendering identical SVG markup.
+  if (motionPreset === "none") {
+    return <StaticSolarIcon ref={ref} fit={fit} {...props} />;
+  }
+  return <AnimatedSolarIcon ref={ref} motionPreset={motionPreset} fit={fit} {...props} />;
 });

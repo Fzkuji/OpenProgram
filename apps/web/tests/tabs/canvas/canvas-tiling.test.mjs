@@ -94,7 +94,9 @@ test('drags cannot hang: missed releases, errors and drag regions all end them',
   const drag = await read('lib/tabs/canvas/canvas-drag.ts');
   assert.match(drag, /event\.buttons !== 0/, 'the first buttonless move ends a drag whose release was lost');
   assert.match(drag, /function resolveDrop[\s\S]*?catch \(error\)/, 'a failed drop lookup cannot skip cleanup');
-  assert.match(readGlobalStyles(), /html\[data-canvas-dragging\] \* \{ -webkit-app-region: no-drag !important; \}/, 'window drag regions never swallow a drag');
+  const styles = readGlobalStyles();
+  assert.doesNotMatch(styles, /html\[data-canvas-dragging\]\s*\*/, 'drag-region suppression must be scoped instead of matching *');
+  assert.match(styles, /html\[data-canvas-dragging\]\s+\.desktop-tab-row[\s\S]*?html\[data-canvas-dragging\]\s+\[data-center-tab-strip\][\s\S]*?-webkit-app-region:\s*no-drag !important;/, 'window drag regions never swallow a drag');
 });
 
 test('a divider stops at the panes\' minimum size and never squeezes a small pane further', () => {

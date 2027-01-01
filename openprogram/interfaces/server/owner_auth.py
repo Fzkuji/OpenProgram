@@ -94,6 +94,8 @@ _PUBLIC_STATIC_FILES = frozenset(
 _PUBLIC_STATIC_PREFIXES = (
     "/_next/",
     "/audio/",
+    "/document-assets/licenses/",
+    "/document-assets/pdfjs/",
     "/html/",
     "/icons/",
     "/images/",
@@ -998,6 +1000,26 @@ def _names_office_host(scope: dict[str, Any]) -> bool:
     """Whether a Host header may name an Office host; the ``office_editor`` service checks the whole of it."""
     return any(name.lower() == b"host" and b".office.localhost" in value
                for name, value in scope.get("headers") or ())
+
+
+def is_local_office_host_request(scope: dict[str, Any]) -> bool:
+    """Whether a request directly from this loopback machine targets an isolated ``*.office.localhost`` host.
+
+    Used by compression middleware so loopback Office WASM/JS/font traffic is not
+    gzip-compressed synchronously on the event loop, without loosening
+    :func:`direct_from_here` for gateway authentication.
+    """
+    headers = _headers(scope)
+    if not _peer_is_loopback(scope):
+        return False
+    if any(name in headers for name in _FORWARDED):
+        return False
+    hosts = headers.get("host", [])
+    if len(hosts) != 1:
+        return False
+    host = hosts[0].strip().lower()
+    name = host[1:host.find("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
+    return name.endswith(".office.localhost")
 
 
 def _shared_link(scope, headers: dict[str, list[str]]):

@@ -1,10 +1,11 @@
 // The left sidebar's avatar glides between its two resting places while the
-// rail opens or closes: the trigger's left padding is 16px open and 5px
-// collapsed, transitioned on the rail's own duration and curve, and its right
-// padding moves from 16px to 27px with it, so the name keeps one width. The
-// footer sits beside .rail-content in the card and is laid out at the open
-// width in both states, so nothing clips the avatar on its way and nothing
-// in it re-wraps; the name and the chevron fade.
+// rail opens or closes: the trigger keeps fixed 16px horizontal padding
+// (zero per-frame padding layout), while its avatar, info and chevron glide
+// -11px (16px -> 5px from the card's left edge) via GPU-composited
+// `translate3d(-11px, 0, 0)` on the rail's own duration and curve, so the
+// name keeps one width. The footer sits beside .rail-content in the card and
+// is laid out at the open width in both states, so nothing clips the avatar
+// on its way and nothing in it re-wraps; the name and the chevron fade.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -33,32 +34,30 @@ const RAIL_MOVE_MS = Number(hookSource.match(/const RAIL_MOVE_MS = (\d+);/)[1]);
 const RAIL_FLOATING_EASING = hookSource.match(/const RAIL_FLOATING_EASING = "([^"]+)";/)[1];
 const RAIL_EASING = hookSource.match(/const RAIL_EASING = "([^"]+)";/)[1];
 
-test('the trigger rests at 16px open and 5px collapsed, the values the old width clamp gave', () => {
+test('the trigger rests at 16px open and 5px collapsed via GPU translate3d(-11px, 0, 0)', () => {
   const trigger = declarations('module', '.trigger');
   assert.equal(trigger.get('padding-left'), '16px');
   assert.equal(trigger.get('padding-right'), '16px');
-  const collapsed = declarations('sidebar', '.sidebar.collapsed .user-menu-footer-trigger');
-  assert.equal(collapsed.get('padding-left'), '5px');
-  // The content box keeps its width: what follows the avatar moves with it.
-  assert.equal(collapsed.get('padding-right'), '27px');
-  // max(5px, min(16px, 100% - 46px)) at the collapsed card (46px) and at
-  // every open card the resize handle allows (180..480 minus the gutter).
+  assert.doesNotMatch(trigger.get('transition') ?? '', /padding-left|padding-right/, 'zero layout-animating padding transitions on trigger');
+  const collapsed = declarations('sidebar', '.sidebar.collapsed :is(.user-menu-footer-avatar, .user-menu-footer-info, .user-menu-footer-chevron)');
+  assert.equal(collapsed.get('transform'), 'translate3d(-11px, 0, 0)');
+  // 16px fixed padding + (-11px) GPU translation = 5px collapsed resting place
+  // (matching max(5px, min(16px, w - 46)) at 46px card and 164..464px open cards).
   const clamp = (w) => Math.max(5, Math.min(16, w - 46));
-  assert.equal(clamp(46), 5);
+  assert.equal(16 - 11, clamp(46));
   for (let w = 164; w <= 464; w += 1) assert.equal(clamp(w), 16);
   // Before hydration the forced-collapsed sidebar shows the collapsed place
   // at once and does not animate into it.
-  const early = declarations('sidebar', 'html[data-sidebar-closed] #sidebar .user-menu-footer-trigger');
-  assert.equal(early.get('padding-left'), '5px');
-  assert.equal(early.get('padding-right'), '27px');
+  const early = declarations('sidebar', 'html[data-sidebar-closed] #sidebar :is(.user-menu-footer-avatar, .user-menu-footer-info, .user-menu-footer-chevron)');
+  assert.equal(early.get('transform'), 'translate3d(-11px, 0, 0)');
   assert.equal(early.get('transition'), 'none');
 });
 
-test('the padding moves on the rail\'s own duration and curve, read from the rail', () => {
-  const transition = declarations('module', '.trigger').get('transition').replace(/\s+/g, ' ');
-  assert.match(transition, /padding-left var\(--rail-move-duration, 0s\) var\(--rail-move-easing, linear\)/);
-  assert.match(transition, /padding-right var\(--rail-move-duration, 0s\) var\(--rail-move-easing, linear\)/);
-  assert.match(transition, /^background /, 'the hover fill keeps its own transition');
+test('the GPU transform moves on the rail\'s own duration and curve, read from the rail', () => {
+  const triggerTransition = declarations('module', '.trigger').get('transition').replace(/\s+/g, ' ');
+  assert.match(triggerTransition, /^background /, 'the hover fill keeps its own transition');
+  const avatarTransition = declarations('module', '.avatar').get('transition').replace(/\s+/g, ' ');
+  assert.match(avatarTransition, /transform var\(--rail-move-duration, 0s\) var\(--rail-move-easing, linear\)/);
   // One pace for the width and for what moves with it, whichever of the two holds.
   assert.match(hookSource, /const move = `\$\{pace\.duration\}ms \$\{pace\.easing\}`;/);
   assert.match(hookSource, /`width \$\{move\}, min-width \$\{move\}`/);
@@ -74,7 +73,7 @@ test('the footer is laid out at the open width in both states, and only its widt
   assert.match(hookSource, /"--rail-open-w": `\$\{shownWidth\}px`/);
 });
 
-test('the name and the chevron fade by opacity alone, never switched off', () => {
+test('the name and the chevron fade by opacity alone and glide via GPU transform, never switched off', () => {
   // Clipped by the card beyond the collapsed card's edge, inside the
   // trigger, which stays reachable; no inherited property changes on a move.
   for (const part of ['.user-menu-footer-info', '.user-menu-footer-chevron']) {
@@ -82,8 +81,9 @@ test('the name and the chevron fade by opacity alone, never switched off', () =>
     assert.deepEqual(Object.fromEntries(collapsed), { opacity: '0' }, part);
   }
   for (const part of ['.user-menu-footer-info', '.sidebar .user-menu-footer-chevron']) {
-    assert.equal(declarations('sidebar', part).get('transition').replace(/\s+/g, ' '),
-      'opacity var(--rail-fade-duration, var(--motion-medium)) var(--rail-move-easing, var(--ease-standard))', part);
+    const transition = declarations('sidebar', part).get('transition').replace(/\s+/g, ' ');
+    assert.match(transition, /opacity var\(--rail-fade-duration, var\(--motion-medium\)\) var\(--rail-move-easing, var\(--ease-standard\)\)/, part);
+    assert.match(transition, /transform var\(--rail-move-duration, 0s\) var\(--rail-move-easing, linear\)/, part);
   }
 });
 

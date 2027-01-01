@@ -126,10 +126,9 @@ export function ProjectGroupHeader({
         // on focus and while the menu is open, and stands beside them.
         <span
           className="ml-[6px] flex min-w-0 max-w-[60%] shrink-0 items-center gap-[4px] text-fs-xs leading-[16px] text-text-muted
-            transition-[margin] duration-150 group-hover:mr-[var(--project-actions-w)] group-data-[key-focus]:mr-[var(--project-actions-w)]"
+            transition-transform duration-150 group-hover:-translate-x-[var(--project-actions-w)] group-data-[key-focus]:-translate-x-[var(--project-actions-w)] group-data-[menu-open]:-translate-x-[var(--project-actions-w)]"
           style={{
             "--project-actions-w": "calc(2 * var(--ui-list-action-size) + 6px)",
-            ...(menuOpen ? { marginRight: "var(--project-actions-w)" } : null),
           } as React.CSSProperties}
           data-tip={machine?.name ?? machineName ?? machineId}
           data-project-machine={machineId}

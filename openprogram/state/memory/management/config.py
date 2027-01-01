@@ -44,9 +44,14 @@ class MemoryConfig:
     retrieval_method: str = DEFAULT_RETRIEVAL_METHOD
     retrieval_top_k: int = 5
     # Optional ONNX embedding model preset (e.g. ``multilingual-e5-small``,
-    # ``bge-small-zh``), Hugging Face repo ID, or local snapshot directory.
-    # Empty uses the pinned default encoder.
+    # ``bge-small-zh``), Hugging Face repo ID, local snapshot directory, or a
+    # local OpenAI-compatible embedding spec (e.g. ``ollama/nomic-embed-text``
+    # or ``http://127.0.0.1:11434/v1#nomic-embed-text``). Empty uses the
+    # pinned default ONNX encoder.
     retrieval_embedding_model: str = ""
+    # Optional OpenAI-compatible embeddings base URL (e.g.
+    # ``http://127.0.0.1:11434/v1``) paired with ``retrieval_embedding_model``.
+    retrieval_embedding_base_url: str = ""
     # Hybrid recall: how much the embedding ranking counts against BM25,
     # and whether several matches in one Topic lift that Topic's best one.
     hybrid_weighting: str = "auto"
@@ -93,6 +98,8 @@ class MemoryConfig:
             raise ValueError("unsupported retrieval_method")
         if not isinstance(self.retrieval_embedding_model, str):
             raise ValueError("retrieval_embedding_model must be a string")
+        if not isinstance(self.retrieval_embedding_base_url, str):
+            raise ValueError("retrieval_embedding_base_url must be a string")
         if not 1 <= self.retrieval_top_k <= 10:
             raise ValueError("retrieval_top_k must be in 1..10")
         if self.hybrid_weighting not in HYBRID_WEIGHTINGS:
@@ -184,6 +191,11 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
         raw_embedding_model.strip()
         if isinstance(raw_embedding_model, str) else ""
     )
+    raw_embedding_base_url = retrieval.get("embedding_base_url", "")
+    embedding_base_url = (
+        raw_embedding_base_url.strip()
+        if isinstance(raw_embedding_base_url, str) else ""
+    )
     raw_trigger_turns = writer.get("trigger_turns")
     if raw_trigger_turns == 0 and not isinstance(raw_trigger_turns, bool):
         trigger_turns = 0
@@ -238,6 +250,7 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
             retrieval.get("top_k"), 5, maximum=10,
         ),
         retrieval_embedding_model=embedding_model,
+        retrieval_embedding_base_url=embedding_base_url,
         hybrid_weighting=weighting,
         hybrid_file_boost=_flag(hybrid, "file_boost", True),
         project_layer=_flag(layers, "project", True),

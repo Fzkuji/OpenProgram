@@ -7,6 +7,8 @@ import { useTranslation } from "@/lib/i18n";
 import { newLines } from "@/lib/documents/document-changes";
 import { pdfPlace, type PickedPlace } from "@/lib/documents/document-places";
 import { normalizePdfCopy } from "@/lib/documents/pdf-copy";
+import { canvasPanesMoving } from "@/lib/tabs/canvas/canvas-motion";
+import { railsMoving } from "@/lib/tabs/canvas/rail-motion";
 import { PlaceRequest, type DocumentRequests } from "./place-request";
 import styles from "./document-places.module.css";
 import previewStyles from "./preview.module.css";
@@ -63,7 +65,14 @@ export function PdfRequests({ host, viewer, requests, asking }: {
       if (window.getSelection()?.isCollapsed) setSelected(null);
       else settled = setTimeout(update, SETTLED_MS);
     };
-    const key = () => { if (!down) update(); };
+    const key = (event: KeyboardEvent) => {
+      if (down || event.key === "Tab" || railsMoving() || canvasPanesMoving()) return;
+      if (window.getSelection()?.isCollapsed) {
+        setSelected((prev) => (prev === null ? prev : null));
+        return;
+      }
+      update();
+    };
     document.addEventListener("pointerdown", begin, true);
     document.addEventListener("pointerup", end, true);
     document.addEventListener("pointercancel", end, true);

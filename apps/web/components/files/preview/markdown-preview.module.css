@@ -7,6 +7,8 @@
   overflow: auto;
   padding: 32px 24px 64px;
   container-type: inline-size;
+  isolation: isolate;
+  will-change: scroll-position;
 }
 
 .document {
@@ -78,6 +80,7 @@
 .document :global(.md-rendered) { display: block; }
 .document :global(.md-rendered) > * { margin: 0 0 1em; }
 .document :global(.md-rendered) > :last-child { margin-bottom: 0; }
+.document :global(.md-rendered[data-md-chunk]) + :global(.md-rendered[data-md-chunk]) { margin-top: 1em; }
 .document p { margin: 0 0 1em; }
 .document :is(li, blockquote, :global(.callout-content)) > :last-child { margin-bottom: 0; }
 
@@ -87,7 +90,8 @@
   line-height: 1.3;
   color: var(--text-bright);
 }
-.document :global(.md-rendered) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+.document :global(.md-rendered:not([data-md-chunk])) > :is(h1, h2, h3, h4, h5, h6):first-child,
+.document :global(.md-rendered[data-md-chunk="0"]) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
 .document h1 { font-size: 1.8em; }
 .document h2 { font-size: 1.55em; }
 .document h3 { font-size: 1.35em; }

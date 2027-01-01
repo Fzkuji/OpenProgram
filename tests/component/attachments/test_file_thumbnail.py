@@ -70,3 +70,40 @@ def test_not_an_office_file(client, project):
 def test_outside_the_roots_is_refused(client, tmp_path):
     outside = _office(tmp_path / "elsewhere.pptx", {"docProps/thumbnail.png": PNG})
     assert client.get("/api/file-thumbnail", params={"path": str(outside)}).status_code == 403
+
+
+def test_embedded_thumbnail_runs_before_quick_look_and_supports_etag_304(client, project, monkeypatch):
+    def fail_if_called(_target):
+        raise AssertionError("Quick Look should not run when embedded thumbnail exists")
+
+    monkeypatch.setattr(file_thumbnail, "_quick_look", fail_if_called)
+    deck = _office(project / "with-thumb.pptx", {"docProps/thumbnail.png": PNG, "ppt/presentation.xml": b"<p/>"})
+    first = client.get("/api/file-thumbnail", params={"path": str(deck)})
+    assert first.status_code == 200
+    assert first.content == PNG
+    assert first.headers["cache-control"] == "private, max-age=3600"
+    etag = first.headers["etag"]
+    assert etag
+    second = client.get("/api/file-thumbnail", params={"path": str(deck)}, headers={"If-None-Match": etag})
+    assert second.status_code == 304
+    assert second.content == b""
+
+
+def test_missing_thumbnail_is_negative_cached_until_file_changes(client, project, monkeypatch):
+    calls = []
+
+    def slow_miss(_target):
+        calls.append(1)
+        return None
+
+    monkeypatch.setattr(file_thumbnail, "_quick_look", slow_miss)
+    monkeypatch.setattr(file_thumbnail, "_libreoffice_thumbnail", lambda _target: None)
+    deck = _office(project / "no-thumb.pptx", {"ppt/presentation.xml": b"<p/>"})
+    assert client.get("/api/file-thumbnail", params={"path": str(deck)}).status_code == 404
+    assert client.get("/api/file-thumbnail", params={"path": str(deck)}).status_code == 404
+    assert len(calls) == 1, "second request must hit negative cache instead of re-spawning renderer"
+
+    # Modifying the file invalidates the version key so rendering is retried.
+    _office(deck, {"ppt/presentation.xml": b"<p>updated</p>"})
+    assert client.get("/api/file-thumbnail", params={"path": str(deck)}).status_code == 404
+    assert len(calls) == 2

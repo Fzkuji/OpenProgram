@@ -38,6 +38,9 @@
   /* 预览卡是条带的兄弟节点，不受这里的 overflow 裁剪。 */
   /* 自己能滚，但不画滚动条——刻度即位置指示，再叠一根滚动条是噪声。 */
   scrollbar-width: none;
+  /* Isolate tick width transitions inside the rail so hover sweeps never
+     re-layout the surrounding transcript or scroll container. */
+  contain: layout style;
 }
 /* 哪头还有没露出的刻度，哪头才淡。 */
 .msg-rail.fade-top {

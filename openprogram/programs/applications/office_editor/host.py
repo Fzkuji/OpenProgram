@@ -34,12 +34,19 @@ _SELECTION_FILES = {_SELECTION_PATH + name: Path(__file__).with_name("selection"
                     for name in ("config.json", "index.html", "selection.js")}
 _INLINE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _INLINE_HANDLER_RE = re.compile(r"\son[a-z]+\s*=\s*([\"'])(.*?)\1", re.IGNORECASE | re.DOTALL)
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+#: Hot in-memory cache for verified Office pack assets (holds x2t.wasm.br + sdk-all.js.br + host scripts).
+_BODY_CACHE_MAX_FILE_BYTES = 8 * 1024 * 1024
+_BODY_CACHE_MAX_TOTAL_BYTES = 24 * 1024 * 1024
 
 
 def load_installed_office_pack() -> OfficeAssetPack:
     root = prepared_office_cache()
     try:
-        return validate_prepared_office_pack(root)
+        # Full SHA-256 verification runs at install time; at runtime, validate the
+        # signed manifest + sizes + bootstrap files eagerly and verify each
+        # larger asset's SHA-256 once on first serve before sending any bytes.
+        return validate_prepared_office_pack(root, verify_contents=False)
     except (OSError, ValueError):
         return OfficeAssetPack.unavailable_pack(root, "verified Office resources unavailable")
 
@@ -72,6 +79,180 @@ def is_office_host(scope, port: int) -> bool:
     return _host_session(scope, port) is not None
 
 
+def _scope_header(scope, name: bytes) -> str:
+    for key, value in scope.get("headers", ()):
+        if key.lower() == name:
+            return value.decode("latin-1")
+    return ""
+
+
+def _etag_matches(if_none_match: str, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    if if_none_match.strip() == "*":
+        return True
+    target = etag.removeprefix("W/").strip()
+    return any(
+        token.strip().removeprefix("W/").strip() == target
+        for token in if_none_match.split(",")
+    )
+
+
+def _parse_single_range(range_header: str, size: int) -> tuple[int, int] | None:
+    """Return inclusive ``(start, end)`` for a valid single byte range, or ``None`` if unsatisfiable."""
+    match = _RANGE_RE.fullmatch(range_header.replace(" ", ""))
+    if match is None or size <= 0:
+        return None
+    raw_start, raw_end = match.groups()
+    if not raw_start and not raw_end:
+        return None
+    if not raw_start:
+        suffix = int(raw_end)
+        if suffix <= 0:
+            return None
+        return max(size - suffix, 0), size - 1
+    start = int(raw_start)
+    end = size - 1 if not raw_end else min(int(raw_end), size - 1)
+    if start < 0 or start >= size or end < start:
+        return None
+    return start, end
+
+
+def _cached_csp(pack: OfficeAssetPack, relative: str, target: Path, frame_ancestors: str) -> str:
+    key = (relative, frame_ancestors)
+    cached = pack._csp_cache.get(key)
+    if cached is not None:
+        return cached
+    csp = _asset_csp(target, frame_ancestors)
+    pack._csp_cache[key] = csp
+    return csp
+
+
+def _prepare_asset(
+    pack: OfficeAssetPack,
+    relative: str,
+    frame_ancestors: str,
+    if_none_match: str,
+    range_header: str,
+    is_head: bool,
+) -> tuple[int, dict[str, str], bytes | int | None, tuple[int, int] | None]:
+    """Open/verify an Office asset off the event loop.
+
+    Always serves the exact verified manifest entry (never substituting sibling
+    ``.br`` files, which in upstream packs can be stale relative to patched HTML
+    and JS entries and break inline-script CSP hashes).
+
+    Returns ``(status, headers, payload_or_fd, byte_range)``.
+    """
+    target = pack.resolved_paths.get(relative)
+    if target is None:
+        target = _contained_file(pack.root, relative)
+        if target is None:
+            return 503, {}, None, None
+    expected = pack.assets[relative]
+    expected_stat = (expected[0], expected[2], expected[3])
+    etag = f'"{expected[1]}"'
+
+    csp = _cached_csp(pack, relative, target, frame_ancestors)
+    headers: dict[str, str] = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": csp,
+        "ETag": etag,
+        "Accept-Ranges": "bytes",
+    }
+
+    # Hot in-memory cache hit: still verify on-disk stat so tampering returns 503 immediately.
+    if not range_header:
+        with pack._verify_lock:
+            cached = pack._body_cache.get(relative)
+            if cached is not None:
+                pack._body_cache.move_to_end(relative)
+        if cached is not None:
+            try:
+                st = os.stat(filesystem_path(target))
+            except OSError:
+                return 503, {}, None, None
+            if (st.st_size, st.st_mtime_ns, st.st_ino) != expected_stat:
+                with pack._verify_lock:
+                    removed = pack._body_cache.pop(relative, None)
+                    if removed is not None:
+                        pack._body_cache_bytes -= len(removed[1])
+                return 503, {}, None, None
+            if _etag_matches(if_none_match, etag):
+                return 304, headers, b"", None
+            headers["Content-Type"] = _media_type(target)
+            headers["Content-Length"] = str(expected[0])
+            return 200, headers, b"" if is_head else cached[1], None
+
+    try:
+        fd = os.open(filesystem_path(target), os.O_RDONLY | O_BINARY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return 503, {}, None, None
+    try:
+        st = os.fstat(fd)
+        if (st.st_size, st.st_mtime_ns, st.st_ino) != expected_stat:
+            os.close(fd)
+            return 503, {}, None, None
+        if not pack.ensure_verified(relative, fd, expected[1]):
+            os.close(fd)
+            return 503, {}, None, None
+    except OSError:
+        os.close(fd)
+        return 503, {}, None, None
+
+    if _etag_matches(if_none_match, etag) and not range_header:
+        os.close(fd)
+        return 304, headers, b"", None
+
+    headers["Content-Type"] = _media_type(target)
+
+    if range_header:
+        byte_range = _parse_single_range(range_header, st.st_size)
+        if byte_range is None:
+            os.close(fd)
+            headers["Content-Range"] = f"bytes */{st.st_size}"
+            return 416, headers, b"", None
+        start, end = byte_range
+        headers["Content-Range"] = f"bytes {start}-{end}/{st.st_size}"
+        headers["Content-Length"] = str(end - start + 1)
+        if is_head:
+            os.close(fd)
+            return 206, headers, b"", None
+        return 206, headers, fd, byte_range
+
+    headers["Content-Length"] = str(st.st_size)
+    if is_head:
+        os.close(fd)
+        return 200, headers, b"", None
+
+    # Populate bounded in-memory cache for frequently served small/medium assets (HTML, JS, CSS, JSON, fonts).
+    if 0 < st.st_size <= _BODY_CACHE_MAX_FILE_BYTES and relative != "npm/public-api.js":
+        try:
+            chunks: list[bytes] = []
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        finally:
+            os.close(fd)
+        with pack._verify_lock:
+            previous = pack._body_cache.pop(relative, None)
+            if previous is not None:
+                pack._body_cache_bytes -= len(previous[1])
+            pack._body_cache[relative] = (expected_stat, data)
+            pack._body_cache_bytes += len(data)
+            while pack._body_cache_bytes > _BODY_CACHE_MAX_TOTAL_BYTES and len(pack._body_cache) > 1:
+                _, dropped = pack._body_cache.popitem(last=False)
+                pack._body_cache_bytes -= len(dropped[1])
+        return 200, headers, data, None
+
+    return 200, headers, fd, None
+
+
 async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, frame_ancestors: str) -> None:
     if scope.get("type") != "http" or scope.get("method") not in {"GET", "HEAD"}:
         await _send_error(send, 405, "office_asset_method_rejected")
@@ -97,41 +278,49 @@ async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, fr
             return
         await _send_error(send, 404, "office_asset_not_found")
         return
-    target = _contained_file(pack.root, relative)
-    if target is None:
-        await _send_error(send, 503, "office_asset_unavailable")
+
+    range_header = _scope_header(scope, b"range")
+    if_none_match = _scope_header(scope, b"if-none-match")
+    is_head = scope.get("method") == "HEAD"
+
+    status, headers, payload, byte_range = await asyncio.to_thread(
+        _prepare_asset,
+        pack, relative, frame_ancestors,
+        if_none_match, range_header, is_head,
+    )
+    if status == 503:
+        await _send_error(send, 503, "office_asset_changed")
         return
-    headers = {
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": _asset_csp(target, frame_ancestors),
-    }
-    try:
-        fd = os.open(filesystem_path(target), os.O_RDONLY | O_BINARY | getattr(os, "O_NOFOLLOW", 0))
-        stat = os.fstat(fd)
-        expected = pack.assets[relative]
-        if stat.st_size != expected[0] or stat.st_mtime_ns != expected[2] or stat.st_ino != expected[3]:
-            os.close(fd)
-            await _send_error(send, 503, "office_asset_changed")
-            return
-    except OSError:
-        await _send_error(send, 503, "office_asset_unavailable")
+    if isinstance(payload, bytes):
+        await Response(payload, status_code=status, headers=headers)(scope, receive, send)
         return
-    headers["Content-Length"] = str(stat.st_size)
-    headers["Content-Type"] = _media_type(target)
+
+    fd = payload
+    assert isinstance(fd, int)
+    stream_chunk = 4 * 1024 * 1024
 
     async def body():
         try:
-            while True:
-                chunk = await asyncio.to_thread(os.read, fd, 1024 * 1024)
-                if not chunk:
-                    break
-                yield chunk
+            if byte_range is not None:
+                start, end = byte_range
+                remaining = end - start + 1
+                await asyncio.to_thread(os.lseek, fd, start, os.SEEK_SET)
+                while remaining > 0:
+                    chunk = await asyncio.to_thread(os.read, fd, min(stream_chunk, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+            else:
+                while True:
+                    chunk = await asyncio.to_thread(os.read, fd, stream_chunk)
+                    if not chunk:
+                        break
+                    yield chunk
         finally:
             os.close(fd)
 
-    await StreamingResponse(body(), headers=headers)(scope, receive, send)
+    await StreamingResponse(body(), status_code=status, headers=headers)(scope, receive, send)
 
 
 def _selection_file(path: Path, frame_ancestors: str) -> Response:

@@ -62,10 +62,28 @@ def dispatch(args: argparse.Namespace) -> int:
     if cmd == "local-server":
         from .local_server import cmd_local_server
         return cmd_local_server(_resolve_alias(args.provider), args.autostart, args.server_command)
+    if cmd == "add-custom":
+        from .custom import cmd_add_custom
+        return cmd_add_custom(
+            args.name,
+            base_url=args.base_url,
+            provider_id=args.provider_id,
+            local=args.local,
+            api=args.api,
+            as_json=args.json,
+        )
+    if cmd == "config":
+        from .custom import cmd_provider_config
+        return cmd_provider_config(
+            _resolve_alias(args.provider),
+            base_url=args.base_url,
+            clear_base_url=args.clear_base_url,
+            as_json=args.json,
+        )
     # No subcommand — print the help hint.
     print(tr("Usage: openprogram providers <verb>\nVerbs: ", "用法：openprogram providers <子命令>\n子命令：")
           + "keys, login, logout, list, available, status, discover, adopt, "
-          "doctor, setup, aliases, local-server",
+          "doctor, setup, aliases, local-server, add-custom, config",
           file=sys.stderr)
     return 2
 

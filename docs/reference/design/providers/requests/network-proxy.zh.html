@@ -33,7 +33,7 @@
 <ol>
 <li>显式的 <code translate="no">security.outbound_url.policy_proxy</code>，保留其强制要求；此时普通路由不用。</li>
 <li><code translate="no">OPENPROGRAM_PROXY_URL</code>，保留 <code translate="no">NO_PROXY</code>。</li>
-<li>经 HTTPX 读标准环境变量，macOS、Windows 上回退到 Python 读系统设置。回环地址总是绕过。</li>
+<li>经 HTTPX 读标准环境变量，macOS、Windows 上回退到 Python 读系统设置。回环地址、RFC1918 局域网、<code translate="no">.local</code> 与 Tailscale <code translate="no">100.64.0.0/10</code> 主机总是绕过。</li>
 </ol>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>

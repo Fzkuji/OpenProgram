@@ -36,7 +36,8 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { motion, useAnimation, useReducedMotion } from "framer-motion";
+import { motion, useAnimation } from "framer-motion";
+import { usePrefersReducedMotion } from "../../lib/reduced-motion";
 import { createAvatar } from "@dicebear/core";
 
 import { HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "../ui/hover-pop";
@@ -348,7 +349,7 @@ export function Avatar({
 function MarkPop({ size, children }: { size: number; children: ReactNode }) {
   const self = useRef<HTMLSpanElement>(null);
   const pop = useAnimation();
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
   useEffect(() => {
     const element = self.current;
     if (!element || reduced) return;

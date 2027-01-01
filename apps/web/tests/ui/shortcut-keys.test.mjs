@@ -73,7 +73,7 @@ test("no file decides the platform or writes a Mac-only key by itself", () => {
       if (!/[⌘⌥⌃⇧]/.test(line)) continue;
       if (/mac|platformKey|ELSEWHERE|tilingKeys/i.test(line)) continue;
       // The tiling table's keys are shown through `describe`, on macOS only.
-      if (path.endsWith("canvas-controls.tsx") && /keys: "⌃⌥/.test(line)) continue;
+      if ((path.endsWith("canvas-controls.tsx") || path.endsWith("canvas-tiling-drawer.tsx")) && /keys: "⌃⌥/.test(line)) continue;
       // A sort caret, not a key.
       if (path.endsWith("file-tree-columns.tsx") && line.includes('"⌃" : "⌄"')) continue;
       offenders.push(`${path}: ${line.trim().slice(0, 80)}`);
@@ -98,7 +98,7 @@ test("the tiling menu names its macOS keys only on macOS", async () => {
     assert.deepEqual(defaultKeys(action, "windows"), [], `${action.id} has no key off macOS`);
     assert.match(defaultKeys(action, "mac")[0], /^ctrl\+alt\+/, `${action.id} is ⌃⌥ on macOS`);
   }
-  const canvas = read("components/center-tabs/canvas/canvas-controls.tsx");
+  const canvas = read("components/center-tabs/canvas/canvas-tiling-drawer.tsx");
   assert.match(canvas, /keys: "split\.tileLeft"/, "the menu names each item's action");
   assert.match(canvas, /Hold \$\{mac \? "Option" : "Alt"\} for quarters/, "the key is called Alt off macOS");
 });

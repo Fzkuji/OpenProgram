@@ -6,6 +6,15 @@ import { normalizeCenterTabsPayload, orderTabs, persistedState, replaceGroupTabI
 import { recordTabPage } from "../navigation/page-history";
 import { fileHistoryFor } from "../navigation/selectors";
 import type { CenterTab, CenterTabsState } from "./types";
+const sameList = <T,>(a: T[], b: T[]) => b.length === a.length && b.every((v, i) => v === a[i]) ? a : b;
+
+export function finishCenterTabsCommit(state: CenterTabsState, next: CenterTabsPersistedState) {
+  scheduleCenterTabsPersist(next);
+  const before = state.tabs.find(t => t.id === state.activeId), after = next.tabs.find(t => t.id === next.activeId);
+  const changed = before?.id !== after?.id || before?.pageHistory?.index !== after?.pageHistory?.index;
+  return { ...next, navigationRoute: after?.navigationRoute, fileNavigationHistory: fileHistoryFor(after), fileNavigationRestore: changed ? after?.fileNavigationSnapshot ?? null : state.fileNavigationRestore };
+}
+
 export function commitCenterTabsState(
   state: CenterTabsState,
   patch: Partial<CenterTabsPersistedState>,
@@ -17,15 +26,7 @@ export function commitCenterTabsState(
     splitWebTabId: patch.splitWebTabId === undefined ? state.splitWebTabId : patch.splitWebTabId,
     splitRatio: patch.splitRatio ?? state.splitRatio,
   });
-  scheduleCenterTabsPersist(payload);
-  const before = state.tabs.find(tab => tab.id === state.activeId);
-  const after = payload.tabs.find(tab => tab.id === payload.activeId);
-  const changedPage = before?.id !== after?.id || before?.pageHistory?.index !== after?.pageHistory?.index;
-  return {
-    ...persistedState(payload), navigationRoute: after?.navigationRoute,
-    fileNavigationHistory: fileHistoryFor(after),
-    fileNavigationRestore: changedPage ? after?.fileNavigationSnapshot ?? null : state.fileNavigationRestore
-  };
+  return finishCenterTabsCommit(state, { ...persistedState(payload), tabs: sameList(state.tabs, payload.tabs), groups: sameList(state.groups, payload.groups) });
 }
 
 /** Content identities can be displayed independently in multiple tab slots. */

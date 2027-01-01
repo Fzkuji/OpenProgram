@@ -513,8 +513,38 @@ export interface NativeControl {
   companionState?: "idle" | "listening" | "thinking" | "working" | "confirming" | "paused" | "error" | "stopped";
 }
 
+const bridgedCache = new WeakMap<DesktopBridge, DesktopBridge>();
+
+function wrapDesktopBridge(raw: DesktopBridge): DesktopBridge {
+  const cached = bridgedCache.get(raw);
+  if (cached) return cached;
+  let dx = 0, dy = 0, raf = 0;
+  const moveWindowBy = (x: number, y: number) => {
+    const send = raw.moveWindowBy;
+    if (typeof send !== "function") return;
+    if (typeof requestAnimationFrame !== "function") { send(x, y); return; }
+    dx += x; dy += y;
+    if (!raf) raf = requestAnimationFrame(() => {
+      raf = 0;
+      const mx = dx, my = dy;
+      dx = dy = 0;
+      if (mx || my) raw.moveWindowBy?.(mx, my);
+    });
+  };
+  const wrapped = Object.create(raw, {
+    moveWindowBy: {
+      enumerable: true,
+      configurable: true,
+      get: () => (typeof raw.moveWindowBy === "function" ? moveWindowBy : raw.moveWindowBy),
+    },
+  }) as DesktopBridge;
+  bridgedCache.set(raw, wrapped);
+  return wrapped;
+}
+
 /** The preload-exposed bridge, or null outside the desktop shell. */
 export function desktopBridge(): DesktopBridge | null {
   if (typeof window === "undefined") return null;
-  return window.openprogramDesktop ?? null;
+  const raw = window.openprogramDesktop ?? null;
+  return raw ? wrapDesktopBridge(raw) : null;
 }

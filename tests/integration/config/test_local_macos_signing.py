@@ -14,6 +14,7 @@ import sys
 
 import pytest
 
+from tests.support.copies import unregister_macos_bundles
 from tests.support.signing_stand_ins import Mac
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,6 +39,13 @@ def fixture_app(tmp_path, mac):
 @pytest.mark.skipif(os.name != "posix", reason="file locks and signals of macOS")
 def test_local_builds_keep_identity_and_refuse_rotation(tmp_path):
     tmp_path = tmp_path.resolve()
+    try:
+        _run_local_builds_keep_identity_and_refuse_rotation(tmp_path)
+    finally:
+        unregister_macos_bundles(tmp_path)
+
+
+def _run_local_builds_keep_identity_and_refuse_rotation(tmp_path):
     mac = Mac(tmp_path)
     app = fixture_app(tmp_path, mac)
     state = tmp_path / "signing"

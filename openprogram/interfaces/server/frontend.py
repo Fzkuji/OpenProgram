@@ -159,12 +159,17 @@ async def watch_frontend(stop: asyncio.Event, on_change, *, interval: float = 2.
 _SOURCE_ROOTS = ("app", "components", "lib", "public", "package.json")
 
 _PRECOMPRESSED_MEDIA_TYPES = frozenset({
+    "application/font-sfnt",
     "application/gzip",
     "application/pdf",
+    "application/wasm",
     "application/x-7z-compressed",
     "application/x-gzip",
     "application/x-rar-compressed",
     "application/zip",
+    "font/collection",
+    "font/otf",
+    "font/ttf",
     "font/woff",
     "font/woff2",
     "image/avif",
@@ -360,6 +365,7 @@ def mount_frontend(app) -> None:
     import mimetypes
 
     from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
+    from openprogram.interfaces.server.owner_auth import is_local_office_host_request
     from openprogram.interfaces.server.ws_protocol import crosses_a_network
     from starlette.datastructures import Headers
     from starlette.middleware.gzip import (
@@ -384,7 +390,7 @@ def mount_frontend(app) -> None:
             if scope["type"] != "http" or (scope.get("path") or "").startswith("/_next/static/"):
                 await self.app(scope, receive, send)
                 return
-            if not crosses_a_network(scope):
+            if not crosses_a_network(scope) or is_local_office_host_request(scope):
                 await self.app(scope, receive, send)
                 return
             headers = Headers(scope=scope)
@@ -426,9 +432,13 @@ def mount_frontend(app) -> None:
     def _file_headers(path: Path) -> dict[str, str]:
         if path.suffix == ".html":
             return {"Cache-Control": "no-cache"}
-        if "/_next/static/" in path.as_posix():
+        posix = path.as_posix()
+        if "/_next/static/" in posix:
             # Content-hashed filenames — safe to cache forever.
             return {"Cache-Control": "public, max-age=31536000, immutable"}
+        if "/document-assets/pdfjs/" in posix or "/document-assets/licenses/" in posix:
+            # Pinned vendor PDF.js runtime, cmaps, WASM decoders and licenses.
+            return {"Cache-Control": "public, max-age=86400"}
         return {"Cache-Control": "no-cache"}
 
     def _stat_reg(path: Path) -> os.stat_result | None:
@@ -520,6 +530,14 @@ def mount_frontend(app) -> None:
                 return _cache_hit(html, html_st)
         return _spa_fallback_path(out, rel)
 
+    def _etag_matches(header_value: str, etag: str) -> bool:
+        if not header_value:
+            return False
+        if header_value.strip() == "*":
+            return True
+        bare = etag.removeprefix("W/").strip()
+        return any(item.strip().removeprefix("W/").strip() == bare for item in header_value.split(","))
+
     async def _file_response(
         path: Path,
         request: Request | None = None,
@@ -529,19 +547,34 @@ def mount_frontend(app) -> None:
         nonlocal _static_cache_bytes
         headers = _file_headers(path)
         media_type = mimetypes.guess_type(str(path))[0]
-        content_hashed = "/_next/static/" in path.as_posix()
+        posix = path.as_posix()
+        cacheable_static = (
+            "/_next/static/" in posix
+            or "/document-assets/pdfjs/" in posix
+            or "/document-assets/licenses/" in posix
+        )
         if request is not None and crosses_a_network(request.scope):
             stored = await asyncio.to_thread(_stored_encoding, path, request.headers.get("Accept-Encoding", ""))
             if stored is not None:
                 path, stat, coding = stored
                 headers = {**headers, "Content-Encoding": coding, "Vary": "Accept-Encoding"}
-        if request is not None and request.method == "GET" and content_hashed:
+        if request is not None and request.method in ("GET", "HEAD") and cacheable_static:
             if stat is None:
                 try:
                     stat = await asyncio.to_thread(path.stat)
                 except OSError:
                     stat = None
             if stat is not None and 0 < stat.st_size <= _cache_max_file_bytes:
+                etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+                headers = {**headers, "ETag": etag}
+                if _etag_matches(request.headers.get("if-none-match", ""), etag):
+                    return Response(status_code=304, headers=headers)
+                if request.method == "HEAD":
+                    return Response(
+                        status_code=200,
+                        media_type=media_type or "application/octet-stream",
+                        headers={**headers, "Content-Length": str(stat.st_size)},
+                    )
                 key = (str(path), stat.st_mtime_ns, stat.st_size)
                 payload = _static_cache.get(key)
                 if payload is not None:

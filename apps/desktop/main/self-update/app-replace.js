@@ -58,6 +58,7 @@ function writable(target) {
 // each mv is a rename on one drive.
 const POSIX_SWAP_SCRIPT = `
 pid="$1"; app="$2"; new="$3"; opener="$4"; marker="$5"; key="$6"; old="$app.replaced-$$"
+lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 i=0
 while kill -0 "$pid" 2>/dev/null; do
   sleep 0.2; i=$((i+1))
@@ -69,13 +70,16 @@ if [ -e "$new" ]; then
   # Use only the installed helper. Old bundles and unsupported volumes use the rollback path.
   swap="$app/Contents/Resources/seed/swap-app"
   if [ -d "$app" ] && [ -d "$new" ] && [ -x "$swap" ] && "$swap" "$new" "$app"; then
+    [ -x "$lsreg" ] && "$lsreg" -u "$new" >/dev/null 2>&1 || true
     rm -rf "$new"
     rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
     if [ -n "$marker" ]; then
       mkdir -p "$(dirname "$marker")" && printf '%s' "$key" > "$marker.tmp-$$" && mv -f "$marker.tmp-$$" "$marker"
     fi
   elif mv "$app" "$old"; then
+    [ -d "$new" ] && [ -x "$lsreg" ] && "$lsreg" -u "$new" >/dev/null 2>&1 || true
     if mv "$new" "$app"; then
+      [ -d "$old" ] && [ -x "$lsreg" ] && "$lsreg" -u "$old" >/dev/null 2>&1 || true
       rm -rf "$old"
       rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
       if [ -n "$marker" ]; then

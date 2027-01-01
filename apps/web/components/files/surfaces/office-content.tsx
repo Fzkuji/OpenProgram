@@ -8,7 +8,7 @@ import type { DocumentRequests } from "../preview/place-request";
 const OfficeFallbackPreview = lazy(() => import("../preview/office-fallback-preview").then((module) => ({ default: module.OfficeFallbackPreview })));
 
 /** What the file holds, read by the Worker; it works without ONLYOFFICE. */
-export function OfficeContent({ controller, bytes, path, earlier, place, pick, requests, asking, before }: {
+export function OfficeContent({ controller, bytes, path, earlier, place, pick, requests, asking, before, silentError }: {
   controller: DocumentController; bytes: Blob; path: string;
   /** `bytes` are an earlier version, not what the path holds now. */
   earlier?: boolean;
@@ -22,8 +22,10 @@ export function OfficeContent({ controller, bytes, path, earlier, place, pick, r
   asking?: boolean;
   /** The document before a change: what differs is marked. */
   before?: Blob;
+  /** Suppress loading skeletons and error alerts when shown underneath an opening editor. */
+  silentError?: boolean;
 }) {
-  const shown = { place, pick, asking, before, requests: earlier ? undefined : requests };
+  const shown = { place, pick, asking, before, silentError, requests: earlier ? undefined : requests };
   return <Suspense fallback={null}>
     {/* Edits that wait to be saved are in the bytes and not on disk. */}
     {earlier || !controller.identity || controller.hasLocalChanges?.() ? <OfficeFallbackPreview bytes={bytes} name={path} {...shown} /> : <OfficeFallbackPreview identity={controller.identity} {...shown} />}

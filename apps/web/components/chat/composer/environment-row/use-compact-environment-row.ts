@@ -4,11 +4,24 @@ import { useLayoutEffect, type RefObject } from "react";
 
 import { subscribeInterfaceView } from "@/lib/interface-view/store";
 import { isTouchPhone } from "@/lib/layout/phone";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const COMPACT_HYSTERESIS = 12;
 /** 0 full · 1 long labels capped, Local icon-only · 2 git branch names hidden
  *  · 3 every label hidden and the diff badge reduced to a dot (compact). */
 const MAX_LEVEL = 3;
+
+/** Read the row's border-box inline size directly from a ResizeObserverEntry
+ *  so resize callbacks never force a synchronous layout via `row.clientWidth`
+ *  when an earlier observer in the same turn mutated DOM elsewhere. */
+function observedInlineSize(entries: readonly ResizeObserverEntry[]): number | undefined {
+  const entry = entries[entries.length - 1];
+  if (!entry) return undefined;
+  const borderInline = entry.borderBoxSize?.[0]?.inlineSize;
+  if (typeof borderInline === "number") return Math.round(borderInline);
+  const contentWidth = entry.contentRect?.width;
+  return typeof contentWidth === "number" && contentWidth > 0 ? Math.round(contentWidth) : undefined;
+}
 
 /**
  * Squeeze the environment row one level at a time instead of switching
@@ -42,6 +55,7 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
     let frame = 0;
     let level = 0;
     let needs: number[] | null = null;
+    let dirtyWhileMoving = false;
 
     // Writes only what differs: an attribute set to its own value still
     // reaches every MutationObserver on the page.
@@ -101,16 +115,28 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
       return MAX_LEVEL;
     };
 
-    const fit = () => {
-      const available = row.clientWidth;
+    const fit = (observedWidth?: number) => {
+      const available = observedWidth ?? row.clientWidth;
       if (available <= 0) return;
-      needs ??= measureNeeds();
+      if (!needs) {
+        // Never toggle data-measuring + 3 synchronous forced layouts mid-rail
+        // motion; defer until the rail settles.
+        if (railsMoving()) {
+          dirtyWhileMoving = true;
+          return;
+        }
+        needs = measureNeeds();
+      }
       const next = choose(available, needs);
       if (next === level) return;
       level = next;
       apply(level);
     };
     const later = () => {
+      if (railsMoving()) {
+        dirtyWhileMoving = true;
+        return;
+      }
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; fit(); });
     };
     const measure = () => {
@@ -118,15 +144,16 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
       later();
     };
     // Needs not measured yet (new content, or a row that had no width) are
-    // measured in a frame; known needs are compared right here.
-    const resized = () => {
-      if (needs) fit();
+    // measured in a frame; known needs are compared right here using the
+    // entry's observed width without forcing a layout read.
+    const resized = (entries: ResizeObserverEntry[]) => {
+      if (needs) fit(observedInlineSize(entries));
       else later();
     };
 
     const resizeObserver =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resized);
-    resizeObserver?.observe(row);
+    resizeObserver?.observe(row, { box: "border-box" });
 
     const mutationObserver =
       typeof MutationObserver === "undefined"
@@ -144,7 +171,13 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
     measure();
     // The simple view leaves chips out by style alone.
     const stopFollowingView = subscribeInterfaceView(measure);
+    const offMotion = onRailMotionChange(() => {
+      if (railsMoving() || !dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      later();
+    });
     return () => {
+      offMotion();
       stopFollowingView();
       cancelAnimationFrame(frame);
       resizeObserver?.disconnect();

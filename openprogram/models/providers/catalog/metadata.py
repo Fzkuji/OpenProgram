@@ -231,7 +231,7 @@ def _static_apis_for(provider_id: str) -> set[str]:
         return set()
 
 
-def default_api_for(provider_id: str) -> str | None:
+def default_api_for(provider_id: str, *, pcfg: dict[str, Any] | None = None) -> str | None:
     """Registered ``api`` id a provider's fetched/custom models dispatch
     through. **Derived**, not hand-maintained per provider, so a fetched
     row always routes the same way as that provider's static rows and
@@ -244,7 +244,9 @@ def default_api_for(provider_id: str) -> str | None:
       2. A manual override (``PROVIDER_DEFAULT_API``) — kept only for
          the irreducible cases: multi-api providers that need a routing
          choice, or community providers with no static row.
-      3. Community heuristic: an Anthropic-compatible endpoint
+      3. Custom provider config ``api`` (passed via ``pcfg`` when the caller
+         already read config, or read from config otherwise).
+      4. Community heuristic: an Anthropic-compatible endpoint
          conventionally lives at ``…/anthropic[/v1]``. Detect it from the
          community base so a NEW Anthropic-wire provider works with zero
          code — the same gap that silently broke MiniMax's Token-Plan
@@ -257,6 +259,18 @@ def default_api_for(provider_id: str) -> str | None:
         return next(iter(apis))
     if provider_id in PROVIDER_DEFAULT_API:
         return PROVIDER_DEFAULT_API[provider_id]
+    if pcfg is not None:
+        cfg_api = pcfg.get("api")
+        if isinstance(cfg_api, str) and cfg_api:
+            return cfg_api
+    else:
+        try:
+            from ..settings.config_read import read_providers_config
+            loaded = read_providers_config().get(provider_id)
+            if isinstance(loaded, dict) and isinstance(loaded.get("api"), str) and loaded["api"]:
+                return loaded["api"]
+        except Exception:
+            _logger.debug("config api lookup unavailable for %s", provider_id, exc_info=True)
     base = (default_base_url_for(provider_id) or "").rstrip("/")
     if base.endswith("/anthropic") or base.endswith("/anthropic/v1"):
         return "anthropic-messages"

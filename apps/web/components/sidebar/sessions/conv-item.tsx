@@ -99,7 +99,7 @@ function ConvItem({
   /** What to call that computer where Settings does not list it. */
   machineName?: string;
 }) {
-  const { t, text } = useTranslation();
+  const { text } = useTranslation();
   // What a screen reader hears for the row: the logo is decorative, so a
   // channel chat names its app in words ("WeChat: title").
   const spoken = conv.channel ? `${channelBrand(conv.channel)}: ${label}` : label;
@@ -211,54 +211,7 @@ function ConvItem({
   }
 
   function openMenu(event: React.MouseEvent<HTMLElement>) {
-    if (bulk) {
-      menu.show(event, [
-        ...(bulk.projects && bulk.onMoveToProject && bulk.projects.length > 0
-          ? [{
-              id: "bulk-project",
-              label: t("sidebar.move_to_project"),
-              children: bulk.projects.map((project) => ({
-                id: `bulk-project:${project.id}`,
-                label: project.name,
-                onSelect: () => bulk.onMoveToProject?.(project.id),
-              })),
-            }]
-          : []),
-        { id: "bulk-archive", label: t("sidebar.archive"), separatorBefore: !!(bulk.projects && bulk.projects.length > 0), onSelect: bulk.onArchive },
-        ...(bulk.onDelete
-          ? [{ id: "bulk-delete", label: t("sidebar.delete"), onSelect: bulk.onDelete }]
-          : []),
-        { id: "bulk-clear", label: text("Clear selection", "取消选择"), separatorBefore: true, onSelect: bulk.onClear },
-      ]);
-      return;
-    }
-    menu.show(event, [
-      { id: "rename", label: t("sidebar.rename"), onSelect: startRename },
-      { id: "auto-rename", label: t("sidebar.auto_rename"), onSelect: onAutoRename },
-      { id: "pin", label: t(conv.pinned ? "sidebar.unpin" : "sidebar.pin"), onSelect: onTogglePin },
-      ...(projects && onMoveToProject && projects.length > 0
-        ? [{
-            id: "project",
-            label: t("sidebar.move_to_project"),
-            separatorBefore: true,
-            children: projects.map((project) => ({
-              id: `project:${project.id}`,
-              label: project.name,
-              onSelect: () => onMoveToProject(project.id),
-            })),
-          }]
-        : []),
-      { id: "copy", label: t("sidebar.copy_link"), separatorBefore: true, onSelect: onCopyLink },
-      ...(onShare ? [{ id: "share", label: t("sidebar.share"), onSelect: onShare }] : []),
-      { id: "export", label: t("sidebar.export"), children: [
-        { id: "export-md", label: t("sidebar.export_markdown"), onSelect: () => onExport("md") },
-        { id: "export-html", label: t("sidebar.export_html"), onSelect: () => onExport("html") },
-        { id: "export-pdf", label: t("sidebar.export_pdf"), onSelect: () => onExport("pdf") },
-      ] },
-      ...(onSaveRoutine ? [{ id: "routine", label: t("sidebar.save_routine"), onSelect: onSaveRoutine }] : []),
-      { id: "archive", label: t(conv.archived ? "sidebar.unarchive" : "sidebar.archive"), separatorBefore: true, onSelect: onToggleArchive },
-      { id: "delete", label: t("sidebar.delete"), onSelect: onDelete },
-    ]);
+    menu.show(event, []);
   }
 
   const title = (
@@ -278,130 +231,130 @@ function ConvItem({
   const agent = conv.harness ? agentName(conv.harness) ?? conv.harness : null;
 
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={menu.onOpenChange} modal={false}>
-      <div
-        ref={rowRef}
-        data-conv-row={conv.id}
-        data-flip={`chat:${conv.id}`}
-        // The middle of the state mark's slot in a card: 8px in, 16px wide.
-        data-flip-mark="16"
-        className={`${base} ${colorCls} ${stateCls}`}
-        // Two lines: the row grows to fit them.
-        style={activity ? { height: "auto", alignItems: "flex-start" } : undefined}
-        /* The row is a div (the marquee/mask layering and the nested ⋮
-           trigger rule out a real <button>), so it needs the button role
-           plus explicit keyboard activation to be reachable at all.
-           While renaming, the inner <input> owns the keyboard — drop the
-           role and the tab stop so Tab/Enter go to the text field. */
-        role={renaming ? undefined : "button"}
-        tabIndex={renaming ? undefined : 0}
-        aria-current={active ? "true" : undefined}
-        data-selected={selected ? "true" : undefined}
-        // list-row.css: the title fades early while the row's menu is open.
-        data-menu-open={menuOpen ? "" : undefined}
-        onKeyDown={renaming ? undefined : event => { if (event.target === event.currentTarget) activateOnKey(onClick)(event); }}
-        {...keyFocus}
-        {...(renaming ? {} : dragProps)}
-        onClick={renaming ? undefined : (event) => {
-          // A release that ended a drag is not a click on the chat.
-          dragProps?.onClick?.(event);
-          if (!event.defaultPrevented) {
-            onClick(event);
-          }
-        }}
-        // A middle press would start autoscroll; its click opens a new tab.
-        onMouseDown={renaming || !onOpenInNewTab ? dragProps?.onMouseDown : (event) => {
-          if (event.button === 1) event.preventDefault();
-          dragProps?.onMouseDown?.(event);
-        }}
-        onAuxClick={renaming || !onOpenInNewTab ? undefined : (event) => {
-          if (event.button !== 1) return;
-          event.preventDefault();
-          onOpenInNewTab();
-        }}
-        onMouseEnter={renaming ? undefined : measureMarquee}
-        onMouseLeave={stopMarquee}
-        // Double-click renames in place, as Finder and the Claude app do;
-        // the two clicks before it have already opened the chat.
-        onDoubleClick={renaming ? undefined : (event) => {
-          if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
-          event.preventDefault();
-          startRename();
-        }}
-        onContextMenu={openMenu}
-        /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
-           原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */
-      >
-        {active && !selected ? (
-          <ActivePill
-            layoutId="sidebar-session-active"
-            className={running ? "bg-transparent" : "bg-bg-selected"}
-          >
-            {running ? <RunningGlow /> : null}
-          </ActivePill>
-        ) : null}
-        {/* Leading status marker (Claude-Code-style). Pinned or not, a chat
-            has the same mark: the Pinned group says that it is.
-            The marker's 16px-wide slot is the SAME width as the
-            nav rows' icon slot (sidebarNavIconClass) — so with the row's
-            12px gap the conversation title lines up at the exact same
-            left indent as New chat / Functions / … above. */}
-          {wrapMarker(!!activity, <StatusMarker state={conversationState(conv, running)} />)}
+    <div
+      ref={rowRef}
+      data-conv-row={conv.id}
+      data-flip={`chat:${conv.id}`}
+      // The middle of the state mark's slot in a card: 8px in, 16px wide.
+      data-flip-mark="16"
+      className={`${base} ${colorCls} ${stateCls}`}
+      // Two lines: the row grows to fit them.
+      style={activity ? { height: "auto", alignItems: "flex-start" } : undefined}
+      /* The row is a div (the marquee/mask layering and the nested ⋮
+         trigger rule out a real <button>), so it needs the button role
+         plus explicit keyboard activation to be reachable at all.
+         While renaming, the inner <input> owns the keyboard — drop the
+         role and the tab stop so Tab/Enter go to the text field. */
+      role={renaming ? undefined : "button"}
+      tabIndex={renaming ? undefined : 0}
+      aria-current={active ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+      // list-row.css: the title fades early while the row's menu is open.
+      data-menu-open={menuOpen ? "" : undefined}
+      onKeyDown={renaming ? undefined : event => { if (event.target === event.currentTarget) activateOnKey(onClick)(event); }}
+      {...keyFocus}
+      {...(renaming ? {} : dragProps)}
+      onClick={renaming ? undefined : (event) => {
+        // A release that ended a drag is not a click on the chat.
+        dragProps?.onClick?.(event);
+        if (!event.defaultPrevented) {
+          onClick(event);
+        }
+      }}
+      // A middle press would start autoscroll; its click opens a new tab.
+      onMouseDown={renaming || !onOpenInNewTab ? dragProps?.onMouseDown : (event) => {
+        if (event.button === 1) event.preventDefault();
+        dragProps?.onMouseDown?.(event);
+      }}
+      onAuxClick={renaming || !onOpenInNewTab ? undefined : (event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        onOpenInNewTab();
+      }}
+      onMouseEnter={renaming ? undefined : measureMarquee}
+      onMouseLeave={stopMarquee}
+      // Double-click renames in place, as Finder and the Claude app do;
+      // the two clicks before it have already opened the chat.
+      onDoubleClick={renaming ? undefined : (event) => {
+        if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        startRename();
+      }}
+      onContextMenu={openMenu}
+      /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
+         原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */
+    >
+      {active && !selected ? (
+        <ActivePill
+          layoutId="sidebar-session-active"
+          className={running ? "bg-transparent" : "bg-bg-selected"}
+        >
+          {running ? <RunningGlow /> : null}
+        </ActivePill>
+      ) : null}
+      {/* Leading status marker (Claude-Code-style). Pinned or not, a chat
+          has the same mark: the Pinned group says that it is.
+          The marker's 16px-wide slot is the SAME width as the
+          nav rows' icon slot (sidebarNavIconClass) — so with the row's
+          12px gap the conversation title lines up at the exact same
+          left indent as New chat / Functions / … above. */}
+      {wrapMarker(!!activity, <StatusMarker state={conversationState(conv, running)} />)}
 
-        {renaming ? (
-          <input
-            ref={inputRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onClick={(e) => e.stopPropagation()}
-            onBlur={commitRename}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); commitRename(); }
-              else if (e.key === "Escape") { e.preventDefault(); setRenaming(false); }
-            }}
-            className="flex-1 min-w-0 rounded-md border border-accent-orange
-              bg-bg-input px-[6px] py-[2px] text-fs-base leading-[18px]
-              text-text-bright outline-none"
-          />
-        ) : (
-          // A channel chat's brand logo stands where the title starts and
-          // the title follows 6px later; the logo stays put while a long
-          // title scrolls.
-          withDetail(activity, conv.channel ? <span className="flex min-w-0 flex-1 items-center gap-[6px]">
-            <span className="sr-only">{channelBrand(conv.channel)}: </span>
-            <ChannelLogo channel={conv.channel} size={14} />
-            {title}
-          </span> : title, machineId, machineName)
-        )}
-        {machineId && !activity && !renaming ? (
-          <RowMachine id={machineId} name={machineName} />
-        ) : null}
-        {/* The ⋯ takes the place of the agent's mark, so nothing beside it moves.
-            A row with a computer and no agent keeps that place free. */}
-        {machineId && !agent && !activity && !renaming ? <span aria-hidden="true" className="w-[14px] shrink-0" data-action-place="" /> : null}
-        {agent && !activity ? (
-          // The agent the chat runs in, by its own logo at the row's end
-          // (T3 Code's provider mark); it steps aside for the ⋯ button on hover.
-          <AgentMark
-            harness={conv.harness}
-            size={14}
-            fit="contain"
-            attributes={{ "data-flip-end": "" }}
-            className={`transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0${menuOpen ? " opacity-0" : ""}`}
-          />
-        ) : null}
-        {activity ? (
-          // The time steps aside for the ⋯ button on hover.
-          <span data-flip-end="" className="shrink-0 self-center text-fs-xs leading-[16px] text-text-muted
-            transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
-            style={menuOpen ? { opacity: 0 } : undefined}>
-            {activity.time}
-          </span>
-        ) : null}
+      {renaming ? (
+        <input
+          ref={inputRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); commitRename(); }
+            else if (e.key === "Escape") { e.preventDefault(); setRenaming(false); }
+          }}
+          className="flex-1 min-w-0 rounded-md border border-accent-orange
+            bg-bg-input px-[6px] py-[2px] text-fs-base leading-[18px]
+            text-text-bright outline-none"
+        />
+      ) : (
+        // A channel chat's brand logo stands where the title starts and
+        // the title follows 6px later; the logo stays put while a long
+        // title scrolls.
+        withDetail(activity, conv.channel ? <span className="flex min-w-0 flex-1 items-center gap-[6px]">
+          <span className="sr-only">{channelBrand(conv.channel)}: </span>
+          <ChannelLogo channel={conv.channel} size={14} />
+          {title}
+        </span> : title, machineId, machineName)
+      )}
+      {machineId && !activity && !renaming ? (
+        <RowMachine id={machineId} name={machineName} />
+      ) : null}
+      {/* The ⋯ takes the place of the agent's mark, so nothing beside it moves.
+          A row with a computer and no agent keeps that place free. */}
+      {machineId && !agent && !activity && !renaming ? <span aria-hidden="true" className="w-[14px] shrink-0" data-action-place="" /> : null}
+      {agent && !activity ? (
+        // The agent the chat runs in, by its own logo at the row's end
+        // (T3 Code's provider mark); it steps aside for the ⋯ button on hover.
+        <AgentMark
+          harness={conv.harness}
+          size={14}
+          fit="contain"
+          attributes={{ "data-flip-end": "" }}
+          className={`transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0${menuOpen ? " opacity-0" : ""}`}
+        />
+      ) : null}
+      {activity ? (
+        // The time steps aside for the ⋯ button on hover.
+        <span data-flip-end="" className="shrink-0 self-center text-fs-xs leading-[16px] text-text-muted
+          transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
+          style={menuOpen ? { opacity: 0 } : undefined}>
+          {activity.time}
+        </span>
+      ) : null}
 
-        {/* The real button below stays keyboard accessible. Only an open
-            menu needs a second anchor at its click point inside the row. */}
-        {menuOpen ? (
+      {/* Lazy-mount Radix DropdownMenu + ConvMenu only while this row's menu
+          is actually open so idle rows carry zero menu/popper/hook overhead. */}
+      {menuOpen ? (
+        <DropdownMenu open onOpenChange={menu.onOpenChange} modal={false}>
           <DropdownMenuTrigger asChild>
             <span
               aria-hidden="true"
@@ -410,55 +363,54 @@ function ConvItem({
               style={menuAnchorStyle(menu.point, rowRef.current)}
             />
           </DropdownMenuTrigger>
-        ) : null}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (menuOpen) menu.close(); else openMenu(e);
-            }}
-            /* Was "Filter & sort" — that's the Recents header's button,
-               not this row's. This one opens the conversation menu. */
-            aria-label={text(`Options for ${spoken}`, `${spoken} 的操作`)}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            /* 4px from the visible row edge on every side (a 22px button in a
-               30px row, accounting for .ui-list-item's 1px transparent border),
-               and 6px concentric corners (10px outer - 4px inset). */
-            className="ui-list-item-action ui-list-item-action-slot absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
-              items-center justify-center text-text-muted
-              opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
-              group-hover:opacity-100 group-hover:pointer-events-auto
-              group-data-[key-focus]:opacity-100 group-data-[key-focus]:pointer-events-auto
-              focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
-              data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
-              data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
-              hover:bg-bg-selected hover:text-text-bright"
-            data-state={menuOpen ? "open" : "closed"}
-          >
-            {/* The same ⋯ at the same size as the project row's. */}
-            <MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON} aria-hidden="true" />
-          </button>
-      </div>
-
-        {bulk ? <BulkConvMenu {...bulk} groups={groups} onClose={menu.close} /> : <ConvMenu
-          conv={conv}
-          groups={groups}
-          onRename={startRename}
-          onAutoRename={onAutoRename}
-          onTogglePin={onTogglePin}
-          onToggleArchive={onToggleArchive}
-          onMoveToGroup={onMoveToGroup}
-          projects={projects}
-          onMoveToProject={onMoveToProject}
-          onCopyLink={onCopyLink}
-          onExport={onExport}
-          onShare={onShare}
-          onSaveRoutine={onSaveRoutine}
-          onDelete={onDelete}
-          onClose={menu.close}
-        />}
-    </DropdownMenu>
+          {bulk ? <BulkConvMenu {...bulk} groups={groups} onClose={menu.close} /> : <ConvMenu
+            conv={conv}
+            groups={groups}
+            onRename={startRename}
+            onAutoRename={onAutoRename}
+            onTogglePin={onTogglePin}
+            onToggleArchive={onToggleArchive}
+            onMoveToGroup={onMoveToGroup}
+            projects={projects}
+            onMoveToProject={onMoveToProject}
+            onCopyLink={onCopyLink}
+            onExport={onExport}
+            onShare={onShare}
+            onSaveRoutine={onSaveRoutine}
+            onDelete={onDelete}
+            onClose={menu.close}
+          />}
+        </DropdownMenu>
+      ) : null}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (menuOpen) menu.close(); else openMenu(e);
+        }}
+        /* Was "Filter & sort" — that's the Recents header's button,
+           not this row's. This one opens the conversation menu. */
+        aria-label={text(`Options for ${spoken}`, `${spoken} 的操作`)}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        /* 4px from the visible row edge on every side (a 22px button in a
+           30px row, accounting for .ui-list-item's 1px transparent border),
+           and 6px concentric corners (10px outer - 4px inset). */
+        className="ui-list-item-action ui-list-item-action-slot absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
+          items-center justify-center text-text-muted
+          opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
+          group-hover:opacity-100 group-hover:pointer-events-auto
+          group-data-[key-focus]:opacity-100 group-data-[key-focus]:pointer-events-auto
+          focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
+          data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
+          data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
+          hover:bg-bg-selected hover:text-text-bright"
+        data-state={menuOpen ? "open" : "closed"}
+      >
+        {/* The same ⋯ at the same size as the project row's. */}
+        <MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON} aria-hidden="true" />
+      </button>
+    </div>
   );
 }
 

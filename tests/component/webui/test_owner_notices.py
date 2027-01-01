@@ -182,3 +182,106 @@ def test_only_a_window_that_is_not_hidden_has_a_conversation_on_screen(monkeypat
     monkeypatch.setattr(server, "_ws_connections", windows)
     assert [name for name in ("open", "beside", "phone", "hidden", "other", "") if owner_notices._on_screen(name)] \
         == ["open", "beside", "phone"]
+
+
+def test_post_desktop_notice_requires_local_owner_and_delivers_bilingual_urgent_notice(told, app):
+    server = FastAPI()
+    desktop_notices.register(server)
+    client = owner_client(server)
+
+    # Empty body rejected with 400
+    assert client.post("/api/desktop/notices", json={"title": "OpenProgram", "body": "   "}).status_code == 400
+
+    # Delivered urgently to the connected desktop App without diverting to phones
+    told.phones = True
+    response = client.post("/api/desktop/notices", json={
+        "title": "OpenProgram v1.18.1",
+        "body": {
+            "en": "v1.18.1 is live; installed Apps will prompt to update within an hour.",
+            "zh": "v1.18.1 已发布，用户的 App 一小时内会提示更新",
+        },
+        "kind": "report",
+        "key": "release:announce:v1.18.1:published",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "ok": True,
+        "key": "release:announce:v1.18.1:published",
+        "desktop_connected": True,
+    }
+    settle()
+
+    # Duplicate key is deduplicated
+    dup = client.post("/api/desktop/notices", json={
+        "title": "OpenProgram v1.18.1",
+        "body": "Duplicate",
+        "key": "release:announce:v1.18.1:published",
+    })
+    assert dup.status_code == 200
+    settle()
+
+    assert len(app.heard) == 1
+    [notice] = app.heard
+    assert notice["title"] == {"en": "OpenProgram v1.18.1", "zh": "OpenProgram v1.18.1"}
+    assert notice["body"] == {
+        "en": "v1.18.1 is live; installed Apps will prompt to update within an hour.",
+        "zh": "v1.18.1 已发布，用户的 App 一小时内会提示更新",
+    }
+    assert notice["session_id"] == ""
+    assert notice["urgent"] is True
+    assert notice["phones"] is False
+    assert told.went == []
+
+    # Plain string body with empty key generates a unique key each call
+    first = client.post("/api/desktop/notices", json={"body": "Build done"})
+    second = client.post("/api/desktop/notices", json={"body": "Build done"})
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["key"] != second.json()["key"]
+    settle()
+    assert len(app.heard) == 3
+
+
+def test_post_desktop_notice_rejects_remote_caller_and_never_uses_osascript_when_app_is_closed(
+    told, monkeypatch, _no_system_notifications,
+):
+    from openprogram.runtime.scheduler import reminders
+
+    server = FastAPI()
+    desktop_notices.register(server)
+    assert owner_client(server).post("/api/desktop/notices", json={"body": "Hello"}).status_code == 403
+
+    monkeypatch.setattr("openprogram.interfaces.server.owner_auth.require_local_owner_request", lambda *_a, **_k: None)
+    system_calls = []
+    monkeypatch.setattr(
+        owner_notices,
+        "_system_notify",
+        lambda title, body, session_id, *, allow_script_fallback=True: system_calls.append(
+            (title, body, session_id, allow_script_fallback)
+        ),
+    )
+
+    response = owner_client(server).post("/api/desktop/notices", json={
+        "title": "OpenProgram v1.18.1",
+        "body": "v1.18.1 已发布",
+        "key": "release:closed-app",
+    })
+    assert response.status_code == 200
+    assert response.json()["desktop_connected"] is False
+    settle()
+    assert system_calls == [("OpenProgram v1.18.1", "v1.18.1 已发布", "", False)]
+
+    # Verify reminders.system_notify(..., allow_script_fallback=False) never invokes osascript on macOS
+    monkeypatch.setattr(reminders.sys, "platform", "darwin")
+    spawned = []
+    monkeypatch.setattr(reminders.subprocess, "run", lambda *a, **kw: spawned.append((a, kw)))
+    monkeypatch.setattr(reminders, "_bundle_notify", lambda title, message: False)
+    assert _no_system_notifications.system_notify(
+        "OpenProgram v1.18.1", "v1.18.1 已发布", allow_script_fallback=False,
+    ) is False
+    assert spawned == []
+
+    monkeypatch.setattr(reminders, "_bundle_notify", lambda title, message: True)
+    assert _no_system_notifications.system_notify(
+        "OpenProgram v1.18.1", "v1.18.1 已发布", allow_script_fallback=False,
+    ) is True
+    assert spawned == []

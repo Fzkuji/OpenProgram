@@ -874,6 +874,15 @@ def _attach_anthropic_files(messages: list[dict[str, Any]], files: Any) -> bool:
     return True
 
 
+def _local_anthropic_base_url(provider_id: str) -> tuple[bool, str | None]:
+    """Return ``(is_local, resolved_base_url)`` outside the async stream body."""
+    from ...catalog.local import is_local_provider
+    if not is_local_provider(provider_id):
+        return False, None
+    from ...settings.storage import _resolve_base_url
+    return True, _resolve_base_url(provider_id)
+
+
 def _build_client(
     model: Model,
     api_key: str,
@@ -890,6 +899,7 @@ def _build_client(
     files_api: bool = False,
     structured_output: bool = False,
     mid_conversation_output_config: bool = False,
+    omit_api_key: bool = False,
 ) -> tuple["anthropic.AsyncAnthropic", bool]:
     """
     Build the Anthropic async client with appropriate headers.
@@ -905,8 +915,9 @@ def _build_client(
     Returns (client, is_oauth_token).
     """
     _anthropic = _sdk()
-    from openprogram.models.auth.provider_policy import require_api_key
-    require_api_key(api_key, is_subscription=bool(is_oauth_override))
+    if not omit_api_key:
+        from openprogram.models.auth.provider_policy import require_api_key
+        require_api_key(api_key, is_subscription=bool(is_oauth_override))
     is_oauth = False
     base_url = base_url_override \
         or getattr(model, "base_url", None) or getattr(model, "baseUrl", None)
@@ -952,8 +963,8 @@ def _build_client(
     # failure once, so a 429 is not retried on the same key behind their back.
     sdk_max_retries = 0
 
-    # Regular API key auth
-    default_headers = {
+    # Regular API key auth (local Anthropic-compatible endpoints may omit x-api-key)
+    default_headers: dict[str, Any] = {
         "accept": "application/json",
         "anthropic-beta": ",".join(beta_features),
         **model_headers,
@@ -1718,6 +1729,13 @@ async def stream_simple(
     # own base URL and headers win over the catalogue's.
     _conn = getattr(opts, "credential", None)
     api_key = opts.api_key or ""
+    _omit_local_key = False
+    _is_local, _local_base_url = await asyncio.to_thread(_local_anthropic_base_url, model.provider)
+    if _is_local and not api_key:
+        # Sentinel prevents the Anthropic SDK from falling back to ANTHROPIC_API_KEY,
+        # while extra_headers omits the X-Api-Key header on the wire.
+        api_key = "openprogram-local-no-key"
+        _omit_local_key = True
     if not api_key:
         # No credential anywhere — fail precisely instead of sending an
         # empty x-api-key header (a misleading upstream 401).
@@ -1734,9 +1752,11 @@ async def stream_simple(
             model=model.id,
         )
 
-    is_oauth = (_conn.kind in ("oauth", "device_code", "import")) if _conn else _is_oauth_token(api_key)
+    is_oauth = (_conn.kind in ("oauth", "device_code", "import")) if _conn else (False if _omit_local_key else _is_oauth_token(api_key))
     base_url = (_conn.base_url if _conn and _conn.base_url else None) \
         or getattr(model, "base_url", None) or getattr(model, "baseUrl", None)
+    if _is_local and _local_base_url:
+        base_url = _local_base_url
     from openprogram.models.providers.settings.cache_spec import with_lifetime_setting
     retention = with_lifetime_setting(getattr(opts, "cache_retention", None))
     cache_control = _get_cache_control(base_url, retention)
@@ -1841,6 +1861,7 @@ async def stream_simple(
             options_headers=_merged_headers or None,
             is_oauth_override=is_oauth,
             base_url_override=base_url,
+            omit_api_key=_omit_local_key,
         )
 
         messages, transformed_context = _request_messages(
@@ -1866,6 +1887,8 @@ async def stream_simple(
             "max_tokens": max_tokens,
             # Note: "stream": True is NOT passed to client.messages.stream() — the method itself streams
         }
+        if _omit_local_key:
+            req_params["extra_headers"] = {"X-Api-Key": _sdk().Omit()}
 
         if _fast:
             # SDK 不认识 speed 这个字段，走 extra_body 直入请求体。

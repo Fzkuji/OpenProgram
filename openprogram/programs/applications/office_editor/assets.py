@@ -4,10 +4,13 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat as stat_mod
 import tempfile
+import threading
 import json
 import re
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from pathlib import Path
 from openprogram.host._platform.filesystem import (
     make_staging_directory, move_folder, replace_file, sync_directory,
@@ -37,13 +40,44 @@ class OfficeAssetPack:
     assets: dict[str, tuple[int, str, int, int]]
     available: bool = True
     unavailable_reason: str | None = None
+    resolved_paths: dict[str, Path] = field(default_factory=dict)
+    br_siblings: dict[str, str] = field(default_factory=dict)
+    verified: set[str] = field(default_factory=set)
+    _verify_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _csp_cache: dict[tuple[str, str], str] = field(default_factory=dict, repr=False, compare=False)
+    _body_cache: OrderedDict[str, tuple[tuple[int, int, int], bytes]] = field(
+        default_factory=OrderedDict, repr=False, compare=False
+    )
+    _body_cache_bytes: int = field(default=0, repr=False, compare=False)
 
     @classmethod
     def unavailable_pack(cls, root: Path, reason: str) -> "OfficeAssetPack":
         return cls(root, {}, b"", b"", {}, False, reason)
 
+    def ensure_verified(self, relative: str, fd: int, expected_digest: str) -> bool:
+        """Verify an asset's SHA-256 once before serving if it was deferred at load."""
+        if relative in self.verified:
+            return True
+        with self._verify_lock:
+            if relative in self.verified:
+                return True
+            hasher = hashlib.sha256()
+            offset = 0
+            while True:
+                chunk = os.pread(fd, 1024 * 1024, offset) if hasattr(os, "pread") else os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                offset += len(chunk)
+            if not hasattr(os, "pread"):
+                os.lseek(fd, 0, os.SEEK_SET)
+            if hasher.hexdigest() != expected_digest:
+                return False
+            self.verified.add(relative)
+            return True
+
     @classmethod
-    def from_root(cls, root: Path) -> "OfficeAssetPack":
+    def from_root(cls, root: Path, *, verify_contents: bool = True) -> "OfficeAssetPack":
         root = Path(root).absolute()
         try:
             if root.is_symlink():
@@ -88,6 +122,13 @@ class OfficeAssetPack:
             if not isinstance(manifest["assets"], list) or len(manifest["assets"]) > MAX_ASSETS or not isinstance(manifest["licenses"], list) or len(manifest["licenses"]) > MAX_LICENSES:
                 raise ValueError("invalid Office asset manifest collections")
             assets: dict[str, tuple[int, str, int, int]] = {}
+            resolved_paths: dict[str, Path] = {}
+            verified: set[str] = set()
+            root_resolved = root.resolve()
+            root_str = str(root)
+            root_resolved_str = str(root_resolved)
+            checked_dirs: set[str] = {root_str}
+            eager_verify = _BOOTSTRAP | {"npm/public-api.js"}
             for item in manifest["assets"]:
                 if not isinstance(item, dict) or not isinstance(item.get("path"), str):
                     raise ValueError("invalid Office asset entry")
@@ -98,27 +139,40 @@ class OfficeAssetPack:
                 size = item.get("bytes")
                 if path in assets or type(size) is not int or size < 0 or not isinstance(item.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]):
                     raise ValueError("invalid or duplicate Office asset entry")
-                target = _contained_file(root, path)
-                if target is None:
+                found = _contained_file_stat(root_str, root_resolved_str, path, checked_dirs)
+                if found is None:
                     raise ValueError("Office asset unavailable")
-                content_size = target.stat().st_size
+                target_str, stat = found
+                content_size = stat.st_size
                 if content_size != size:
                     raise ValueError("Office asset size mismatch")
-                hasher = hashlib.sha256()
-                with target.open("rb") as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        hasher.update(chunk)
-                digest = hasher.hexdigest()
-                if digest != item["sha256"]:
-                    raise ValueError("Office asset digest mismatch")
-                stat = target.stat()
+                digest = item["sha256"]
+                if verify_contents or path in eager_verify:
+                    hasher = hashlib.sha256()
+                    with open(target_str, "rb") as handle:
+                        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                            hasher.update(chunk)
+                    if hasher.hexdigest() != digest:
+                        raise ValueError("Office asset digest mismatch")
+                    verified.add(path)
                 assets[path] = (content_size, digest, stat.st_mtime_ns, stat.st_ino)
+                resolved_paths[path] = Path(target_str)
             if not _BOOTSTRAP.issubset(assets):
                 raise ValueError("Office asset manifest omits bootstrap resource")
             for license_path in manifest["licenses"]:
-                if not isinstance(license_path, str) or _contained_file(root, _safe_relative(license_path)) is None:
+                if not isinstance(license_path, str) or _contained_file_stat(root_str, root_resolved_str, _safe_relative(license_path), checked_dirs) is None:
                     raise ValueError("invalid Office asset license")
-            return cls(root, manifest, raw, runtime_raw, assets)
+            br_siblings = {
+                name[:-3]: name
+                for name in assets
+                if name.endswith(".br") and name[:-3] in assets
+            }
+            return cls(
+                root, manifest, raw, runtime_raw, assets,
+                resolved_paths=resolved_paths,
+                br_siblings=br_siblings,
+                verified=verified,
+            )
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return cls.unavailable_pack(root, "invalid Office asset pack")
 
@@ -132,17 +186,41 @@ def _safe_relative(value: str) -> str:
     return value
 
 
+def _contained_file_stat(
+    root_str: str,
+    root_resolved_str: str,
+    relative: str,
+    checked_dirs: set[str],
+) -> tuple[str, os.stat_result] | None:
+    """Verify containment without symlinks in a single ``os.lstat`` per leaf."""
+    try:
+        current = root_str
+        parts = relative.split("/")
+        for part in parts[:-1]:
+            current = os.path.join(current, part)
+            if current not in checked_dirs:
+                st_dir = os.lstat(current)
+                if not stat_mod.S_ISDIR(st_dir.st_mode):
+                    return None
+                checked_dirs.add(current)
+        leaf = os.path.join(current, parts[-1])
+        st = os.lstat(leaf)
+        if not stat_mod.S_ISREG(st.st_mode):
+            return None
+        target = os.path.join(root_resolved_str, *parts)
+        return target, st
+    except (OSError, ValueError):
+        return None
+
+
 def _contained_file(root: Path, relative: str) -> Path | None:
     try:
-        target = (root / relative).resolve(strict=True)
-        if not target.is_file() or target.is_symlink() or not target.is_relative_to(root.resolve()):
+        root_str = str(root)
+        root_st = os.lstat(root_str)
+        if not stat_mod.S_ISDIR(root_st.st_mode):
             return None
-        current = root
-        for part in relative.split("/"):
-            current = current / part
-            if current.is_symlink():
-                return None
-        return target
+        found = _contained_file_stat(root_str, str(root.resolve()), relative, {root_str})
+        return Path(found[0]) if found is not None else None
     except (OSError, ValueError):
         return None
 
@@ -190,8 +268,8 @@ def remove_office_packs() -> None:
         shutil.rmtree(folder)
 
 
-def validate_prepared_office_pack(root: Path) -> OfficeAssetPack:
-    pack = OfficeAssetPack.from_root(root)
+def validate_prepared_office_pack(root: Path, *, verify_contents: bool = True) -> OfficeAssetPack:
+    pack = OfficeAssetPack.from_root(root, verify_contents=verify_contents)
     if not pack.available:
         raise ValueError(pack.unavailable_reason or "Office resources unavailable")
     assembly = pack.manifest.get("assembly", {})

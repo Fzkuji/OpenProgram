@@ -106,7 +106,26 @@ interface Seen {
   /** Its parent's classes: a leaving element is still styled by them. */
   host: string;
 }
-interface Picture { seen: Map<string, Seen>; context: string | null; only?: string; ways: Map<string, Way> }
+/** Lightweight placeholder for a `[data-flip]` node inside an off-screen ancestor. */
+interface UnseenEntry {
+  /** Measured off-screen ancestor whose rect & viewport flags this descendant inherits. */
+  root: Seen;
+  /** Key of the immediate `[data-flip]` parent (preserved for same-container checks). */
+  withinKey: string;
+  /** Value of `data-flip-mark` attribute, or null if absent. */
+  mark: string | null;
+}
+interface LookResult {
+  seen: Map<string, Seen>;
+  unseen: Map<string, UnseenEntry>;
+}
+interface Picture {
+  seen: Map<string, Seen>;
+  unseen: Map<string, UnseenEntry>;
+  context: string | null;
+  only?: string;
+  ways: Map<string, Way>;
+}
 interface Offset { x: number; y: number; enter: boolean }
 /** How far from its place in what it is in a thing set out, and how much larger. A copy is in nothing. */
 interface Way {
@@ -124,8 +143,25 @@ interface Way {
   left?: number;
 }
 /** The places after the last change, and the way of each thing to its own. */
-interface Course { seen: Map<string, Seen>; ways: Map<string, Way>; only?: string; skip: string; view: Span; whole: Span }
+interface Course {
+  seen: Map<string, Seen>;
+  unseen: Map<string, UnseenEntry>;
+  ways: Map<string, Way>;
+  only?: string;
+  skip: string;
+  view: Span;
+  whole: Span;
+}
 interface Span { top: number; bottom: number }
+interface ClipResizePlan {
+  maxW: number;
+  maxH: number;
+  fromRight: number;
+  fromBottom: number;
+  toRight: number;
+  toBottom: number;
+  round: string;
+}
 const STILL: Offset = { x: 0, y: 0, enter: false };
 const GHOSTS = "data-flip-ghosts";
 const LIFTED = "data-flip-lifted";
@@ -145,6 +181,10 @@ export class Moves {
   private turn = 0;
   /** What is being covered, by the key of what it stood in. It ends by itself. */
   private closing = new Map<string, { box: HTMLElement; going: Animation }>();
+  /** Theme-level MarkStyle cache invalidated only on theme/style-reader change. */
+  private markCache = new Map<string, MarkStyle | null>();
+  private markThemeKey = "";
+  private markStyleFn: typeof getComputedStyle | null = null;
 
   constructor(config: MovesConfig) { this.config = config; }
 
@@ -155,32 +195,57 @@ export class Moves {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     // What moves now is taken up by the next move, so that has all of it.
     if ((this.running.size || this.closing.size) && this.course?.only !== only) only = undefined;
-    // Two parts of one change: the larger picture has what the smaller one needs.
-    if (this.before && (!this.before.only || this.before.only === only)) return;
-    const ways = new Map<string, Way>();
-    const going = this.underway(root, ways);
-    const seen = going && (!this.course!.only || only) ? going : this.look(root, only);
-    if (going && seen !== going) {
-      // Only some of what is wanted now was on its way; a copy is not found where its original stands.
-      for (const [key, { rect, opacity, shown, mark, markStyle }] of going) {
-        const one = seen.get(key);
-        if (one) seen.set(key, { ...one, rect, opacity, shown, mark, markStyle: markStyle ?? one.markStyle });
+    // Two parts of one change: the larger picture already has what the smaller one needs.
+    if (this.before) {
+      if (!this.before.only || this.before.only === only) return;
+      // Two distinct scoped triggers in the same commit: merge rather than overwriting.
+      if (only) {
+        const extra = this.look(root, only);
+        for (const [key, one] of extra.seen) {
+          if (!this.before.seen.has(key)) this.before.seen.set(key, one);
+        }
+        for (const [key, entry] of extra.unseen) {
+          if (!this.before.unseen.has(key)) this.before.unseen.set(key, entry);
+        }
+        this.before.only = `${this.before.only}, ${only}`;
+        return;
       }
     }
-    this.before = { ways, seen, context: root.querySelector(`[${this.config.context}]`)?.getAttribute(this.config.context) ?? null, only };
+    const ways = new Map<string, Way>();
+    const going = this.underway(root, ways);
+    const result = going && (!this.course!.only || only) ? going : this.look(root, only);
+    if (going && result !== going) {
+      // Only some of what is wanted now was on its way; a copy is not found where its original stands.
+      for (const [key, { rect, opacity, shown, mark, markStyle }] of going.seen) {
+        const one = result.seen.get(key);
+        if (one) result.seen.set(key, { ...one, rect, opacity, shown, mark, markStyle: markStyle ?? one.markStyle });
+      }
+    }
+    this.before = {
+      ways,
+      seen: result.seen,
+      unseen: result.unseen,
+      context: root.querySelector(`[${this.config.context}]`)?.getAttribute(this.config.context) ?? null,
+      only,
+    };
   }
 
   /** The change is in the page: moves everything, once this frame is laid out. */
   play(pace: Pace = MOVE): void {
     const root = this.config.root();
     if (!this.before || !root) return;
+    // Deduplicate overlapping same-frame <MovesOn> plays: animations are already
+    // cancelled and a single ResizeObserver flush is already armed for this frame.
+    if (this.waiting) {
+      if (pace !== MOVE) this.pace = pace;
+      return;
+    }
     this.pace = pace;
     for (const animation of this.running) animation.cancel();
     this.running.clear();
     this.course = null;
     this.entering.clear();
     for (const undo of this.undo.splice(0)) undo();
-    if (this.waiting) return;
     const since = performance.now();
     this.waiting = new ResizeObserver(() => {
       this.waiting?.disconnect();
@@ -197,7 +262,7 @@ export class Moves {
   }
 
   /** Where everything is in the middle of a move; null when that has to be measured. */
-  private underway(root: HTMLElement, ways: Map<string, Way>): Map<string, Seen> | null {
+  private underway(root: HTMLElement, ways: Map<string, Way>): LookResult | null {
     const { course } = this;
     if (!course || !(this.running.size || this.closing.size) || course.skip !== this.config.skip(root)) return null;
     const seen = new Map<string, Seen>();
@@ -218,7 +283,12 @@ export class Moves {
       at.set(one, now);
       seen.set(key, now);
     }
-    return seen;
+    const unseen = new Map<string, UnseenEntry>();
+    for (const [key, entry] of course.unseen) {
+      const mapped = at.get(entry.root);
+      if (mapped) unseen.set(key, { root: mapped, withinKey: entry.withinKey, mark: entry.mark });
+    }
+    return { seen, unseen };
   }
 
   private faded(el: Element): number {
@@ -226,37 +296,126 @@ export class Moves {
     return entering ? entering.effect?.getComputedTiming().progress ?? 1 : 1;
   }
 
-  /** `was`: what could be seen before the change. */
-  private look(root: HTMLElement, only?: string, was?: Map<string, Seen>): Map<string, Seen> {
+  private syncMarkCache(): Map<string, MarkStyle | null> {
+    const docEl = document.documentElement;
+    const body = document.body;
+    const themeKey = `${docEl?.className ?? ""}|${docEl?.getAttribute?.("data-theme") ?? ""}|${docEl?.style?.colorScheme ?? ""}|${body?.className ?? ""}|${body?.getAttribute?.("data-theme") ?? ""}`;
+    if (themeKey !== this.markThemeKey || this.markStyleFn !== globalThis.getComputedStyle) {
+      this.markThemeKey = themeKey;
+      this.markStyleFn = globalThis.getComputedStyle;
+      this.markCache.clear();
+    }
+    return this.markCache;
+  }
+
+  /** Single-pass top-down DOM walk with subtree skip-pruning and viewport culling.
+   *  `was`: what could be seen before the change. */
+  private look(root: HTMLElement, only?: string, was?: Map<string, Seen>): LookResult {
     const seen = new Map<string, Seen>();
-    const at = new Map<Element, Seen>();
-    const styleCache = new Map<string, MarkStyle | null>();
-    const skip = [`[${GHOSTS}]`, this.config.skip(root)].filter(Boolean).join(", ");
+    const unseen = new Map<string, UnseenEntry>();
+    const styleCache = this.syncMarkCache();
+    const configSkip = this.config.skip(root);
     const scroller = root.querySelector(this.config.view);
     const whole = root.getBoundingClientRect();
     const view = scroller?.getBoundingClientRect() ?? whole;
-    for (const el of root.querySelectorAll<HTMLElement>(only ?? "[data-flip]")) {
-      if (el.closest(skip)) continue;
-      const up = only ? null : el.parentElement?.closest("[data-flip]") ?? null;
-      const within = up ? at.get(up) ?? null : null;
-      if (up && !within) continue;
-      const unseen = !!within && !within.shown && !was?.get(el.dataset.flip!)?.shown;
-      const rect = unseen ? within.rect : el.getBoundingClientRect();
-      if (rect.width < 2 || rect.height < 2) continue;
-      const inView = !!scroller?.contains(el);
-      const clip = inView ? view : whole;
-      const shown = !unseen && rect.bottom > clip.top && rect.top < clip.bottom;
-      const one: Seen = {
-        key: el.dataset.flip!, el, rect, within, unseen, inView,
-        shown,
-        opacity: this.faded(el),
-        markStyle: shown ? readMarkStyle(el, styleCache) : null,
-        host: el.parentElement?.className ?? "",
-      };
-      at.set(el, one);
-      seen.set(one.key, one);
+
+    if (only) {
+      const skip = [`[${GHOSTS}]`, configSkip].filter(Boolean).join(", ");
+      for (const el of root.querySelectorAll<HTMLElement>(only)) {
+        if (el.closest(skip)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) continue;
+        const inView = !!scroller?.contains(el);
+        const clip = inView ? view : whole;
+        const shown = rect.bottom > clip.top && rect.top < clip.bottom;
+        const key = el.getAttribute("data-flip")!;
+        seen.set(key, {
+          key, el, rect, within: null, unseen: false, inView,
+          shown,
+          opacity: this.faded(el),
+          markStyle: shown ? readMarkStyle(el, styleCache) : null,
+          host: el.parentElement?.className ?? "",
+        });
+      }
+      return { seen, unseen };
     }
-    return seen;
+
+    // Track whether any element in `was` was visible so off-screen subtrees can
+    // still measure a formerly-visible item flying into an off-screen container.
+    let hasWasShown = false;
+    if (was) {
+      for (const one of was.values()) {
+        if (one.shown) { hasWasShown = true; break; }
+      }
+    }
+
+    const walkUnseen = (parent: Element, ancestor: Seen, withinKey: string): void => {
+      for (let node = parent.firstElementChild as HTMLElement | null; node; node = node.nextElementSibling as HTMLElement | null) {
+        if (node.hasAttribute(GHOSTS)) continue;
+        if (configSkip && node.matches(configSkip)) continue;
+        const key = node.getAttribute("data-flip");
+        if (key === null) {
+          if (node.firstElementChild) walkUnseen(node, ancestor, withinKey);
+          continue;
+        }
+        if (hasWasShown && was!.get(key)?.shown) {
+          const rect = node.getBoundingClientRect();
+          if (rect.width < 2 || rect.height < 2) continue;
+          const clip = ancestor.inView ? view : whole;
+          const shown = rect.bottom > clip.top && rect.top < clip.bottom;
+          const parentSeen = materializeUnseenParent(node, ancestor, seen);
+          const one: Seen = {
+            key, el: node, rect, within: parentSeen, unseen: false, inView: ancestor.inView,
+            shown,
+            opacity: this.faded(node),
+            markStyle: shown ? readMarkStyle(node, styleCache) : null,
+            host: node.parentElement?.className ?? "",
+          };
+          seen.set(key, one);
+          if (node.firstElementChild) walk(node, one, ancestor.inView);
+          continue;
+        }
+        unseen.set(key, { root: ancestor, withinKey, mark: node.getAttribute("data-flip-mark") });
+        if (node.firstElementChild) walkUnseen(node, ancestor, key);
+      }
+    };
+
+    const walk = (parent: Element, within: Seen | null, inView: boolean): void => {
+      for (let node = parent.firstElementChild as HTMLElement | null; node; node = node.nextElementSibling as HTMLElement | null) {
+        if (node.hasAttribute(GHOSTS)) continue;
+        if (configSkip && node.matches(configSkip)) continue;
+        const childInView = inView || node === scroller;
+        const key = node.getAttribute("data-flip");
+        if (key === null) {
+          if (node.firstElementChild) walk(node, within, childInView);
+          continue;
+        }
+        if (within && !within.shown && !(hasWasShown && was!.get(key)?.shown)) {
+          unseen.set(key, { root: within, withinKey: within.key, mark: node.getAttribute("data-flip-mark") });
+          if (node.firstElementChild) walkUnseen(node, within, key);
+          continue;
+        }
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) continue;
+        const clip = childInView ? view : whole;
+        const shown = rect.bottom > clip.top && rect.top < clip.bottom;
+        const one: Seen = {
+          key, el: node, rect, within, unseen: false, inView: childInView,
+          shown,
+          opacity: this.faded(node),
+          markStyle: shown ? readMarkStyle(node, styleCache) : null,
+          host: node.parentElement?.className ?? "",
+        };
+        seen.set(key, one);
+        if (node.firstElementChild) {
+          if (shown) walk(node, one, childInView);
+          else walkUnseen(node, one, key);
+        }
+      }
+    };
+
+    walk(root, null, false);
+    return { seen, unseen };
   }
 
   private run(): void {
@@ -265,26 +424,44 @@ export class Moves {
     this.before = null;
     if (!before || !root) return;
     const was = before.seen;
-    const now = this.look(root, before.only, was);
+    const wasUnseen = before.unseen;
+    const configSkip = this.config.skip(root);
+    const { seen: now, unseen: nowUnseen } = this.look(root, before.only, was);
     const reach = root.clientHeight;
     const edges = (el: Element | null): Span => { const { top, bottom } = (el ?? root).getBoundingClientRect(); return { top, bottom }; };
-    const clips = { view: edges(root.querySelector(this.config.view)), whole: edges(root) };
+    const scroller = root.querySelector(this.config.view);
+    const clips = { view: edges(scroller), whole: edges(root) };
     const clipOf = (one: Seen) => one.inView ? clips.view : clips.whole;
     const pace = before.only ? PICK : this.pace;
     this.layers.clear();
     const ways = new Map<string, Way>();
     const offsets = new Map<Seen, Offset>();
     const starts: (() => void)[] = [];
+    const oldOf = (key: string): { seen: Seen; withinKey: string | null; mark: string | undefined } | null => {
+      const hit = was.get(key);
+      if (hit) return { seen: hit, withinKey: hit.within?.key ?? null, mark: hit.el.dataset.flipMark };
+      const u = wasUnseen.get(key);
+      if (!u) return null;
+      return {
+        seen: {
+          key, el: u.root.el, rect: u.root.rect, within: u.root,
+          shown: false, unseen: true, inView: u.root.inView, opacity: 1, markStyle: null, host: "",
+        },
+        withinKey: u.withinKey,
+        mark: u.mark === null ? undefined : u.mark,
+      };
+    };
+
     /** What chats came into or left for another place: covering it would cut them on their way. */
     const crossed = new Set<string>();
     /** These go from one thing into another: over all they pass, with what they are in ("host"). */
     const lifted = new Map<HTMLElement, "" | "host">();
     for (const one of now.values()) {
-      const from = was.get(one.key)?.within;
-      if (!was.has(one.key) || from?.key === one.within?.key) continue;
-      if (from) crossed.add(from.key);
+      const prev = oldOf(one.key);
+      if (!prev || prev.withinKey === (one.within?.key ?? null)) continue;
+      if (prev.withinKey) crossed.add(prev.withinKey);
       if (one.within) crossed.add(one.within.key);
-      if (!from || !one.within || !(one.shown || was.get(one.key)!.shown)) continue;
+      if (!prev.withinKey || !one.within || !(one.shown || prev.seen.shown)) continue;
       lifted.set(one.el, "");
       for (let host: Seen | null = one.within; host; host = host.within) if (!lifted.has(host.el)) lifted.set(host.el, "host");
     }
@@ -295,7 +472,7 @@ export class Moves {
     /** The last one in each thing that stayed in it: what comes in right under that goes with it. */
     const last = new Map<string, Seen>();
     const uncovered = new Set<Seen>();
-    /** These clip to their box, or are not drawn at all out of view, while something moves across that. */
+    /** Off-screen elements/hosts whose `content-visibility: auto` would skip drawing an element flying into them. */
     const opened = new Set<HTMLElement>();
     /** In these what stayed has another place: more than their end changed. */
     const shuffled = new Set<string>();
@@ -311,7 +488,10 @@ export class Moves {
     const childLift = new Map<HTMLElement, { x: number; y: number }>();
 
     for (const one of now.values()) {
-      const old = was.get(one.key);
+      const prev = oldOf(one.key);
+      const old = prev?.seen;
+      const oldWithinKey = prev?.withinKey ?? null;
+      const oldMark = prev?.mark;
       const up = one.within ? offsets.get(one.within) ?? STILL : STILL;
       const { el, rect } = one;
       let at: Offset = up;
@@ -319,8 +499,8 @@ export class Moves {
       /** From where a square comes to be its mark. */
       let comes: { x: number; y: number } | null = null;
       const marked = el.dataset.flipMark;
-      const remarked = old && (old.el.dataset.flipMark === undefined) !== (marked === undefined);
-      if (old && (old.unseen || one.unseen) && old.within?.key === one.within?.key) {
+      const remarked = !!old && (oldMark === undefined) !== (marked === undefined);
+      if (old && (old.unseen || one.unseen) && oldWithinKey === (one.within?.key ?? null)) {
         // Its own place was not measured on one side, and it is in the same thing on both: goes with that.
         enter = remarked ? 0 : old.opacity;
       } else if (old && remarked && marked !== undefined) {
@@ -333,7 +513,7 @@ export class Moves {
           enter = 0;
         }
       } else if (old && !(el.dataset.flipRemount !== undefined && old.el === el)) {
-        const from = remarked ? { x: old.rect.left + Number(old.el.dataset.flipMark) + (old.mark?.x ?? 0), y: mid(old.rect).y + (old.mark?.y ?? 0) } : { x: old.rect.left, y: old.rect.top };
+        const from = remarked ? { x: old.rect.left + Number(oldMark) + (old.mark?.x ?? 0), y: mid(old.rect).y + (old.mark?.y ?? 0) } : { x: old.rect.left, y: old.rect.top };
         const to = remarked ? mid(rect) : { x: rect.left, y: rect.top };
         const far = (value: number) => {
           if (old.shown) return value;
@@ -349,13 +529,17 @@ export class Moves {
         if (above && Math.abs(above.rect.left - rect.left) < 1 && Math.abs(above.rect.bottom - rect.top) < 4) at = offsets.get(above)!;
       }
       offsets.set(one, { ...at, ...(enter === 0 && !remarked ? { enter: true } : null) });
-      if (one.within && (!old || old.within?.key === one.within.key)) last.set(one.within.key, one);
+      if (one.within && (!old || oldWithinKey === one.within.key)) last.set(one.within.key, one);
       if (!one.shown && !old?.shown) {
         // It is not drawn on its way: what leaves the view for it goes all of its own.
         offsets.set(one, { ...up, enter: offsets.get(one)!.enter });
         continue;
       }
-      if (!one.shown) for (let host = one.within; host && !host.shown; host = host.within) opened.add(host.el);
+      // Only off-screen elements/ancestors can be skipped by `content-visibility: auto`.
+      if (!one.shown) {
+        opened.add(el);
+        for (let host = one.within; host && !host.shown; host = host.within) opened.add(host.el);
+      }
 
       const prior = before.ways.get(one.key);
       const opensUp = el.dataset.flipCarry === "row";
@@ -371,9 +555,9 @@ export class Moves {
         const y = old.shown ? old.rect.top : old.rect.top < top ? top : bottom - rect.height;
         const way = this.way(prior, { x: old.rect.left - rect.left - (sized ? 0 : wider / -2), y: y - rect.top - (sized ? 0 : taller / -2), w: sized ? wider : 0, h: sized ? taller : 0 }, pace, true);
         ways.set(one.key, way);
-        // What it looks like where it stands: the copy is drawn outside of that.
-        const { borderRadius } = getComputedStyle(el);
-        starts.push(() => this.carry(one, old.el, root, before, way, sized ? borderRadius : null));
+        // Only read computed borderRadius when the carried box resizes (avoids O(N) style reads).
+        const borderRadius = sized ? getComputedStyle(el).borderRadius : null;
+        starts.push(() => this.carry(one, old.el, root, before, way, borderRadius));
         continue;
       }
       const way = this.way(prior, { x: at.x - up.x, y: at.y - up.y, w: wider, h: taller }, pace, false);
@@ -387,7 +571,7 @@ export class Moves {
         way.w = way.h = 0;
         // Pre-read visible non-marker siblings before any DOM writes in `starts`
         // so morphSquareToMark never forces a style recalc mid-write batch.
-        const point = el.querySelector<HTMLElement>("[data-flip-point]");
+        const point = findPoint(el);
         const fadeTargets: Element[] = [];
         for (const child of el.children) {
           if (child === point) continue;
@@ -396,12 +580,10 @@ export class Moves {
           fadeTargets.push(child);
         }
         starts.push(() => this.morphSquareToMark(one, old!, way, dx, dy, point, fadeTargets));
-        opened.add(el);
         continue;
       }
       if (old && remarked && marked === undefined && old.shown && one.shown) {
         starts.push(() => this.morphMarkToSquare(one, old, way));
-        opened.add(el);
         continue;
       }
       const section = el.dataset.flipWipe !== undefined && !crossed.has(one.key) && !shuffled.has(one.key) ? one.within : null;
@@ -460,15 +642,33 @@ export class Moves {
         });
       }
       if (sized && !opensUp && (Math.abs(way.w) > 0.5 || Math.abs(way.h) > 0.5)) {
-        starts.push(() => this.follow(el, el.dataset.flipSize === "scale"
-          ? [{ scale: `${(rect.width + way.w) / rect.width} ${(rect.height + way.h) / rect.height}` }, { scale: "1 1" }]
-          : [size(rect, way), size(rect)], way));
+        if (el.dataset.flipSize === "scale") {
+          starts.push(() => this.follow(el, [
+            { scale: `${(rect.width + way.w) / rect.width} ${(rect.height + way.h) / rect.height}` },
+            { scale: "1 1" },
+          ], way));
+        } else {
+          // Read border/position before writes: empty borderless absolute boxes (e.g.
+          // `.chosen`, `.searchField`) animate via GPU clip-path with crisp rounded
+          // corners and zero per-frame layout; bordered frames (`.frame`) keep exact
+          // crisp 1px borders isolated via `contain: layout style`.
+          const clipPlan = planClipResize(el, rect, way);
+          if (clipPlan) {
+            starts.push(() => this.resizeByClip(el, rect, clipPlan, way));
+          } else {
+            starts.push(() => {
+              const prevContain = el.style.contain;
+              el.style.contain = "layout style";
+              this.undo.push(() => { el.style.contain = prevContain; });
+              this.follow(el, [size(rect, way), size(rect)], way);
+            });
+          }
+        }
       }
       if (old && !remarked && Math.abs(way.w) > 0.5) {
         const ends = [...el.querySelectorAll<HTMLElement>("[data-flip-end]")].filter((end) => end.closest("[data-flip]") === el);
         if (ends.length) starts.push(() => { for (const end of ends) this.follow(end, [{ translate: `${way.w}px 0px` }, { translate: "0px 0px" }], way); });
       }
-      opened.add(el);
     }
     for (const el of opened) {
       if (getComputedStyle(el).contentVisibility !== "auto") continue;
@@ -486,8 +686,13 @@ export class Moves {
       const left = old.el.dataset.flipMark !== undefined && now.get(old.key)?.el.dataset.flipMark === undefined;
       if (!old.shown || (now.has(old.key) && !left)) continue;
       // Goes with what it is in, or is still there and only out of view.
-      if (old.within && !now.has(old.within.key)) continue;
-      if (old.el.isConnected && old.el.getBoundingClientRect().height >= 2) continue;
+      if (old.within && !now.has(old.within.key) && !nowUnseen.has(old.within.key)) continue;
+      // Skip connected elements hidden only via `skip` (e.g. `.rail-open-only` on collapse)
+      // without calling `getBoundingClientRect()` on each one.
+      if (old.el.isConnected) {
+        if (configSkip && old.el.closest(configSkip)) continue;
+        if (old.el.getBoundingClientRect().height >= 2) continue;
+      }
       const home = old.within && now.get(old.within.key);
       const along = home ? offsets.get(home) : undefined;
       // All a section held, or some of it.
@@ -521,8 +726,7 @@ export class Moves {
       const at = host?.getBoundingClientRect();
       if (host && at) this.origins.set(host, { x: at.left + host.clientLeft, y: at.top + host.clientTop });
     }
-    const scroller = root.querySelector(this.config.view);
-    const course: Course = { seen: now, ways, only: before.only, skip: this.config.skip(root), ...clips };
+    const course: Course = { seen: now, unseen: nowUnseen, ways, only: before.only, skip: configSkip, ...clips };
     for (const start of starts) start();
     if (this.running.size || this.closing.size) {
       this.course = course;
@@ -559,6 +763,28 @@ export class Moves {
     return animation;
   }
 
+  /** Animates a borderless absolute element's width/height change on the GPU via
+   *  `clip-path: inset(...)` with crisp rounded corners and zero per-frame layout. */
+  private resizeByClip(el: HTMLElement, rect: DOMRect, plan: ClipResizePlan, way: Way): void {
+    const prevW = el.style.width;
+    const prevH = el.style.height;
+    const prevWill = el.style.willChange;
+    const expandW = plan.maxW > rect.width + 0.5;
+    const expandH = plan.maxH > rect.height + 0.5;
+    if (expandW) el.style.width = `${plan.maxW}px`;
+    if (expandH) el.style.height = `${plan.maxH}px`;
+    el.style.willChange = "transform, clip-path";
+    this.undo.push(() => {
+      if (expandW) el.style.width = prevW;
+      if (expandH) el.style.height = prevH;
+      el.style.willChange = prevWill;
+    });
+    this.follow(el, [
+      { clipPath: `inset(0px ${plan.fromRight}px ${plan.fromBottom}px 0px${plan.round})` },
+      { clipPath: `inset(0px ${plan.toRight}px ${plan.toBottom}px 0px${plan.round})` },
+    ], way);
+  }
+
   /** A section opens: what it holds stays in its place behind an edge that goes
    *  down with the section's. The edge is that of the element and goes by
    *  `translate`, and its content goes the other way by as much: the
@@ -583,6 +809,8 @@ export class Moves {
     const content = all ? double(held.el, now) : together(gone, held.rect, now);
     const box = this.copy(content, held.rect, all ? held.host : "", layer);
     clip(box);
+    box.style.contain = "layout style";
+    box.style.willChange = "transform";
     // The section may be on its way already: where this would have set out with it.
     const whole = folds.time ? 1 / folds.left! : 1;
     const from = rest.from + WIPE_MARGIN;
@@ -615,7 +843,7 @@ export class Moves {
     layer.setAttribute("aria-hidden", "true");
     layer.inert = true;
     if (before.context !== null) layer.setAttribute(this.config.context, before.context);
-    layer.style.cssText = `position:absolute;inset:0;z-index:5;pointer-events:none`;
+    layer.style.cssText = `position:absolute;inset:0;z-index:5;pointer-events:none;contain:layout style`;
     host.append(layer);
     this.layers.set(host, layer);
     return layer;
@@ -638,7 +866,9 @@ export class Moves {
     return box;
   }
 
-  /** A row's dot/ring morphs directly into the square: opacity stays 1 throughout. */
+  /** A row's dot/ring morphs directly into the square: opacity stays 1 throughout.
+   *  Promoted to its own isolated compositor layer during flight so paint/raster
+   *  never invalidates the surrounding card or list backing texture. */
   private morphMarkToSquare(one: Seen, old: Seen, way: Way): void {
     const { el, rect } = one;
     const fromS = old.markStyle;
@@ -650,8 +880,16 @@ export class Moves {
     const startR = rect.width / 2;
     const endR = toS?.radius ?? 3;
     const prevZ = el.style.zIndex;
+    const prevWill = el.style.willChange;
+    const prevContain = el.style.contain;
     el.style.zIndex = "6";
-    this.undo.push(() => { el.style.zIndex = prevZ; });
+    el.style.willChange = "transform";
+    el.style.contain = "layout style";
+    this.undo.push(() => {
+      el.style.zIndex = prevZ;
+      el.style.willChange = prevWill;
+      el.style.contain = prevContain;
+    });
 
     if (fromS?.isRing && fromS.bg) {
       const targetBg = toS?.bg || fromS.bg;
@@ -663,9 +901,13 @@ export class Moves {
       return;
     }
 
-    const startFrame: Keyframe = { translate: `${way.x}px ${way.y}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px` };
-    const endFrame: Keyframe = { translate: "0px 0px", scale: "1 1", borderRadius: `${endR}px` };
-    if (fromS?.bg && toS?.bg) {
+    const startFrame: Keyframe = { translate: `${way.x}px ${way.y}px`, scale: `${sx} ${sy}` };
+    const endFrame: Keyframe = { translate: "0px 0px", scale: "1 1" };
+    if (Math.abs(startR - endR) > 0.1) {
+      startFrame.borderRadius = `${startR}px`;
+      endFrame.borderRadius = `${endR}px`;
+    }
+    if (fromS?.bg && toS?.bg && fromS.bg !== toS.bg) {
       startFrame.backgroundColor = fromS.bg;
       endFrame.backgroundColor = toS.bg;
     }
@@ -690,15 +932,24 @@ export class Moves {
       void fade.finished.then(() => this.entering.delete(child), () => {});
     }
     if (!point) return;
-    const glyph = findGlyph(el);
+    const glyph = findGlyph(el, point);
     if (!glyph) return;
 
     const prevZ = point.style.zIndex;
+    const prevPointContain = point.style.contain;
+    const prevGlyphWill = glyph.style.willChange;
+    const prevGlyphContain = glyph.style.contain;
     point.setAttribute("data-flip-guide-enter", "");
     point.style.zIndex = "6";
+    point.style.contain = "layout style";
+    glyph.style.willChange = "transform";
+    glyph.style.contain = "layout style paint";
     this.undo.push(() => {
       point.removeAttribute("data-flip-guide-enter");
       point.style.zIndex = prevZ;
+      point.style.contain = prevPointContain;
+      glyph.style.willChange = prevGlyphWill;
+      glyph.style.contain = prevGlyphContain;
     });
 
     const fromS = old.markStyle;
@@ -721,7 +972,7 @@ export class Moves {
       ], way);
       const shell = document.createElement("span");
       shell.setAttribute("aria-hidden", "true");
-      shell.style.cssText = `position:absolute;left:50%;top:50%;width:${toW}px;height:${toH}px;margin-left:${-toW / 2}px;margin-top:${-toH / 2}px;pointer-events:none;box-sizing:border-box;`;
+      shell.style.cssText = `position:absolute;left:50%;top:50%;width:${toW}px;height:${toH}px;margin-left:${-toW / 2}px;margin-top:${-toH / 2}px;pointer-events:none;box-sizing:border-box;contain:layout style paint;will-change:transform,opacity;`;
       point.append(shell);
       const shellAnim = this.follow(shell, [
         { translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px`, boxShadow: `inset 0 0 0 ${toW / 2}px ${fromS.bg}`, opacity: 1 },
@@ -734,9 +985,13 @@ export class Moves {
       return;
     }
 
-    const startFrame: Keyframe = { translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px` };
-    const endFrame: Keyframe = { translate: "0px 0px", scale: "1 1", borderRadius: `${endR}px` };
-    if (fromS?.bg && toS?.bg) {
+    const startFrame: Keyframe = { translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}` };
+    const endFrame: Keyframe = { translate: "0px 0px", scale: "1 1" };
+    if (Math.abs(startR - endR) > 0.1) {
+      startFrame.borderRadius = `${startR}px`;
+      endFrame.borderRadius = `${endR}px`;
+    }
+    if (fromS?.bg && toS?.bg && fromS.bg !== toS.bg) {
       startFrame.backgroundColor = fromS.bg;
       endFrame.backgroundColor = toS.bg;
     }
@@ -776,6 +1031,8 @@ export class Moves {
     const [old] = gone;
     const layer = this.layer(root, old.inView, before);
     const box = gone.length > 1 ? this.copy(together(gone, old.rect, now, hideGlyph), old.rect, "", layer) : this.copy(double(old.el, now, hideGlyph), old.rect, old.host, layer);
+    box.style.contain = "layout style";
+    box.style.willChange = "transform, opacity";
     // What fades ends by itself: a change meanwhile does not cut it off. What travels is taken up by that.
     const way = box.animate([{ translate: "0px 0px" }, { translate: `${by.x}px ${by.y}px` }], { ...this.pace, fill: "forwards" });
     const fade = box.animate(travels ? [{ opacity: old.opacity }, { opacity: 1, offset: 0.5 }, { opacity: 0 }] : [{ opacity: old.opacity }, { opacity: 0 }],
@@ -796,11 +1053,30 @@ export class Moves {
     box.setAttribute("data-flip-carried", "");
     // What held it may cut at its own, larger box: at this size that would cut the thing itself.
     box.style.overflow = "visible";
+    box.style.contain = "layout style";
     if (corner !== null) node.style.borderRadius = corner;
+    const resizes = Math.abs(way.w) > 0.5 || Math.abs(way.h) > 0.5;
+    box.style.willChange = resizes ? "transform, clip-path" : "transform";
     const going = this.follow(box, [{ translate: `${way.x}px ${way.y}px` }, { translate: "0px 0px" }], way, { fill: "forwards" });
-    // Apart from its way, and only when there is a difference: with a size in
-    // it the page itself draws each frame, and stands still while it is busy.
-    if (Math.abs(way.w) > 0.5 || Math.abs(way.h) > 0.5) this.follow(box, [size(one.rect, way), size(one.rect)], way, { fill: "forwards" });
+    // Reveal/hide width & height on the GPU compositor via `clip-path: inset(...)`
+    // with exact rounded corners instead of per-frame layout `width`/`height`.
+    if (resizes) {
+      const startW = Math.max(0, one.rect.width + way.w);
+      const startH = Math.max(0, one.rect.height + way.h);
+      const maxW = Math.max(one.rect.width, startW);
+      const maxH = Math.max(one.rect.height, startH);
+      if (maxW > one.rect.width + 0.5) box.style.width = `${maxW}px`;
+      if (maxH > one.rect.height + 0.5) box.style.height = `${maxH}px`;
+      const fromRight = Math.max(0, maxW - startW);
+      const fromBottom = Math.max(0, maxH - startH);
+      const toRight = Math.max(0, maxW - one.rect.width);
+      const toBottom = Math.max(0, maxH - one.rect.height);
+      const round = corner && corner !== "0px" ? ` round ${corner}` : "";
+      this.follow(box, [
+        { clipPath: `inset(0px ${fromRight}px ${fromBottom}px 0px${round})` },
+        { clipPath: `inset(0px ${toRight}px ${toBottom}px 0px${round})` },
+      ], way, { fill: "forwards" });
+    }
     // Where it was may still be in the page, fading: it is not there any more either.
     const hidden = [one.el, ...(was !== one.el && was.isConnected ? [was] : [])]
       .map((el) => this.follow(el, [{ opacity: 0 }, { opacity: 0 }], way, { fill: "forwards" }));
@@ -813,9 +1089,72 @@ export class Moves {
 
 const mid = (rect: DOMRect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
 const size = (rect: DOMRect, by = { w: 0, h: 0 }) => ({ width: `${rect.width + by.w}px`, height: `${rect.height + by.h}px` });
+
+/** Plans a GPU `clip-path: inset(...)` resize for empty borderless positioned
+ *  elements (e.g. `.chosen`, `.searchField`). Returns null for bordered frames
+ *  or containers with children so 1px borders and child flow stay pixel-exact. */
+function planClipResize(el: HTMLElement, rect: DOMRect, way: Way): ClipResizePlan | null {
+  if (el.childElementCount > 0) return null;
+  const cs = getComputedStyle(el);
+  if (cs.position !== "absolute" && cs.position !== "fixed") return null;
+  if ((parseFloat(cs.borderTopWidth) || 0) > 0
+    || (parseFloat(cs.borderRightWidth) || 0) > 0
+    || (parseFloat(cs.borderBottomWidth) || 0) > 0
+    || (parseFloat(cs.borderLeftWidth) || 0) > 0) {
+    return null;
+  }
+  const startW = Math.max(0, rect.width + way.w);
+  const startH = Math.max(0, rect.height + way.h);
+  const maxW = Math.max(rect.width, startW);
+  const maxH = Math.max(rect.height, startH);
+  const round = cs.borderRadius && cs.borderRadius !== "0px" ? ` round ${cs.borderRadius}` : "";
+  return {
+    maxW,
+    maxH,
+    fromRight: Math.max(0, maxW - startW),
+    fromBottom: Math.max(0, maxH - startH),
+    toRight: Math.max(0, maxW - rect.width),
+    toBottom: Math.max(0, maxH - rect.height),
+    round,
+  };
+}
+
+/** Ensures intermediate off-screen `[data-flip]` parents between `node` and
+ *  `ancestor` exist in `seen` when a formerly-visible element flies into them. */
+function materializeUnseenParent(node: HTMLElement, ancestor: Seen, seen: Map<string, Seen>): Seen {
+  const chain: HTMLElement[] = [];
+  for (let cur = node.parentElement; cur && cur !== ancestor.el; cur = cur.parentElement) {
+    if (cur.hasAttribute("data-flip")) chain.push(cur);
+  }
+  let parent = ancestor;
+  for (let i = chain.length - 1; i >= 0; i -= 1) {
+    const el = chain[i];
+    const key = el.getAttribute("data-flip")!;
+    let existing = seen.get(key);
+    if (!existing) {
+      existing = {
+        key, el, rect: ancestor.rect, within: parent, unseen: true,
+        inView: ancestor.inView, shown: false, opacity: 1, markStyle: null,
+        host: el.parentElement?.className ?? "",
+      };
+      seen.set(key, existing);
+    }
+    parent = existing;
+  }
+  return parent;
+}
+
+/** Fast direct-child check for `[data-flip-point]` before falling back to querySelector. */
+function findPoint(el: HTMLElement): HTMLElement | null {
+  for (let child = el.firstElementChild as HTMLElement | null; child; child = child.nextElementSibling as HTMLElement | null) {
+    if (child.hasAttribute("data-flip-point")) return child;
+  }
+  return el.querySelector<HTMLElement>("[data-flip-point]");
+}
+
 /** The leaf dot/ring element inside a row's `[data-flip-point]` slot. */
-function findGlyph(el: HTMLElement): HTMLElement | null {
-  const point = el.querySelector<HTMLElement>("[data-flip-point]");
+function findGlyph(el: HTMLElement, knownPoint?: HTMLElement | null): HTMLElement | null {
+  const point = knownPoint !== undefined ? knownPoint : findPoint(el);
   if (!point) return null;
   return point.querySelector<HTMLElement>("[data-flip-glyph], [data-turning]")
     ?? (point.firstElementChild?.firstElementChild as HTMLElement | null)
@@ -824,15 +1163,15 @@ function findGlyph(el: HTMLElement): HTMLElement | null {
 
 /** Captures visual size, radius and fill of a row mark or a square while mounted. */
 function readMarkStyle(el: HTMLElement, cache: Map<string, MarkStyle | null>): MarkStyle | null {
-  if (el.dataset.flipMark !== undefined) {
-    const point = el.querySelector<HTMLElement>("[data-flip-point]");
-    const state = point?.dataset.marker ?? "idle";
+  if (el.hasAttribute("data-flip-mark")) {
+    const point = findPoint(el);
+    const state = point?.getAttribute("data-marker") ?? "idle";
     const key = `row:${state}`;
     if (cache.has(key)) return cache.get(key)!;
-    const glyph = findGlyph(el);
+    const glyph = findGlyph(el, point);
     if (!glyph) { cache.set(key, null); return null; }
     const cs = getComputedStyle(glyph);
-    const isRing = state === "working" || glyph.dataset.flipGlyph === "ring";
+    const isRing = state === "working" || glyph.getAttribute("data-flip-glyph") === "ring";
     const w = parseFloat(cs.width) || (isRing ? 12 : 8);
     const h = parseFloat(cs.height) || (isRing ? 12 : 8);
     const info: MarkStyle = { w, h, radius: w / 2, bg: (isRing ? cs.color : cs.backgroundColor) || "", isRing };
@@ -840,7 +1179,7 @@ function readMarkStyle(el: HTMLElement, cache: Map<string, MarkStyle | null>): M
     return info;
   }
   if (el.hasAttribute("data-square")) {
-    const key = `sq:${el.dataset.state ?? "idle"}:${el.hasAttribute("aria-current") ? "1" : "0"}`;
+    const key = `sq:${el.getAttribute("data-state") ?? "idle"}:${el.hasAttribute("aria-current") ? "1" : "0"}`;
     if (cache.has(key)) return cache.get(key)!;
     const cs = getComputedStyle(el);
     const w = parseFloat(cs.width) || 11;

@@ -42,13 +42,17 @@ def fetch(provider_id: str, timeout: float) -> Any:
         if not base:
             return {"error": tr(f"No base URL resolvable for {provider_id}.", f"{provider_id} 没有可用的 Base URL。")}
         url = base.rstrip("/") + "/v1/models"
-    if not api_key:
+    from openprogram.models.providers.catalog.local import is_local_provider
+    local = is_local_provider(provider_id)
+    if not api_key and not local:
         from openprogram.models.providers.catalog.metadata import env_var_for
         env = env_var_for(provider_id)
         return {"error": tr(f"No API key set ({env}).", f"没有设置 API 密钥（{env}）。") if env else tr("No credential — sign in first.", "没有凭据，请先登录。")}
-    if "sk-ant-oat" in api_key:
+    if api_key and "sk-ant-oat" in api_key:
         return {"error": tr(API_KEY_REQUIRED, API_KEY_REQUIRED_ZH)}
-    headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+    headers = {"anthropic-version": "2023-06-01"}
+    if api_key:
+        headers["x-api-key"] = api_key
     import time as _time
     # Total budget for the whole fetch: the list call plus every per-model
     # detail call draw from this one deadline, instead of each detail

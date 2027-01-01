@@ -4,7 +4,7 @@ import { Braces, ChevronsDownUp, ChevronsUpDown, Minimize2 } from "lucide-react"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { translateText, useTranslation } from "@/lib/i18n";
 import { fileExtension } from "@/lib/documents/file-formats";
 import {
@@ -18,6 +18,12 @@ import previewStyles from "./preview.module.css";
 type ParsedStructured =
   | { ok: true; kind: "json" | "jsonl"; value: unknown }
   | { ok: false; kind: "json" | "jsonl" | "yaml"; error?: string };
+
+const ROW_HEIGHT = 24;
+const OVERSCAN = 20;
+const DEFAULT_VIEWPORT_HEIGHT = 560;
+const MAX_CHILDREN_PER_NODE = 500;
+const MAX_FLAT_ROWS = 100_000;
 
 const messageOf = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
@@ -62,164 +68,91 @@ function summarizeValue(value: unknown): string {
   return String(value);
 }
 
-function JsonNode({
-  label,
-  value,
-  depth,
-  defaultExpandedDepth,
-  filter,
-  path,
-  canEdit,
-  onCommitLeaf,
-}: {
-  label?: string;
-  value: unknown;
-  depth: number;
-  defaultExpandedDepth: number;
-  filter: string;
-  path: JsonPathSegment[];
-  canEdit: boolean;
-  onCommitLeaf?: (path: JsonPathSegment[], nextValue: unknown) => void;
-}) {
-  const { text } = useTranslation();
-  const isContainer = value !== null && typeof value === "object";
-  const [expanded, setExpanded] = useState(depth < defaultExpandedDepth);
-  const [editingValue, setEditingValue] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<"val" | "path" | null>(null);
-  const entries = useMemo(() => {
-    if (!isContainer) return [];
-    return Array.isArray(value)
-      ? value.map((item, idx) => [String(idx), item, idx] as const)
-      : Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, v, k] as const);
-  }, [isContainer, value]);
+type FlatJsonRow =
+  | {
+      kind: "container";
+      nodeKey: string;
+      label?: string;
+      value: unknown;
+      depth: number;
+      path: JsonPathSegment[];
+      open: boolean;
+    }
+  | {
+      kind: "leaf";
+      nodeKey: string;
+      label?: string;
+      value: unknown;
+      depth: number;
+      path: JsonPathSegment[];
+    }
+  | {
+      kind: "more";
+      nodeKey: string;
+      depth: number;
+      remaining: number;
+    };
 
-  if (filter && !isContainer) {
-    const hay = `${label ?? ""} ${summarizeValue(value)}`.toLowerCase();
-    if (!hay.includes(filter)) return null;
-  }
+function flattenJsonTree(
+  rootValue: unknown,
+  defaultExpandedDepth: number,
+  overrides: ReadonlyMap<string, boolean>,
+  filter: string,
+): FlatJsonRow[] {
+  const rows: FlatJsonRow[] = [];
 
-  const copyText = (kind: "val" | "path", payload: string) => {
-    void navigator.clipboard?.writeText(payload).then(() => {
-      setCopiedKey(kind);
-      setTimeout(() => setCopiedKey(null), 1200);
-    }).catch(() => undefined);
+  const visit = (
+    value: unknown,
+    depth: number,
+    path: JsonPathSegment[],
+    nodeKey: string,
+    label?: string,
+  ): void => {
+    if (rows.length >= MAX_FLAT_ROWS) return;
+    const isContainer = value !== null && typeof value === "object";
+    if (!isContainer) {
+      if (filter) {
+        const hay = `${label ?? ""} ${summarizeValue(value)}`.toLowerCase();
+        if (!hay.includes(filter)) return;
+      }
+      rows.push({ kind: "leaf", nodeKey, label, value, depth, path });
+      return;
+    }
+
+    const override = overrides.get(nodeKey);
+    const expanded = override !== undefined ? override : depth < defaultExpandedDepth;
+    const open = Boolean(filter) || expanded;
+    rows.push({ kind: "container", nodeKey, label, value, depth, path, open });
+    if (!open) return;
+
+    if (Array.isArray(value)) {
+      const limit = Math.min(value.length, MAX_CHILDREN_PER_NODE);
+      for (let idx = 0; idx < limit && rows.length < MAX_FLAT_ROWS; idx++) {
+        visit(value[idx], depth + 1, [...path, idx], `${nodeKey}/${idx}`, String(idx));
+      }
+      if (value.length > MAX_CHILDREN_PER_NODE && rows.length < MAX_FLAT_ROWS) {
+        rows.push({ kind: "more", nodeKey: `${nodeKey}/__more`, depth: depth + 1, remaining: value.length - MAX_CHILDREN_PER_NODE });
+      }
+    } else {
+      const entries = Object.entries(value as Record<string, unknown>);
+      const limit = Math.min(entries.length, MAX_CHILDREN_PER_NODE);
+      for (let idx = 0; idx < limit && rows.length < MAX_FLAT_ROWS; idx++) {
+        const [k, v] = entries[idx];
+        visit(v, depth + 1, [...path, k], `${nodeKey}/${k}`, k);
+      }
+      if (entries.length > MAX_CHILDREN_PER_NODE && rows.length < MAX_FLAT_ROWS) {
+        rows.push({ kind: "more", nodeKey: `${nodeKey}/__more`, depth: depth + 1, remaining: entries.length - MAX_CHILDREN_PER_NODE });
+      }
+    }
   };
 
-  if (!isContainer) {
-    const commitEdit = (raw: string) => {
-      if (canEdit && onCommitLeaf) onCommitLeaf(path, parseJsonInput(raw));
-      setEditingValue(null);
-    };
-    const startValue = typeof value === "string" ? value : String(value);
-    return (
-      <div
-        className="group flex items-center gap-2 rounded-xs py-0.5 pr-2 font-mono text-fs-xs hover:bg-(--bg-hover)"
-        style={{ paddingLeft: depth * 14 }}
-        onDoubleClick={() => {
-          if (canEdit && onCommitLeaf) setEditingValue(startValue);
-        }}
-      >
-        {label !== undefined ? <span className="shrink-0 text-(--text-secondary)">{label}:</span> : null}
-        {editingValue !== null ? (
-          <Input
-            autoFocus
-            aria-label={text(`Edit ${formatJsonPath(path)}`, `编辑 ${formatJsonPath(path)}`)}
-            value={editingValue}
-            onChange={(event) => setEditingValue(event.target.value)}
-            onBlur={() => commitEdit(editingValue)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") commitEdit(editingValue);
-              if (event.key === "Escape") setEditingValue(null);
-            }}
-            className="h-(--ui-button-h-xs) min-w-32 flex-1 font-mono text-fs-xs"
-          />
-        ) : (
-          <span
-            className={
-              typeof value === "string"
-                ? "text-(--hl-string)"
-                : typeof value === "number"
-                  ? "text-(--hl-number)"
-                  : typeof value === "boolean"
-                    ? "text-(--hl-keyword)"
-                    : "text-(--text-muted)"
-            }
-          >
-            {summarizeValue(value)}
-          </span>
-        )}
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => copyText("val", typeof value === "string" ? value : JSON.stringify(value))}
-          >
-            {copiedKey === "val" ? text("Copied", "已复制") : text("Copy", "复制")}
-          </Button>
-          {path.length > 0 ? (
-            <Button type="button" variant="ghost" size="xs" onClick={() => copyText("path", formatJsonPath(path))}>
-              {copiedKey === "path" ? text("Copied", "已复制") : text("Path", "路径")}
-            </Button>
-          ) : null}
-        </span>
-      </div>
-    );
-  }
-
-  const open = Boolean(filter) || expanded;
-
-  return (
-    <div>
-      <div className="group flex items-center pr-2 hover:bg-(--bg-hover)">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center justify-start gap-1.5 border-0 bg-transparent py-0.5 text-left font-mono text-fs-xs text-(--text-primary)"
-          style={{ paddingLeft: depth * 14 }}
-        >
-          <span className="w-3 shrink-0 text-(--text-muted)">{open ? "▾" : "▸"}</span>
-          {label !== undefined ? <span className="text-(--text-secondary)">{label}:</span> : null}
-          <span className="text-(--text-muted)">{summarizeValue(value)}</span>
-        </button>
-        {path.length > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-            onClick={() => copyText("path", formatJsonPath(path))}
-          >
-            {copiedKey === "path" ? text("Copied", "已复制") : text("Path", "路径")}
-          </Button>
-        ) : null}
-      </div>
-      {open
-        ? entries.slice(0, 500).map(([childKey, childValue, seg]) => (
-            <JsonNode
-              key={childKey}
-              label={childKey}
-              value={childValue}
-              depth={depth + 1}
-              defaultExpandedDepth={defaultExpandedDepth}
-              filter={filter}
-              path={[...path, seg]}
-              canEdit={canEdit}
-              onCommitLeaf={onCommitLeaf}
-            />
-          ))
-        : null}
-      {open && entries.length > 500 ? (
-        <div className="py-0.5 font-mono text-fs-xs text-(--text-muted)" style={{ paddingLeft: (depth + 1) * 14 }}>
-          {text(`… ${entries.length - 500} more items`, `… 还有 ${entries.length - 500} 项`)}
-        </div>
-      ) : null}
-    </div>
-  );
+  visit(rootValue, 0, [], "$");
+  return rows;
 }
 
-/** Collapsible tree preview for JSON / JSONL (with optional Format JSON action),
- *  falling back to `fallbackCode` when YAML or invalid syntax needs plain/highlighted lines. */
+/** Virtualized collapsible tree preview for JSON / JSONL (with optional Format
+ *  JSON action), falling back to `fallback` when YAML or invalid syntax needs
+ *  plain/highlighted lines. */
 export function StructuredDataPreview({
   source,
   path,
@@ -235,8 +168,57 @@ export function StructuredDataPreview({
   const ext = fileExtension(path);
   const parsed = useMemo(() => parseStructured(source, ext), [source, ext]);
   const [filter, setFilter] = useState("");
-  const [expandGen, setExpandGen] = useState(0);
   const [defaultDepth, setDefaultDepth] = useState(2);
+  const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
+  const [editing, setEditing] = useState<{ nodeKey: string; path: JsonPathSegment[]; value: string } | null>(null);
+  const [copied, setCopied] = useState<{ nodeKey: string; kind: "val" | "path" } | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number>(0);
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: DEFAULT_VIEWPORT_HEIGHT });
+
+  const normalizedFilter = filter.trim().toLowerCase();
+  const flatRows = useMemo(
+    () => (parsed.ok ? flattenJsonTree(parsed.value, defaultDepth, overrides, normalizedFilter) : []),
+    [parsed, defaultDepth, overrides, normalizedFilter],
+  );
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof ResizeObserver === "undefined") {
+      const h = el.clientHeight;
+      if (h > 0) setViewport((prev) => (prev.height === h ? prev : { ...prev, height: h }));
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[entries.length - 1]?.contentRect?.height;
+      if (measured && measured > 0) {
+        const h = Math.round(measured);
+        setViewport((prev) => (prev.height === h ? prev : { ...prev, height: h }));
+      }
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+    };
+  }, [parsed.ok]);
+
+  const onScroll = useCallback(() => {
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const el = scrollRef.current;
+      if (!el) return;
+      const top = el.scrollTop;
+      const h = el.clientHeight || DEFAULT_VIEWPORT_HEIGHT;
+      setViewport((prev) => (prev.scrollTop === top && prev.height === h ? prev : { scrollTop: top, height: h }));
+    });
+  }, []);
 
   if (!parsed.ok) {
     return (
@@ -252,19 +234,57 @@ export function StructuredDataPreview({
   }
 
   const canEditJson = Boolean(onChange && parsed.kind === "json");
-  const commitLeaf = (pathSegments: JsonPathSegment[], nextValue: unknown) => {
-    if (!onChange || parsed.kind !== "json") return;
-    const updated = setJsonValueAtPath(parsed.value, pathSegments, nextValue);
-    onChange(JSON.stringify(updated, null, 2) + "\n");
+  const commitLeaf = (pathSegments: JsonPathSegment[], raw: string) => {
+    if (canEditJson && onChange) {
+      const updated = setJsonValueAtPath(parsed.value, pathSegments, parseJsonInput(raw));
+      onChange(JSON.stringify(updated, null, 2) + "\n");
+    }
+    setEditing(null);
   };
+
+  const toggleNode = (nodeKey: string, currentOpen: boolean) => {
+    setOverrides((prev) => {
+      const next = new Map(prev);
+      next.set(nodeKey, !currentOpen);
+      return next;
+    });
+  };
+
+  const copyText = (nodeKey: string, kind: "val" | "path", payload: string) => {
+    void navigator.clipboard?.writeText(payload).then(() => {
+      setCopied({ nodeKey, kind });
+      setTimeout(() => setCopied((cur) => (cur?.nodeKey === nodeKey && cur.kind === kind ? null : cur)), 1200);
+    }).catch(() => undefined);
+  };
+
+  const startIdx = Math.max(0, Math.floor(viewport.scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIdx = Math.min(flatRows.length, Math.ceil((viewport.scrollTop + viewport.height) / ROW_HEIGHT) + OVERSCAN);
+  const visibleRows = flatRows.slice(startIdx, endIdx);
+  const totalHeight = flatRows.length * ROW_HEIGHT;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PreviewToolbar label={text("Data controls", "数据控制")}>
-        <ToolbarFilter value={filter} onChange={setFilter} placeholder={text("Filter keys or values", "筛选键或值")} />
+        <ToolbarFilter
+          value={filter}
+          onChange={(value) => {
+            setFilter(value);
+            if (scrollRef.current) scrollRef.current.scrollTop = 0;
+            setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+          }}
+          placeholder={text("Filter keys or values", "筛选键或值")}
+        />
         <ToolbarSeparator />
-        <ToolbarButton icon={ChevronsUpDown} label={text("Expand all", "全部展开")} onClick={() => { setDefaultDepth(8); setExpandGen((g) => g + 1); }} />
-        <ToolbarButton icon={ChevronsDownUp} label={text("Collapse all", "全部折叠")} onClick={() => { setDefaultDepth(1); setExpandGen((g) => g + 1); }} />
+        <ToolbarButton
+          icon={ChevronsUpDown}
+          label={text("Expand all", "全部展开")}
+          onClick={() => { setDefaultDepth(8); setOverrides(new Map()); }}
+        />
+        <ToolbarButton
+          icon={ChevronsDownUp}
+          label={text("Collapse all", "全部折叠")}
+          onClick={() => { setDefaultDepth(1); setOverrides(new Map()); }}
+        />
         {canEditJson ? (
           <>
             <ToolbarSeparator />
@@ -275,17 +295,117 @@ export function StructuredDataPreview({
         <ToolbarSpacer />
         <span className={previewStyles.meta}>{summarizeValue(parsed.value)}</span>
       </PreviewToolbar>
-      <div className="min-h-0 flex-1 overflow-auto p-3">
-        <JsonNode
-          key={expandGen}
-          value={parsed.value}
-          depth={0}
-          defaultExpandedDepth={defaultDepth}
-          filter={filter.trim().toLowerCase()}
-          path={[]}
-          canEdit={canEditJson}
-          onCommitLeaf={commitLeaf}
-        />
+      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto p-3">
+        <div style={{ height: totalHeight, position: "relative" }}>
+          <div style={{ transform: `translateY(${startIdx * ROW_HEIGHT}px)` }}>
+            {visibleRows.map((row) => {
+              if (row.kind === "more") {
+                return (
+                  <div
+                    key={row.nodeKey}
+                    style={{ height: ROW_HEIGHT, paddingLeft: row.depth * 14 }}
+                    className="flex items-center font-mono text-fs-xs text-(--text-muted)"
+                  >
+                    {text(`… ${row.remaining} more items`, `… 还有 ${row.remaining} 项`)}
+                  </div>
+                );
+              }
+              if (row.kind === "container") {
+                return (
+                  <div
+                    key={row.nodeKey}
+                    style={{ height: ROW_HEIGHT }}
+                    className="group flex items-center pr-2 hover:bg-(--bg-hover)"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleNode(row.nodeKey, row.open)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center justify-start gap-1.5 border-0 bg-transparent py-0.5 text-left font-mono text-fs-xs text-(--text-primary)"
+                      style={{ paddingLeft: row.depth * 14 }}
+                    >
+                      <span className="w-3 shrink-0 text-(--text-muted)">{row.open ? "▾" : "▸"}</span>
+                      {row.label !== undefined ? <span className="text-(--text-secondary)">{row.label}:</span> : null}
+                      <span className="text-(--text-muted)">{summarizeValue(row.value)}</span>
+                    </button>
+                    {row.path.length > 0 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                        onClick={() => copyText(row.nodeKey, "path", formatJsonPath(row.path))}
+                      >
+                        {copied?.nodeKey === row.nodeKey && copied.kind === "path" ? text("Copied", "已复制") : text("Path", "路径")}
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              }
+              const isEditing = editing?.nodeKey === row.nodeKey;
+              const startValue = typeof row.value === "string" ? row.value : String(row.value);
+              return (
+                <div
+                  key={row.nodeKey}
+                  style={{ height: ROW_HEIGHT, paddingLeft: row.depth * 14 }}
+                  className="group flex items-center gap-2 rounded-xs pr-2 font-mono text-fs-xs hover:bg-(--bg-hover)"
+                  onDoubleClick={() => {
+                    if (canEditJson) setEditing({ nodeKey: row.nodeKey, path: row.path, value: startValue });
+                  }}
+                >
+                  {row.label !== undefined ? <span className="shrink-0 text-(--text-secondary)">{row.label}:</span> : null}
+                  {isEditing ? (
+                    <Input
+                      autoFocus
+                      aria-label={text(`Edit ${formatJsonPath(row.path)}`, `编辑 ${formatJsonPath(row.path)}`)}
+                      value={editing.value}
+                      onChange={(event) => setEditing({ ...editing, value: event.target.value })}
+                      onBlur={() => commitLeaf(row.path, editing.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") commitLeaf(row.path, editing.value);
+                        if (event.key === "Escape") setEditing(null);
+                      }}
+                      className="h-(--ui-button-h-xs) min-w-32 flex-1 font-mono text-fs-xs"
+                    />
+                  ) : (
+                    <span
+                      className={`truncate ${
+                        typeof row.value === "string"
+                          ? "text-(--hl-string)"
+                          : typeof row.value === "number"
+                            ? "text-(--hl-number)"
+                            : typeof row.value === "boolean"
+                              ? "text-(--hl-keyword)"
+                              : "text-(--text-muted)"
+                      }`}
+                    >
+                      {summarizeValue(row.value)}
+                    </span>
+                  )}
+                  <span className="ml-auto inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => copyText(row.nodeKey, "val", typeof row.value === "string" ? row.value : JSON.stringify(row.value))}
+                    >
+                      {copied?.nodeKey === row.nodeKey && copied.kind === "val" ? text("Copied", "已复制") : text("Copy", "复制")}
+                    </Button>
+                    {row.path.length > 0 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => copyText(row.nodeKey, "path", formatJsonPath(row.path))}
+                      >
+                        {copied?.nodeKey === row.nodeKey && copied.kind === "path" ? text("Copied", "已复制") : text("Path", "路径")}
+                      </Button>
+                    ) : null}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );

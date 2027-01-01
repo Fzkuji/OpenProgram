@@ -262,7 +262,7 @@ def maker(release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _program(programs / "uname", '#!/bin/sh\ntest "$1" = -s && echo Darwin || echo arm64\n')
     _program(programs / "node", "#!/bin/sh\necho ${NODE_IS:-v22.1.0}\n")
     _program(programs / "df", "#!/bin/sh\necho Filesystem\necho disk 900 800 ${FREE_GB:-30} 90%\n")
-    _program(programs / "osascript", f'#!/bin/sh\necho "$*" >> "{tmp_path}/notices"\n')
+    _program(programs / "osascript", f'#!/bin/sh\necho "$*" >> "{tmp_path}/osascript.log"\nexit 99\n')
     for name in ("npm", "go"):
         _program(programs / name, f"#!/bin/sh\necho {tmp_path}/cache\n")
     _program(programs / "uv", f"#!/bin/sh\necho {tmp_path}/cache\n")
@@ -270,6 +270,12 @@ def maker(release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repository = tmp_path / "repository"
     scripts = repository / "scripts/release"
     _program(scripts / "build-mac-package.sh", (ROOT / "scripts/release/build-mac-package.sh").read_text(encoding="utf-8"))
+    (scripts / "notify-release.py").write_text(
+        f"import json, pathlib, sys\npathlib.Path({str(tmp_path / 'notices')!r}).open('a', encoding='utf-8')"
+        ".write(json.dumps(sys.argv[1:], ensure_ascii=False) + '\\n')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
     (scripts / "product-runtime.json").write_text('{\n  "uv": "1.0.0"\n}\n', encoding="utf-8")
     (scripts / "verify-release-version.py").write_text("", encoding="utf-8")
     _program(scripts / "build-product-runtime.sh", (
@@ -301,9 +307,10 @@ def maker(release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def make(*arguments: str) -> subprocess.CompletedProcess:
         done = subprocess.run(["bash", str(scripts / "build-mac-package.sh"), TAG, *arguments],
                               capture_output=True, text=True, timeout=60)
-        # However it ended, nothing of it is left.
+        # However it ended, nothing of it is left, and osascript is never invoked.
         assert set(temporary.iterdir()) <= {make.running}
         assert len(_git(repository, "worktree", "list").splitlines()) == 1
+        assert not (tmp_path / "osascript.log").exists(), "build-mac-package.sh must never invoke osascript"
         return done
 
     make.temporary = temporary
@@ -344,7 +351,11 @@ def test_a_failure_leaves_nothing_and_says_so(
         monkeypatch.setenv(name, value)
     assert maker().returncode != 0
     assert not (release / "assets").is_dir() or not list((release / "assets").iterdir())
-    assert "mac-package-v1.2.0.log" in (tmp_path / "notices").read_text()
+    notices = [json.loads(line) for line in (tmp_path / "notices").read_text(encoding="utf-8").splitlines()]
+    assert len(notices) == 1
+    assert "--title" in notices[0] and "OpenProgram v1.2.0" in notices[0]
+    assert "--kind" in notices[0] and "failures" in notices[0]
+    assert any("mac-package-v1.2.0.log" in arg for arg in notices[0])
 
 
 def test_an_upload_that_failed_once_is_tried_again(maker, release: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,6 +2,7 @@
 
 import { startTransition, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { onRailSizingChange, railsSizing } from "@/lib/tabs/canvas/rail-motion";
 
 /**
  * Windowing for the sidebar's conversation list. The list is made of runs:
@@ -61,10 +62,19 @@ export class ListWindow {
   /** Runs that mounted since the window last moved: drawn from a guess. */
   private fresh = new Set<Run>();
   private scope: HTMLElement | null = null;
+  private cachedScroller: HTMLElement | null = null;
   private metrics = UNMEASURED;
+  private metricsMeasured = { row: false, header: false, footer: false };
+  private metricsDirty = true;
+  /** Coalesces N child `reshaped()` calls within one React commit into a single settle pass. */
+  private layoutDirty = false;
+  private microtaskPending = false;
 
   /** Ref for the element (display: contents) around the list. */
-  readonly scopeRef = (element: HTMLElement | null) => { this.scope = element; };
+  readonly scopeRef = (element: HTMLElement | null) => {
+    this.scope = element;
+    this.cachedScroller = element?.parentElement?.closest<HTMLElement>(".overflow-y-auto") ?? null;
+  };
 
   /** The heights last measured: what a run that mounts draws its boxes with. */
   get heights(): Metrics {
@@ -81,7 +91,9 @@ export class ListWindow {
   }
 
   get scroller(): HTMLElement | null {
-    return this.scope?.parentElement?.closest<HTMLElement>(".overflow-y-auto") ?? null;
+    if (this.cachedScroller?.isConnected) return this.cachedScroller;
+    this.cachedScroller = this.scope?.parentElement?.closest<HTMLElement>(".overflow-y-auto") ?? null;
+    return this.cachedScroller;
   }
 
   get content(): HTMLElement | null {
@@ -99,26 +111,71 @@ export class ListWindow {
     run.show({ ...reach(view.top - OVERSCAN_PX, view.bottom + OVERSCAN_PX), metrics: this.metrics, focused });
   }
 
-  private measured(): Metrics {
+  private measured(mode: "layout" | "scroll" | "resize"): Metrics {
     const last = this.metrics;
-    const height = (selector: string) => this.scope!.querySelector(selector)?.getBoundingClientRect().height;
-    const row = height("[data-conv-row]:not([data-dragging])") || last.row;
-    const header = height("[data-project-header]") || last.header;
-    const footer = height("[data-project-more]") || last.footer;
+    const scope = this.scope;
+    if (!scope) return last;
+    // Row/header/footer heights do not change while scrolling; only probe
+    // selectors that have not been measured yet, or after resize / mode change.
+    const force = this.metricsDirty || mode === "resize";
+    let row = last.row;
+    let header = last.header;
+    let footer = last.footer;
+    if (force || !this.metricsMeasured.row) {
+      const h = scope.querySelector("[data-conv-row]:not([data-dragging])")?.getBoundingClientRect().height;
+      if (h) { row = h; this.metricsMeasured.row = true; }
+    }
+    if (force || !this.metricsMeasured.header) {
+      const h = scope.querySelector("[data-project-header]")?.getBoundingClientRect().height;
+      if (h) { header = h; this.metricsMeasured.header = true; }
+    }
+    if (force || !this.metricsMeasured.footer) {
+      const h = scope.querySelector("[data-project-more]")?.getBoundingClientRect().height;
+      if (h) { footer = h; this.metricsMeasured.footer = true; }
+    }
+    this.metricsDirty = false;
     return last.row === row && last.header === header && last.footer === footer ? last : { row, header, footer };
+  }
+
+  /** Flush any coalesced layout invalidation once per commit before paint. */
+  flushLayout(): void {
+    if (!this.layoutDirty || !this.on) {
+      this.layoutDirty = false;
+      return;
+    }
+    this.layoutDirty = false;
+    this.settle("layout");
+  }
+
+  private scheduleMicrotaskFlush(): void {
+    if (this.microtaskPending) return;
+    this.microtaskPending = true;
+    queueMicrotask(() => {
+      this.microtaskPending = false;
+      this.flushLayout();
+    });
   }
 
   /** The list turned windowed or back (a layout effect): what of it is in
    *  view is drawn before it paints. */
   turned(on: boolean): void {
     this.on = on;
-    this.settle("layout");
+    if (!on) {
+      this.layoutDirty = false;
+      return;
+    }
+    this.metricsDirty = true;
+    this.layoutDirty = true;
+    this.flushLayout();
   }
 
   /** A run mounted (a project coming into view, a section unfolding) or its
-   *  shape changed, in a layout effect. */
+   *  shape changed, in a layout effect. Coalesced so N runs reshaping in one
+   *  commit settle once instead of N times. */
   reshaped(): void {
-    this.settle("layout");
+    if (!this.on) return;
+    this.layoutDirty = true;
+    this.scheduleMicrotaskFlush();
   }
 
   /** Moves the window when something within half the overscan of the view
@@ -129,7 +186,7 @@ export class ListWindow {
   settle(mode: "layout" | "scroll" | "resize"): void {
     const view = this.view();
     if (!view) return;
-    const metrics = this.measured();
+    const metrics = this.measured(mode);
     const missing = (reach: Reach, shown: Shown, margin: number) => {
       const { from, to } = reach(view.top - margin, view.bottom + margin);
       return from < to && (from < shown.from || to > shown.to);
@@ -164,35 +221,54 @@ export function useListWindow(on: boolean): ListWindow {
   // layout-read: the window is what is within the scroller's view; an item
   // left out of it would paint as a blank stretch.
   useLayoutEffect(() => list.turned(on), [list, on]);
+  // Coalesce all child `useRun` reshaped() calls from this commit into one
+  // synchronous layout settle pass (O(1) no-op when nothing reshaped).
+  useLayoutEffect(() => { list.flushLayout(); });
   useEffect(() => {
     const { scroller, content } = list;
     if (!on || !scroller) return;
     const moved = () => list.settle("scroll");
     scroller.addEventListener("scroll", moved, { passive: true });
     const heights = new WeakMap<Element, number>();
+    let pendingAfterSizing = false;
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
       // Width-only resizes (dragging a narrow sidebar) keep row, header,
       // footer, and scroller heights unchanged; skip forced getBoundingClientRect
       // reads and flushSync when no observed box changed height.
       let heightChanged = !entries || entries.length === 0;
+      let scrollerHeightChanged = !entries || entries.length === 0;
       for (const entry of entries ?? []) {
         const h = entry.contentRect?.height;
         if (typeof h !== "number") {
           heightChanged = true;
+          if (entry.target === scroller) scrollerHeightChanged = true;
           continue;
         }
         const prev = heights.get(entry.target);
         if (prev === undefined || Math.abs(h - prev) > 0.5) {
           heights.set(entry.target, h);
           heightChanged = true;
+          if (entry.target === scroller) scrollerHeightChanged = true;
         }
       }
       if (!heightChanged) return;
+      // During an active rail width drag, defer content-only height refits
+      // until the drag finishes (scroller height changes still settle at once).
+      if (railsSizing() && !scrollerHeightChanged) {
+        pendingAfterSizing = true;
+        return;
+      }
       list.settle("resize");
     });
     resize?.observe(scroller);
     if (content) resize?.observe(content);
+    const offSizing = onRailSizingChange(() => {
+      if (railsSizing() || !pendingAfterSizing) return;
+      pendingAfterSizing = false;
+      list.settle("resize");
+    });
     return () => {
+      offSizing();
       scroller.removeEventListener("scroll", moved);
       resize?.disconnect();
     };

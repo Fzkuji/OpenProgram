@@ -107,18 +107,20 @@ function firePointer(el, type, pointerType = "mouse") {
   el.dispatchEvent(event);
 }
 
-test("ActivePill uses layoutId and HoverTrack is a persistent container-level single layer", () => {
+test("ActivePill uses GPU WAAPI shared flight and HoverTrack is a persistent container-level single layer", () => {
   const pill = read("components/ui/active-pill.tsx");
-  assert.match(pill, /from "framer-motion"/);
+  assert.doesNotMatch(pill, /from "framer-motion"/, "ActivePill & HoverTrack must run without Framer Motion main-thread projection");
   assert.match(pill, /export function ActivePill/);
   assert.match(pill, /data-active-pill=""/);
+  assert.match(pill, /data-layout-id=\{layoutId\}/);
   assert.match(pill, /export function HoverTrack/);
   assert.match(pill, /data-hover-pill=""/);
   assert.doesNotMatch(pill, /export function HoverPill/, "old layoutId HoverPill must be replaced");
+  assert.doesNotMatch(pill, /pill\.offsetWidth/, "HoverTrack must never force synchronous reflow via offsetWidth");
   assert.match(pill, /bg-bg-hover/);
   assert.match(pill, /SNAP_DISTANCE_Y\s*=\s*72/);
   assert.match(pill, /data-rail-sizing/);
-  assert.match(pill, /useReducedMotion/);
+  assert.match(pill, /prefersReducedMotion/);
 });
 
 test("sidebar conversation and primary nav containers stack HoverTrack (0) < ActivePill (1) < content (2)", () => {
@@ -134,7 +136,7 @@ test("sidebar conversation and primary nav containers stack HoverTrack (0) < Act
   assert.doesNotMatch(primaryNav, /HoverPill|hoveredId/, "primary nav must not re-render on hover");
   assert.match(primaryNav, /<HoverTrack/);
   assert.match(primaryNav, /<ActivePill layoutId="sidebar-nav-active" className="bg-bg-selected" \/>/);
-  assert.match(primaryNav, /<LayoutGroup id="sidebar-primary-nav">/);
+  assert.doesNotMatch(primaryNav, /<LayoutGroup|from "framer-motion"/, "primary nav must not wrap pure-WAAPI ActivePill in dead Framer Motion LayoutGroup");
 
   const sessionsList = read("components/sidebar/sessions/sessions-list.tsx");
   assert.doesNotMatch(sessionsList, /<LayoutGroup/, "in a layout group, one state mark that has faded draws every row's mark again");
@@ -360,36 +362,37 @@ test("HoverTrack glides smoothly across 1px row gaps, skips redundant intra-row 
     return { left: 8, top: 31, width: 256, height: 30 };
   };
 
-  let snapWasSet = false;
+  let offsetReads = 0;
   const origOffset = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, "offsetWidth");
   Object.defineProperty(pill, "offsetWidth", {
     configurable: true,
     get() {
-      if (pill.dataset.snap === "true") snapWasSet = true;
+      offsetReads += 1;
       return 256;
     },
   });
 
-  // Initial entry into r1 snaps and measures once.
+  // Initial entry into r1 snaps via data-snap="true" with zero forced offsetWidth reflow.
   await view.act(() => firePointer(r1, "pointerover"));
   assert.equal(pill.style.opacity, "1");
   assert.equal(pill.style.transform, "translate3d(8px, 0px, 0)");
   assert.equal(measureCount, 1);
-  assert.equal(snapWasSet, true, "first entry snaps into place");
+  assert.equal(pill.dataset.snap, "true", "first entry sets data-snap='true' to suppress transform transition");
+  assert.equal(offsetReads, 0, "first entry must not force synchronous reflow via offsetWidth");
 
   // Moving to a child element inside the same row does NOT re-measure.
   await view.act(() => firePointer(r1child, "pointerover"));
   assert.equal(measureCount, 1, "intra-row child hover must short-circuit getBoundingClientRect");
 
-  // Crossing the 1px non-row gap and immediately entering r2 keeps opacity=1 with NO snap/reflow.
-  snapWasSet = false;
+  // Crossing the 1px non-row gap and immediately entering r2 keeps opacity=1 and clears data-snap to glide.
   await view.act(() => firePointer(gap, "pointerover"));
   assert.equal(pill.style.opacity, "1", "crossing a 1px gap must not immediately hide the pill");
   await view.act(() => firePointer(r2, "pointerover"));
   assert.equal(pill.style.opacity, "1");
   assert.equal(pill.style.transform, "translate3d(8px, 31px, 0)");
   assert.equal(measureCount, 2);
-  assert.equal(snapWasSet, false, "crossing 1px gap to adjacent row must glide without snapping");
+  assert.equal(pill.dataset.snap, undefined, "crossing 1px gap to adjacent row glides without snapping");
+  assert.equal(offsetReads, 0, "glide must never force synchronous reflow");
 
   // Leaving into the gap and waiting past 32ms hides the pill cleanly.
   await view.act(() => firePointer(gap, "pointerover"));

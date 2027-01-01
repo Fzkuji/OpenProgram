@@ -13,6 +13,7 @@ import type {
   SuggestedModel,
 } from "@/lib/settings/provider-status.generated";
 
+import { modelHasVision } from "@/lib/settings/provider-config";
 import type { Model, Provider } from "../types";
 
 export const DETECTED_URL = PROVIDERS_DETECTED_URL;
@@ -83,7 +84,7 @@ export function suggestFromModels(models: Model[], limit = 3): { top: SuggestedM
     input_cost: m.input_cost ?? null,
     output_cost: m.output_cost ?? null,
     reasoning: !!m.reasoning,
-    vision: !!m.vision,
+    vision: modelHasVision(m),
     tools: !!m.tools,
     enabled: m.enabled,
   }));

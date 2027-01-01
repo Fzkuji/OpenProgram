@@ -3,12 +3,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Turning } from "@/components/ui/spinner";
 import { confirmAction } from "@/components/ui/confirm-dialog";
-import { Field, FieldError } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { ManageEmptyState } from "@/components/ui/manage-page";
 import { Switch } from "@/components/ui/switch";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -17,16 +16,19 @@ import { useTranslation } from "@/lib/i18n";
 import { agoText } from "@/lib/i18n/format";
 import { errorDetailText } from "@/lib/net/error-text";
 import { refreshSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { protocolLabel } from "@/lib/settings/provider-config";
 import type { ProviderStatus, ProviderUsage } from "@/lib/settings/provider-status.generated";
-import { providerModelsUrl, providerUsageUrl } from "@/lib/settings/settings-urls";
+import { providerConfigUrl, providerModelsUrl, providerUsageUrl } from "@/lib/settings/settings-urls";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { cn } from "@/lib/utils";
 
 import { BaseUrl } from "./auth/base-url";
 import { Connectivity } from "./auth/connectivity";
 import { CliInfo, SetupHint } from "./auth/setup-hint";
+import { AddModelSection } from "./detail/add-model-section";
 import { credentialUrl, readCredentials } from "./detail/credential-model";
 import { CredentialsSection, type CredentialFix } from "./detail/credentials-section";
+import { LocalServerSection } from "./detail/local-server-section";
 import { RemoteAddresses, RemoteQuotas, RemoteSelfNotice, RemoteSharing, useRemoteProvider } from "./detail/remote-settings";
 import { UsagePanel } from "./detail/usage-panel";
 import { ProviderIcon } from "./icons/provider-icon";
@@ -87,11 +89,6 @@ function ProviderDetail({
   // A subscription's calls are covered by the plan: their list price is not what was paid.
   const included = !!usage?.totals?.included;
   const [fetchStatus, setFetchStatus] = useState<string | null>(null);
-  const [manualId, setManualId] = useState("");
-  const [manualBusy, setManualBusy] = useState(false);
-  const [contextWindow, setContextWindow] = useState("128000");
-  const [maxTokens, setMaxTokens] = useState("8192");
-  const [manualError, setManualError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const reloadModels = useCallback(async () => {
@@ -120,28 +117,6 @@ function ProviderDetail({
       changed();
     } catch (e) {
       setFetchStatus(text("Failed: ", "失败：") + (e as Error).message);
-    }
-  }
-
-  async function addManualModel() {
-    const mid = manualId.trim();
-    if (!mid) return;
-    setManualBusy(true);
-    try {
-      const response = await fetch(`/api/providers/${encodeURIComponent(provider.id)}/models`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: mid, ...(provider.local ? { context_window: Number(contextWindow), max_tokens: Number(maxTokens) } : {}) }),
-      });
-      const result = await response.json() as { error?: unknown };
-      if (!response.ok || result.error) { setManualError(errorDetailText(result.error, text("Could not save the model.", "无法保存模型。"))); return; }
-      setManualError(null);
-      setManualId("");
-      changed();
-    } catch {
-      setManualError(text("Could not save the model. Check the connection and try again.", "无法保存模型，请检查连接后重试。"));
-    } finally {
-      setManualBusy(false);
     }
   }
 
@@ -175,7 +150,10 @@ function ProviderDetail({
   async function refresh() {
     if (!onRefresh) return;
     setRefreshing(true);
-    try { await onRefresh(); } finally { setRefreshing(false); }
+    try {
+      await onRefresh();
+      if (provider.local) await refreshSettings(providerConfigUrl(provider.id));
+    } finally { setRefreshing(false); }
   }
 
   const now = Date.now() / 1000;
@@ -226,10 +204,29 @@ function ProviderDetail({
 
       {provider.api_key_env || provider.local || isRemote ? (
         <section className="flex flex-col gap-3" aria-label={text("Endpoint", "接口地址")}>
-          <SettingsHeading title={text("Endpoint", "接口地址")} />
-          <BaseUrl key={`${provider.id}:base-url`} provider={provider} onChanged={() => { changed(); if (isRemote) void remote.reload(); }} />
+          <SettingsHeading
+            title={text("Endpoint", "接口地址")}
+            action={(provider.custom || provider.local) && protocolLabel(provider.api, text) ? (
+              <Badge variant="secondary" data-protocol={provider.api}>
+                {protocolLabel(provider.api, text)}
+              </Badge>
+            ) : undefined}
+          />
+          <BaseUrl
+            key={`${provider.id}:base-url`}
+            provider={provider}
+            onChanged={() => {
+              changed();
+              if (provider.local) void refreshSettings(providerConfigUrl(provider.id));
+              if (isRemote) void remote.reload();
+            }}
+          />
           {isRemote ? <RemoteAddresses remote={remote} /> : null}
         </section>
+      ) : null}
+
+      {provider.local ? (
+        <LocalServerSection key={`${provider.id}:local-server`} provider={provider} onChanged={changed} />
       ) : null}
 
       {isRemote ? <RemoteSharing remote={remote} name={provider.label} /> : null}
@@ -242,27 +239,7 @@ function ProviderDetail({
       ) : null}
 
       {(provider.custom || provider.local) && provider.kind !== "cli" ? (
-        <section className="flex flex-col gap-3" aria-label={text("Add model by id", "手动添加模型")}>
-          <SettingsHeading title={text("Add model by id", "手动添加模型")} />
-          <Field orientation="horizontal" className="flex-wrap" data-invalid={manualError ? true : undefined}>
-            <Input className="min-w-[180px] flex-1" placeholder={text("model id (e.g. my-model)", "模型 id（如 my-model）")} aria-label={text("Model id", "模型 id")} value={manualId}
-              onChange={(e) => setManualId(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void addManualModel(); }} />
-            {provider.local ? (
-              <>
-                <HoverTip label={text("Context tokens", "上下文 token 数")}>
-                  <Input type="number" min="1" className="w-[110px]" aria-label={text("Context tokens", "上下文 token 数")} value={contextWindow} onChange={(e) => setContextWindow(e.target.value)} />
-                </HoverTip>
-                <HoverTip label={text("Output tokens", "最大输出 token 数")}>
-                  <Input type="number" min="1" className="w-[100px]" aria-label={text("Output tokens", "最大输出 token 数")} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
-                </HoverTip>
-              </>
-            ) : null}
-            <Button onClick={() => void addManualModel()} disabled={!manualId.trim() || manualBusy}>
-              {manualBusy ? text("Adding…", "添加中…") : text("Add", "添加")}
-            </Button>
-          </Field>
-          {manualError ? <FieldError role="alert">{manualError}</FieldError> : null}
-        </section>
+        <AddModelSection key={`${provider.id}:add-model`} provider={provider} onAdded={changed} />
       ) : null}
 
       {provider.kind === "cli" ? (

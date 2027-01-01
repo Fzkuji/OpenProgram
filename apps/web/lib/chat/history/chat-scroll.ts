@@ -95,8 +95,12 @@ export function latestScrollTop(area: ScrollMetrics): number {
   return Math.max(0, area.scrollHeight - area.clientHeight);
 }
 
-export function snapToLatest(area: HTMLElement): void {
-  area.scrollTop = latestScrollTop(area);
+export function snapToLatest(area: HTMLElement): number {
+  const target = latestScrollTop(area);
+  if (Math.abs(area.scrollTop - target) > 0.5) {
+    area.scrollTop = target;
+  }
+  return target;
 }
 
 /** Stop in-flight native smooth scrolling without a later correction. */
@@ -434,10 +438,13 @@ export const COMPOSER_TUCK_SHIFT_VAR = "--composer-tuck-shift";
 export const COMPOSER_TUCK_SHIFT_EVENT = "composer-tuck-shift";
 
 /** The part of the composer that covers the transcript: its box less the
- *  strip a tucked row leaves empty above the input. */
-export function visibleComposerHeight(root: HTMLElement): number {
+ *  strip a tucked row leaves empty above the input. Pass `observedHeight`
+ *  from a ResizeObserver borderBoxSize entry to avoid forcing layout via
+ *  `offsetHeight` during pane/rail moves. */
+export function visibleComposerHeight(root: HTMLElement, observedHeight?: number): number {
   const shift = parseFloat(root.style?.getPropertyValue(COMPOSER_TUCK_SHIFT_VAR) ?? "");
-  return Math.max(0, root.offsetHeight - (Number.isFinite(shift) ? shift : 0));
+  const height = typeof observedHeight === "number" ? observedHeight : root.offsetHeight;
+  return Math.max(0, height - (Number.isFinite(shift) ? shift : 0));
 }
 
 /** On the composer root while its covered height slides to a new value:

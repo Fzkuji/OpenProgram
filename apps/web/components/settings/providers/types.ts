@@ -4,12 +4,17 @@
  * import what it needs without dragging the whole pane.
  */
 
+import type { ProviderApiProtocol } from "@/lib/settings/provider-config";
+
+export type { ProviderApiProtocol };
+
 export interface Provider {
   id: string;
   label: string;
   enabled: boolean;
   configured?: boolean;
   kind?: "api" | "cli";
+  api?: ProviderApiProtocol | string;
   api_key_env?: string;
   default_base_url?: string;
   base_url?: string;
@@ -138,7 +143,8 @@ export interface Model {
   /** ``temperature`` parameter has any effect on this model */
   temperature_param?: boolean;
 
-  // Modality lists (verbatim from models.dev) ------------------------
+  // Modality lists (verbatim from models.dev / runtime spec) ---------
+  input?: string[];
   input_modalities?: string[];
   output_modalities?: string[];
 

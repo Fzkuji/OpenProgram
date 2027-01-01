@@ -303,6 +303,7 @@
 <tr><th scope="row">不告诉</th><td>子执行、Job、常驻 Agent 的巡检和定时任务的运行（值得说的内容由它们自己汇报），以及答案会回到提问处的轮次：聊天渠道、<code translate="no">openprogram -p</code>、ACP、MCP 和 A2A。提问总会告诉</td></tr>
 <tr><th scope="row">在屏幕上</th><td>有未隐藏的窗口显示该对话时什么都不发。网页和终端界面用 <code translate="no">set_window_hidden</code> 和 <code translate="no">mark_session_read</code> 上报；不上报焦点的终端按隐藏处理。提醒照常告诉</td></tr>
 <tr><th scope="row">桌面 App</th><td>它的主进程用 <code translate="no">POST /api/desktop/notices/next</code> 一条接一条地取通知，所有窗口都关闭时也一样，并在每次请求里说明上一条怎么处理：<code translate="no">shown</code>（App 窗口在前台时也算）、<code translate="no">off</code>（App 里关闭了通知）或 <code translate="no">away</code>（屏幕已锁定或 2 分钟没有输入，只在手机能收这条通知时才问）</td></tr>
+<tr><th scope="row">本地提交通知</th><td>本机所有者的本地工具通过 <code translate="no">POST /api/desktop/notices</code>（由 <code translate="no">require_local_owner_request</code> 保护）经 <code translate="no">owner_notices.tell</code> 提交本机桌面通知，默认 <code translate="no">urgent=true</code>、<code translate="no">phones=false</code> 且 <code translate="no">allow_script_fallback=false</code>，在 macOS 上不会回退到 <code translate="no">osascript</code> 启动脚本编辑器</td></tr>
 <tr><th scope="row">手机和浏览器</th><td>App 没有运行，或回答 <code translate="no">away</code> 或 <code translate="no">off</code> 时，用 Web Push 发出。汇报按“回复”的开关，提醒按“有对话在等你”的开关</td></tr>
 <tr><th scope="row">Worker 的系统通知</th><td>没有手机收下，且 App 没有运行或 6 秒内没有回答时发出。App 里关闭了通知就不发，App 退出后也是</td></tr>
 <tr><th scope="row">点击</th><td>App、Web Push 和 Worker 在 Windows 上的 toast 会打开对话。Worker 在 macOS 和 Linux 上的通知点击后不打开任何内容</td></tr>

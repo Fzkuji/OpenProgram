@@ -131,9 +131,14 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
       widthChanged = false;
       endSettling();
       if (!changed) return;
+      const settledWidth = area.clientWidth;
+      if (settledWidth > 0) {
+        size = known.current = { area, boxWidth: settledWidth, boxHeight: area.clientHeight, width: settledWidth, height: area.clientHeight };
+        lastWidth = settledWidth;
+      }
       syncView();
       repaint();
-      if (chatKey && area.clientWidth > 0 && noteChatWidth(chatKey, area.clientWidth)) setMeasureGen((n) => n + 1);
+      if (chatKey && settledWidth > 0 && noteChatWidth(chatKey, settledWidth)) setMeasureGen((n) => n + 1);
     };
     const syncView = () => {
       if (!chatKey) return;
@@ -193,6 +198,9 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     // keyed by the width already read.
     if (size && chatKey && size.width > 0 && noteChatWidth(chatKey, size.width)) setMeasureGen((n) => n + 1);
     const onScroll = (event: Event) => {
+      // Width changes during a rail or canvas move re-wrap text and emit
+      // trusted scroll events; settleWidth() syncs the viewport once the move ends.
+      if (event.isTrusted && panesMoving()) return;
       // The app announces a view it placed itself (restoreHistoryAnchor) with
       // an event of its own, from a task: the rows there are drawn at once.
       if (!event.isTrusted) syncView();
@@ -207,6 +215,17 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
       // An area under a hidden ancestor reports no box; it keeps its view.
       if (box && !box.width && !box.height) return;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      // While a rail or canvas pane is moving, record width changes straight
+      // from the observer's contentRect without reading clientWidth/scrollHeight
+      // or scanning rowsInUse on every frame; settleWidth() catches up once.
+      if (panesMoving()) {
+        beginSettling();
+        if (box && box.width > 0 && box.width !== lastWidth) {
+          lastWidth = box.width;
+          widthChanged = true;
+        }
+        return;
+      }
       // The rows alone grew or shrank: the view may stand elsewhere in them.
       if (!box || (size && size.boxWidth === box.width && size.boxHeight === box.height)) syncView();
       else resized(box.width, box.height);

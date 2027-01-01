@@ -1,7 +1,8 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { AGENTS_KEY, readAgents, useAgents } from "@/lib/agents/agents-query";
 import { BotIcon, CheckIcon, MessageCircleIcon, PlusIcon, RocketIcon, SearchIcon, SettingsIcon } from "@/components/animated-icons";
@@ -63,7 +64,7 @@ export function AgentsPage() {
   const [view, setView] = useState<"grid" | "editor">("grid");
   const [quickOpen, setQuickOpen] = useState(false);
   const [compactAvatar, setCompactAvatar] = useState(false);
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const [search, setSearch] = useState("");
   // True until a list arrives, also when the read was refused; nothing is
   // drawn in its place, so "Create your first Agent" means there are none.

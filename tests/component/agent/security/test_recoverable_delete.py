@@ -903,3 +903,56 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
     assert "Error in sitecustomize" not in probe.stderr, probe.stderr
     assert not target.exists()
     assert any((runtime_trash / "items").iterdir())
+
+
+def test_macos_trash_neutralizes_top_level_and_nested_app_bundles_and_restores_them(tmp_path, monkeypatch):
+    import openprogram.host.sandbox.recoverable_delete as rd
+
+    trash = tmp_path / "trash"
+    monkeypatch.setenv("OPENPROGRAM_RECOVERABLE_TRASH", str(trash))
+    monkeypatch.setattr(rd.sys, "platform", "darwin")
+
+    # 1. Top-level .app bundle gets a non-.app suffix in trash and restores to exact original path.
+    top_app = tmp_path / "work" / "OpenProgram.app"
+    (top_app / "Contents").mkdir(parents=True)
+    (top_app / "Contents" / "Info.plist").write_text("top-plist", encoding="utf-8")
+
+    top_entry = rd.move_to_trash(top_app)
+    top_trashed = Path(top_entry["trash_path"])
+    assert not top_app.exists()
+    assert not top_trashed.name.lower().endswith(".app")
+    assert top_trashed.name.endswith(".app.op-trashed")
+    assert rd.restore_deleted(top_entry["id"], trash_root=trash) == top_app
+    assert (top_app / "Contents" / "Info.plist").read_text(encoding="utf-8") == "top-plist"
+
+    # 2. Directory containing nested .app inside .app neutralizes every .app in trash and restores all of them.
+    parent = tmp_path / "work" / "pytest-tree"
+    outer = parent / "sub" / "Outer.app"
+    inner = outer / "Contents" / "Resources" / "Inner.app"
+    (inner / "Contents").mkdir(parents=True)
+    (outer / "Contents" / "Info.plist").write_text("outer-plist", encoding="utf-8")
+    (inner / "Contents" / "Info.plist").write_text("inner-plist", encoding="utf-8")
+
+    tree_entry = rd.move_to_trash(parent)
+    tree_trashed = Path(tree_entry["trash_path"])
+    assert not parent.exists()
+    remaining_app_dirs = [
+        p for p in tree_trashed.rglob("*")
+        if p.is_dir() and not p.is_symlink() and p.name.lower().endswith(".app")
+    ]
+    assert remaining_app_dirs == []
+    assert len(tree_entry.get("neutralized_bundles") or []) == 2
+
+    assert rd.restore_deleted(tree_entry["id"], trash_root=trash) == parent
+    assert (outer / "Contents" / "Info.plist").read_text(encoding="utf-8") == "outer-plist"
+    assert (inner / "Contents" / "Info.plist").read_text(encoding="utf-8") == "inner-plist"
+
+    # 3. Manifest write failure rolls back neutralized bundle names cleanly.
+    def fail_append(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rd, "_append_manifest", fail_append)
+    with pytest.raises(OSError, match="disk full"):
+        rd.move_to_trash(parent)
+    assert (outer / "Contents" / "Info.plist").read_text(encoding="utf-8") == "outer-plist"
+    assert (inner / "Contents" / "Info.plist").read_text(encoding="utf-8") == "inner-plist"

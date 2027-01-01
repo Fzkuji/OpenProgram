@@ -14,6 +14,7 @@ import { centerTabStripEntries } from "@/lib/tabs/center-tab-groups";
 import { captureCanvasLanding, type CanvasEnter } from "@/lib/tabs/canvas/canvas-transition";
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import { useTranslation } from "@/lib/i18n";
+import { prefersReducedMotion } from "@/lib/reduced-motion";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { CompoundMemberIcon, labelOf } from "../strip/tab-items";
 import styles from "./canvas-overview.module.css";
@@ -23,10 +24,10 @@ import styles from "./canvas-overview.module.css";
 type Card = { key: string; targetId: string; activateId: string; root: LayoutNode; title: string; first: string };
 
 const ZONE: Record<OverviewSide, React.CSSProperties> = {
-  left: { left: 0, top: 0, width: "50%", height: "100%" },
-  right: { left: "50%", top: 0, width: "50%", height: "100%" },
-  top: { left: 0, top: 0, width: "100%", height: "50%" },
-  bottom: { left: 0, top: "50%", width: "100%", height: "50%" },
+  left: { width: "50%", height: "100%", transform: "translate3d(0, 0, 0)" },
+  right: { width: "50%", height: "100%", transform: "translate3d(100%, 0, 0)" },
+  top: { width: "100%", height: "50%", transform: "translate3d(0, 0, 0)" },
+  bottom: { width: "100%", height: "50%", transform: "translate3d(0, 100%, 0)" },
 };
 const GAP = 24, CAPTION = 26;
 const ZOOM_MS = 340, ZOOM_EASING = "cubic-bezier(.2, .8, .2, 1)";
@@ -50,8 +51,19 @@ function windowBox(canvas: HTMLElement): Box {
 }
 const PANE_INSET = 1, PANE_RADIUS = 12;
 // The centre card's corner (styles/base/layout.css .center-col: var(--radius-xl)).
-const centerRadius = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--radius-xl")) || 12;
-const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Cached so renders never call getComputedStyle(documentElement) on every frame;
+// invalidated when the theme MutationObserver below fires.
+let cachedCenterRadius: number | null = null;
+const invalidateCenterRadius = () => { cachedCenterRadius = null; };
+const centerRadius = () => {
+  if (cachedCenterRadius !== null) return cachedCenterRadius;
+  const parsed = typeof document !== "undefined"
+    ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--radius-xl"))
+    : Number.NaN;
+  cachedCenterRadius = Number.isFinite(parsed) && parsed > 0 ? parsed : 12;
+  return cachedCenterRadius;
+};
+const reducedMotion = () => prefersReducedMotion();
 
 /** Columns and card width that make n cards of this aspect as large as
  *  the area allows, never wider than half of it (Mission Control keeps
@@ -160,6 +172,7 @@ export function CanvasOverview() {
     });
     // Pictures in another theme would flash against the live window.
     const look = new MutationObserver(() => {
+      invalidateCenterRadius();
       forgetSnapshots();
       scheduleIdleCapture();
     });

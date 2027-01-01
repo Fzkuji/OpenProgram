@@ -35,7 +35,7 @@
 <tbody>
 <tr><th scope="row">图片、视频、音频</th><td>原位显示或播放</td></tr>
 <tr><th scope="row">PDF</th><td>第一页，裁到 16:9 画框</td></tr>
-<tr><th scope="row">Word、PowerPoint、Excel</th><td>由 worker 画出第一页（<code translate="no">/api/file-thumbnail</code>）：macOS 用快速查看，否则用编辑软件存在文件里的缩略图；裁到 16:9 画框。两者都没有就只显示名称行。应用内编辑器是 730 MB 的可选安装，每张卡片启动一次太重</td></tr>
+<tr><th scope="row">Word、PowerPoint、Excel</th><td>由 worker 画出第一页（<code translate="no">/api/file-thumbnail</code>）：优先读取编辑软件存在文件里的缩略图（亚毫秒级），否则回退到 macOS 快速查看或 LibreOffice（带短超时与负缓存 TTL）；裁到 16:9 画框。两者都没有就只显示名称行。应用内编辑器是 730 MB 的可选安装，每张卡片启动一次太重</td></tr>
 <tr><th scope="row">HTML</th><td>按 1280 × 720 绘制，缩放到 16:9 画框</td></tr>
 <tr><th scope="row">zip、tar</th><td>第一层，每个文件夹显示文件数</td></tr>
 <tr><th scope="row">文本</th><td>开头几行</td></tr>

@@ -1,12 +1,12 @@
 <title>Local models</title>
-<meta name="description" content="Connect Ollama, LM Studio, vLLM, llama.cpp or another OpenAI-compatible local server.">
-<meta name="covers" content="openprogram/models/providers/adapters/ollama/ openprogram/models/providers/adapters/lmstudio/ openprogram/models/providers/adapters/vllm/ openprogram/models/providers/streaming/local_server.py openprogram/interfaces/cli/commands/providers/local_server.py">
+<meta name="description" content="Connect Ollama, LM Studio, vLLM, llama.cpp or another OpenAI- or Anthropic-compatible local server.">
+<meta name="covers" content="openprogram/models/providers/adapters/ollama/ openprogram/models/providers/adapters/lmstudio/ openprogram/models/providers/adapters/llamacpp/ openprogram/models/providers/adapters/vllm/ openprogram/models/providers/catalog/local_discovery.py openprogram/models/providers/streams/think_tag_stream.py openprogram/models/providers/streaming/local_server.py openprogram/interfaces/cli/commands/providers/local_server.py openprogram/interfaces/cli/commands/providers/custom.py">
 <h1>Local models</h1>
-<p>OpenProgram connects to a server you run. Downloads, GPU allocation and server lifecycle stay with that server; OpenProgram can only start it when a call needs it, if you turn that on.</p>
+<p>OpenProgram connects to a server you run. Downloads, GPU allocation and server lifecycle stay with that server; OpenProgram can also start it on demand when a call needs it, if you turn that on.</p>
 <table class="stack">
 <thead><tr><th scope="col">Preset in Settings → Model Services</th><th scope="col">Default API Base URL</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">http://localhost:11434/v1</code></td></tr>
+<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">http://localhost:11434/v1</code> (<code translate="no">OLLAMA_BASE_URL</code> / <code translate="no">OLLAMA_HOST</code>)</td></tr>
 <tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/core/server">LM Studio</a></th><td><code translate="no">http://localhost:1234/v1</code></td></tr>
 <tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">http://localhost:8000/v1</code></td></tr>
 <tr><th scope="row">llama.cpp</th><td><code translate="no">http://localhost:8080/v1</code></td></tr>
@@ -15,19 +15,21 @@
 </table>
 <ol>
 <li>Start the server and load a model with its own tools.</li>
-<li>Enable the provider and save its API Base URL.</li>
+<li>Enable the provider and save its API Base URL (running loopback servers appear under <strong>On this machine</strong> in <strong>Add provider</strong>).</li>
 <li>Click <strong>Fetch models</strong> and enable one.</li>
 <li>Select it in the chat composer.</li>
 </ol>
-<p class="note"><code translate="no">localhost</code> is the machine running the worker; for a remote worker, use an address reachable from it. A host and port alone get <code translate="no">/v1</code>; an explicit path is kept. Saving a new URL changes later discovery and inference for already enabled models.</p>
+<p class="note"><code translate="no">localhost</code> is the machine running the worker; for LAN or Tailscale hosts, enter their IP or <code translate="no">.local</code> address (loopback, RFC1918 LAN, <code translate="no">.local</code>, and Tailscale <code translate="no">100.64.0.0/10</code> bypass ambient HTTP proxies). Host-only OpenAI-compatible URLs append <code translate="no">/v1</code>; Anthropic-compatible URLs keep the root path.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What to do or expect</th></tr></thead>
 <tbody>
-<tr><th scope="row">Server requires a key</th><td>Add it in the provider account panel. Without one, discovery, checks and inference omit Authorization; a cloud OpenAI key is never sent.</td></tr>
-<tr><th scope="row">Several servers</th><td><strong>Add custom provider</strong>: name, URL, <strong>Local server (API key optional)</strong>. Ordinary custom cloud providers keep their credential requirements.</td></tr>
+<tr><th scope="row">Server requires a key</th><td>Add it in the provider account panel. Without one, discovery, checks and inference omit Authorization and <code translate="no">x-api-key</code>; cloud keys are never sent.</td></tr>
+<tr><th scope="row">Several servers or Anthropic protocol</th><td><strong>Add custom provider</strong> (or <code translate="no">openprogram providers add-custom</code>): name, URL, <strong>Local server (API key optional)</strong>, and protocol (<code translate="no">openai-completions</code> or <code translate="no">anthropic-messages</code>). Ordinary custom cloud providers keep their credential requirements.</td></tr>
+<tr><th scope="row">Automatic capability discovery</th><td>Fetching models reads native metadata where available: Ollama model show details (<code translate="no">vision</code>, <code translate="no">thinking</code>, <code translate="no">tools</code>, <code translate="no">num_ctx</code>, <code translate="no">context_length</code>), LM Studio v0 model metadata, llama.cpp <code translate="no">/props</code>, and vLLM / SGLang <code translate="no">max_model_len</code>.</td></tr>
+<tr><th scope="row">Thinking chains</th><td>Both structured reasoning fields (<code translate="no">reasoning_content</code>, <code translate="no">reasoning</code>, <code translate="no">reasoning_text</code>) and streamed inline <code translate="no">&lt;think&gt;...&lt;/think&gt;</code> / <code translate="no">&lt;thought&gt;...&lt;/thought&gt;</code> blocks render in the thinking drawer and replay across tool rounds. Ollama maps thinking off to <code translate="no">reasoning_effort: "none"</code>.</td></tr>
+<tr><th scope="row">Tool calling</th><td>Local OpenAI-compatible providers default to standard JSON schemas without proprietary <code translate="no">strict: true</code> (set <code translate="no">OPENPROGRAM_STRICT_TOOLS=1</code> to opt in) and keep text tool-call recovery active.</td></tr>
 <tr><th scope="row">Check the server</th><td><strong>Connectivity</strong>: a model listing confirms the endpoint; testing a named model also checks inference. Unavailable server, rejected key or invalid response report as failures.</td></tr>
-<tr><th scope="row">No discovery</th><td><strong>Add model by id</strong>, with the exact identifier. It also updates an existing model's limits.</td></tr>
-<tr><th scope="row">Token limits</th><td>Enter limits matching the deployment and its configured context size. Unknown limits default to 4,096 context and 1,024 output. A model's advertised training context does not count.</td></tr>
+<tr><th scope="row">Override limits or capabilities</th><td><strong>Add model by id</strong> (or <code translate="no">openprogram models add ollama qwen3.5:9b --context-window 32768 --max-tokens 8192 --vision --thinking</code>) adds a model or updates limits and capabilities. Unknown local limits default to 32,768 context and 8,192 output.</td></tr>
 </tbody>
 </table>
 <h2>Start the server when a call needs it</h2>
@@ -41,9 +43,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram providers local-server ollama --autostart on</code></th><td>Turn it on. Off by default for every provider</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers local-server ollama --autostart on</code></th><td>Turn it on. Off by default for every provider (also configurable in Settings → Model Services)</td></tr>
 <tr><th scope="row"><code translate="no">openprogram providers local-server vllm --command "vllm serve Qwen/Qwen3-8B"</code></th><td>Set the start command</td></tr>
 <tr><th scope="row"><code translate="no">openprogram providers local-server ollama</code></th><td>Show the setting and the command in use</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers add-custom "MLX" --base-url http://127.0.0.1:8080/v1 --local</code></th><td>Add a custom local provider (<code translate="no">--api anthropic-messages</code> for Anthropic-compatible servers)</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers config ollama --base-url http://192.168.1.50:11434/v1</code></th><td>Show or update a provider's API Base URL</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -57,4 +61,6 @@
 <tr><th scope="row">A remote address</th><td>Never started</td></tr>
 </tbody>
 </table>
-<p>Local models use OpenAI Chat Completions, on the same streaming, cancellation and tool-call transport as other compatible providers. Tools, images, reasoning and strict JSON depend on the model and server. Enablement and limits persist in the standard configuration.</p>
+<h2>Local embeddings for memory recall</h2>
+<p>Semantic memory recall defaults to the built-in local ONNX Runtime encoder. To use a local embeddings server instead (for example Ollama <code translate="no">nomic-embed-text</code> or <code translate="no">bge-m3</code>), set <code translate="no">memory.retrieval.embedding_model</code> in <code translate="no">~/.openprogram/config.json</code> to <code translate="no">"ollama/nomic-embed-text"</code> or <code translate="no">"http://127.0.0.1:11434/v1#nomic-embed-text"</code> (or set both <code translate="no">memory.retrieval.embedding_base_url</code> and <code translate="no">memory.retrieval.embedding_model</code>).</p>
+<p>Local models use OpenAI Chat Completions (or Anthropic Messages for custom Anthropic-compatible endpoints), sharing the same streaming, cancellation, thinking, vision and tool-call pipeline as cloud providers. Enablement, capabilities and limits persist in the standard configuration.</p>

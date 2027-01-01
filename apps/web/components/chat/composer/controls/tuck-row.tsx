@@ -12,7 +12,7 @@
  * compositor runs: a frame of it costs the page's main thread nothing.
  */
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type TransitionEvent } from "react";
-import { useReducedMotion } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import styles from "../composer.module.css";
 import type { TuckStore } from "./use-tucked-controls";
 
@@ -28,7 +28,7 @@ export function TuckRow({ store, enabled, side, children }: {
   const snapshot = () => enabled && store.get().tucked;
   const tucked = useSyncExternalStore(store.subscribe, snapshot, snapshot);
   const onSettled = store.settle;
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
   const first = useRef(true);
   // Without motion no transition runs, so nothing ends: settle at once.
   useEffect(() => {

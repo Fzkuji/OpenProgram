@@ -123,6 +123,35 @@ def build_parser(sub: argparse._SubParsersAction) -> None:
                          help="The command that starts the server, e.g. \"vllm serve Qwen/Qwen3-8B\"; "
                               "an empty string goes back to the default")
 
+    # add-custom — add a custom OpenAI- or Anthropic-compatible provider
+    p_custom = auth_sub.add_parser(
+        "add-custom",
+        help="Add a custom OpenAI- or Anthropic-compatible provider (local or remote)",
+    )
+    p_custom.add_argument("name", help="Display name (e.g. \"MLX Server\")")
+    p_custom.add_argument("--base-url", required=True, dest="base_url",
+                          help="Endpoint base URL (e.g. http://127.0.0.1:8080/v1)")
+    p_custom.add_argument("--id", default="", dest="provider_id",
+                          help="Optional kebab-case provider id (derived from name when omitted)")
+    p_custom.add_argument("--local", action="store_true",
+                          help="Mark as a local server (API key optional)")
+    p_custom.add_argument("--api", choices=["openai-completions", "anthropic-messages"],
+                          default="openai-completions",
+                          help="Wire protocol (default: openai-completions)")
+    p_custom.add_argument("--json", action="store_true", help="Output JSON")
+
+    # config — show or set a provider's base URL and settings
+    p_cfg = auth_sub.add_parser(
+        "config",
+        help="Show or update a provider's endpoint base URL and non-secret settings",
+    )
+    p_cfg.add_argument("provider", help="Provider id (e.g. ollama, lmstudio, custom id)")
+    p_cfg.add_argument("--base-url", default=None, dest="base_url",
+                       help="Set or override the provider API base URL")
+    p_cfg.add_argument("--clear-base-url", action="store_true", dest="clear_base_url",
+                       help="Clear a saved base URL override and return to the default")
+    p_cfg.add_argument("--json", action="store_true", help="Output JSON")
+
 
 # Built here, not beside the handlers in ``keys.py``: every command builds
 # the whole parser, and the handlers import the provider catalog.

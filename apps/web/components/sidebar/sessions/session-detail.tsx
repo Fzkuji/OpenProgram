@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
@@ -169,22 +169,38 @@ const newest = (rows: readonly ConvSummary[]): string | null =>
  * chat in view. A touch screen points at nothing and has no such place
  * (sidebar.module.css .detail).
  */
-export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { detailClickRef: DetailClickRef }) {
+export const SessionDetail = memo(function SessionDetail({
+  detailClickRef,
+  viewRef,
+}: {
+  detailClickRef: DetailClickRef;
+  /** Parent `.view` container so `data-detail-state` avoids `:has(> .detail)` selectors. */
+  viewRef?: RefObject<HTMLDivElement | null>;
+}) {
   const { text } = useTranslation();
   const pointed = usePointedChat(detailClickRef);
   const wide = useWideList();
+  const detailRef = useRef<HTMLElement>(null);
   // Subscribe to the visible conversation only. A click can point to its
   // row before the route catches up. A new chat falls back to the last one.
   const id = useSessionStore((s) => [pointed, s.currentSessionId, s.lastSessionId].find((each) => each && s.conversations[each])
     ?? newest(conversationRows(s.conversations)));
   const low = useSyncExternalStore(watchLow, isLow, () => false);
   const folded = useSyncExternalStore(watchFolded, readFolded, () => false) || low;
+  const detailState = !id ? null : folded ? "folded" : wide ? "wide" : "open";
+  useLayoutEffect(() => {
+    const view = viewRef?.current ?? detailRef.current?.parentElement;
+    if (!view) return;
+    if (detailState) view.setAttribute("data-detail-state", detailState);
+    else view.removeAttribute("data-detail-state");
+    return () => { view.removeAttribute("data-detail-state"); };
+  }, [viewRef, detailState]);
   useEffect(() => { void ensureMachines(); }, []);
   useEffect(() => { if (pointed) readAheadOfOpening(pointed); }, [pointed]);
   // No chats at all: nothing to point at either.
   if (!id) return null;
   return (
-    <section aria-label={text("Conversation details", "对话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
+    <section ref={detailRef} aria-label={text("Conversation details", "对话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
       data-session-detail={id ?? ""} data-folded={folded || undefined} data-flip="detail" data-wide-list={wide}>
       <MovesOn form={String(folded)} />
       <Details id={id} folded={folded} low={low} />

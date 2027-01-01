@@ -8,12 +8,14 @@
  *
  * Why WAAPI in `useLayoutEffect` instead of rAF-gated CSS transitions:
  * - Zero vsync / first-mount races (animates 100% deterministically on cold mount).
- * - Seamless mid-flight interruption (reads live height & opacity on rapid clicks).
- * - Outer track animates `height` so sibling flow glides without jump; inner
- *   track animates `opacity`, `translateY`, and subtle `scale` from `top center`,
+ * - Seamless mid-flight interruption (batches all geometry/progress reads before
+ *   cancelling prior animations so zero read-after-write forced reflows occur).
+ * - Outer track animates `height` under `contain: layout paint` so sibling flow
+ *   glides without jump while inner DOM never re-layouts or repaints; inner track
+ *   animates GPU-composited `opacity` and `translate3d` + `scale` from `top center`,
  *   fading slightly ahead on close so borders are never harshly clipped.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, createRef, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export const DISCLOSURE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -29,6 +31,24 @@ export function prefersReducedMotion(): boolean {
 
 const animates = (): boolean => !prefersReducedMotion()
   && typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function";
+
+/** Reads live opacity from an active WAAPI animation's computed timing without
+ *  forcing a synchronous style recalc; falls back to getComputedStyle only when
+ *  `effect.getComputedTiming` is unavailable (e.g. unit-test stubs). */
+function readLiveOpacity(
+  anim: Animation | null,
+  range: readonly [number, number] | null,
+  inner: HTMLElement,
+  open: boolean,
+): number {
+  if (!anim) return open ? 0 : 1;
+  const progress = anim.effect?.getComputedTiming?.().progress;
+  if (typeof progress === "number" && Number.isFinite(progress) && range) {
+    return Math.max(0, Math.min(1, range[0] + (range[1] - range[0]) * progress));
+  }
+  const raw = parseFloat(window.getComputedStyle?.(inner).opacity || (open ? "0" : "1"));
+  return Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : (open ? 0 : 1)));
+}
 
 export interface MotionDrawerProps {
   open: boolean;
@@ -68,6 +88,8 @@ export function MotionDrawer({
   const innerRef = useRef<HTMLDivElement | null>(null);
   const heightAnimRef = useRef<Animation | null>(null);
   const innerAnimRef = useRef<Animation | null>(null);
+  const innerOpacityRangeRef = useRef<readonly [number, number] | null>(null);
+  const targetHeightRef = useRef<number | null>(null);
   const prevOpenRef = useRef(open);
 
   // Without motion a closed drawer goes at once.
@@ -76,8 +98,8 @@ export function MotionDrawer({
   }
 
   useLayoutEffect(() => {
-    // layout-read: the motion starts, before paint, from the height and opacity
-    // on screen and ends at the content's height; only a toggle reads them.
+    // layout-read: batch every geometry read before cancelling prior animations
+    // or writing `data-animating` so mid-flight reversals trigger zero extra reflows.
     const el = drawerRef.current;
     const inner = innerRef.current;
     const wasOpen = prevOpenRef.current;
@@ -88,18 +110,41 @@ export function MotionDrawer({
 
     const activeHeightAnim = heightAnimRef.current;
     const activeInnerAnim = innerAnimRef.current;
+    const shouldAnimate = animates();
 
-    const fromHeight = activeHeightAnim
-      ? el.getBoundingClientRect().height
-      : (open ? 0 : el.getBoundingClientRect().height);
-    const rawOpacity = activeInnerAnim
-      ? parseFloat(window.getComputedStyle?.(inner).opacity || (open ? "0" : "1"))
-      : (open ? 0 : 1);
-    const clampedOpacity = Math.max(0, Math.min(1, Number.isFinite(rawOpacity) ? rawOpacity : (open ? 0 : 1)));
+    let fromHeight = 0;
+    let targetHeight = 0;
+    let clampedOpacity = open ? 0 : 1;
+
+    if (shouldAnimate) {
+      fromHeight = activeHeightAnim
+        ? el.getBoundingClientRect().height
+        : (open ? 0 : el.getBoundingClientRect().height);
+      clampedOpacity = readLiveOpacity(activeInnerAnim, innerOpacityRangeRef.current, inner, open);
+      if (open) {
+        // When reversing mid-flight while `inner` is scaled, prefer unscaled `offsetHeight`
+        // (and cached subpixel height when unchanged) before cancelling any WAAPI track.
+        if (activeInnerAnim) {
+          const unscaled = inner.offsetHeight;
+          if (unscaled > 0) {
+            targetHeight = targetHeightRef.current !== null && Math.abs(targetHeightRef.current - unscaled) < 1
+              ? targetHeightRef.current
+              : unscaled;
+          } else {
+            targetHeight = inner.getBoundingClientRect().height;
+          }
+        } else {
+          targetHeight = inner.getBoundingClientRect().height;
+        }
+        if (targetHeight > 0) targetHeightRef.current = targetHeight;
+      }
+    }
+
     const fromY = -slidePx * (1 - clampedOpacity);
     const scaleDelta = 1 - scaleFrom;
     const fromScale = scaleFrom + scaleDelta * clampedOpacity;
 
+    // Write phase: cancel active animations only after all layout reads have finished.
     if (activeHeightAnim) {
       activeHeightAnim.cancel();
       heightAnimRef.current = null;
@@ -107,15 +152,28 @@ export function MotionDrawer({
     if (activeInnerAnim) {
       activeInnerAnim.cancel();
       innerAnimRef.current = null;
+      innerOpacityRangeRef.current = null;
     }
 
-    if (!animates()) {
+    if (!shouldAnimate) {
       delete el.dataset.animating;
       return;
     }
 
+    const finishBoth = () => {
+      if (!heightAnimRef.current && !innerAnimRef.current) delete el.dataset.animating;
+    };
+    const bind = (anim: Animation, slot: "h" | "i", onDone?: () => void) => {
+      const clear = () => {
+        if (slot === "h") { if (heightAnimRef.current === anim) heightAnimRef.current = null; }
+        else if (innerAnimRef.current === anim) { innerAnimRef.current = null; innerOpacityRangeRef.current = null; }
+        finishBoth();
+      };
+      anim.addEventListener("cancel", clear);
+      anim.addEventListener("finish", onDone ?? clear);
+    };
+
     if (open) {
-      const targetHeight = inner.getBoundingClientRect().height;
       if (targetHeight <= 0) {
         delete el.dataset.animating;
         return;
@@ -128,22 +186,16 @@ export function MotionDrawer({
       );
       const iAnim = inner.animate(
         [
-          { opacity: clampedOpacity, transform: `translateY(${fromY}px) scale(${fromScale})` },
-          { opacity: 1, transform: "translateY(0px) scale(1)" },
+          { opacity: clampedOpacity, transform: `translate3d(0, ${fromY}px, 0) scale(${fromScale})` },
+          { opacity: 1, transform: "translate3d(0, 0px, 0) scale(1)" },
         ],
         { duration: openMs, easing: DISCLOSURE_EASING },
       );
       heightAnimRef.current = hAnim;
       innerAnimRef.current = iAnim;
-      const syncAnimating = () => {
-        if (!heightAnimRef.current && !innerAnimRef.current) delete el.dataset.animating;
-      };
-      const clearH = () => { if (heightAnimRef.current === hAnim) heightAnimRef.current = null; syncAnimating(); };
-      const clearI = () => { if (innerAnimRef.current === iAnim) innerAnimRef.current = null; syncAnimating(); };
-      hAnim.addEventListener("finish", clearH);
-      hAnim.addEventListener("cancel", clearH);
-      iAnim.addEventListener("finish", clearI);
-      iAnim.addEventListener("cancel", clearI);
+      innerOpacityRangeRef.current = [clampedOpacity, 1];
+      bind(hAnim, "h");
+      bind(iAnim, "i");
       return;
     }
 
@@ -155,30 +207,22 @@ export function MotionDrawer({
     );
     const iAnim = inner.animate(
       [
-        { opacity: clampedOpacity, transform: `translateY(${fromY}px) scale(${fromScale})` },
-        { opacity: 0, transform: `translateY(${-closeSlide}px) scale(${scaleFrom})` },
+        { opacity: clampedOpacity, transform: `translate3d(0, ${fromY}px, 0) scale(${fromScale})` },
+        { opacity: 0, transform: `translate3d(0, ${-closeSlide}px, 0) scale(${scaleFrom})` },
       ],
       { duration: fadeOutMs, easing: DISCLOSURE_EASING, fill: "forwards" },
     );
     heightAnimRef.current = hAnim;
     innerAnimRef.current = iAnim;
-
-    const syncAnimating = () => {
-      if (!heightAnimRef.current && !innerAnimRef.current) delete el.dataset.animating;
-    };
-    const onFinish = () => {
+    innerOpacityRangeRef.current = [clampedOpacity, 0];
+    bind(hAnim, "h", () => {
       if (heightAnimRef.current === hAnim) {
-        heightAnimRef.current = null;
-        innerAnimRef.current = null;
+        heightAnimRef.current = innerAnimRef.current = innerOpacityRangeRef.current = null;
         delete el.dataset.animating;
         setMounted(false);
       }
-    };
-    const onCancelH = () => { if (heightAnimRef.current === hAnim) heightAnimRef.current = null; syncAnimating(); };
-    const onCancelI = () => { if (innerAnimRef.current === iAnim) innerAnimRef.current = null; syncAnimating(); };
-    hAnim.addEventListener("finish", onFinish);
-    hAnim.addEventListener("cancel", onCancelH);
-    iAnim.addEventListener("cancel", onCancelI);
+    });
+    bind(iAnim, "i", () => {});
   }, [open, mounted, slidePx, scaleFrom, openMs, closeMs, fadeOutMs]);
 
   useLayoutEffect(() => {
@@ -198,6 +242,7 @@ export function MotionDrawer({
     innerAnimRef.current?.cancel();
     heightAnimRef.current = null;
     innerAnimRef.current = null;
+    innerOpacityRangeRef.current = null;
   }, []);
 
   if (!mounted) return null;
@@ -226,85 +271,70 @@ export interface MorphLabelProps {
 
 /** Deterministic width-glide + incoming micro-fade label for disclosure triggers
  *  whose text changes between states (e.g. "Show summary" ↔ "Hide summary",
- *  "Details" ↔ "Hide details", "Manage" ↔ "Hide"). */
-export function MorphLabel({
-  text,
-  className,
-  innerClassName,
-  durationMs = DISCLOSURE_OPEN_MS,
-  fadeMs = DISCLOSURE_LABEL_FADE_MS,
-}: MorphLabelProps) {
-  const outerRef = useRef<HTMLSpanElement | null>(null);
-  const innerRef = useRef<HTMLSpanElement | null>(null);
-  const widthAnimRef = useRef<Animation | null>(null);
-  const fadeAnimRef = useRef<Animation | null>(null);
-  const lastWidthRef = useRef<number | null>(null);
+ *  "Details" ↔ "Hide details", "Manage" ↔ "Hide").
+ *
+ *  Uses `getSnapshotBeforeUpdate` so initial mount and same-text re-renders
+ *  perform zero `getBoundingClientRect()` forced layouts, measuring the
+ *  outgoing width lazily only on the exact commit where `text` changes. */
+export class MorphLabel extends Component<MorphLabelProps> {
+  outer = createRef<HTMLSpanElement>();
+  inner = createRef<HTMLSpanElement>();
+  wAnim: Animation | null = null;
+  fAnim: Animation | null = null;
 
-  useLayoutEffect(() => {
-    // layout-read: the width glides, before paint, from the one on screen to the
-    // new text's; only a new text reads them.
-    const outer = outerRef.current;
-    const inner = innerRef.current;
-    if (!outer || !inner) return;
-
-    const liveWidth = widthAnimRef.current
-      ? outer.getBoundingClientRect().width
-      : lastWidthRef.current;
-    if (widthAnimRef.current) {
-      widthAnimRef.current.cancel();
-      widthAnimRef.current = null;
+  getSnapshotBeforeUpdate(prev: MorphLabelProps): number | null {
+    const outer = this.outer.current;
+    const inner = this.inner.current;
+    if (prev.text === this.props.text || !outer || !inner || prefersReducedMotion() || typeof outer.animate !== "function") {
+      return null;
     }
-    if (fadeAnimRef.current) {
-      fadeAnimRef.current.cancel();
-      fadeAnimRef.current = null;
-    }
+    return (this.wAnim ? outer : inner).getBoundingClientRect().width;
+  }
 
-    const nextWidth = inner.getBoundingClientRect().width;
-    lastWidthRef.current = nextWidth;
-
-    if (
-      liveWidth === null
-      || prefersReducedMotion()
-      || typeof outer.animate !== "function"
-    ) {
+  componentDidUpdate(prev: MorphLabelProps, _state: unknown, from: number | null): void {
+    const outer = this.outer.current;
+    const inner = this.inner.current;
+    if (!outer || !inner || (prev.text === this.props.text && from === null)) return;
+    // layout-read: read incoming width before cancelling active animations so
+    // mid-flight retargets trigger zero read-after-write forced reflows.
+    const to = from !== null ? inner.getBoundingClientRect().width : null;
+    this.stop();
+    if (from === null || to === null || prefersReducedMotion() || typeof outer.animate !== "function") {
+      delete outer.dataset.animating;
       return;
     }
+    const { durationMs = DISCLOSURE_OPEN_MS, fadeMs = DISCLOSURE_LABEL_FADE_MS } = this.props;
+    const track = (key: "wAnim" | "fAnim", a: Animation) => {
+      this[key] = a;
+      const done = () => { if (this[key] === a) this[key] = null; if (!this.wAnim && !this.fAnim) delete outer.dataset.animating; };
+      a.addEventListener("finish", done);
+      a.addEventListener("cancel", done);
+    };
+    const resizes = Math.abs(to - from) >= 0.5;
+    const fades = typeof inner.animate === "function";
+    if (resizes || fades) outer.dataset.animating = "true";
+    if (resizes) track("wAnim", outer.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: durationMs, easing: DISCLOSURE_EASING }));
+    if (fades) track("fAnim", inner.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: fadeMs, easing: DISCLOSURE_EASING }));
+  }
 
-    if (Math.abs(nextWidth - liveWidth) >= 0.5) {
-      const wAnim = outer.animate(
-        [{ width: `${liveWidth}px` }, { width: `${nextWidth}px` }],
-        { duration: durationMs, easing: DISCLOSURE_EASING },
-      );
-      widthAnimRef.current = wAnim;
-      const clearW = () => { if (widthAnimRef.current === wAnim) widthAnimRef.current = null; };
-      wAnim.addEventListener("finish", clearW);
-      wAnim.addEventListener("cancel", clearW);
-    }
+  stop(): void {
+    this.wAnim?.cancel();
+    this.fAnim?.cancel();
+    this.wAnim = this.fAnim = null;
+  }
 
-    if (typeof inner.animate === "function") {
-      const fAnim = inner.animate(
-        [{ opacity: 0.45 }, { opacity: 1 }],
-        { duration: fadeMs, easing: DISCLOSURE_EASING },
-      );
-      fadeAnimRef.current = fAnim;
-      const clearF = () => { if (fadeAnimRef.current === fAnim) fadeAnimRef.current = null; };
-      fAnim.addEventListener("finish", clearF);
-      fAnim.addEventListener("cancel", clearF);
-    }
-  }, [text, durationMs, fadeMs]);
+  componentWillUnmount(): void {
+    this.stop();
+  }
 
-  useEffect(() => () => {
-    widthAnimRef.current?.cancel();
-    fadeAnimRef.current?.cancel();
-    widthAnimRef.current = null;
-    fadeAnimRef.current = null;
-  }, []);
-
-  return (
-    <span ref={outerRef} className={cn("op-morph-label", className)} data-slot="morph-label">
-      <span ref={innerRef} className={cn("op-morph-label-inner", innerClassName)}>
-        {text}
+  render() {
+    const { text, className, innerClassName } = this.props;
+    return (
+      <span ref={this.outer} className={cn("op-morph-label", className)} data-slot="morph-label">
+        <span ref={this.inner} className={cn("op-morph-label-inner", innerClassName)}>
+          {text}
+        </span>
       </span>
-    </span>
-  );
+    );
+  }
 }

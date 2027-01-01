@@ -7,7 +7,7 @@
  * the page's own signals, and the notices over the page. Neither window's code
  * is imported here: each device loads its own (app/(shell)/layout.tsx).
  */
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useAppRouter } from "@/lib/nav/use-app-router";
@@ -349,22 +349,32 @@ export function useAppCore(): string {
     };
   }, [router]);
 
+  return pathname;
+}
+
+/** Subscribes to the watched native-window session in an isolated leaf so
+ *  `useAppCore` (and therefore `AppShell`) never re-renders on `currentSessionId`
+ *  or unrelated tab updates. */
+const NativeWindowSessionWatcher = memo(function NativeWindowSessionWatcher() {
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
-  const tabs = useCenterTabs((s) => s.tabs);
-  const activeId = useCenterTabs((s) => s.activeId);
-  const watchedNativeSessionId = resolveWatchedNativeWindowSession(tabs, activeId, currentSessionId);
+  const watchedNativeSessionId = useCenterTabs((s) => {
+    const { tabs, activeId } = s;
+    return resolveWatchedNativeWindowSession(tabs, activeId, currentSessionId);
+  });
   // The window an Agent operates floats over the page: read after what the page shows.
   useEffect(() => {
     let stop: (() => void) | undefined;
     const cancel = onStartupReady(() => {
-      stop = watchNativeWindowSession(watchedNativeSessionId, undefined,
-        isLocalConversation(watchedNativeSessionId ?? "", useSessionStore.getState().conversations));
+      stop = watchNativeWindowSession(
+        watchedNativeSessionId,
+        undefined,
+        isLocalConversation(watchedNativeSessionId ?? "", useSessionStore.getState().conversations),
+      );
     });
     return () => { cancel(); stop?.(); };
   }, [watchedNativeSessionId]);
-
-  return pathname;
-}
+  return null;
+});
 
 /** What the first screen does not show: drawn once that has its content, or
  *  at once when `now` says it is in use. */
@@ -388,6 +398,7 @@ export function AppNotices() {
   const addingNote = useReplyNote((s) => s.text !== null);
   return (
     <>
+      <NativeWindowSessionWatcher />
       <InterfaceSync />
       <ToastHost />
       <ConnectionBanner />

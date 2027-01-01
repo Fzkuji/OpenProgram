@@ -34,6 +34,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import sys
 import threading
 
 from openprogram.host._platform.filesystem import retry_sharing_violation, write_json_atomic
@@ -255,11 +256,26 @@ def _staged_path(staged: dict | None) -> Path | None:
     return Path(raw) if raw else None
 
 
+def _unregister_macos_bundle(path: Path) -> None:
+    if sys.platform != "darwin" or path.suffix.lower() != ".app" or not path.is_dir():
+        return
+    lsregister = Path(
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    )
+    if not lsregister.is_file():
+        return
+    try:
+        subprocess.run([str(lsregister), "-u", str(path)], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def forget(layout: Layout) -> None:
     """Drop the staged App and its record."""
     staged = read_staged(layout)
     path = _staged_path(staged)
     if path is not None and path.parent.name == "staged" and path.parent.parent.name.endswith(".update"):
+        _unregister_macos_bundle(path)
         remove_tree(path.parent.parent)
     staged_file = layout.shell / STAGED
     try:

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "@/lib/i18n";
 import previewStyles from "../preview.module.css";
 import { Download, Grid2x2, RotateCw } from "lucide-react";
@@ -15,7 +15,8 @@ export interface ImageZoomState {
 }
 
 /** Shared zoom, pan, rotate, and background-surface shell for raster, SVG,
- *  Mermaid, and layered image previews. Keeps Fit mode as the resting layout. */
+ *  Mermaid, and layered image previews. Keeps Fit mode as the resting layout
+ *  and rAF-coalesces high-frequency pointer pan updates for locked 120Hz. */
 export function ImageZoomShell({
   meta,
   downloadUrl,
@@ -36,6 +37,39 @@ export function ImageZoomShell({
   const [bgMode, setBgMode] = useState<ImageBgMode>("auto");
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+  const pendingPanRef = useRef<{ left: number; top: number } | null>(null);
+  const panRafRef = useRef<number>(0);
+
+  useEffect(() => () => {
+    if (panRafRef.current) {
+      cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = 0;
+    }
+  }, []);
+
+  const flushPan = () => {
+    panRafRef.current = 0;
+    const viewport = viewportRef.current;
+    const pending = pendingPanRef.current;
+    pendingPanRef.current = null;
+    if (!viewport || !pending) return;
+    viewport.scrollLeft = pending.left;
+    viewport.scrollTop = pending.top;
+  };
+
+  const stopPan = (pointerId?: number) => {
+    const viewport = viewportRef.current;
+    dragRef.current = null;
+    if (panRafRef.current) {
+      cancelAnimationFrame(panRafRef.current);
+      flushPan();
+    } else {
+      pendingPanRef.current = null;
+    }
+    if (pointerId !== undefined && viewport?.hasPointerCapture(pointerId)) {
+      viewport.releasePointerCapture(pointerId);
+    }
+  };
 
   const zoomTo = (next: number) => {
     setFit(false);
@@ -124,20 +158,18 @@ export function ImageZoomShell({
           viewport.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
-          const viewport = viewportRef.current;
           const drag = dragRef.current;
-          if (!viewport || !drag) return;
-          viewport.scrollLeft = drag.left - (event.clientX - drag.x);
-          viewport.scrollTop = drag.top - (event.clientY - drag.y);
+          if (!drag) return;
+          pendingPanRef.current = {
+            left: drag.left - (event.clientX - drag.x),
+            top: drag.top - (event.clientY - drag.y),
+          };
+          if (!panRafRef.current) {
+            panRafRef.current = requestAnimationFrame(flushPan);
+          }
         }}
-        onPointerUp={(event) => {
-          const viewport = viewportRef.current;
-          dragRef.current = null;
-          if (viewport?.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
-        }}
-        onPointerCancel={() => {
-          dragRef.current = null;
-        }}
+        onPointerUp={(event) => stopPan(event.pointerId)}
+        onPointerCancel={() => stopPan()}
       >
         <div
           className={fit ? "flex h-full w-full items-center justify-center" : undefined}

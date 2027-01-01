@@ -5,12 +5,14 @@ import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { FieldDescription, FieldError, FieldTitle } from "@/components/ui/field";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldError, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useTranslation } from "@/lib/i18n";
+import type { CustomProviderPayload, ProviderApiProtocol } from "@/lib/settings/provider-config";
 
 import styles from "./provider-pane.module.css";
-import { useTranslation } from "@/lib/i18n";
-import { Checkbox } from "@/components/ui/checkbox";
 
 /** Preview of the id the backend derives from a name. Mirrors the server's
  *  _slugify — for display only; the response's id is authoritative. */
@@ -54,6 +56,7 @@ export function AddCustomProvider({
   const [label, setLabel] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [local, setLocal] = useState(false);
+  const [api, setApi] = useState<ProviderApiProtocol>("openai-completions");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -68,6 +71,7 @@ export function AddCustomProvider({
     setLabel("");
     setBaseUrl("");
     setLocal(false);
+    setApi("openai-completions");
     setError(null);
     setOpen(false);
   }
@@ -76,9 +80,15 @@ export function AddCustomProvider({
     setError(null);
     setBusy(true);
     try {
+      const payload: CustomProviderPayload = {
+        label: label.trim(),
+        base_url: baseUrl.trim(),
+        local,
+        api,
+      };
       const d = await jsonFetch<{ ok?: boolean; error?: string; id?: string }>("/api/providers/custom", {
         method: "POST",
-        body: JSON.stringify({ label: label.trim(), base_url: baseUrl.trim(), local }),
+        body: JSON.stringify(payload),
       });
       if (!d.ok) {
         setError(d.error || text("Failed to create provider", "创建服务商失败"));
@@ -132,10 +142,47 @@ export function AddCustomProvider({
         </FieldDescription>
       )}
       <Input
-        placeholder={text("Base URL (e.g. https://api.example.com)", "Base URL（如 https://api.example.com）")}
+        placeholder={local
+          ? api === "anthropic-messages"
+            ? text("Base URL (e.g. http://127.0.0.1:11434)", "Base URL（如 http://127.0.0.1:11434）")
+            : text("Base URL (e.g. http://127.0.0.1:11434/v1)", "Base URL（如 http://127.0.0.1:11434/v1）")
+          : text("Base URL (e.g. https://api.example.com)", "Base URL（如 https://api.example.com）")}
         value={baseUrl}
         onChange={(e) => setBaseUrl(e.target.value)}
       />
+      <Field className="gap-1.5 pt-1">
+        <FieldTitle className="text-fs-xs text-text-secondary">{text("API protocol", "接口协议")}</FieldTitle>
+        <ToggleGroup
+          type="single"
+          variant="segmented"
+          size="sm"
+          value={api}
+          aria-label={text("API protocol", "接口协议")}
+          onValueChange={(value) => {
+            if (value === "openai-completions" || value === "anthropic-messages") {
+              setApi(value);
+            }
+          }}
+        >
+          <ToggleGroupItem value="openai-completions">
+            {text("OpenAI Compatible", "OpenAI 兼容")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="anthropic-messages">
+            {text("Anthropic Compatible", "Anthropic 兼容")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+        <FieldDescription className="text-fs-xs">
+          {api === "anthropic-messages"
+            ? text(
+              "Anthropic Messages API (e.g. Ollama, LM Studio, or llama.cpp Anthropic-compatible endpoints).",
+              "Anthropic Messages 协议（适用于 Ollama、LM Studio 或 llama.cpp 的 Anthropic 兼容端点）。",
+            )
+            : text(
+              "OpenAI Chat Completions API (standard /v1/chat/completions endpoint).",
+              "OpenAI Chat Completions 协议（标准 /v1/chat/completions 端点）。",
+            )}
+        </FieldDescription>
+      </Field>
       <label className="flex items-center gap-2 text-fs-xs"><Checkbox checked={local} onCheckedChange={(checked) => setLocal(checked === true)} />{text("Local server (API key optional)", "本地服务（API key 可选）")}</label>
       {error && <FieldError role="alert">{error}</FieldError>}
       {!embedded && (

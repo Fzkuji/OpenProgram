@@ -146,7 +146,7 @@ describe("BrandMark", () => {
     assert.match(text, /followHostHover\(/);
     assert.match(text, /variants=\{HOVER_POP_FILL\}/);
     assert.doesNotMatch(text, /variants=\{HOVER_POP\}/);
-    assert.match(text, /useReducedMotion/);
+    assert.match(text, /usePrefersReducedMotion/);
   });
 
   test("contain (the default): the whole logo in its box, still on hover", async () => {

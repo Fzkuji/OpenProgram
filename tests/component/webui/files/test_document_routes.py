@@ -548,3 +548,87 @@ def test_a_file_with_a_second_hard_link_opens_and_a_save_names_the_reason(docume
 
     (root / "store.js").unlink()
     assert put(client, "index.js", b"old", b"new").status_code == 200
+
+
+def test_document_content_supports_etag_304_and_byte_ranges(documents):
+    client, root, _, _ = documents
+    payload = b"0123456789abcdefghijklmnopqrstuvwxyz" * 4
+    target = root / "report.pdf"
+    target.write_bytes(payload)
+    params = {"project_id": "p1", "path": "report.pdf"}
+
+    first = client.get("/api/documents/content", params=params)
+    assert first.status_code == 200
+    assert first.content == payload
+    assert first.headers["accept-ranges"] == "bytes"
+    assert first.headers["x-document-revision"] == digest(payload)
+    etag = first.headers["etag"]
+    assert etag
+
+    not_modified = client.get("/api/documents/content", params=params, headers={"If-None-Match": etag})
+    assert not_modified.status_code == 304
+    assert not_modified.content == b""
+    assert not_modified.headers["etag"] == etag
+    assert not_modified.headers["x-document-revision"] == digest(payload)
+
+    ranged = client.get("/api/documents/content", params=params, headers={"Range": "bytes=0-9"})
+    assert ranged.status_code == 206
+    assert ranged.content == payload[:10]
+    assert ranged.headers["content-range"] == f"bytes 0-9/{len(payload)}"
+
+    updated = b"UPDATED-BYTES-PAYLOAD"
+    target.write_bytes(updated)
+    refreshed = client.get("/api/documents/content", params=params, headers={"If-None-Match": etag})
+    assert refreshed.status_code == 200
+    assert refreshed.content == updated
+    assert refreshed.headers["etag"] != etag
+
+    # Files above the streaming threshold stream via FileResponse while preserving ETag + SHA-256 + 304.
+    large_payload = b"ABCD1234" * 40_000  # 320 KB > 256 KB threshold
+    large = root / "large.bin"
+    large.write_bytes(large_payload)
+    large_params = {"project_id": "p1", "path": "large.bin"}
+    streamed = client.get("/api/documents/content", params=large_params)
+    assert streamed.status_code == 200
+    assert streamed.content == large_payload
+    assert streamed.headers["x-document-revision"] == digest(large_payload)
+    assert streamed.headers["accept-ranges"] == "bytes"
+    large_etag = streamed.headers["etag"]
+    streamed_304 = client.get("/api/documents/content", params=large_params, headers={"If-None-Match": large_etag})
+    assert streamed_304.status_code == 304
+    assert streamed_304.headers["x-document-revision"] == digest(large_payload)
+
+
+def test_file_raw_and_office_preview_support_etag_304_and_ranges(documents, monkeypatch):
+    from pathlib import Path
+    from openprogram.state import attachments
+
+    client, root, _, _ = documents
+    monkeypatch.setattr(attachments, "readable_roots", lambda *args, **kw: [root])
+    pdf = root / "sample.pdf"
+    pdf_bytes = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"
+    pdf.write_bytes(pdf_bytes)
+
+    raw = client.get("/api/file-raw", params={"session_id": "s", "path": str(pdf)})
+    assert raw.status_code == 200
+    assert raw.headers["cache-control"] == "no-store"
+    assert raw.headers["accept-ranges"] == "bytes"
+    raw_etag = raw.headers["etag"]
+    assert client.get("/api/file-raw", params={"session_id": "s", "path": str(pdf)},
+                      headers={"If-None-Match": raw_etag}).status_code == 304
+    ranged = client.get("/api/file-raw", params={"session_id": "s", "path": str(pdf)},
+                        headers={"Range": "bytes=0-7"})
+    assert ranged.status_code == 206
+    assert ranged.content == pdf_bytes[:8]
+
+    fixture = Path(__file__).resolve().parents[3] / "e2e" / "web" / "files" / "fixtures" / "office-baseline.pptx"
+    deck = root / "deck.pptx"
+    deck.write_bytes(fixture.read_bytes())
+    preview = client.get("/api/documents/office-preview", params={"project_id": "p1", "path": "deck.pptx"})
+    assert preview.status_code == 200
+    assert preview.json()["kind"] == "pptx"
+    preview_etag = preview.headers["etag"]
+    assert preview_etag
+    cached = client.get("/api/documents/office-preview", params={"project_id": "p1", "path": "deck.pptx"},
+                        headers={"If-None-Match": preview_etag})
+    assert cached.status_code == 304

@@ -8,6 +8,7 @@ html[data-canvas-dragging] .desktop-tab-row { z-index: var(--z-drag); }
   position: fixed;
   z-index: calc(var(--z-drag) - 1);
   box-sizing: border-box;
+  contain: layout style;
   pointer-events: none;
   border-radius: var(--radius-lg);
   background: color-mix(in oklch, var(--accent-blue) 14%, transparent);
@@ -69,10 +70,14 @@ html[data-canvas-dragging] .desktop-tab-row { z-index: var(--z-drag); }
   .center-canvas-content textarea { max-height: 38px; }
 }
 html[data-canvas-dragging] iframe { pointer-events: none; }
-/* While anything is dragged, no part of the window is a native drag region:
-   macOS would swallow the release there and leave the drag hanging. */
+/* While anything is dragged, disable native window-drag regions so macOS
+   cannot swallow the release and leave the drag hanging. Scoped to actual
+   `-webkit-app-region: drag` hosts instead of `*` to avoid a full-document
+   style recalculation on drag start and end. */
 html[data-canvas-dragging],
-html[data-canvas-dragging] * { -webkit-app-region: no-drag !important; }
+html[data-canvas-dragging] .desktop-tab-row,
+html[data-canvas-dragging] [data-center-tab-strip],
+html[data-canvas-dragging] [data-live-control-strip] { -webkit-app-region: no-drag !important; }
 
 
 /* A dragged tab's floating preview stays out of the pane pictures. */

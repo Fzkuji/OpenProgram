@@ -43,6 +43,7 @@
   gap: 2.5px;
   color: var(--text-secondary);
   pointer-events: none;
+  contain: layout style;
 }
 .dot,
 .bar {
@@ -57,7 +58,9 @@
   opacity: 0.45;
 }
 .bar {
-  transition: height 60ms linear;
+  height: 18px;
+  transition: clip-path 60ms linear;
+  contain: layout style;
 }
 .finishing {
   font-size: var(--fs-xs);

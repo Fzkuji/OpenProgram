@@ -22,8 +22,9 @@
  * Every other row opens one page (activity-page.tsx). Each overview section
  * folds to its header, like the sidebar's, and stays folded in this browser.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
@@ -98,7 +99,7 @@ const RUNTIME_BRANCHES = 24;
 const MAIN_HEAD: readonly (string | null)[] = [null];
 const NO_SEGMENTS: TaskSegment[] = [];
 
-export function RunningPanel({ active, sessionId, resetSignal }: { active: boolean; sessionId: string | null; resetSignal?: number }) {
+export const RunningPanel = memo(function RunningPanel({ active, sessionId, resetSignal }: { active: boolean; sessionId: string | null; resetSignal?: number }) {
   const { text } = useTranslation();
   // One page at a time, opened from level 1 and tied to its conversation.
   const [opened, setOpened] = useState<{ sessionId: string | null; target: ActivityPageTarget } | null>(null);
@@ -144,7 +145,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   const [programsShown, setProgramsShown] = useState(PAGE);
   // A program row, and the group with its header, open and close by height
   // as programs start and end, as a project's rows do in the sidebar.
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const reveal = {
     initial: { height: 0, opacity: 0, overflow: "hidden" },
     animate: { height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } },
@@ -177,11 +178,23 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   const overviewShown = !page || slide.beneath;
   // Read here, not in the chart: the runs stay while a page rests over the overview.
   const { runsByHead: chartRuns, loaded: chartRead } = useWorkRuns(sessionId ?? "", chartBranches ? chartBranches.map(branch => branch.head) : MAIN_HEAD, active && overviewShown);
-  useEffect(() => { cutSlide(); setOpened(null); setProgramsShown(PAGE); chartMemory.current = null; }, [sessionId, cutSlide]);
+  useEffect(() => {
+    cutSlide();
+    setOpened(null);
+    setProgramsShown(PAGE);
+    chartMemory.current = null;
+    levelOneReturn.current = { scrollTop: 0, opener: -1, focus: false };
+  }, [sessionId, cutSlide]);
   useLayoutEffect(() => {
     const element = levelOneScroll.current;
-    if (overviewShown && element) element.scrollTop = levelOneReturn.current.scrollTop;
-  }, [overviewShown]);
+    // Only restore a non-zero saved scroll offset while the Activity view is
+    // actually active. Unconditionally writing `scrollTop = 0` on mount or
+    // hidden session switches forces a synchronous layout pass on every tab open.
+    const savedScrollTop = levelOneReturn.current.scrollTop;
+    if (active && overviewShown && element && savedScrollTop > 0) {
+      element.scrollTop = savedScrollTop;
+    }
+  }, [active, overviewShown]);
   useLayoutEffect(() => {
     const element = levelOneScroll.current;
     const saved = levelOneReturn.current;
@@ -504,4 +517,4 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
         marks={chartMarks} stoppable={stoppableScopes} nextWake={nextWakeOf(ongoing, currentScope.active, text)} onOpenNextWake={() => open({ kind: "main", id: currentScope.key })} />
     </div> : null}
   </section> : null}{pageLayer}</>;
-}
+});

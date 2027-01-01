@@ -62,13 +62,16 @@ export const ViewControls = memo(function ViewControls({
   showPipDock?: boolean;
 } = {}) {
   const { text } = useTranslation();
-  const activeId = useCenterTabs((s) => s.activeId);
-  const targetTabId = boundTabId ?? activeId;
-  const tab = useCenterTabs((s) => s.tabs.find((x) => x.id === (boundTabId ?? s.activeId)));
+  const tabSig = useCenterTabs((s) => {
+    const id = boundTabId ?? s.activeId;
+    const found = id ? s.tabs.find((x) => x.id === id) : undefined;
+    if (!id || !found || found.kind !== "session") return "";
+    return `${id}\0${found.dagView ? "1" : ""}\0${hasSessionMenu(found) ? "1" : ""}\0${found.sessionId ?? ""}`;
+  });
   const setActive = useCenterTabs((s) => s.setActive);
   const setTabDagView = useCenterTabs((s) => s.setTabDagView);
   const full = useSyncExternalStore(subscribeCanvasFullscreen, canvasFullscreen, () => false);
-  const sessionTab = tab?.kind === "session";
+  const sessionTab = tabSig !== "";
   // Full screen is the session pane's: another kind of tab coming to the
   // front, or every tab closing, ends it.
   useEffect(() => {
@@ -77,11 +80,12 @@ export const ViewControls = memo(function ViewControls({
 
   // Only session tabs have a perspective / session actions. File, web
   // and new-tab panes render their own chrome.
-  if (!tab || tab.kind !== "session" || !targetTabId) return null;
+  if (!sessionTab) return null;
 
-  const dagView = !!tab.dagView;
-  const sessionId = boundSessionId !== undefined ? boundSessionId : (tab.sessionId ?? null);
-  const saved = hasSessionMenu(tab);
+  const [targetTabId, dagFlag, savedFlag, tabSessionRaw] = tabSig.split("\0");
+  const dagView = dagFlag === "1";
+  const saved = savedFlag === "1";
+  const sessionId = boundSessionId !== undefined ? boundSessionId : (tabSessionRaw || null);
 
   const toggleLabel = dagView
     ? text(
@@ -115,7 +119,7 @@ export const ViewControls = memo(function ViewControls({
           aria-label={toggleLabel}
           aria-pressed={dagView}
           onClick={() => {
-            if (boundTabId && activeId !== boundTabId) setActive(boundTabId);
+            if (boundTabId && useCenterTabs.getState().activeId !== boundTabId) setActive(boundTabId);
             setTabDagView(targetTabId, !dagView);
           }}
         >
@@ -136,7 +140,7 @@ export const ViewControls = memo(function ViewControls({
           aria-pressed={full}
           aria-keyshortcuts={full ? "Escape" : undefined}
           onClick={(event) => {
-            if (boundTabId && activeId !== boundTabId) setActive(boundTabId);
+            if (boundTabId && useCenterTabs.getState().activeId !== boundTabId) setActive(boundTabId);
             const sourcePane = event.currentTarget.closest<HTMLElement>("[data-center-tab-id]");
             setCanvasFullscreen(!full, sourcePane);
           }}

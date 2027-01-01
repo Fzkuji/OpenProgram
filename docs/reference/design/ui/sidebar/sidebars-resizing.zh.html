@@ -20,7 +20,7 @@
 <tbody>
 <tr><th scope="row">手柄</th><td><code translate="no">.rail-resize-handle</code>，分隔线两侧约 8px 可点击，不影响布局宽度。外壳允许它溢出，内部内容仍裁切。</td></tr>
 <tr><th scope="row">拖动</th><td>只有主键触发；手柄上禁用触摸平移和文字选择。悬停时出现和分屏分隔线相同的短条，位于两张卡片之间 8px 缝隙的正中；拖动时变实，仅在主动拖动并锁定到吸附宽度期间短条拉长并变成主题色，脱离吸附、松开、取消、窗口失焦或重置结束后立即消失。</td></tr>
-<tr><th scope="row">拖动开销</th><td>主动拖动与重置滑行自按下起通过 <code translate="no">lib/tabs/canvas/rail-motion.ts</code> 广播，使屏幕外聊天消息重排（<code translate="no">data-width-settling</code>）、输入框边缘环定位和列表底端锚定推迟到松开后执行；<code translate="no">aria-valuenow</code> 在松开或键盘调整时同步。</td></tr>
+<tr><th scope="row">拖动与开合开销</th><td>主动拖动、重置滑行与首帧开合过渡均在绘制前通过 <code translate="no">lib/tabs/canvas/rail-motion.ts</code> 同步广播，使屏幕外聊天消息重排（<code translate="no">data-width-settling</code>）、悬浮滚动条测量、标签栏兄弟宽度测量、聊天滚动与消息行观察器、输入框边缘环与紧凑行克隆测量、已写段落固有高度以及单窗格主体尺寸通知推迟到静止后执行；<code translate="no">aria-valuenow</code> 在松开或键盘调整时同步。</td></tr>
 <tr><th scope="row">回到默认</th><td>两侧相同：双击拖动条，或焦点在拖动条上时按 Enter，用 280ms 缓出回到 288px；宽度像拖动一样逐帧变化，侧栏里面的内容跟着边缘一起动。处于默认宽度时不保存，到达后拖动条不保留高亮。</td></tr>
 <tr><th scope="row">吸附</th><td>采用非对称滞回磁吸定位：拖动进入可达吸附点 14px 内即吸附过去（单帧快速越过吸附点且仍在 24px 范围内也会捕获），锁定后保持在吸附宽度上直到指针拉出超过 24px 才平滑脱离，双向一致且不抖动。左侧栏只有 288px 一个吸附点。右侧栏是 288、544、800px，正好放下一、二、三列完整的<a href="../chat/activity-panel.zh.html#agent-chart">运行记录时间图</a>。</td></tr>
 <tr><th scope="row">结束拖动</th><td>松开、指针取消或窗口失焦。窗口级结束事件作为被捕获手柄事件的补充；移动事件发现按键已松开也会结束。每次都恢复折叠动画。</td></tr>
@@ -75,7 +75,7 @@
 <thead><tr><th scope="col">类别</th><th scope="col">部件</th><th scope="col">如何移动</th></tr></thead>
 <tbody>
 <tr><th scope="row">一个位置</th><td>左侧栏的新建对话按钮和链接图标</td><td>贴着不动的左边缘布局。每行的盒子跟着卡片移动的边缘，内缩 8px。</td></tr>
-<tr><th scope="row">两个位置</th><td>两个开关、右侧面板的视图行、左下角头像</td><td>开关在展开时距移动边缘 8px，折叠时在卡片内居中。右侧面板的行始终一列，跟着移动的左边缘。头像左内边距从 16px 滑到 5px，右内边距从 16px 到 27px，名称宽度不变。</td></tr>
+<tr><th scope="row">两个位置</th><td>两个开关、右侧面板的视图行、左下角头像</td><td>开关在展开时距移动边缘 8px，折叠时在卡片内居中。右侧面板的行始终一列，跟着移动的左边缘。页脚触发器保持 16px 固定左右内边距，头像、名称与箭头通过 GPU 合成的 <code translate="no">translate3d</code> 左移 11px（距卡片左边缘从 16px 滑到 5px），名称宽度不变且每帧零布局。</td></tr>
 <tr><th scope="row">仅展开时</th><td>字标、文字标签、能力刷新按钮、对话列表、滚动分隔线、页脚名称和箭头、右侧面板的视图（文件、活动、资源、详情、上下文）</td><td>两种状态都按展开宽度布局并被卡片裁切，不会重新换行。只靠透明度在 150ms（<code translate="no">--rail-fade-duration</code>）内按侧栏曲线淡出，使文字在 200ms 宽度落位前消失。从关闭结束到下一次点击打开期间不可达。文字标签和页脚名称在折叠侧栏保留的行里仍可访问。</td></tr>
 </tbody>
 </table>
@@ -83,6 +83,7 @@
 <details>
 <summary>为什么不改继承属性</summary>
 <p>移动时不改任何继承属性（<code translate="no">pointer-events</code>、<code translate="no">visibility</code>、<code translate="no">color</code>、自定义属性）。这类变化会让浏览器重算整个子树的样式，在点击那一帧就是整个对话列表：<code translate="no">pointer-events</code> 1,764 个元素，<code translate="no">visibility</code> 1,946 个，<code translate="no">opacity</code> 1 个（实测）。</p>
+<p>出于同一原因，<code translate="no">@property --rail-open-w</code> 注册为 <code translate="no">inherits: false</code>，<code translate="no">#convList</code> 与 <code translate="no">.right-view</code> 在拖动结束时阻断 <code translate="no">--rail-open-card-w</code> 继承，<code translate="no">.rail-open-width</code> 通过 <code translate="no">will-change: opacity</code> 在 200ms 过渡中保持合成层，且 <code translate="no">[data-rail-sizing]</code> 不再对 <code translate="no">.rail-scroll</code> 写入可继承的 <code translate="no">pointer-events: none</code>。</p>
 <p><code translate="no">use-resizable-rail.ts</code> 在关闭结束时（宽度的 <code translate="no">transitionend</code> 或定时器）给最外层的仅展开部件写 <code translate="no">data-rail-hidden</code>，点击打开的那一帧去掉。它跳过部件的内容（<code translate="no">content-visibility: hidden</code>）：点不到、聚焦不到，也不在无障碍树里。子元素不继承它，每次约 0.5 毫秒；<code translate="no">inert</code> 会重算列表的 900 个元素，在侧栏停下时掉一帧（14 毫秒）。侧栏静止折叠时才挂载的部件随之隐藏。</p>
 <p>手机上的抽屉仍用 <code translate="no">inert</code>，打开结束后才去掉：手指能把关着的抽屉拖出来，所以内容要一直画着。</p>
 </details>

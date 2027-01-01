@@ -163,7 +163,7 @@
 .effort-track { position:relative; height:20px; }
 .effort-slider { --effort-lean:0px; position:relative; display:flex; width:100%; height:20px; align-items:center; user-select:none; touch-action:none; cursor:pointer; }
 .effort-slider-track { position:relative; width:100%; height:20px; border-radius:var(--radius-sm); overflow:hidden; container-type:inline-size; background:color-mix(in srgb,var(--effort-neutral) 10%,transparent); }
-.effort-fill-window { position:absolute; top:0; bottom:0; left:0; overflow:hidden; width:calc(min(var(--effort-position) * (100% - 16px), 4 * var(--effort-position) * (100% - 16px) - 8px) + 8px + var(--effort-lean)); transition:width 120ms ease-out; }
+.effort-fill-window { position:absolute; inset:0; overflow:hidden; clip-path:inset(0 calc(100% - (min(var(--effort-position) * (100% - 16px), 4 * var(--effort-position) * (100% - 16px) - 8px) + 8px + var(--effort-lean))) 0 0); transition:clip-path 120ms ease-out; }
 .effort-fill-surface { position:absolute; left:0; top:0; height:100%; width:100cqw; background:color-mix(in srgb,var(--effort-neutral) 20%,transparent); }
 .effort-card:has(.effort-field[data-mode="dark"]) .effort-slider-track { background:color-mix(in srgb,var(--effort-neutral) 7.5%,transparent); }
 .effort-card:has(.effort-field[data-mode="dark"]) .effort-fill-surface { background:color-mix(in srgb,var(--effort-neutral) 35%,transparent); }

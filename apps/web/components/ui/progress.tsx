@@ -53,7 +53,7 @@ function Progress({
     >
       <div
         data-slot="progress-indicator"
-        className={cn("size-full flex-1 rounded-full transition-all", FILL[tone], stale && "opacity-50")}
+        className={cn("size-full flex-1 rounded-full transition-[transform,opacity,background-color]", FILL[tone], stale && "opacity-50")}
         style={{ transform: `translateX(-${100 - pct}%)` }}
       />
     </div>

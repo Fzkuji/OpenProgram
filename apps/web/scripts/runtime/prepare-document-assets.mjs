@@ -25,6 +25,101 @@ for (const name of ["pdf_viewer.mjs", "pdf_viewer.css", "images"]) cpSync(join(s
 // Scope both selectors and root variables to the mounted PDF reader.
 const viewerCss = readFileSync(join(target, "pdf_viewer.css"), "utf8");
 writeFileSync(join(target, "pdf_viewer.css"), `@scope ([data-pdf-reader]) {\n${viewerCss.replaceAll(":root", ":scope")}\n}\n`);
+
+const replaceExact = (content, targetStr, replacementStr, label) => {
+  if (!content.includes(targetStr)) {
+    throw new Error(`PDF asset patch "${label}" did not match pdfjs-dist ${pkg.version}.`);
+  }
+  return content.replace(targetStr, replacementStr);
+};
+
+// Patch verified upstream pdfjs-dist@6.3.289 `pdf.mjs` hot spots:
+// 1. `TextLayer.#getCtx` appends its hidden scratch `<canvas>` to
+//    `document.body`, causing Blink's `ctx.measureText()` inside
+//    `TextLayer.#layout` to force a full document-wide `UpdateLayoutTree`
+//    across 20,000+ app elements (~50ms per zoom step) whenever any CSS
+//    variable (such as `--scale-factor`) was dirtied. A detached `<canvas>`
+//    produces bit-identical metrics with zero document style invalidation.
+// 2. `DrawLayer.#hasSelection` reads `selection.isCollapsed` inside its
+//    TextLayer `MutationObserver` on every newly scrolled-in page even when
+//    no selection exists; Blink's `Selection.isCollapsed` forces synchronous
+//    `UpdateStyleAndLayout` across 6,800+ elements mid-scroll. Guard with a
+//    zero-layout DOM pointer check before touching `isCollapsed`.
+const coreMjsPath = join(target, "pdf.mjs");
+let coreMjs = readFileSync(coreMjsPath, "utf8");
+coreMjs = replaceExact(
+  coreMjs,
+  `      const canvas = document.createElement("canvas");\n      canvas.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;display:none;" + "letter-spacing:normal;word-spacing:normal";\n      canvas.lang = lang;\n      document.body.append(canvas);`,
+  `      const canvas = document.createElement("canvas");\n      canvas.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;display:none;" + "letter-spacing:normal;word-spacing:normal";\n      canvas.lang = lang;`,
+  "keep TextLayer measureText canvas detached from document.body",
+);
+coreMjs = replaceExact(
+  coreMjs,
+  `  static #hasSelection() {\n    const selection = document.getSelection();\n    return !!selection && !selection.isCollapsed;\n  }`,
+  `  static #hasSelection() {\n    const selection = document.getSelection();\n    if (!selection || selection.rangeCount === 0 || (selection.anchorNode === selection.focusNode && selection.anchorOffset === selection.focusOffset)) {\n      return false;\n    }\n    return !selection.isCollapsed;\n  }`,
+  "avoid forced layout in DrawLayer.#hasSelection when collapsed or empty",
+);
+writeFileSync(coreMjsPath, coreMjs);
+
+// Patch verified upstream pdfjs-dist@6.3.289 `pdf_viewer.mjs` DOM/style hot
+// spots that degrade 120Hz scrolling, zoom, and multi-tab switching while a
+// PDF stays mounted:
+// 1. `#updateContainerHeightCss` writes `--viewer-container-height` onto
+//    `document.documentElement.style` (`docStyle`), invalidating styles across
+//    10,000+ app elements (46–122ms forced style recalc) on every PDF tab
+//    switch/resize. Scope it to `this.container.style` and ignore hidden (0px)
+//    heights.
+// 2. `TextLayerBuilder`'s global `document` keyup/pointerup/blur/selectionchange
+//    listener unconditionally calls `textLayer.append(end)` + inline style
+//    writes on every rendered page even when not selecting (causing 475ms LoAFs
+//    on Tab keyup and unfocused clicks). Guard no-op resets and skip
+//    `selectionchange` work when no PDF textLayer intersects the selection.
+// 3. `TextAccessibilityManager.enable()` eagerly sorts every text-layer span
+//    using `getBoundingClientRect()` inside an O(N log N) comparator on every
+//    page render during scroll/zoom (~6,851 forced styles per wheel sweep),
+//    even on pages with zero annotations. Defer sorting until annotations/
+//    pointers actually query `#textChildren` and cache rects in a single O(N)
+//    pass before sorting.
+// 4. `PDFPageView.draw()` builds secondary DOM layers (500-span `.textLayer`,
+//    `annotationLayer`, `#ensureSorted()`, `structTreeLayer`, `drawLayer`,
+//    `annotationEditorLayer`) right after `_drawCanvas` finishes, stalling
+//    active 120Hz wheel scrolling. When the viewport marks active wheel scroll
+//    (`__opIsScrolling()`), let `_drawCanvas` finish immediately so upcoming
+//    page canvases draw at full speed and defer secondary layer construction
+//    until scroll settles (~90ms) or pointer/Find/annotation interaction.
+const viewerMjsPath = join(target, "pdf_viewer.mjs");
+let viewerMjs = readFileSync(viewerMjsPath, "utf8");
+viewerMjs = replaceExact(
+  viewerMjs,
+  `  #updateContainerHeightCss(height = this.container.clientHeight) {\n    if (height !== this.#previousContainerHeight) {\n      this.#previousContainerHeight = height;\n      docStyle.setProperty("--viewer-container-height", \`\${height}px\`);\n    }\n  }`,
+  `  #updateContainerHeightCss(height = this.container.clientHeight) {\n    if (height > 0 && height !== this.#previousContainerHeight) {\n      this.#previousContainerHeight = height;\n      this.container.style.setProperty("--viewer-container-height", \`\${height}px\`);\n    }\n  }`,
+  "scope --viewer-container-height to container",
+);
+viewerMjs = replaceExact(
+  viewerMjs,
+  `    const reset = (end, textLayer) => {\n      textLayer.append(end);\n      end.style.width = "";\n      end.style.height = "";\n      textLayer.classList.remove("selecting");\n    };`,
+  `    const reset = (end, textLayer) => {\n      const selecting = textLayer.classList.contains("selecting");\n      const sized = end.style.width !== "" || end.style.height !== "";\n      const misplaced = textLayer.lastElementChild !== end;\n      if (!selecting && !sized && !misplaced) {\n        return;\n      }\n      if (misplaced) {\n        textLayer.append(end);\n      }\n      if (end.style.width !== "") {\n        end.style.width = "";\n      }\n      if (end.style.height !== "") {\n        end.style.height = "";\n      }\n      if (selecting) {\n        textLayer.classList.remove("selecting");\n      }\n    };`,
+  "guard no-op TextLayer reset",
+);
+viewerMjs = replaceExact(
+  viewerMjs,
+  `      for (const [textLayerDiv, endDiv] of this.#textLayers) {\n        if (activeTextLayers.has(textLayerDiv)) {\n          textLayerDiv.classList.add("selecting");\n        } else {\n          reset(endDiv, textLayerDiv);\n        }\n      }\n      if (isFirefoxOrModernChromium === undefined) {`,
+  `      for (const [textLayerDiv, endDiv] of this.#textLayers) {\n        if (activeTextLayers.has(textLayerDiv)) {\n          textLayerDiv.classList.add("selecting");\n        } else {\n          reset(endDiv, textLayerDiv);\n        }\n      }\n      if (activeTextLayers.size === 0) {\n        prevRange = undefined;\n        return;\n      }\n      if (isFirefoxOrModernChromium === undefined) {`,
+  "skip selectionchange work outside PDF text layers",
+);
+viewerMjs = replaceExact(
+  viewerMjs,
+  `class TextAccessibilityManager {\n  #enabled = false;\n  #textChildren = null;\n  #textNodes = new Map();\n  #waitingElements = new Map();\n  setTextMapping(textDivs) {\n    this.#textChildren = textDivs;\n  }\n  static #compareElementPositions(e1, e2) {\n    const rect1 = e1.getBoundingClientRect();\n    const rect2 = e2.getBoundingClientRect();\n    if (rect1.width === 0 && rect1.height === 0) {\n      return +1;\n    }\n    if (rect2.width === 0 && rect2.height === 0) {\n      return -1;\n    }\n    const top1 = rect1.y;\n    const bot1 = rect1.y + rect1.height;\n    const mid1 = rect1.y + rect1.height / 2;\n    const top2 = rect2.y;\n    const bot2 = rect2.y + rect2.height;\n    const mid2 = rect2.y + rect2.height / 2;\n    if (mid1 <= top2 && mid2 >= bot1) {\n      return -1;\n    }\n    if (mid2 <= top1 && mid1 >= bot2) {\n      return +1;\n    }\n    const centerX1 = rect1.x + rect1.width / 2;\n    const centerX2 = rect2.x + rect2.width / 2;\n    return centerX1 - centerX2;\n  }\n  enable() {\n    if (this.#enabled) {\n      throw new Error("TextAccessibilityManager is already enabled.");\n    }\n    if (!this.#textChildren) {\n      throw new Error("Text divs and strings have not been set.");\n    }\n    this.#enabled = true;\n    this.#textChildren = this.#textChildren.slice();\n    this.#textChildren.sort(TextAccessibilityManager.#compareElementPositions);\n    if (this.#textNodes.size > 0) {\n      const textChildren = this.#textChildren;\n      for (const [id, nodeIndex] of this.#textNodes) {\n        const element = document.getElementById(id);\n        if (!element) {\n          this.#textNodes.delete(id);\n          continue;\n        }\n        this.#addIdToAriaOwns(id, textChildren[nodeIndex]);\n      }\n    }\n    for (const [element, isRemovable] of this.#waitingElements) {\n      this.addPointerInTextLayer(element, isRemovable);\n    }\n    this.#waitingElements.clear();\n  }\n  disable() {\n    if (!this.#enabled) {\n      return;\n    }\n    this.#waitingElements.clear();\n    this.#textChildren = null;\n    this.#enabled = false;\n  }\n  removePointerInTextLayer(element) {\n    if (!this.#enabled) {\n      this.#waitingElements.delete(element);\n      return;\n    }\n    const children = this.#textChildren;\n    if (!children?.length) {\n      return;\n    }\n    const {\n      id\n    } = element;\n    const nodeIndex = this.#textNodes.get(id);\n    if (nodeIndex === undefined) {\n      return;\n    }\n    const node = children[nodeIndex];\n    this.#textNodes.delete(id);\n    let owns = node.getAttribute("aria-owns");\n    if (owns?.includes(id)) {\n      owns = owns.split(" ").filter(x => x !== id).join(" ");\n      if (owns) {\n        node.setAttribute("aria-owns", owns);\n      } else {\n        node.removeAttribute("aria-owns");\n        node.setAttribute("role", "presentation");\n      }\n    }\n  }\n  #addIdToAriaOwns(id, node) {\n    const owns = node.getAttribute("aria-owns");\n    if (!owns?.includes(id)) {\n      node.setAttribute("aria-owns", owns ? \`\${owns} \${id}\` : id);\n    }\n    node.removeAttribute("role");\n  }\n  addPointerInTextLayer(element, isRemovable) {\n    const {\n      id\n    } = element;\n    if (!id) {\n      return null;\n    }\n    if (!this.#enabled) {\n      this.#waitingElements.set(element, isRemovable);\n      return null;\n    }\n    if (isRemovable) {\n      this.removePointerInTextLayer(element);\n    }\n    const children = this.#textChildren;`,
+  `class TextAccessibilityManager {\n  #enabled = false;\n  #sorted = false;\n  #textChildren = null;\n  #textNodes = new Map();\n  #waitingElements = new Map();\n  setTextMapping(textDivs) {\n    this.#textChildren = textDivs;\n    this.#sorted = false;\n  }\n  static #compareRects(rect1, rect2) {\n    if (rect1.width === 0 && rect1.height === 0) {\n      return +1;\n    }\n    if (rect2.width === 0 && rect2.height === 0) {\n      return -1;\n    }\n    const top1 = rect1.y;\n    const bot1 = rect1.y + rect1.height;\n    const mid1 = rect1.y + rect1.height / 2;\n    const top2 = rect2.y;\n    const bot2 = rect2.y + rect2.height;\n    const mid2 = rect2.y + rect2.height / 2;\n    if (mid1 <= top2 && mid2 >= bot1) {\n      return -1;\n    }\n    if (mid2 <= top1 && mid1 >= bot2) {\n      return +1;\n    }\n    const centerX1 = rect1.x + rect1.width / 2;\n    const centerX2 = rect2.x + rect2.width / 2;\n    return centerX1 - centerX2;\n  }\n  static #compareElementPositions(e1, e2) {\n    return TextAccessibilityManager.#compareRects(e1.getBoundingClientRect(), e2.getBoundingClientRect());\n  }\n  #ensureSorted() {\n    if (this.#sorted || !this.#textChildren) {\n      return;\n    }\n    this.#sorted = true;\n    if (this.#textChildren.length <= 1) {\n      return;\n    }\n    const rects = new Map();\n    for (const child of this.#textChildren) {\n      rects.set(child, child.getBoundingClientRect());\n    }\n    this.#textChildren.sort((e1, e2) => TextAccessibilityManager.#compareRects(rects.get(e1), rects.get(e2)));\n  }\n  enable() {\n    if (this.#enabled) {\n      throw new Error("TextAccessibilityManager is already enabled.");\n    }\n    if (!this.#textChildren) {\n      throw new Error("Text divs and strings have not been set.");\n    }\n    this.#enabled = true;\n    this.#sorted = false;\n    this.#textChildren = this.#textChildren.slice();\n    if (this.#textNodes.size > 0 || this.#waitingElements.size > 0) {\n      this.#ensureSorted();\n    }\n    if (this.#textNodes.size > 0) {\n      const textChildren = this.#textChildren;\n      for (const [id, nodeIndex] of this.#textNodes) {\n        const element = document.getElementById(id);\n        if (!element) {\n          this.#textNodes.delete(id);\n          continue;\n        }\n        this.#addIdToAriaOwns(id, textChildren[nodeIndex]);\n      }\n    }\n    for (const [element, isRemovable] of this.#waitingElements) {\n      this.addPointerInTextLayer(element, isRemovable);\n    }\n    this.#waitingElements.clear();\n  }\n  disable() {\n    if (!this.#enabled) {\n      return;\n    }\n    this.#waitingElements.clear();\n    this.#textChildren = null;\n    this.#enabled = false;\n    this.#sorted = false;\n  }\n  removePointerInTextLayer(element) {\n    if (!this.#enabled) {\n      this.#waitingElements.delete(element);\n      return;\n    }\n    if (this.#textNodes.size === 0) {\n      return;\n    }\n    this.#ensureSorted();\n    const children = this.#textChildren;\n    if (!children?.length) {\n      return;\n    }\n    const {\n      id\n    } = element;\n    const nodeIndex = this.#textNodes.get(id);\n    if (nodeIndex === undefined) {\n      return;\n    }\n    const node = children[nodeIndex];\n    this.#textNodes.delete(id);\n    let owns = node.getAttribute("aria-owns");\n    if (owns?.includes(id)) {\n      owns = owns.split(" ").filter(x => x !== id).join(" ");\n      if (owns) {\n        node.setAttribute("aria-owns", owns);\n      } else {\n        node.removeAttribute("aria-owns");\n        node.setAttribute("role", "presentation");\n      }\n    }\n  }\n  #addIdToAriaOwns(id, node) {\n    const owns = node.getAttribute("aria-owns");\n    if (!owns?.includes(id)) {\n      node.setAttribute("aria-owns", owns ? \`\${owns} \${id}\` : id);\n    }\n    node.removeAttribute("role");\n  }\n  addPointerInTextLayer(element, isRemovable) {\n    const {\n      id\n    } = element;\n    if (!id) {\n      return null;\n    }\n    if (!this.#enabled) {\n      this.#waitingElements.set(element, isRemovable);\n      return null;\n    }\n    if (isRemovable) {\n      this.removePointerInTextLayer(element);\n    }\n    this.#ensureSorted();\n    const children = this.#textChildren;`,
+  "lazy single-pass TextAccessibilityManager sort",
+);
+viewerMjs = replaceExact(
+  viewerMjs,
+  `    }).then(async () => {\n      if (this.renderingState !== RenderingStates.FINISHED) {\n        return;\n      }\n      this.structTreeLayer ||= new StructTreeLayerBuilder(pdfPage, viewport.rawDims);\n      const textLayerPromise = this.textLayer ? this.#renderTextLayer() : null;\n      if (this.annotationLayer) {\n        await this.#renderAnnotationLayer(textLayerPromise);\n      }\n      this.drawLayer ||= new DrawLayerBuilder({\n        pageIndex: this.id,\n        textLayer: this.enableSelectionRendering ? this.textLayer?.div : null,\n        filterFactory: this.pdfPage?.filterFactory,\n        pageColors: this.pageColors\n      });\n      await this.#renderDrawLayer();\n      this.drawLayer.setParent(canvasWrapper);\n      const {\n        annotationEditorUIManager\n      } = this.#layerProperties;\n      if (!annotationEditorUIManager) {\n        return;\n      }\n      if (this.annotationLayer || this.#annotationMode === AnnotationMode.DISABLE) {\n        this.annotationEditorLayer ||= new AnnotationEditorLayerBuilder({\n          uiManager: annotationEditorUIManager,\n          pageIndex: this.id - 1,\n          l10n,\n          structTreeLayer: this.structTreeLayer,\n          accessibilityManager: this._accessibilityManager,\n          annotationLayer: this.annotationLayer?.annotationLayer,\n          textLayer: this.textLayer,\n          drawLayer: this.drawLayer.getDrawLayer(),\n          onAppend: annotationEditorLayerDiv => {\n            this.#addLayer(annotationEditorLayerDiv, "annotationEditorLayer");\n          }\n        });\n        this.#renderAnnotationEditorLayer();\n      }\n    });`,
+  `    }).then(async () => {\n      const renderSecondaryLayers = async () => {\n        if (this.renderingState !== RenderingStates.FINISHED || this.canvas !== canvas || !canvasWrapper.isConnected) {\n          return;\n        }\n        this.structTreeLayer ||= new StructTreeLayerBuilder(pdfPage, viewport.rawDims);\n        const textLayerPromise = this.textLayer ? this.#renderTextLayer() : null;\n        if (this.annotationLayer) {\n          await this.#renderAnnotationLayer(textLayerPromise);\n        }\n        this.drawLayer ||= new DrawLayerBuilder({\n          pageIndex: this.id,\n          textLayer: this.enableSelectionRendering ? this.textLayer?.div : null,\n          filterFactory: this.pdfPage?.filterFactory,\n          pageColors: this.pageColors\n        });\n        await this.#renderDrawLayer();\n        this.drawLayer.setParent(canvasWrapper);\n        const {\n          annotationEditorUIManager\n        } = this.#layerProperties;\n        if (!annotationEditorUIManager) {\n          return;\n        }\n        if (this.annotationLayer || this.#annotationMode === AnnotationMode.DISABLE) {\n          this.annotationEditorLayer ||= new AnnotationEditorLayerBuilder({\n            uiManager: annotationEditorUIManager,\n            pageIndex: this.id - 1,\n            l10n,\n            structTreeLayer: this.structTreeLayer,\n            accessibilityManager: this._accessibilityManager,\n            annotationLayer: this.annotationLayer?.annotationLayer,\n            textLayer: this.textLayer,\n            drawLayer: this.drawLayer.getDrawLayer(),\n            onAppend: annotationEditorLayerDiv => {\n              this.#addLayer(annotationEditorLayerDiv, "annotationEditorLayer");\n            }\n          });\n          this.#renderAnnotationEditorLayer();\n        }\n      };\n      if (this.renderingState !== RenderingStates.FINISHED) {\n        return;\n      }\n      const scrollHost = this.div?.closest?.("[data-pdf-viewport]");\n      if (scrollHost?.__opIsScrolling?.() && typeof scrollHost.__opWhenScrollIdle === "function") {\n        scrollHost.__opWhenScrollIdle(() => {\n          void renderSecondaryLayers().catch(() => undefined);\n        });\n        return;\n      }\n      await renderSecondaryLayers();\n    });`,
+  "defer secondary page layers during active 120Hz wheel scroll",
+);
+writeFileSync(viewerMjsPath, viewerMjs);
 function inventory(dir, prefix = "") {
   return readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
     const name = prefix + entry.name;

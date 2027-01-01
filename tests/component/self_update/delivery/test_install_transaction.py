@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from tests.component.config.test_distribution_release._support import MACOS_DESKTOP_INSTALL, _fake_desktop_app
-from tests.support.copies import copy_checkouts, copy_folder, prepared
+from tests.support.copies import copy_checkouts, copy_folder, prepared, unregister_macos_bundles
 
 pytestmark = [pytest.mark.macos, MACOS_DESKTOP_INSTALL]
 INSTALLER = Path(__file__).resolve().parents[4] / "apps/desktop/scripts/install-app.sh"
@@ -53,8 +53,11 @@ def _install_the_old_app(folder):
 def installation(tmp_path):
     # Every test starts from the same first installation: made once, by the installer, and copied.
     copy_checkouts(prepared(_install_the_old_app)[0], tmp_path)
-    yield (Installer(tmp_path), tmp_path / "new/OpenProgram.app",
-           tmp_path / "root/Applications/OpenProgram.app", tmp_path)
+    try:
+        yield (Installer(tmp_path), tmp_path / "new/OpenProgram.app",
+               tmp_path / "root/Applications/OpenProgram.app", tmp_path)
+    finally:
+        unregister_macos_bundles(tmp_path)
 
 
 def _prepare_the_new_app(folder):

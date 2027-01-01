@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { usePhoneViewport } from "../../lib/layout/phone.ts";
 import { translateText } from "../../lib/i18n/index.ts";
-import { setRailSizing } from "../../lib/tabs/canvas/rail-motion.ts";
+import { setRailSizing, setRailTransitioning } from "../../lib/tabs/canvas/rail-motion.ts";
 
 // --rail-collapsed-w in app/styles/design/layout.css, from the same parts:
 // a square row (--ui-list-h), the card's padding (--rail-card-pad) and the
@@ -432,6 +432,29 @@ export function useResizableRail({
   const [gliding, setGliding] = useState(false);
   const glide = useRef(0);
   const [motionToken] = useState(() => Symbol("rail-sizing"));
+  const [transitionToken] = useState(() => Symbol("rail-transition"));
+  const transitionTimerRef = useRef<number | null>(null);
+  const prevOpenRef = useRef(open);
+  const stopTransitioning = useCallback(() => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    setRailTransitioning(transitionToken, false);
+  }, [transitionToken]);
+  // Signal rail open/close transitions synchronously on Frame 0 (before paint)
+  // rather than waiting for the browser's late `transitionrun` event, so
+  // `#chatArea[data-width-settling]` and observer gates engage before Frame 0 layout.
+  useLayoutEffect(() => {
+    if (prevOpenRef.current === open) return;
+    prevOpenRef.current = open;
+    if (!drawn.current) return;
+    setRailTransitioning(transitionToken, true);
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+    }
+    transitionTimerRef.current = window.setTimeout(stopTransitioning, SETTLE_FALLBACK_MS);
+  }, [open, transitionToken, stopTransitioning]);
   const cancelDragRaf = useCallback(() => {
     if (!dragRafRef.current) return;
     window.cancelAnimationFrame(dragRafRef.current);
@@ -463,11 +486,12 @@ export function useResizableRail({
   useEffect(() => () => {
     dragRef.current = null;
     stopGlide();
+    stopTransitioning();
     cancelDragRaf();
     setRailSizing(motionToken, false);
     snappedRef.current = false;
     handleRef.current?.removeAttribute?.("data-snapped");
-  }, [stopGlide, cancelDragRaf, motionToken]);
+  }, [stopGlide, stopTransitioning, cancelDragRaf, motionToken]);
 
   useLayoutEffect(() => {
     if (!resizing) {
@@ -495,6 +519,7 @@ export function useResizableRail({
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
       stopGlide();
+      stopTransitioning();
       cancelDragRaf();
       handleRef.current = event.currentTarget;
       liveWidthRef.current = shownWidth;
@@ -512,7 +537,7 @@ export function useResizableRail({
       setHandleSnapped(false);
       setResizing(true);
     },
-    [shownWidth, open, storageKey, stopGlide, cancelDragRaf, setHandleSnapped, motionToken],
+    [shownWidth, open, storageKey, stopGlide, stopTransitioning, cancelDragRaf, setHandleSnapped, motionToken],
   );
 
   const finishResize = useCallback(() => {
@@ -711,6 +736,7 @@ export function useResizableRail({
       "data-rail-sizing": sizing && open ? "" : undefined,
       onTransitionEnd: (event: { target: EventTarget; currentTarget: EventTarget; propertyName: string }) => {
         if (event.target !== event.currentTarget || event.propertyName !== "width") return;
+        stopTransitioning();
         if (!open) settleClose();
       },
     },

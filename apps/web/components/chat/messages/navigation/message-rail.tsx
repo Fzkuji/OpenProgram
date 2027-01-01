@@ -38,6 +38,9 @@ import { useTaskStore, type TaskSegment } from "@/lib/chat/transcript/task-block
 import { revealTask } from "@/lib/chat/transcript/use-row-tasks";
 import { fileName } from "@/lib/files/prose-file-paths";
 import { useTranslation } from "@/lib/i18n";
+import { afterNextPaint } from "@/lib/nav/after-paint";
+import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const BASE_W = 9; // 静息宽度 px
 const MAX_EXTRA_W = 27; // 放大最多再加的宽度 px：最长 36，和右上角控件竖条同宽
@@ -45,6 +48,15 @@ const CHAPTER_W = 18; // 钉为章节的刻度静息宽度 px：一眼能从普�
 const CARD_LEAVE_MS = 160; // 从刻度移到预览卡里的任务条目，中间那段空隙不收卡
 const NO_SEGMENTS: TaskSegment[] = [];
 const GAP = 10; // 刻度间距 px（固定，不随消息数压缩；超长时 rail 内部滚动）
+
+function isHiddenArea(el: HTMLElement): boolean {
+  if (!el.isConnected) return true;
+  if (el.closest?.('[data-file-pane-hidden], [data-rail-hidden], [hidden], [aria-hidden="true"], [inert]')) {
+    return true;
+  }
+  const pane = el.closest?.(".center-pane-chat") as HTMLElement | null;
+  return pane?.style?.contentVisibility === "hidden" || pane?.style?.display === "none";
+}
 
 function useUserMessages(sessionIdOverride?: string | null): RailMsg[] {
   const sessionId = useSessionStore((s) => sessionIdOverride === undefined ? s.currentSessionId : sessionIdOverride);
@@ -161,13 +173,19 @@ function PreviewCard({
   );
   const { text: tr } = useTranslation();
   const cardRef = useRef<HTMLDivElement>(null);
-  const [clampedTop, setClampedTop] = useState<number | null>(null);
+  const [clampBounds, setClampBounds] = useState<{
+    h: number;
+    anchorTop: number;
+    minY: number;
+    maxY: number;
+  } | null>(null);
 
   useEffect(() => {
     const card = cardRef.current;
-    if (!card || !anchorEl) return;
-    const clamp = () => {
-      const h = card.getBoundingClientRect().height;
+    if (!card || !anchorEl || typeof ResizeObserver === "undefined") return;
+    let cachedBounds: { anchorTop: number; minY: number; maxY: number } | null = null;
+    let cachedH = 0;
+    const readBounds = () => {
       const ar = anchorEl.getBoundingClientRect();
       const areaRect = areaEl?.getBoundingClientRect();
       const ia = (composerHostEl?.firstElementChild as HTMLElement | null)
@@ -178,19 +196,43 @@ function PreviewCard({
       const areaBottom = (areaRect?.bottom ?? vh) - 8;
       const composerTop = ia ? ia.getBoundingClientRect().top - 12 : areaBottom;
       const maxY = Math.min(areaBottom, composerTop > minY + 48 ? composerTop : areaBottom);
-      setClampedTop(clampPreviewCardTop(top, h, ar.top, minY, maxY));
+      return { anchorTop: ar.top, minY, maxY };
     };
-    const raf = typeof window.requestAnimationFrame === "function"
-      ? window.requestAnimationFrame(clamp)
-      : null;
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(clamp) : null;
-    ro?.observe(card);
-    if (areaEl) ro?.observe(areaEl);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === card) {
+          const block = entry.borderBoxSize?.[0]?.blockSize;
+          cachedH = typeof block === "number"
+            ? block
+            : (typeof entry.contentRect?.height === "number"
+              ? entry.contentRect.height
+              : card.getBoundingClientRect().height);
+        } else if (entry.target === areaEl) {
+          cachedBounds = readBounds();
+        }
+      }
+      if (!cachedBounds) cachedBounds = readBounds();
+      const next = { h: cachedH, ...cachedBounds };
+      setClampBounds((prev) => (
+        prev
+        && prev.h === next.h
+        && prev.anchorTop === next.anchorTop
+        && prev.minY === next.minY
+        && prev.maxY === next.maxY
+          ? prev
+          : next
+      ));
+    });
+    ro.observe(card);
+    if (areaEl) ro.observe(areaEl);
     return () => {
-      if (raf !== null) window.cancelAnimationFrame?.(raf);
-      ro?.disconnect();
+      ro.disconnect();
     };
-  }, [top, anchorEl, areaEl, composerHostEl, content, assistantSummary, tasks?.length]);
+  }, [anchorEl, areaEl, composerHostEl]);
+
+  const resolvedTop = clampBounds
+    ? clampPreviewCardTop(top, clampBounds.h, clampBounds.anchorTop, clampBounds.minY, clampBounds.maxY)
+    : top;
 
   const showFiles = Boolean(
     assistantId
@@ -205,7 +247,7 @@ function PreviewCard({
     <div
       ref={cardRef}
       className={"msg-rail-card" + (tasks?.length ? " has-tasks" : "")}
-      style={{ top: clampedTop ?? top, left }}
+      style={{ top: resolvedTop, left }}
       role="presentation"
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
@@ -302,6 +344,9 @@ export function MessageRail({
   composerHostRef?: RefObject<HTMLElement | null>;
 }) {
   const msgs = useUserMessages(sessionId);
+  // One message has nowhere to jump to, unless its replies hold several
+  // task blocks: a Goal runs many turns under the message that set it.
+  const hasRail = !(msgs.length < 2 && (msgs[0]?.tasks?.length ?? 0) < 2);
   const [activeId, setActiveId] = useState<string | null>(null);
   // 光标最靠近的刻度索引；null = 鼠标不在条上。预览卡、加宽、加亮
   // 都锁到这同一条，保证"指哪条就是哪条"。
@@ -320,8 +365,20 @@ export function MessageRail({
   useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current); }, []);
   const railRef = useRef<HTMLDivElement>(null);
   const dashRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  // Cached vertical midpoints and anchor geometry for zero-reflow pointer hover
+  // sweeps; invalidated on area/rail scroll, resize, or message count change.
+  const hoverGeometryRef = useRef<{
+    mids: number[];
+    anchorTop: number;
+    cardLeft: number;
+  } | null>(null);
+  const lastActiveIdxRef = useRef(0);
   // wheel 原生监听要用到 idxFromY，但它每次渲染重建；用 ref 转接。
   const idxFromYRef = useRef<((y: number) => number | null) | null>(null);
+
+  useEffect(() => {
+    hoverGeometryRef.current = null;
+  }, [msgs.length]);
 
   // 当前可视消息跟随：滚动时取视口上缘 40% 处之前最近的一条用户消息。
   useEffect(() => {
@@ -329,37 +386,100 @@ export function MessageRail({
     const container = containerRef ? containerRef.current : document.getElementById("chatMessages");
     if (!area || !container || msgs.length === 0) return;
     let raf = 0;
+    let cancelInit: (() => void) | null = null;
+    let dirtyWhileMoving = false;
+    const moving = () => railsMoving() || canvasPanesMoving();
+    const cssEsc = (value: string) => (window.CSS && CSS.escape ? CSS.escape(value) : value);
+    const measureAt = (index: number): number | null => {
+      const m = msgs[index];
+      if (!m) return null;
+      const esc = cssEsc(m.id);
+      const el = container.querySelector(`[data-msg-id="${esc}"]`)
+        ?? container.querySelector(`[data-msg-slot="${esc}"]`);
+      if (!el) return null;
+      const rect = (el as HTMLElement).getBoundingClientRect();
+      return rect.height < 1 ? null : rect.top;
+    };
     const update = () => {
       raf = 0;
-      const areaRect = area.getBoundingClientRect();
-      const probe = areaRect.top + areaRect.height * 0.4;
+      cancelInit = null;
+      // Width-reflow scroll clamping during rail/canvas moves must not force
+      // layout reads mid-flight; sync once motion settles instead.
+      if (moving()) {
+        dirtyWhileMoving = true;
+        return;
+      }
+      if (isHiddenArea(area)) return;
+      const clientH = area.clientHeight;
+      if (clientH <= 0) return;
       // 已滚到底：强制高亮最后一条（最后一条可能很短、顶部还没越过探测线，
-      // 否则会卡在倒数第二条）。
-      if (area.scrollTop + area.clientHeight >= area.scrollHeight - 4) {
+      // 否则会卡在倒数第二条），同时跳过无用的 getBoundingClientRect 读取。
+      if (area.scrollTop + clientH >= area.scrollHeight - 4) {
+        lastActiveIdxRef.current = msgs.length - 1;
         setActiveId(msgs[msgs.length - 1]?.id ?? null);
         return;
       }
-      let current: string | null = msgs[0]?.id ?? null;
-      for (const m of msgs) {
-        const esc = window.CSS && CSS.escape ? CSS.escape(m.id) : m.id;
-        const el = container.querySelector(`[data-msg-id="${esc}"]`)
-          ?? container.querySelector(`[data-msg-slot="${esc}"]`);
-        if (!el) continue;
-        const rect = (el as HTMLElement).getBoundingClientRect();
-        if (rect.height < 1) continue;
-        if (rect.top <= probe) {
-          current = m.id;
-        } else break;
+      const areaRect = area.getBoundingClientRect();
+      const probe = areaRect.top + areaRect.height * 0.4;
+      // Start near the previously active index so smooth scrolling only probes
+      // O(1) adjacent messages instead of querying every message in the chat.
+      const start = Math.max(0, Math.min(lastActiveIdxRef.current, msgs.length - 1));
+      const startTop = measureAt(start);
+      let currentIdx = 0;
+      if (startTop !== null && startTop <= probe) {
+        currentIdx = start;
+        let i = start + 1;
+        while (i < msgs.length) {
+          const top = measureAt(i);
+          if (top === null) { i += 1; continue; }
+          if (top <= probe) { currentIdx = i; i += 1; }
+          else break;
+        }
+      } else if (startTop !== null && startTop > probe) {
+        let found = -1;
+        for (let i = start - 1; i >= 0; i -= 1) {
+          const top = measureAt(i);
+          if (top === null) continue;
+          if (top <= probe) { found = i; break; }
+        }
+        currentIdx = found >= 0 ? found : 0;
+      } else {
+        for (let i = 0; i < msgs.length; i += 1) {
+          const top = measureAt(i);
+          if (top === null) continue;
+          if (top <= probe) currentIdx = i;
+          else break;
+        }
       }
-      setActiveId(current);
+      lastActiveIdxRef.current = currentIdx;
+      setActiveId(msgs[currentIdx]?.id ?? null);
     };
     const onScroll = () => {
+      hoverGeometryRef.current = null;
+      if (cancelInit) { cancelInit(); cancelInit = null; }
+      if (moving()) {
+        dirtyWhileMoving = true;
+        return;
+      }
       if (!raf) raf = requestAnimationFrame(update);
     };
-    update();
+    const onMotionEnd = () => {
+      if (moving() || !dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    // Defer initial / chat-switch sync post-paint when Blink's layout tree is
+    // already clean, avoiding 10-72ms synchronous forced layouts on tab switch.
+    if (moving()) dirtyWhileMoving = true;
+    else cancelInit = afterNextPaint(update);
     area.addEventListener("scroll", onScroll, { passive: true });
+    const offRail = onRailMotionChange(onMotionEnd);
+    const offCanvas = onCanvasMotionChange(onMotionEnd);
     return () => {
+      offRail();
+      offCanvas();
       area.removeEventListener("scroll", onScroll);
+      if (cancelInit) cancelInit();
       if (raf) cancelAnimationFrame(raf);
     };
   }, [msgs]);
@@ -368,6 +488,7 @@ export function MessageRail({
   // Local/项目 chip 行）上方 12px——锚点 sticky 在 45%，纯 CSS 公式
   // 对不准真实 composer 高度，直接量几何算。
   useEffect(() => {
+    if (!hasRail) return;
     const rail = railRef.current;
     const area = areaRef ? areaRef.current : document.getElementById("chatArea");
     const ia = (composerHostRef?.current?.firstElementChild as HTMLElement | null)
@@ -378,61 +499,95 @@ export function MessageRail({
     let lastAreaH = -1;
     let lastIaH = -1;
     let lastRailH = -1;
+    let fitDirty = false;
+    const moving = () => railsMoving() || canvasPanesMoving();
     const syncFade = () => {
-      rail.classList.toggle("fade-top", rail.scrollTop > 1);
-      rail.classList.toggle(
-        "fade-bottom",
-        rail.scrollTop + rail.clientHeight < rail.scrollHeight - 1,
-      );
+      if (isHiddenArea(area)) return;
+      hoverGeometryRef.current = null;
+      const top = rail.scrollTop;
+      const clientH = rail.clientHeight;
+      const scrollH = rail.scrollHeight;
+      rail.classList.toggle("fade-top", top > 1);
+      rail.classList.toggle("fade-bottom", top + clientH < scrollH - 1);
     };
     const fit = () => {
+      if (isHiddenArea(area)) return;
+      hoverGeometryRef.current = null;
+      // Batch every geometry read before mutating rail.style.maxHeight to avoid
+      // read-after-write forced reflows.
       const ar = area.getBoundingClientRect();
+      if (ar.height <= 0) return;
       const iaTop = ia.getBoundingClientRect().top;
+      const top = rail.scrollTop;
+      const scrollH = rail.scrollHeight;
       const center = ar.top + ar.height * 0.45; // .msg-rail-anchor 的 sticky 位置
       const half = Math.min(center - ar.top - 16, iaTop - 12 - center);
-      const nextMax = `${Math.max(120, Math.round(half * 2))}px`;
+      const nextMaxPx = Math.max(120, Math.round(half * 2));
+      const nextMax = `${nextMaxPx}px`;
       if (nextMax !== lastMaxHeight) {
         lastMaxHeight = nextMax;
         rail.style.maxHeight = nextMax;
       }
-      syncFade();
+      rail.classList.toggle("fade-top", top > 1);
+      rail.classList.toggle("fade-bottom", top + Math.min(scrollH, nextMaxPx) < scrollH - 1);
     };
-    fit();
+    const requestFit = () => {
+      if (moving()) {
+        fitDirty = true;
+        return;
+      }
+      fit();
+    };
+    const onMotionEnd = () => {
+      if (moving() || !fitDirty) return;
+      fitDirty = false;
+      fit();
+    };
+    // Rely on post-layout ResizeObserver delivery (never force synchronous
+    // area/ia getBoundingClientRect inside mount useEffect).
     const ro = new ResizeObserver((entries) => {
+      if (isHiddenArea(area)) return;
       // Width-only resizes of the chat area (e.g. sidebar dragging) do not
       // change vertical geometry; skip fit()/syncFade() forced layout reads.
-      let heightChanged = !entries || entries.length === 0;
+      let areaOrIaChanged = !entries || entries.length === 0;
+      let railChanged = false;
       for (const entry of entries ?? []) {
         const h = entry.contentRect?.height;
         if (typeof h !== "number") {
-          heightChanged = true;
+          areaOrIaChanged = true;
           continue;
         }
         if (entry.target === area) {
-          if (lastAreaH < 0 || Math.abs(h - lastAreaH) > 0.5) { lastAreaH = h; heightChanged = true; }
+          if (h <= 0) return;
+          if (lastAreaH < 0 || Math.abs(h - lastAreaH) > 0.5) { lastAreaH = h; areaOrIaChanged = true; }
         } else if (entry.target === ia) {
-          if (lastIaH < 0 || Math.abs(h - lastIaH) > 0.5) { lastIaH = h; heightChanged = true; }
+          if (lastIaH < 0 || Math.abs(h - lastIaH) > 0.5) { lastIaH = h; areaOrIaChanged = true; }
         } else if (entry.target === rail) {
-          if (lastRailH < 0 || Math.abs(h - lastRailH) > 0.5) { lastRailH = h; heightChanged = true; }
+          if (lastRailH < 0 || Math.abs(h - lastRailH) > 0.5) { lastRailH = h; railChanged = true; }
         }
       }
-      if (!heightChanged) return;
-      fit();
+      if (areaOrIaChanged) requestFit();
+      else if (railChanged && !moving()) syncFade();
     });
     ro.observe(area);
     ro.observe(ia);
     ro.observe(rail);
     rail.addEventListener("scroll", syncFade, { passive: true });
+    const offRail = onRailMotionChange(onMotionEnd);
+    const offCanvas = onCanvasMotionChange(onMotionEnd);
     return () => {
+      offRail();
+      offCanvas();
       ro.disconnect();
       rail.removeEventListener("scroll", syncFade);
     };
-  }, [msgs.length]);
+  }, [hasRail]);
 
   // 条带区域整块吞掉滚轮：条自己能滚就滚自己（0.5×，原生增量太冲），
   // 滚不动也绝不透传给聊天区——鼠标压在条带上时聊天永远不动。React
   // 的 onWheel 是 passive 的没法 preventDefault，挂原生监听。
   useEffect(() => {
+    if (!hasRail) return;
     const rail = railRef.current;
     if (!rail) return;
     const onWheel = (e: WheelEvent) => {
@@ -440,16 +595,15 @@ export function MessageRail({
       e.stopPropagation();
       if (rail.scrollHeight > rail.clientHeight) {
         rail.scrollTop += e.deltaY * 0.5;
+        hoverGeometryRef.current = null;
         setHoverIdx(idxFromYRef.current?.(e.clientY) ?? null);
       }
     };
     rail.addEventListener("wheel", onWheel, { passive: false });
     return () => rail.removeEventListener("wheel", onWheel);
-  }, [msgs.length]);
+  }, [hasRail]);
 
-  // One message has nowhere to jump to, unless its replies hold several
-  // task blocks: a Goal runs many turns under the message that set it.
-  if (msgs.length < 2 && (msgs[0]?.tasks?.length ?? 0) < 2) return null;
+  if (!hasRail) return null;
 
   // 以命中条为中心的直线坡度：命中条最长，向外每条线性递减，第 SPAN
   // 条归零（三角形凸包，非曲线）。基于离散 hoverIdx，跟手不滞后。
@@ -464,18 +618,48 @@ export function MessageRail({
 
   // 光标 Y → 视觉上最近的那条：直接比每个刻度的真实中点，鼠标落在
   // 线的上/下空白也命中最近的一条（不受 padding / gap 公式误差影响）。
+  // Midpoints and anchor edges stay fixed during horizontal tick hover
+  // animations, so cache them once per hover sweep and binary-search in
+  // O(log N) with zero layout reads per pointermove or render.
+  const ensureHoverGeometry = () => {
+    const existing = hoverGeometryRef.current;
+    if (existing && existing.mids.length === msgs.length) return existing;
+    const mids = new Array<number>(msgs.length);
+    for (let i = 0; i < msgs.length; i += 1) {
+      const el = dashRefs.current[i];
+      if (!el) { mids[i] = Number.NaN; continue; }
+      const r = el.getBoundingClientRect();
+      mids[i] = r.top + r.height / 2;
+    }
+    const anchor = railRef.current?.parentElement ?? null;
+    const ar = anchor?.getBoundingClientRect();
+    const railRect = railRef.current?.getBoundingClientRect();
+    const next = {
+      mids,
+      anchorTop: ar?.top ?? 0,
+      cardLeft: railRect && ar ? railRect.right - ar.left + 4 : 0,
+    };
+    hoverGeometryRef.current = next;
+    return next;
+  };
   const idxFromY = (clientY: number): number | null => {
+    const { mids } = ensureHoverGeometry();
+    if (mids.length === 0) return null;
+    let lo = 0;
+    let hi = mids.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const y = mids[mid];
+      if (Number.isNaN(y) || y < clientY) lo = mid + 1;
+      else hi = mid;
+    }
     let best: number | null = null;
     let bestD = Infinity;
-    for (let i = 0; i < dashRefs.current.length; i++) {
-      const el = dashRefs.current[i];
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      const d = Math.abs(clientY - (r.top + r.height / 2));
-      if (d < bestD) {
-        bestD = d;
-        best = i;
-      }
+    for (let i = Math.max(0, lo - 1); i <= Math.min(mids.length - 1, lo + 1); i += 1) {
+      const y = mids[i];
+      if (Number.isNaN(y)) continue;
+      const d = Math.abs(clientY - y);
+      if (d < bestD) { bestD = d; best = i; }
     }
     return best;
   };
@@ -490,8 +674,9 @@ export function MessageRail({
         // position, and the app's overlay thumb stood as a line next to them.
         data-scrollbar="none"
         style={{ gap: GAP }}
+        onMouseEnter={() => { hoverGeometryRef.current = null; }}
         onMouseMove={(e) => { keepCard(); setHoverIdx(idxFromY(e.clientY)); }}
-        onMouseLeave={() => leaveRail(hoverIdx)}
+        onMouseLeave={() => { hoverGeometryRef.current = null; leaveRail(hoverIdx); }}
         onClick={(e) => {
           const i = idxFromY(e.clientY);
           const areaEl = areaRef ? areaRef.current : document.getElementById("chatArea");
@@ -535,16 +720,24 @@ export function MessageRail({
           // 卡片是 rail 的兄弟（不被 rail 的 overflow 裁剪），绝对定位在
           // anchor 内。用命中条相对 anchor 的实时 rect 定位——rail 内部
           // 滚动后仍贴在命中那条右侧。
-          const el = dashRefs.current[hoverIdx];
           const anchor = railRef.current?.parentElement ?? null;
           const areaEl = areaRef ? areaRef.current : document.getElementById("chatArea");
-          const ar = anchor?.getBoundingClientRect();
-          const r = el?.getBoundingClientRect();
-          const top = el && ar && r ? r.top - ar.top + r.height / 2 : 0;
-          const rail = railRef.current?.getBoundingClientRect();
-          // rail 宽度固定（message-rail.css），右缘不随坡度加宽而动；
-          // 卡片从最长刻度右端再过 16px 起，也就是正文的左缘。
-          const left = rail && ar ? rail.right - ar.left + 4 : 0;
+          const cached = hoverGeometryRef.current;
+          let top = 0;
+          let left = 0;
+          if (cached && cached.mids.length === msgs.length && !Number.isNaN(cached.mids[hoverIdx])) {
+            top = cached.mids[hoverIdx] - cached.anchorTop;
+            left = cached.cardLeft;
+          } else {
+            const el = dashRefs.current[hoverIdx];
+            const ar = anchor?.getBoundingClientRect();
+            const r = el?.getBoundingClientRect();
+            top = el && ar && r ? r.top - ar.top + r.height / 2 : 0;
+            const rail = railRef.current?.getBoundingClientRect();
+            // rail 宽度固定（message-rail.css），右缘不随坡度加宽而动；
+            // 卡片从最长刻度右端再过 16px 起，也就是正文的左缘。
+            left = rail && ar ? rail.right - ar.left + 4 : 0;
+          }
           return (
             <PreviewCard
               content={msgs[hoverIdx].content}

@@ -27,16 +27,14 @@
      centers via flex alignment rather than physically fitting in
      content. Looks like a 64px-tall row with a 36px circle in it.
 
-     Horizontal padding is 16px; in the collapsed left sidebar the left
-     padding is 5px (styles/base/sidebar.css), which places the avatar in
-     the 46px-wide collapsed card, and the right one 27px, so the name
-     keeps its width. Between the two it moves with the rail:
-     same duration and curve as the rail's width, read from the rail's
-     shell (--rail-move-duration / --rail-move-easing, set by
-     use-resizable-rail.ts), so the avatar glides from one resting
-     place to the other while the card grows or shrinks around it.
-     Outside a rail those variables are unset and the padding does not
-     animate. */
+     Horizontal padding stays fixed at 16px in both states (zero per-frame
+     layout on collapse/expand); in the collapsed desktop left sidebar the
+     avatar, info and chevron glide -11px via GPU-composited transform
+     (styles/base/sidebar.css), placing the avatar 5px in from the 46px card's
+     left edge while keeping the name's width unchanged. Between open and
+     collapsed it moves on the rail's own duration and curve
+     (--rail-move-duration / --rail-move-easing, set by use-resizable-rail.ts).
+     Outside a rail those variables are unset and transform does not animate. */
   height: 64px;
   padding-top: 32px;
   padding-bottom: 32px;
@@ -52,10 +50,7 @@
   text-align: left;
   font-family: inherit;
   color: var(--text-primary);
-  transition:
-    background var(--motion-medium) var(--ease-standard),
-    padding-left var(--rail-move-duration, 0s) var(--rail-move-easing, linear),
-    padding-right var(--rail-move-duration, 0s) var(--rail-move-easing, linear);
+  transition: background var(--motion-medium) var(--ease-standard);
   overflow: hidden;
 }
 .trigger:hover { background: var(--bg-hover); }
@@ -72,7 +67,9 @@
   font-size: var(--fs-chat);
   font-weight: 600;
   flex-shrink: 0;
-  transition: opacity var(--motion-medium) var(--ease-standard);
+  transition:
+    opacity var(--motion-medium) var(--ease-standard),
+    transform var(--rail-move-duration, 0s) var(--rail-move-easing, linear);
 }
 .trigger:hover .avatar {
   opacity: 0.92;

@@ -239,8 +239,9 @@ function StackedBar({
           left: `${left}%`,
           width: `${(segment.tokens / total) * 100}%`,
           minWidth: 2,
-          top: active ? 0 : 3,
-          height: active ? 12 : 6,
+          top: 0,
+          height: 12,
+          transform: active ? "scaleY(1)" : "scaleY(0.5)",
           background: segment.color,
           zIndex: active ? 2 : 1,
           // A hairline in the card colour keeps neighbouring shades apart.
@@ -252,7 +253,7 @@ function StackedBar({
               key={segment.key}
               type="button"
               aria-label={`${segment.label}: ${fmt(segment.tokens)}`}
-              className="absolute cursor-pointer border-0 p-0 transition-[top,height] duration-150 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="absolute cursor-pointer border-0 p-0 transition-transform duration-150 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               style={segmentStyle}
               onPointerEnter={() => onHover(segment.key)}
               onFocus={() => onHover(segment.key)}
@@ -265,7 +266,7 @@ function StackedBar({
           <span
             key={segment.key}
             aria-label={`${segment.label}: ${fmt(segment.tokens)}`}
-            className="absolute transition-[top,height] duration-150"
+            className="absolute transition-transform duration-150"
             style={segmentStyle}
             onPointerEnter={() => onHover(segment.key)}
           />

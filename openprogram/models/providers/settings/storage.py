@@ -547,8 +547,17 @@ def _id_taken(pid: str, cfg: dict[str, Any]) -> bool:
     return pid in cfg
 
 
+_CUSTOM_PROVIDER_APIS = frozenset({"openai-completions", "anthropic-messages"})
+_UNSET = object()
+
+
 def create_custom_provider(
-    provider_id: str, label: str, base_url: str, *, local: bool = False
+    provider_id: str,
+    label: str,
+    base_url: str,
+    *,
+    local: bool = False,
+    api: str = "openai-completions",
 ) -> dict[str, Any]:
     """Create a config-only custom provider. Returns ``{ok, ...}``.
 
@@ -556,7 +565,7 @@ def create_custom_provider(
     ``label``; on collision the derived id gets a ``-2``/``-3``/… suffix until
     free (auto-resolve). An explicitly-passed id keeps the strict behavior:
     bad slug or collision → 400 (API compatibility). Writes the marker config
-    ``providers.<id> = {enabled, source:"custom", label, base_url, models:[]}``
+    ``providers.<id> = {enabled, source:"custom", label, base_url, api, models:[]}``
     through ``_write_providers_cfg`` (which reloads the runtime registry).
     """
     from openprogram.models.providers.catalog.metadata import prettify_provider_id
@@ -564,6 +573,15 @@ def create_custom_provider(
     explicit_id = (provider_id or "").strip().lower()
     label = _normalize_label(label or "")
     base_url = (base_url or "").strip()
+    api_id = (api or "openai-completions").strip()
+    if api_id not in _CUSTOM_PROVIDER_APIS:
+        return {
+            "ok": False,
+            "error": tr(
+                "api must be 'openai-completions' or 'anthropic-messages'",
+                "api 必须是 openai-completions 或 anthropic-messages",
+            ),
+        }
     if not base_url:
         return {"ok": False, "error": tr("base_url is required", "必须提供 base_url")}
 
@@ -623,6 +641,7 @@ def create_custom_provider(
                 "enabled": True,
                 "source": "custom",
                 "local": local,
+                "api": api_id,
                 "label": label or prettify_provider_id(pid),
                 "base_url": base_url,
                 "models": [],
@@ -634,6 +653,8 @@ def create_custom_provider(
                 "id": pid,
                 "label": cfg[pid]["label"],
                 "base_url": base_url,
+                "local": local,
+                "api": api_id,
                 **({"kind": remote["kind"]} if remote.get("kind") else {}),
             }
 
@@ -690,18 +711,38 @@ def _is_custom_provider(provider_id: str) -> bool:
     return isinstance(pcfg, dict) and pcfg.get("source") == "custom"
 
 
-def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *, context_window: int | None = None, max_tokens: int | None = None) -> dict[str, Any]:
-    """Add a manually-typed model id as an ENABLED spec row for a provider.
+def add_manual_model(
+    provider_id: str,
+    model_id: str,
+    name: str | None = None,
+    *,
+    context_window: int | None = None,
+    max_tokens: int | None = None,
+    vision: bool | None = None,
+    input: list[str] | None = None,
+    reasoning: bool | None = None,
+    tools: Any = _UNSET,
+) -> dict[str, Any]:
+    """Add or update a manually-typed model id as an ENABLED spec row.
 
-    For custom / dir-less providers whose ``/models`` endpoint is unavailable,
-    the user types a model id by hand. This writes a minimal spec row into
-    ``providers.<pid>.models`` (the single source of truth the runtime reads)
-    tagged ``source: "manual"``, with ``api`` and ``base_url`` derived from the
-    provider config, so the model is immediately usable in chat after reload.
+    For custom / local / dir-less providers whose ``/models`` endpoint is
+    unavailable or lacks capability metadata, the user enters a model id and
+    optional limits/capabilities (``context_window``, ``max_tokens``,
+    ``vision`` / ``input``, ``reasoning``, ``tools``). Updating an existing id
+    preserves unspecified fields and immediately reloads the runtime registry.
 
-    Idempotent by id (upsert). Returns ``{ok, ...}``.
+    Idempotent by id (upsert). Returns ``{ok, provider, model, spec}``.
     """
     from openprogram.models.providers.catalog.metadata import default_api_for
+    from openprogram.models.providers.catalog.local_discovery import (
+        DEFAULT_LOCAL_CONTEXT_WINDOW,
+        derive_local_max_tokens,
+        infer_local_reasoning,
+        infer_local_vision,
+    )
+    from openprogram.models.providers.settings.thinking_spec import derive_thinking_fields
+    from openprogram.models.providers.shared.document_delivery import normalize_input_modalities
+
     mid = (model_id or "").strip()
     if not mid:
         return {"ok": False, "error": tr("model id is required", "必须提供模型 ID")}
@@ -709,6 +750,15 @@ def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *
     local = is_local_provider(provider_id)
     if any(value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0) for value in (context_window, max_tokens)):
         return {"ok": False, "error": tr("token limits must be positive integers", "token 上限必须是正整数")}
+    if vision is not None and not isinstance(vision, bool):
+        return {"ok": False, "error": tr("vision must be a boolean", "vision 必须是布尔值")}
+    if reasoning is not None and not isinstance(reasoning, bool):
+        return {"ok": False, "error": tr("reasoning must be a boolean", "reasoning 必须是布尔值")}
+    if tools is not _UNSET and tools is not None and not isinstance(tools, bool):
+        return {"ok": False, "error": tr("tools must be a boolean or null", "tools 必须是布尔值或空")}
+    if input is not None and (not isinstance(input, list) or not all(isinstance(v, str) for v in input)):
+        return {"ok": False, "error": tr("input must be a list of modalities", "input 必须是输入模态列表")}
+
     known_provider = _is_known_provider(provider_id)
     fallback_api = default_api_for(provider_id) or "openai-completions"
     fallback_base_url = _resolve_base_url(provider_id) or ""
@@ -723,27 +773,111 @@ def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *
                     "error": tr(f"unknown provider {provider_id!r}", f"没有服务商 {provider_id}"),
                 }
             pcfg = cfg.setdefault(provider_id, {})
+            existing = next(
+                (dict(r) for r in (pcfg.get("models") or []) if isinstance(r, dict) and r.get("id") == mid),
+                None,
+            )
             resolved_base_url = (
                 fallback_base_url
                 if pcfg.get("source") == "custom"
                 else (pcfg.get("base_url") or fallback_base_url)
             )
-            spec = {
+            spec: dict[str, Any] = dict(existing) if existing else {}
+            spec.update({
                 "id": mid,
-                "name": (name or "").strip() or mid,
-                "api": pcfg.get("api") or fallback_api,
-                "base_url": resolved_base_url,
+                "name": (name or "").strip() or spec.get("name") or mid,
+                "api": pcfg.get("api") or spec.get("api") or fallback_api,
+                "base_url": resolved_base_url or spec.get("base_url") or "",
                 "source": "manual",
-            }
-            if local:
-                spec.update(context_window=context_window or 4096, max_tokens=max_tokens or 1024, tools=None)
+            })
+            spec.pop("enabled", None)
+
+            if context_window is not None:
+                spec["context_window"] = context_window
+            elif local and not spec.get("context_window"):
+                spec["context_window"] = DEFAULT_LOCAL_CONTEXT_WINDOW
+
+            if max_tokens is not None:
+                spec["max_tokens"] = max_tokens
+            elif local and not spec.get("max_tokens"):
+                spec["max_tokens"] = derive_local_max_tokens(spec.get("context_window"))
+
+            if tools is not _UNSET:
+                spec["tools"] = tools
+            elif local and "tools" not in spec:
+                spec["tools"] = None
+
+            # Modality / vision handling (keep ``vision`` and ``input`` synchronized).
+            if input is not None:
+                modalities = normalize_input_modalities(input)
+                if vision is True and "image" not in modalities:
+                    modalities = [*modalities, "image"]
+                elif vision is False:
+                    modalities = [m for m in modalities if m != "image"] or ["text"]
+                spec["input"] = modalities
+                spec["vision"] = "image" in modalities
+            elif vision is not None:
+                current_inputs = normalize_input_modalities(spec.get("input") or ["text"])
+                if vision:
+                    modalities = current_inputs if "image" in current_inputs else [*current_inputs, "image"]
+                else:
+                    modalities = [m for m in current_inputs if m != "image"] or ["text"]
+                spec["input"] = modalities
+                spec["vision"] = vision
+            elif existing is None and local:
+                inferred_vision = infer_local_vision(mid)
+                spec["vision"] = inferred_vision
+                spec["input"] = ["text", "image"] if inferred_vision else ["text"]
             else:
-                if context_window is not None:
-                    spec["context_window"] = context_window
-                if max_tokens is not None:
-                    spec["max_tokens"] = max_tokens
+                current_inputs = normalize_input_modalities(
+                    spec.get("input") or (["text", "image"] if spec.get("vision") else ["text"])
+                )
+                spec["input"] = current_inputs
+                spec["vision"] = "image" in current_inputs
+
+            # Thinking / reasoning flag handling.
+            if reasoning is not None:
+                spec["reasoning"] = reasoning
+            elif existing is None and local:
+                spec["reasoning"] = infer_local_reasoning(mid)
+            else:
+                spec["reasoning"] = bool(spec.get("reasoning", False))
+
+            if spec["reasoning"]:
+                levels, default_lv, variant = derive_thinking_fields(
+                    provider_id, mid, True, api=spec.get("api")
+                )
+                if levels:
+                    spec["thinking_levels"] = levels
+                    if default_lv:
+                        spec["default_thinking_level"] = default_lv
+                    if variant:
+                        spec["thinking_variant"] = variant
+            else:
+                spec.pop("thinking_levels", None)
+                spec.pop("default_thinking_level", None)
+                spec.pop("thinking_variant", None)
+
             _upsert_spec_row(pcfg, spec)
-            return {"ok": True, "provider": provider_id, "model": mid}
+            saved = next(
+                (r for r in (pcfg.get("models") or []) if isinstance(r, dict) and r.get("id") == mid),
+                spec,
+            )
+            return {
+                "ok": True,
+                "provider": provider_id,
+                "model": mid,
+                "spec": {
+                    "id": saved.get("id", mid),
+                    "name": saved.get("name", mid),
+                    "context_window": saved.get("context_window"),
+                    "max_tokens": saved.get("max_tokens"),
+                    "vision": bool(saved.get("vision") or "image" in (saved.get("input") or [])),
+                    "input": list(saved.get("input") or ["text"]),
+                    "reasoning": bool(saved.get("reasoning", False)),
+                    "tools": saved.get("tools"),
+                },
+            }
 
         return _update_providers_cfg(add)
 
@@ -753,19 +887,26 @@ def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *
 # ---------------------------------------------------------------------------
 
 def _config_view(provider_id: str, pcfg: dict[str, Any]) -> dict[str, Any]:
-    view = {
+    from openprogram.models.providers.catalog.metadata import default_api_for
+
+    view: dict[str, Any] = {
         "base_url": pcfg.get("base_url") or "",
         "use_responses_api": bool(pcfg.get("use_responses_api", False)),
+        "api": pcfg.get("api") or default_api_for(provider_id) or "openai-completions",
     }
     from ..catalog.local import is_local_provider
     if is_local_provider(provider_id):
         # Starting the local server on demand (streaming/local_server.py).
-        from ..streaming.local_server import default_command
+        from ..streaming.local_server import default_command, is_loopback_url, local_server_running
         server = pcfg.get("server") if isinstance(pcfg.get("server"), dict) else {}
         default = default_command(provider_id)
+        resolved = _resolve_base_url(provider_id)
+        loopback = bool(resolved and is_loopback_url(resolved))
         view["server_autostart"] = server.get("autostart") is True
         view["server_command"] = server.get("command") or ""
         view["server_default_command"] = " ".join(default) if default else ""
+        view["server_loopback"] = loopback
+        view["server_running"] = bool(local_server_running(provider_id, resolved, max_age=30.0)) if loopback else False
     return view
 
 
@@ -863,6 +1004,12 @@ def _resolve_base_url(provider_id: str) -> str | None:
     base = None
     if pcfg.get("base_url"):
         base = pcfg["base_url"]
+    elif provider_id == "ollama":
+        from ..catalog.local_discovery import ollama_env_base_url
+        base = ollama_env_base_url()
+        if not base:
+            from openprogram.models.providers.catalog.metadata import provider_base_url
+            base = provider_base_url(provider_id)
     else:
         # Static registry baked-in base URL. Prefer the self-contained
         # providers/adapters/<p>/provider.json metadata; fall back to the legacy
@@ -882,10 +1029,11 @@ def _resolve_base_url(provider_id: str) -> str | None:
     if not base:
         return None
     base = base.rstrip("/")
-    # Custom providers use the OpenAI-compatible API. A host-only value means
-    # the conventional /v1 API root; an explicit path is already authoritative.
+    resolved_api = pcfg.get("api") or default_api_for(provider_id)
+    # Custom/local OpenAI-compatible providers default host-only URLs to /v1;
+    # Anthropic-wire providers keep host-only root because the SDK appends /v1/messages.
     from ..catalog.local import is_local_provider
-    if pcfg.get("source") == "custom" or is_local_provider(provider_id):
+    if (pcfg.get("source") == "custom" or is_local_provider(provider_id)) and resolved_api != "anthropic-messages":
         parts = urlsplit(base)
         if parts.path in ("", "/"):
             base = urlunsplit(
@@ -897,6 +1045,6 @@ def _resolve_base_url(provider_id: str) -> str | None:
     # ``…/anthropic/v1`` — strip the trailing /v1 so the path doesn't
     # double (a general rule replacing the old per-provider base override;
     # scoped to anthropic-messages so it never touches an OpenAI ``…/v1``).
-    if base.endswith("/v1") and default_api_for(provider_id) == "anthropic-messages":
+    if base.endswith("/v1") and resolved_api == "anthropic-messages":
         base = base[: -len("/v1")].rstrip("/")
     return base

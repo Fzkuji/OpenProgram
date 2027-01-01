@@ -128,6 +128,13 @@ def _tail(path: Path, lines: int = 5) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 
 
+def is_loopback_url(url: Optional[str]) -> bool:
+    """Whether ``url`` targets a loopback address on this machine."""
+    if not url:
+        return False
+    return (urlsplit(url).hostname or "").lower() in LOOPBACK
+
+
 def local_base_url(provider_id: str) -> str:
     """The configured address of a local provider, else its default port here."""
     try:
@@ -154,21 +161,23 @@ def local_server_running(provider_id: str, base_url: Optional[str] = None, *,
     once per ``max_age``.
     """
     base = base_url or local_base_url(provider_id)
-    if (urlsplit(base).hostname or "").lower() not in LOOPBACK:
+    if not is_loopback_url(base):
         return None
     seen = _seen.get(base)
     if max_age > 0 and seen is not None and time.time() - seen[0] < max_age:
         return seen[1]
     from openprogram.host.security import safe_http
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
+    from ..catalog.metadata import default_api_for
 
     consumer = "webui.model_listing.configured"
+    probe_path = "/v1/models" if default_api_for(provider_id) == "anthropic-messages" else "/models"
     try:
         client = safe_http.configured_safe_client(
             consumer, base, owner_exception=OwnerURLException(consumer=consumer, origin=normalize_origin(base)),
         )
         with client:
-            client.get(base.rstrip("/") + "/models", timeout=LOCAL_CONNECT_TIMEOUT_S)
+            client.get(base.rstrip("/") + probe_path, timeout=LOCAL_CONNECT_TIMEOUT_S)
         answered = True
     except Exception:
         answered = False

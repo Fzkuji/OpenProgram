@@ -262,7 +262,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">磁盘</th><td>脚本要求 8 GB 可用空间，运行时约占用 5 GB；无论怎样结束，都会删除自己的文件夹和 worktree。被强行终止的运行留下的内容由下一次运行删除。只有 npm、uv 和 Go 的缓存保留，与平常的构建一样</td></tr>
-<tr><th scope="row">构建失败</th><td>macOS 通知给出日志位置：<code translate="no">~/.openprogram-release</code> 里的 <code translate="no">mac-package-vX.Y.Z.log</code>。发行版照常带上其他包，发布任务失败，与其他<a href="#what-a-release-builds">缺失的包</a>一样。再次运行 <code translate="no">scripts/release/build-mac-package.sh vX.Y.Z</code> 即可</td></tr>
+<tr><th scope="row">构建失败</th><td>OpenProgram 桌面通知（由 <code translate="no">scripts/release/notify-release.py</code> 经 <code translate="no">POST /api/desktop/notices</code> 发送，不回退到 <code translate="no">osascript</code>；本地 Worker 未运行时仅记入日志）给出日志位置：<code translate="no">~/.openprogram-release</code> 里的 <code translate="no">mac-package-vX.Y.Z.log</code>。发行版照常带上其他包，发布任务失败，与其他<a href="#what-a-release-builds">缺失的包</a>一样。再次运行 <code translate="no">scripts/release/build-mac-package.sh vX.Y.Z</code> 即可</td></tr>
 <tr><th scope="row">发行版公开之后包才到</th><td>例如 Mac 当时处于睡眠状态。脚本补传这个包，只上传了一半的文件也由它替换，<code translate="no">announce-when-built.sh</code> 再运行一次发布任务，把它写入清单和发布说明，之后才宣布更新</td></tr>
 <tr><th scope="row">包已经公开</th><td>脚本拒绝执行；已发布的文件不会改变</td></tr>
 <tr><th scope="row">草稿里的包属于另一个提交，或只上传了一半</th><td>不取用，并在发行版公开之前从草稿里删除</td></tr>

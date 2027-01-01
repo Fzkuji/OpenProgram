@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion, type Transition } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent, type Transition } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 
 const movement = { duration: .2, ease: "easeOut" } as const;
 const clarity: Transition = { duration: .2, times: [0,.342,.563,1], ease: ["linear","linear","easeOut"] };
@@ -19,7 +20,7 @@ const layers = [
 const shift = (em: number) => `translateY(${em}em)`;
 
 export function EffortLabel({ label, index, accent }: { label: string; index: number; accent: boolean }) {
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
   const [previous, setPrevious] = useState({ index, direction: 1, sequence: 0 });
   let current = previous;
   if (previous.index !== index) {

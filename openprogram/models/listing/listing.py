@@ -326,6 +326,7 @@ def _list_providers() -> list[dict[str, Any]]:
         62483bac fixed twice and this helper closes for good."""
         local = is_local_provider(pid)
         custom = pcfg.get("source") == "custom"
+        from openprogram.models.providers.catalog.metadata import default_api_for
         e: dict[str, Any] = {
             "id": pid,
             # Custom providers carry the user's chosen label in config; every
@@ -333,6 +334,7 @@ def _list_providers() -> list[dict[str, Any]]:
             "label": (pcfg.get("label") or prettify_provider_id(pid)) if custom else label_for(pid),
             "kind": "api",
             "local": local,
+            "api": pcfg.get("api") or default_api_for(pid, pcfg=pcfg) or "openai-completions",
             "remote_openprogram": is_remote(pcfg),
             "enabled": bool(pcfg.get("enabled", False)),
             "configured": is_configured(pid),
@@ -541,24 +543,34 @@ def list_models_for_provider(
     # /v1/models is unreachable and models.dev doesn't know the endpoint
     # (typical for custom providers). Covers manual rows, legacy
     # custom_models, and enabled spec rows alike.
+    # For models that also appear in live browse, manual user overrides
+    # (custom limits / vision / reasoning toggles) win over browse defaults.
+    manual_overrides: dict[str, dict[str, Any]] = {}
     manual_sources = list(pcfg.get("models") or []) + list(
         pcfg.get("custom_models") or []
     )
     for cm in manual_sources:
         cmid = cm.get("id") or ""
-        if cmid and cmid not in present:
+        if not cmid:
+            continue
+        if cmid not in present:
             all_rows = all_rows + [cm]
             present.add(cmid)
+        elif cm.get("source") == "manual":
+            manual_overrides[cmid] = cm
     for raw in all_rows:
         mid = raw.get("id") or ""
         if not mid:
             continue
+        override = manual_overrides.get(mid)
+        if override is not None:
+            raw = {**raw, **{k: v for k, v in override.items() if k != "enabled"}}
         reasoning = bool(raw.get("reasoning", False))
         # Priority: a fetcher that read the provider's own account/models API
         # (Codex's endpoint gives the real per-model effort picker) wins — it's
         # the account's actual truth. Fall back to thinking.json derivation only
         # when the fetcher supplied nothing.
-        if raw.get("thinking_levels"):
+        if raw.get("thinking_levels") and reasoning:
             levels = list(raw["thinking_levels"])
             default_lv = raw.get("default_thinking_level")
             variant = raw.get("thinking_variant")
@@ -566,6 +578,15 @@ def list_models_for_provider(
             levels, default_lv, variant = derive_thinking_fields(
                 provider_id, mid, reasoning, bool(raw.get("supports_xhigh", False))
             )
+        raw_inputs = raw.get("input") or raw.get("input_modalities") or []
+        if not isinstance(raw_inputs, list):
+            raw_inputs = []
+        has_image = bool(raw.get("vision", False)) or ("image" in raw_inputs)
+        norm_inputs = list(raw_inputs) if raw_inputs else ["text"]
+        if has_image and "image" not in norm_inputs:
+            norm_inputs = [*norm_inputs, "image"]
+        elif not has_image and "image" in norm_inputs:
+            norm_inputs = [m for m in norm_inputs if m != "image"] or ["text"]
         entry: dict[str, Any] = {
             k: v for k, v in raw.items() if not k.startswith("_")
         }
@@ -575,7 +596,8 @@ def list_models_for_provider(
             "api": raw.get("api") or default_api,
             "context_window": int(raw.get("context_window", 0)) or 0,
             "max_tokens": int(raw.get("max_tokens", 0)) or 0,
-            "vision": bool(raw.get("vision", False)),
+            "vision": has_image,
+            "input": norm_inputs,
             "reasoning": reasoning,
             "thinking_levels": levels,
             "default_thinking_level": default_lv,

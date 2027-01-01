@@ -149,10 +149,11 @@ export function useFnFormWrapper({
     if (!el) return;
     let last = 0;
     const apply = () => {
-      const next = targetFnFormHeight(el);
       const avail = availableComposerHeight(el);
+      const next = targetFnFormHeight(el, avail);
       if (Math.abs(next - last) < 1) return;
-      const from = last || el.offsetHeight;
+      const before = el.offsetHeight;
+      const from = last || before;
       last = next;
       // Same travel speed both ways. Expand's 0.3s / ~250px is the
       // reference; a shorter collapse must not still take the full 0.3s.
@@ -161,7 +162,6 @@ export function useFnFormWrapper({
         "--composer-height-transition",
         `${ms}ms cubic-bezier(0.25, 0.1, 0.25, 1)`,
       );
-      const before = el.offsetHeight;
       el.style.height = `${next}px`;
       el.style.maxHeight = `${avail}px`;
       slideCoveredHeight(el, before, Math.min(next, avail));
@@ -421,9 +421,9 @@ function formChromeHeight(el: HTMLDivElement): number {
   return headerH + pad + fields + advancedChrome + wrapPad;
 }
 
-function targetFnFormHeight(el: HTMLDivElement): number {
+function targetFnFormHeight(el: HTMLDivElement, cachedAvail?: number): number {
   const host = hostViewHeight(el);
-  const avail = availableComposerHeight(el);
+  const avail = cachedAvail ?? availableComposerHeight(el);
   // Expanded advanced fields size to the header and full body content.
   if (el.querySelector("details[open]")) {
     return Math.min(measureExpandedHeight(el), avail);

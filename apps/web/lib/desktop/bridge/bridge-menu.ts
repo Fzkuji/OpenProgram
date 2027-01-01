@@ -581,13 +581,28 @@ export function installDesktopMenuHandlers(): void {
   // journal recovery → terminal/orphan acks → ordinary native-view
   // reconciliation → claimPending for a detached window's pending token.
   void recoverPendingTabTransfers(bridge, () => {
+    let lastTabIdsKey: string | null = null;
+    let lastTerminalKey: string | null = null;
+    const boardTag = (t: { kind: string; projectId?: string; path?: string }) =>
+      t.kind === "file" && t.path?.toLowerCase().endsWith(".canvas") ? `b:${t.projectId ?? ""}:${t.path}` : "";
     const reconcileNativeResources = () => {
       const tabs = useCenterTabs.getState().tabs;
-      destroyStaleWebViews(
-        bridge,
-        tabs.map((t) => t.id),
-      );
-      destroyStaleTerminals(bridge, tabs);
+      const tabIds = tabs.map((t) => t.id);
+      const nextTabIdsKey = tabIds.join("\0");
+      if (nextTabIdsKey !== lastTabIdsKey) {
+        lastTabIdsKey = nextTabIdsKey;
+        destroyStaleWebViews(bridge, tabIds);
+      }
+      const nextTerminalKey = tabs.map((t) => [
+        t.kind === "builtin" && t.page === "terminal" && t.terminalTab ? `s:${t.terminalTab}` : "",
+        t.terminalId ? `t:${t.terminalId}` : "",
+        boardTag(t),
+        ...(t.pageHistory?.entries ?? []).map(boardTag),
+      ].filter(Boolean).join("|")).filter(Boolean).join("\0");
+      if (nextTerminalKey !== lastTerminalKey) {
+        lastTerminalKey = nextTerminalKey;
+        destroyStaleTerminals(bridge, tabs);
+      }
     };
     useCenterTabs.subscribe(reconcileNativeResources);
     reconcileNativeResources();

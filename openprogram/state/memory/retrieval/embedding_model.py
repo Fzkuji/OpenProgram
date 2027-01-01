@@ -17,8 +17,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 from typing import Any, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 from openprogram.state.extra_packages import (
     HUGGINGFACE,
@@ -51,7 +53,7 @@ MAX_SEQ_LENGTH = 256
 
 @dataclass(frozen=True)
 class EmbeddingModelSpec:
-    """Configuration for one local ONNX sentence-embedding model."""
+    """Configuration for one local ONNX or local HTTP sentence-embedding model."""
 
     alias: str
     model_id: str
@@ -65,6 +67,19 @@ class EmbeddingModelSpec:
     min_similarity: float = 0.45
     score_margin: float = 0.10
     local_dir: Path | None = None
+    backend: str = "onnx"  # "onnx" or "openai_compat"
+    base_url: str | None = None
+    remote_model: str | None = None
+    provider_id: str | None = None
+
+
+_BUILTIN_LOCAL_EMBED_PORTS: dict[str, int] = {
+    "ollama": 11434,
+    "lmstudio": 1234,
+    "vllm": 8000,
+    "llamacpp": 8080,
+    "local": 8000,
+}
 
 
 DEFAULT_MODEL_SPEC = EmbeddingModelSpec(
@@ -175,9 +190,137 @@ def configured_model_id() -> str:
     try:
         from ..management.config import load_memory_config
 
-        return load_memory_config().retrieval_embedding_model.strip()
+        cfg = load_memory_config()
+        model = cfg.retrieval_embedding_model.strip()
+        base = cfg.retrieval_embedding_base_url.strip()
+        if base and model and "#" not in model and "://" not in model:
+            return f"openai-compat:{base}#{model}"
+        return model
     except Exception:  # noqa: BLE001 - unreadable config falls back to default
         return ""
+
+
+def _configured_embedding_base_url() -> str:
+    try:
+        from ..management.config import load_memory_config
+
+        return load_memory_config().retrieval_embedding_base_url.strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _normalize_embed_base_url(raw: str) -> str:
+    cleaned = raw.strip().rstrip("/")
+    parts = urlsplit(cleaned)
+    if parts.path in ("", "/"):
+        return urlunsplit((parts.scheme, parts.netloc, "/v1", "", ""))
+    return cleaned
+
+
+def _ollama_env_embed_url() -> str | None:
+    raw = (os.environ.get("OLLAMA_BASE_URL") or os.environ.get("OLLAMA_HOST") or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = f"http://127.0.0.1{raw}" if raw.startswith(":") else f"http://{raw}"
+    parts = urlsplit(raw)
+    host = parts.hostname or ""
+    if host in ("0.0.0.0", "::", "*"):
+        netloc = f"127.0.0.1:{parts.port}" if parts.port else "127.0.0.1"
+        raw = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+        parts = urlsplit(raw)
+    elif parts.port is None and not parts.path:
+        host_fmt = f"[{host}]" if ":" in host else host
+        raw = urlunsplit((parts.scheme, f"{host_fmt}:11434", "", "", ""))
+    return _normalize_embed_base_url(raw)
+
+
+def _resolve_local_provider_embed_url(provider_id: str) -> str | None:
+    """Resolve the OpenAI-compatible base URL for a local provider without importing models."""
+    try:
+        from openprogram.state.user import config as user_config
+
+        providers = user_config.read_config().get("providers", {})
+        pcfg = providers.get(provider_id) if isinstance(providers, dict) else None
+    except Exception:
+        pcfg = None
+
+    if isinstance(pcfg, dict) and isinstance(pcfg.get("base_url"), str) and pcfg["base_url"].strip():
+        return _normalize_embed_base_url(pcfg["base_url"])
+
+    if provider_id == "ollama":
+        env_url = _ollama_env_embed_url()
+        if env_url:
+            return env_url
+
+    if provider_id in _BUILTIN_LOCAL_EMBED_PORTS:
+        return f"http://localhost:{_BUILTIN_LOCAL_EMBED_PORTS[provider_id]}/v1"
+
+    return None
+
+
+def _is_configured_custom_local_provider(provider_id: str) -> bool:
+    try:
+        from openprogram.state.user import config as user_config
+
+        providers = user_config.read_config().get("providers", {})
+        pcfg = providers.get(provider_id) if isinstance(providers, dict) else None
+        return isinstance(pcfg, dict) and pcfg.get("source") == "custom" and pcfg.get("local") is True
+    except Exception:
+        return False
+
+
+def _parse_http_embedding_spec(raw: str, explicit_base_url: str = "") -> EmbeddingModelSpec | None:
+    """Parse ``provider/model``, ``http(s)://base#model``, or ``openai-compat:base#model``."""
+    text = raw.strip()
+    if not text:
+        return None
+
+    base_url: str | None = None
+    remote_model: str | None = None
+    provider_id: str | None = None
+
+    if text.startswith("openai-compat:"):
+        rest = text[len("openai-compat:"):].strip()
+        if "#" in rest:
+            b, m = rest.rsplit("#", 1)
+            base_url, remote_model = _normalize_embed_base_url(b), m.strip()
+    elif text.startswith(("http://", "https://")) and "#" in text:
+        b, m = text.rsplit("#", 1)
+        base_url, remote_model = _normalize_embed_base_url(b), m.strip()
+    elif explicit_base_url:
+        base_url = _normalize_embed_base_url(explicit_base_url)
+        remote_model = text
+    elif "/" in text:
+        prefix, rest = text.split("/", 1)
+        cand = prefix.strip().lower()
+        if rest.strip() and (cand in _BUILTIN_LOCAL_EMBED_PORTS or _is_configured_custom_local_provider(cand)):
+            provider_id = cand
+            remote_model = rest.strip()
+            base_url = _resolve_local_provider_embed_url(cand)
+
+    if not base_url or not remote_model:
+        return None
+
+    min_sim, margin = _calibrated_thresholds(remote_model)
+    multilingual = _looks_multilingual(remote_model) or any(
+        hint in remote_model.lower()
+        for hint in ("qwen3-embed", "qwen", "nomic-embed", "mxbai", "snowflake-arctic", "jina")
+    )
+    canonical_id = f"{provider_id}/{remote_model}" if provider_id else f"{base_url}#{remote_model}"
+    return EmbeddingModelSpec(
+        alias=canonical_id,
+        model_id=canonical_id,
+        max_seq_length=512,
+        pooling="mean",
+        multilingual=multilingual,
+        min_similarity=min_sim,
+        score_margin=margin,
+        backend="openai_compat",
+        base_url=base_url,
+        remote_model=remote_model,
+        provider_id=provider_id,
+    )
 
 
 def _looks_multilingual(name: str) -> bool:
@@ -197,10 +340,14 @@ def _calibrated_thresholds(name: str) -> tuple[float, float]:
 
 
 def resolve_model_spec(configured: str | None = None) -> EmbeddingModelSpec:
-    """Resolve a preset alias, HF repo ID, or local ONNX directory path."""
+    """Resolve a preset alias, local HTTP embedding spec, HF repo ID, or local ONNX path."""
+    explicit_base = "" if configured is not None else _configured_embedding_base_url()
     raw = configured_model_id() if configured is None else str(configured).strip()
     if not raw or raw.lower() in {"default", "all-minilm", MODEL_ID.lower()}:
         return DEFAULT_MODEL_SPEC
+    http_spec = _parse_http_embedding_spec(raw, explicit_base_url=explicit_base)
+    if http_spec is not None:
+        return http_spec
     lowered = raw.lower()
     for alias, spec in EMBEDDING_MODEL_PRESETS.items():
         if lowered in {alias.lower(), spec.model_id.lower()}:
@@ -287,8 +434,10 @@ def default_model_is_cached() -> bool:
 
 
 def model_is_cached(configured: str | None = None) -> bool:
-    """Whether the active (default or configured multilingual) ONNX model is cached locally."""
+    """Whether the active embedding model is ready locally (cached ONNX or local HTTP endpoint)."""
     spec = resolve_model_spec(configured)
+    if spec.backend == "openai_compat":
+        return bool(spec.base_url and spec.remote_model)
     if spec.model_id == MODEL_ID and spec.local_dir is None:
         return default_model_is_cached()
     return _cached_snapshot_for(spec) is not None
@@ -315,11 +464,15 @@ def packages_available() -> bool:
 
 
 def semantic_available() -> bool:
-    """Whether semantic recall can run: model files and packages both present.
+    """Whether semantic recall can run: local HTTP endpoint configured, or ONNX files + packages present.
 
-    Checks local model files first so offline environments without a downloaded
-    model return False immediately without invoking package spec lookups.
+    Checks local configuration and model files first so offline environments
+    without a downloaded model return False immediately without invoking
+    package spec lookups.
     """
+    spec = resolve_model_spec()
+    if spec.backend == "openai_compat":
+        return bool(spec.base_url and spec.remote_model)
     return model_is_cached() and packages_available()
 
 
@@ -377,6 +530,10 @@ def install_default_model(progress=None, *, start: float = 0.0, model: str | Non
     ``progress`` gets ``start`` to 1 as the files arrive.
     """
     spec = resolve_model_spec(model)
+    if spec.backend == "openai_compat":
+        if progress is not None:
+            progress(1.0)
+        return
     if spec.local_dir is not None:
         if not _snapshot_has_onnx(spec.local_dir):
             raise OSError(
@@ -492,18 +649,126 @@ class OnnxEncoder:
         return self.encode(texts, batch_size=batch_size, prefix=self.passage_prefix)
 
 
+class LocalHttpEmbeddingEncoder:
+    """``encode(texts)`` backed by a local OpenAI-compatible ``/v1/embeddings`` server.
+
+    Supports Ollama (``/v1/embeddings`` with ``/api/embed`` fallback), LM Studio,
+    llama.cpp, vLLM, and any custom local OpenAI-compatible embeddings endpoint.
+    """
+
+    def __init__(self, spec: EmbeddingModelSpec, *, timeout: float = 30.0) -> None:
+        if not spec.base_url or not spec.remote_model:
+            raise ValueError("Local HTTP embedding encoder requires base_url and remote_model")
+        self.spec = spec
+        self.base_url = spec.base_url.rstrip("/")
+        self.remote_model = spec.remote_model
+        self.model_id = spec.model_id
+        self.model_name = spec.model_id
+        self.multilingual = spec.multilingual
+        self.min_similarity = spec.min_similarity
+        self.score_margin = spec.score_margin
+        self.query_prefix = spec.query_prefix
+        self.passage_prefix = spec.passage_prefix
+        self.timeout = timeout
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.spec.provider_id:
+            env_name = self.spec.provider_id.upper().replace("-", "_") + "_API_KEY"
+            key = (os.environ.get(env_name) or "").strip()
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+        return headers
+
+    def _request_batch(self, items: list[str]) -> list[list[float]]:
+        from openprogram.state.facts import host as host_facts
+
+        headers = self._headers()
+        status, payload = host_facts.configured_http_post_json(
+            f"{self.base_url}/embeddings",
+            configured_base_url=self.base_url,
+            headers=headers,
+            body={"model": self.remote_model, "input": items},
+            timeout=self.timeout,
+        )
+        if status == 404:
+            parts = urlsplit(self.base_url)
+            root_path = parts.path.rstrip("/")
+            if root_path.endswith("/v1"):
+                root_path = root_path[: -len("/v1")]
+            root = urlunsplit((parts.scheme, parts.netloc, root_path, "", "")).rstrip("/")
+            status, payload = host_facts.configured_http_post_json(
+                f"{root}/api/embed",
+                configured_base_url=self.base_url,
+                headers=headers,
+                body={"model": self.remote_model, "input": items},
+                timeout=self.timeout,
+            )
+            if status == 404:
+                raise RuntimeError(f"Local embeddings endpoint not found at {self.base_url}/embeddings")
+
+        if not isinstance(payload, dict):
+            raise RuntimeError("Local embeddings endpoint returned a non-object JSON payload")
+        if isinstance(payload.get("data"), list):
+            rows = sorted(
+                (row for row in payload["data"] if isinstance(row, dict) and isinstance(row.get("embedding"), list)),
+                key=lambda row: int(row.get("index", 0)),
+            )
+            vectors = [row["embedding"] for row in rows]
+        elif isinstance(payload.get("embeddings"), list):
+            vectors = [vec for vec in payload["embeddings"] if isinstance(vec, list)]
+        elif isinstance(payload.get("embedding"), list) and len(items) == 1:
+            vectors = [payload["embedding"]]
+        else:
+            raise RuntimeError("Local embeddings endpoint returned an unrecognized response shape")
+
+        if len(vectors) != len(items):
+            raise RuntimeError(
+                f"Local embeddings endpoint returned {len(vectors)} vector(s) for {len(items)} input(s)"
+            )
+        return vectors
+
+    def encode(
+        self,
+        texts: Sequence[str],
+        batch_size: int = 32,
+        *,
+        prefix: str = "",
+    ) -> Any:
+        import numpy as np
+
+        items = [f"{prefix}{text}" for text in texts] if prefix else list(texts)
+        if not items:
+            return np.zeros((0, 0), dtype=np.float32)
+        batches = []
+        for start in range(0, len(items), batch_size):
+            raw = self._request_batch(items[start : start + batch_size])
+            arr = np.asarray(raw, dtype=np.float32)
+            norms = np.linalg.norm(arr, axis=1, keepdims=True)
+            batches.append(arr / np.clip(norms, 1e-12, None))
+        return np.concatenate(batches).astype(np.float32)
+
+    def encode_queries(self, texts: Sequence[str], batch_size: int = 32) -> Any:
+        return self.encode(texts, batch_size=batch_size, prefix=self.query_prefix)
+
+    def encode_passages(self, texts: Sequence[str], batch_size: int = 32) -> Any:
+        return self.encode(texts, batch_size=batch_size, prefix=self.passage_prefix)
+
+
 def load_encoder(
     *,
     local_files_only: bool = True,
     model: str | None = None,
-) -> OnnxEncoder:
-    """The encoder over the downloaded snapshot (downloading it when allowed)."""
+) -> OnnxEncoder | LocalHttpEmbeddingEncoder:
+    """The active encoder: local HTTP embeddings endpoint or ONNX Runtime snapshot."""
+    spec = resolve_model_spec(model)
+    if spec.backend == "openai_compat":
+        return LocalHttpEmbeddingEncoder(spec)
     activate_packages()
     try:
         import onnxruntime  # noqa: F401
     except ImportError as exc:
         raise ImportError("semantic memory is unavailable because ONNX Runtime is not installed") from exc
-    spec = resolve_model_spec(model)
     if spec.model_id == MODEL_ID and spec.local_dir is None:
         snapshot = _snapshot(local_files_only=local_files_only)
         if not _snapshot_is_complete(snapshot):

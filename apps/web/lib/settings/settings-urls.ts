@@ -30,6 +30,7 @@ export const PROVIDERS_DETECTED_URL = "/api/providers/detected";
 export const PROVIDERS_CATALOGUE_URL = "/api/providers/list";
 
 export const providerModelsUrl = (id: string) => `/api/providers/${encodeURIComponent(id)}/models`;
+export const providerConfigUrl = (id: string) => `/api/providers/${encodeURIComponent(id)}/config`;
 /** One read serves both the usage panel and the models table's 30-day spend. */
 export const providerUsageUrl = (id: string, days: number) =>
   `/api/providers/${encodeURIComponent(id)}/usage?days=${days}&group=day,model`;

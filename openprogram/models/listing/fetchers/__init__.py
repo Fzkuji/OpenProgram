@@ -179,17 +179,21 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
         # OpenRouter and friends include extras; keep id+name and
         # basics. Anything missing here gets filled in below from the
         # ``sources.enrich`` community catalogue.
+        from openprogram.models.providers.catalog.local_discovery import (
+            DEFAULT_LOCAL_CONTEXT_WINDOW,
+            derive_local_max_tokens,
+            extract_context_window,
+            infer_local_reasoning,
+            infer_local_vision,
+        )
+
         entry: dict[str, Any] = {
             "id": mid,
             "name": it.get("name") or mid,
         }
-        ctx = it.get("context_length") or it.get("context_window") or it.get("contextWindow")
+        ctx = extract_context_window(it)
         if ctx:
-            try:
-                entry["context_window"] = int(ctx)
-            except (TypeError, ValueError, OverflowError):
-                # Optional field; an unparseable value leaves the column empty.
-                _log.debug("context window %r unparseable for %s", ctx, mid)
+            entry["context_window"] = ctx
         # Some fetchers (DeepSeek, custom enrichers) supply a max-tokens
         # cap they know about — surface it instead of zeroing out the
         # column. OpenRouter / OpenAI ``/v1/models`` don't include this
@@ -201,10 +205,20 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
             except (TypeError, ValueError, OverflowError):
                 # Optional field; an unparseable value leaves the column empty.
                 _log.debug("max tokens %r unparseable for %s", mtok, mid)
-        if it.get("vision") or "vision" in str(it.get("architecture", {})).lower():
+        raw_inputs = it.get("input") or it.get("input_modalities")
+        has_image_input = isinstance(raw_inputs, list) and "image" in raw_inputs
+        if it.get("vision") or has_image_input or "vision" in str(it.get("architecture", {})).lower():
             entry["vision"] = True
+            entry["input"] = list(raw_inputs) if isinstance(raw_inputs, list) and raw_inputs else ["text", "image"]
+        elif isinstance(raw_inputs, list) and raw_inputs:
+            entry["input"] = list(raw_inputs)
+        elif it.get("vision") is False:
+            entry["vision"] = False
+            entry["input"] = ["text"]
         reasoning_hint = bool(it.get("reasoning"))
-        if reasoning_hint:
+        if "reasoning" in it:
+            entry["reasoning"] = reasoning_hint
+        elif reasoning_hint:
             entry["reasoning"] = True
         # Pass through cost hints when the fetcher computed them
         # (DeepSeek enricher does; vanilla OpenAI-compatible fetchers
@@ -246,9 +260,15 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
         from openprogram.models.providers.catalog.local import is_local_provider
         community = {} if is_local_provider(provider_id) else _enrich_from_community(provider_id, mid)
         if is_local_provider(provider_id):
-            entry.setdefault("context_window", 4096)
-            entry.setdefault("max_tokens", 1024)
+            entry.setdefault("context_window", DEFAULT_LOCAL_CONTEXT_WINDOW)
+            entry.setdefault("max_tokens", derive_local_max_tokens(entry.get("context_window")))
             entry["tools"] = it.get("tools")
+            if "reasoning" not in entry and infer_local_reasoning(mid):
+                entry["reasoning"] = True
+            if "vision" not in entry and "input" not in entry and infer_local_vision(mid):
+                entry["vision"] = True
+                entry["input"] = ["text", "image"]
+            entry.setdefault("input", ["text", "image"] if entry.get("vision") else ["text"])
         for k, v in community.items():
             entry.setdefault(k, v)
         # Auto-detect reasoning capability from provider's probe module

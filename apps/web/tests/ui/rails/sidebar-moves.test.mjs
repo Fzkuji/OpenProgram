@@ -222,7 +222,8 @@ test('a link of the line that becomes a row is carried over everything, from its
   await view.change((list) => { list.innerHTML = box('link:a', '0,100,300,30', '', 'data-flip-carry="row"'); });
   const copy = document.querySelector('#sidebar > [data-flip-ghosts] > [data-flip-carried]');
   const frames = view.calls.filter((call) => call.el === copy).map((call) => call.frames[0]);
-  assert.deepEqual(frames, [{ translate: '40px -100px' }, { width: '30px', height: '30px' }]);
+  assert.deepEqual(frames, [{ translate: '40px -100px' }, { clipPath: 'inset(0px 270px 0px 0px)' }]);
+  assert.equal(view.calls.some((call) => call.el === copy && ('width' in call.frames[0] || 'height' in call.frames[0])), false, 'carried row reveals via GPU clip-path, not layout width/height');
   assert.equal(view.calls.some((call) => call.key === 'link:a' && call.frames[0].width), false, 'the row itself has its size');
 });
 

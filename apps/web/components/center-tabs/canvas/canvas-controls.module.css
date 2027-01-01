@@ -58,6 +58,7 @@
   left: 50%;
   z-index: 2;
   isolation: isolate;
+  contain: layout style;
   transform: translateX(-50%);
   width: 88px;
   box-sizing: border-box;
@@ -132,19 +133,21 @@
 }
 /* The three grey dots ARE the window buttons at rest. Under the pointer
    each one grows, spreads out and fills with its macOS colour, one after
-   another, then its glyph fades in; leaving runs it backwards. */
+   another, then its glyph fades in; leaving runs it backwards.
+   Resting 4px dots (3px gap, 7px pitch) and hovered 12px buttons (8px gap,
+   20px pitch) are interpolated purely with GPU transform (scale + translateX)
+   so hovering never animates width, height, or gap. */
 .lights {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 8px;
   transform: translateY(-5px);
-  transition: gap var(--motion-slow) cubic-bezier(.2, .8, .2, 1), transform var(--motion-slow) cubic-bezier(.2, .8, .2, 1);
+  transition: transform var(--motion-slow) cubic-bezier(.2, .8, .2, 1);
 }
 .handle:hover .lights,
 .handle:focus-within .lights,
 .handle[data-open] .lights,
 .handle[data-folding] .lights {
-  gap: 8px;
   transform: none;
 }
 /* macOS 系统窗口按钮的颜色，深浅主题都一样。 */
@@ -152,8 +155,8 @@
   --light: var(--text-muted);
   display: grid;
   place-items: center;
-  width: 4px;
-  height: 4px;
+  width: 12px;
+  height: 12px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -163,19 +166,18 @@
   cursor: default;
   box-shadow: inset 0 0 0 0.5px transparent;
   transition:
-    width var(--motion-slow) var(--pop), height var(--motion-slow) var(--pop),
+    transform var(--motion-slow) var(--pop),
     background-color var(--motion-medium) var(--ease-standard), opacity var(--motion-medium) var(--ease-standard), box-shadow var(--motion-medium) var(--ease-standard);
 }
-.light[data-pane-light="close"] { --light: var(--pane-light-close); }
-.light[data-pane-light="minimize"] { --light: var(--pane-light-minimize); transition-delay: 30ms; }
-.light[data-pane-light="zoom"] { --light: var(--pane-light-zoom); transition-delay: 60ms; }
+.light[data-pane-light="close"] { --light: var(--pane-light-close); transform: translateX(13px) scale(0.3333); }
+.light[data-pane-light="minimize"] { --light: var(--pane-light-minimize); transform: scale(0.3333); transition-delay: 30ms; }
+.light[data-pane-light="zoom"] { --light: var(--pane-light-zoom); transform: translateX(-13px) scale(0.3333); transition-delay: 60ms; }
 .pane[data-focused="true"] .light { opacity: 0.9; }
 .handle:hover .light,
 .handle:focus-within .light,
 .handle[data-open] .light,
 .handle[data-folding] .light {
-  width: 12px;
-  height: 12px;
+  transform: none;
   opacity: 1;
   background: var(--light);
   box-shadow: inset 0 0 0 0.5px var(--pane-light-ring);
@@ -337,21 +339,23 @@
   content: "";
   border-radius: var(--radius-full);
   background: transparent;
-  transition: background var(--motion-medium) var(--ease-standard), width var(--motion-medium) var(--ease-standard), height var(--motion-medium) var(--ease-standard);
+  transition: background-color var(--motion-medium) var(--ease-standard), transform var(--motion-medium) var(--ease-standard);
 }
 .divider[aria-orientation="vertical"] {
   cursor: col-resize;
 }
 .divider[aria-orientation="vertical"]::after {
   width: 4px;
-  height: 36px;
+  height: 48px;
+  transform: scaleY(0.75);
 }
 .divider[aria-orientation="horizontal"] {
   cursor: row-resize;
 }
 .divider[aria-orientation="horizontal"]::after {
-  width: 36px;
+  width: 48px;
   height: 4px;
+  transform: scaleX(0.75);
 }
 .divider:hover::after,
 .divider:focus-visible::after {
@@ -360,12 +364,12 @@
 .divider[aria-orientation="vertical"]:hover::after,
 .divider[aria-orientation="vertical"]:focus-visible::after,
 .divider[aria-orientation="vertical"][data-active="true"]::after {
-  height: 48px;
+  transform: none;
 }
 .divider[aria-orientation="horizontal"]:hover::after,
 .divider[aria-orientation="horizontal"]:focus-visible::after,
 .divider[aria-orientation="horizontal"][data-active="true"]::after {
-  width: 48px;
+  transform: none;
 }
 .divider[data-active="true"]::after {
   background: var(--divider-active);

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect } from "react";
+import { memo, useEffect, useState } from "react";
 import { BellIcon } from "../animated-icons";
 import { MachineIcon } from "@/components/machines/machine-icon";
 import { useTranslation } from "@/lib/i18n";
@@ -10,6 +10,7 @@ import { getRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { useSessionStore } from "@/lib/session-store";
 import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { sidebarNavIconClass, sidebarNavItemClass } from "./nav-classes";
+import { canRenderCanvas2D, RailRunningLogo, warmRailRunningLogo, warmRailThemeInk } from "./rail-running-logo";
 import { machineAway, useMachineLoad } from "./use-machine-load";
 import styles from "./sidebar.module.css";
 
@@ -31,7 +32,44 @@ export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: b
   const load = useMachineLoad();
   const attention = useSessionStore((s) => conversationTotals(s.conversations).attention.size);
   const used = useSessionStore((s) => conversationTotals(s.conversations).machines);
-  useEffect(() => { void ensureMachines(); }, []);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  useEffect(() => {
+    void ensureMachines();
+    // Pre-cache theme ink colors on mount while open & idle so collapse Frame 0
+    // never calls getComputedStyle() synchronously after `.collapsed` mutates DOM.
+    warmRailThemeInk();
+  }, []);
+
+  const visibleMachines = machines.filter((machine) => machine.enabled !== false && (machine.id === LOCAL_ID || used.has(machine.id)));
+  const runningSystemsKey = visibleMachines
+    .map((machine) => {
+      const local = machine.id === LOCAL_ID;
+      const away = loaded && machineAway(machine);
+      const connecting = !local && loaded && machine.status?.state === "connecting";
+      return !away && !connecting && load(machine.id).running > 0 && machine.system ? machine.system : "";
+    })
+    .filter(Boolean)
+    .join(",");
+
+  // Pre-rasterize running platform canvas strips while open & idle so collapse
+  // Frame 0 only copies a cached bitmap (<0.05ms, 0 SVG DOM nodes).
+  useEffect(() => {
+    if (!open || !runningSystemsKey || !canRenderCanvas2D()) return;
+    const warm = () => {
+      for (const system of new Set(runningSystemsKey.split(","))) {
+        if (system === "macos" || system === "windows" || system === "linux") {
+          warmRailRunningLogo(system, 20);
+        }
+      }
+    };
+    const ric = (window as Window & { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void }).requestIdleCallback;
+    if (typeof ric === "function") {
+      const id = ric(warm);
+      return () => (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warm, 0);
+    return () => window.clearTimeout(timer);
+  }, [open, runningSystemsKey]);
 
   function showMachine(id: string) {
     const key = `project-machine:${id}`;
@@ -51,22 +89,28 @@ export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: b
 
   // Each icon is the open sidebar's own, gone to the rail (moves.tsx).
   const item = (key: string, flip: string, tip: string, onPick: () => void, icon: React.ReactNode, count: number, tone: string) => (
-    <div key={key} role="button" tabIndex={0} aria-label={tip} data-rail-tip={tip} data-rail-item={key} data-flip={`rail:${key}`}
-      className={sidebarNavItemClass + " rail-row relative"} onClick={onPick} onKeyDown={activateOnKey(onPick)}>
+    <div key={key} role="button" tabIndex={open ? -1 : 0} aria-label={tip} data-rail-tip={tip} data-rail-item={key} data-flip={`rail:${key}`}
+      className={sidebarNavItemClass + " rail-row relative"} onClick={onPick} onKeyDown={activateOnKey(onPick)}
+      onPointerEnter={() => setHoveredId(key)} onPointerLeave={() => setHoveredId((prev) => (prev === key ? null : prev))}>
       <span className={sidebarNavIconClass + " relative"} data-flip={flip} data-flip-carry="over">
         {icon}
         {count ? <span aria-hidden="true" className={styles.railBadge} style={{ background: tone }}>{count > 99 ? "99+" : count}</span> : null}
       </span>
     </div>
   );
+  // Keep the running canvas strip mounted in both open and collapsed states
+  // (matching layout.css's zero-mount-on-toggle invariant) with `active={!open}`
+  // pausing its animation while open: collapse Frame 0 then performs 0 DOM
+  // mounts, 0 canvas.width/height writes, and 0 getContext("2d") forced recalcs.
+  const useCanvasLogo = canRenderCanvas2D();
   return (
     <div className="relative z-[1] h-0 shrink-0">
-      <div className={styles.railSummary} data-rail-summary="" inert={open}>
+      <div className={styles.railSummary} data-rail-summary="" aria-hidden={open || undefined}>
         <span aria-hidden="true" data-flip="rail:line" className="mx-auto my-[5px] block h-px w-[22px] bg-border" />
         {item("attention", "waiting", attention ? text(`${attention} need you`, `${attention} 个需要处理`) : text("Nothing needs you", "没有要处理的对话"),
           () => { setRecentsView({ show: attention ? "attention" : "all" }); onOpen(); },
           <BellIcon size={20} aria-hidden="true" />, attention, "var(--status-needs-input)")}
-        {machines.filter((machine) => machine.enabled !== false && (machine.id === LOCAL_ID || used.has(machine.id))).map((machine) => {
+        {visibleMachines.map((machine) => {
           const local = machine.id === LOCAL_ID;
           const away = loaded && machineAway(machine);
           const connecting = !local && loaded && machine.status?.state === "connecting";
@@ -82,7 +126,9 @@ export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: b
                   ? text("connected", "已连接")
                   : "";
           return item(machine.id, `system:${machine.id}`, state ? `${name} · ${state}` : name, () => showMachine(machine.id),
-            <MachineIcon machine={local ? null : machine} size={20} running={!open && !away && running > 0} quiet />, 0, "var(--status-working)");
+            useCanvasLogo && !away && !connecting && running > 0 && machine.system
+              ? <RailRunningLogo system={machine.system} state={local ? null : machine.status?.state ?? "connecting"} size={20} hovered={hoveredId === machine.id} active={!open} />
+              : <MachineIcon machine={local ? null : machine} size={20} running={!open && !away && running > 0} quiet />, 0, "var(--status-working)");
         })}
       </div>
     </div>

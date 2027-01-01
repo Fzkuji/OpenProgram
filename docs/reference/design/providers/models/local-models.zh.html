@@ -5,10 +5,10 @@
 <table class="stack">
 <thead><tr><th scope="col">预设</th><th scope="col">默认</th><th scope="col">说明</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">localhost:11434/v1</code></td><td>已安装的模型标识。不使用原生管理 API。</td></tr>
-<tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/openai-compat">LM Studio</a></th><td><code translate="no">localhost:1234/v1</code></td><td>模型和流式聊天</td></tr>
-<tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">localhost:8000/v1</code></td><td>可选的服务器 API key</td></tr>
-<tr><th scope="row">llama.cpp、通用端点</th><td>配置的地址</td><td>离线解析</td></tr>
+<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">localhost:11434/v1</code></td><td>模型列表加原生模型详情探测（<code translate="no">vision</code>、<code translate="no">thinking</code>、<code translate="no">tools</code>、<code translate="no">num_ctx</code>）。支持 <code translate="no">OLLAMA_BASE_URL</code> / <code translate="no">OLLAMA_HOST</code>。</td></tr>
+<tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/openai-compat">LM Studio</a></th><td><code translate="no">localhost:1234/v1</code></td><td>模型、v0 元数据补充（<code translate="no">vlm</code>、<code translate="no">loaded_context_length</code>）与流式聊天</td></tr>
+<tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">localhost:8000/v1</code></td><td>提取 <code translate="no">max_model_len</code> 与可选的服务器 API key</td></tr>
+<tr><th scope="row">llama.cpp、通用端点</th><td>配置的地址</td><td>离线解析；从 <code translate="no">/props</code> 补充 llama.cpp 元数据；自定义本地服务可选 <code translate="no">openai-completions</code> 或 <code translate="no">anthropic-messages</code></td></tr>
 </tbody>
 </table>
 
@@ -26,7 +26,8 @@
 <tr><th scope="row">启用状态</th><td>通过现有的 provider 和模型注册表持久化</td></tr>
 <tr><th scope="row">设置</th><td>地址、可选账户、连通性、发现、手动模型 ID 和上限</td></tr>
 <tr><th scope="row">错误</th><td>无效 URL、服务器不存在、HTTP 失败和非 JSON 回复都作为可操作的失败报告</td></tr>
-<tr><th scope="row">兼容性</th><td>保守的 OpenAI 兼容设置</td></tr>
+<tr><th scope="row">兼容性</th><td>本地 OpenAI 兼容 Provider 使用 <code translate="no">max_tokens</code>（而非 <code translate="no">max_completion_tokens</code>），默认发送非严格工具 Schema（除非设置 <code translate="no">OPENPROGRAM_STRICT_TOOLS=1</code>），与结构化推理字段一起流式解析内联 <code translate="no">&lt;think&gt;</code>/<code translate="no">&lt;thought&gt;</code> 标签，未知上限默认为 32,768 / 8,192。</td></tr>
+<tr><th scope="row">代理绕过</th><td>回环地址、RFC1918 私网段、<code translate="no">.local</code> 与 Tailscale <code translate="no">100.64.0.0/10</code> 目标自动绕过系统 HTTP 代理。</td></tr>
 </tbody>
 </table>
 
@@ -75,4 +76,4 @@
 
 <p>尚未对真实本地部署的模型做端到端推理；这需要运维方提供服务器。</p>
 
-<p>设置可从 CLI（<code translate="no">openprogram providers local-server</code>）和 Provider 配置路由（<code translate="no">server_autostart</code>、<code translate="no">server_command</code>）修改。Web 的 Provider 面板还没有对应控件。</p>
+<p>设置可从 CLI（<code translate="no">openprogram providers local-server</code>）和 Provider 配置路由（<code translate="no">server_autostart</code>、<code translate="no">server_command</code>、<code translate="no">server_loopback</code>、<code translate="no">server_running</code>）修改。</p>

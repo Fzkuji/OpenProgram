@@ -29,9 +29,51 @@ def copy_folder(source: Path, target: Path) -> Path:
     return target
 
 
+def unregister_macos_bundles(*roots: Path) -> None:
+    """Unregister any temporary ``*.app`` bundles under ``roots`` from macOS LaunchServices."""
+    if sys.platform != "darwin":
+        return
+    lsregister = Path(
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    )
+    if not lsregister.is_file():
+        return
+    bundles: list[str] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if entry.name.lower().endswith(".app"):
+                            bundles.append(entry.path)
+                        stack.append(Path(entry.path))
+            except OSError:
+                continue
+    if bundles:
+        try:
+            subprocess.run([str(lsregister), "-u", *bundles], capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _remove_prepared(folder: Path) -> None:
+    unregister_macos_bundles(folder)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def remove_folder(folder: Path) -> None:
     """Remove a copy whose test has ended."""
     CHECKED.give_back(folder)
+    unregister_macos_bundles(folder)
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -50,7 +92,7 @@ def prepared(build: Callable[[Path], object]) -> tuple[Path, object]:
     Nobody writes to it: a test takes copies of what is inside."""
     if build not in _PREPARED:
         folder = Path(tempfile.mkdtemp(prefix="openprogram-test-prepared-")).resolve()
-        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        atexit.register(_remove_prepared, folder)
         _PREPARED[build] = folder, build(folder)
     return _PREPARED[build]
 

@@ -236,7 +236,7 @@ def register(app):
         if auth_err is not None:
             return auth_err
         error = check_request_body(
-            body, allowed={"id", "label", "base_url", "local"}, required={"base_url"}
+            body, allowed={"id", "label", "base_url", "local", "api"}, required={"base_url"}
         )
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -247,9 +247,17 @@ def register(app):
             return JSONResponse(
                 content={"error": "invalid custom provider body"}, status_code=400
             )
+        api_val = body.get("api")
+        if api_val is not None and not isinstance(api_val, str):
+            return JSONResponse(
+                content={"error": "invalid custom provider body"}, status_code=400
+            )
         from openprogram.models.providers.settings import storage as provider_storage
+        kwargs: dict[str, Any] = {"local": body.get("local", False)}
+        if api_val is not None:
+            kwargs["api"] = api_val
         res = provider_storage.create_custom_provider(
-            body.get("id", ""), body.get("label", ""), body["base_url"], local=body.get("local", False)
+            body.get("id", ""), body.get("label", ""), body["base_url"], **kwargs
         )
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
@@ -274,7 +282,11 @@ def register(app):
         auth_err = _require_owner(request)
         if auth_err is not None:
             return auth_err
-        error = check_request_body(body, allowed={"id", "name", "context_window", "max_tokens"}, required={"id"})
+        error = check_request_body(
+            body,
+            allowed={"id", "name", "context_window", "max_tokens", "vision", "input", "reasoning", "tools"},
+            required={"id"},
+        )
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
         model_label = body.get("name")
@@ -284,8 +296,35 @@ def register(app):
             return JSONResponse(
                 content={"error": "invalid manual model body"}, status_code=400
             )
+        for flag in ("vision", "reasoning"):
+            if flag in body and body[flag] is not None and not isinstance(body[flag], bool):
+                return JSONResponse(
+                    content={"error": f"{flag} must be a boolean"}, status_code=400
+                )
+        if "tools" in body and body["tools"] is not None and not isinstance(body["tools"], bool):
+            return JSONResponse(
+                content={"error": "tools must be a boolean or null"}, status_code=400
+            )
+        if "input" in body and body["input"] is not None and (
+            not isinstance(body["input"], list)
+            or not all(isinstance(item, str) for item in body["input"])
+        ):
+            return JSONResponse(
+                content={"error": "input must be a list of strings"}, status_code=400
+            )
         from openprogram.models.providers.settings import storage as provider_storage
-        res = provider_storage.add_manual_model(name, body["id"], model_label, context_window=body.get("context_window"), max_tokens=body.get("max_tokens"))
+        extra_kwargs: dict[str, Any] = {
+            "context_window": body.get("context_window"),
+            "max_tokens": body.get("max_tokens"),
+        }
+        for key in ("vision", "input", "reasoning", "tools"):
+            if key in body:
+                extra_kwargs[key] = body[key]
+        res = provider_storage.add_manual_model(name, body["id"], model_label, **extra_kwargs)
+        if res.get("ok"):
+            from openprogram.models.listing.listing import _reset_browse_cache
+            _reset_browse_cache()
+            _broadcast_settings_changed()
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
     @app.get("/api/providers/{name}/models")

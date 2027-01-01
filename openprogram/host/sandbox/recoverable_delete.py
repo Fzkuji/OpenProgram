@@ -45,6 +45,8 @@ ORIGIN_FILE = "origin.json"
 CONTAINERS_DIR = "containers"
 #: The folder of the trash for third-party harness sessions (``app_removals.trash_root``); no runs.
 SESSIONS_DIR = "sessions"
+#: Suffix added to ``*.app`` directories stored in macOS trash so LaunchServices does not index them.
+_TRASHED_BUNDLE_SUFFIX = ".op-trashed"
 #: The commands whose deletions the shell shims take over.
 SHIMMED_COMMANDS = ("rm", "rmdir", "unlink", "find", "git")
 _rename = os.rename
@@ -491,6 +493,97 @@ def _refusal(target: str) -> str | None:
     return None
 
 
+def _rename_with_writable_parent(source: Path, target: Path) -> None:
+    try:
+        _rename(str(source), str(target))
+    except PermissionError:
+        parent = source.parent
+        mode = os.lstat(parent).st_mode
+        os.chmod(parent, mode | stat.S_IWUSR)
+        try:
+            _rename(str(source), str(target))
+        finally:
+            try:
+                os.chmod(parent, mode)
+            except OSError:
+                pass
+
+
+def _neutralize_macos_bundles(root_dir: Path) -> list[list[str]]:
+    """Rename nested ``*.app`` directories inside a trashed tree on macOS so
+    LaunchServices does not register deleted bundles stored under ``~/.openprogram/trash``.
+
+    Returns ``[[original_rel, trashed_rel], ...]`` in deepest-first order so
+    :func:`_restore_macos_bundles` replays the exact inverse on restore.
+    """
+    if sys.platform != "darwin":
+        return []
+    bundles: list[Path] = []
+    stack: list[Path] = [root_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    child = Path(entry.path)
+                    if entry.name.lower().endswith(".app"):
+                        bundles.append(child)
+                    stack.append(child)
+        except OSError:
+            continue
+    if not bundles:
+        return []
+    bundles.sort(key=lambda item: len(item.parts), reverse=True)
+    renamed: list[list[str]] = []
+    for bundle in bundles:
+        parent = bundle.parent
+        candidate = parent / f"{bundle.name}{_TRASHED_BUNDLE_SUFFIX}"
+        counter = 1
+        while _exists(str(candidate)):
+            candidate = parent / f"{bundle.name}{_TRASHED_BUNDLE_SUFFIX}-{counter}"
+            counter += 1
+        try:
+            _rename_with_writable_parent(bundle, candidate)
+        except OSError:
+            continue
+        renamed.append([
+            bundle.relative_to(root_dir).as_posix(),
+            candidate.relative_to(root_dir).as_posix(),
+        ])
+    return renamed
+
+
+def _safe_relative_bundle_path(root_dir: Path, rel: object) -> Path | None:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    parts = rel.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    return root_dir.joinpath(*parts)
+
+
+def _restore_macos_bundles(root_dir: Path, entries: list[Any]) -> None:
+    """Replay the inverse of :func:`_neutralize_macos_bundles` after moving a directory back."""
+    for pair in reversed(entries):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        original = _safe_relative_bundle_path(root_dir, pair[0])
+        trashed = _safe_relative_bundle_path(root_dir, pair[1])
+        if original is None or trashed is None:
+            continue
+        if os.path.islink(trashed) or not _exists(str(trashed)) or _exists(str(original)):
+            continue
+        try:
+            _rename_with_writable_parent(trashed, original)
+        except OSError:
+            continue
+
+
 def move_to_trash(
     path: str | os.PathLike[str],
     *,
@@ -536,7 +629,10 @@ def move_to_trash(
     Path(filesystem_path(items)).mkdir(parents=True, exist_ok=True)
     entry_id = uuid.uuid4().hex
     basename = _safe_segment(os.path.basename(source), "item")
-    destination = items / f"{entry_id}-{basename}"
+    if sys.platform == "darwin" and kind == "directory" and basename.lower().endswith(".app"):
+        destination = items / f"{entry_id}-{basename}{_TRASHED_BUNDLE_SUFFIX}"
+    else:
+        destination = items / f"{entry_id}-{basename}"
     entry = {
         "id": entry_id,
         "original_path": source if restore_to is None else _absolute(os.fsdecode(restore_to)),
@@ -567,8 +663,10 @@ def move_to_trash(
     try:
         _move(source, str(destination), kind, record_cross_filesystem_copy)
     except _SourceCleanupFailed as failure:
+        neutralized = _neutralize_macos_bundles(destination) if kind == "directory" else []
         failed_entry = {
             **entry,
+            **({"neutralized_bundles": neutralized} if neutralized else {}),
             "source_cleanup_path": failure.path,
             "source_cleanup_status": "error",
             "source_cleanup_error": f"{type(failure.error).__name__}: {failure.error}",
@@ -576,11 +674,16 @@ def move_to_trash(
         _append_manifest(root, failed_entry)
         _unlink_quietly(pending)
         raise failure.error
+    neutralized = _neutralize_macos_bundles(destination) if kind == "directory" else []
+    if neutralized:
+        entry["neutralized_bundles"] = neutralized
     try:
         _append_manifest(root, entry)
         _unlink_quietly(pending)
     except Exception:
         try:
+            if neutralized:
+                _restore_macos_bundles(destination, neutralized)
             _move(str(destination), source, kind)
         finally:
             raise
@@ -754,6 +857,9 @@ def restore_deleted(
         raise FileNotFoundError(errno.ENOENT, "trash item is no longer available", source)
     Path(filesystem_path(Path(destination).parent)).mkdir(parents=True, exist_ok=True)
     _move(source, destination, _kind(source))
+    neutralized = entry.get("neutralized_bundles")
+    if isinstance(neutralized, list) and neutralized:
+        _restore_macos_bundles(Path(destination), neutralized)
     _append_manifest(root, {
         **entry,
         "restore_status": "complete",

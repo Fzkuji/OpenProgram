@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useReducedMotion } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import type { AnimatedNavIconHandle } from "@/components/animated-icons";
 
 /** Drive the shared icon from its entire button, including keyboard focus. */
@@ -9,7 +9,7 @@ export function useActionIconAnimation(disabled = false) {
   const ref = useRef<AnimatedNavIconHandle>(null);
   const hovered = useRef(false);
   const focused = useRef(false);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const start = () => {
     if (!disabled && !reducedMotion) ref.current?.startAnimation?.();
   };

@@ -1,8 +1,10 @@
 "use client";
 
 import type { Transition, Variants } from "framer-motion";
-import { motion, useAnimation, useReducedMotion } from "framer-motion";
+import { motion, useAnimation } from "framer-motion";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
+
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 
 import { cn } from "@/lib/utils";
 
@@ -50,7 +52,7 @@ export const CursorClickIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIcon
 }>(
   ({ onMouseEnter, onMouseLeave, className, size = 20, play = "hover", playSeq = 0, ...props }, ref) => {
     const controls = useAnimation();
-    const reduced = useReducedMotion();
+    const reduced = usePrefersReducedMotion();
     const isControlledRef = useRef(false);
 
     const start = useCallback(() => {

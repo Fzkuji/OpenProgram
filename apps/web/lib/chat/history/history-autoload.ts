@@ -1,5 +1,7 @@
 import type { HistoryDirection } from '@/lib/chat/transcript/model/history-window';
 import type { HistoryState } from './session-history';
+import { canvasPanesMoving, onCanvasMotionChange } from '../../tabs/canvas/canvas-motion.ts';
+import { onRailMotionChange, railsMoving } from '../../tabs/canvas/rail-motion.ts';
 
 /** Prefetch only around the visible transcript's edges. */
 export function startHistoryAutoload(
@@ -21,13 +23,24 @@ export function startHistoryAutoload(
   let lastTime = performance.now();
   let velocity = 0;
   let latency = 750;
+  let dirtyWhileMoving = false;
+  const moving = () => railsMoving() || canvasPanesMoving();
 
   const schedule = () => {
-    if (!stopped && !frame) frame = requestAnimationFrame(check);
+    if (stopped) return;
+    if (moving()) {
+      dirtyWhileMoving = true;
+      return;
+    }
+    if (!frame) frame = requestAnimationFrame(check);
   };
   const check = () => {
     frame = 0;
     if (stopped) return;
+    if (moving()) {
+      dirtyWhileMoving = true;
+      return;
+    }
     const page = source.read();
     if (page?.generation !== generation) {
       generation = page?.generation;
@@ -87,8 +100,19 @@ export function startHistoryAutoload(
   const resize = new ResizeObserver(() => {
     if (stopped) return;
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    if (moving()) {
+      dirtyWhileMoving = true;
+      return;
+    }
     check();
   });
+  const onMotionEnd = () => {
+    if (stopped || moving() || !dirtyWhileMoving) return;
+    dirtyWhileMoving = false;
+    schedule();
+  };
+  const offRail = onRailMotionChange(onMotionEnd);
+  const offCanvas = onCanvasMotionChange(onMotionEnd);
   resize.observe(area);
   area.addEventListener('scroll', schedule, { passive: true });
   document.addEventListener('visibilitychange', schedule);
@@ -104,6 +128,8 @@ export function startHistoryAutoload(
   schedule();
   return () => {
     stopped = true;
+    offRail();
+    offCanvas();
     unsubscribe();
     resize.disconnect();
     area.removeEventListener('scroll', schedule);

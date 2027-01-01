@@ -76,20 +76,27 @@ def _cmd_add(
     name: str | None = None,
     context_window: int | None = None,
     max_tokens: int | None = None,
+    vision: bool | None = None,
+    reasoning: bool | None = None,
     as_json: bool = False,
 ) -> int:
     from openprogram.models.providers.settings.storage import add_manual_model
 
+    kwargs: dict = {
+        "name": name,
+        "context_window": context_window,
+        "max_tokens": max_tokens,
+    }
+    if vision is not None:
+        kwargs["vision"] = vision
+    if reasoning is not None:
+        kwargs["reasoning"] = reasoning
     try:
-        row = add_manual_model(
-            provider,
-            model_id,
-            name=name,
-            context_window=context_window,
-            max_tokens=max_tokens,
-        )
+        row = add_manual_model(provider, model_id, **kwargs)
     except Exception as exc:
         return emit_error(said(exc), as_json=as_json)
+    if not row.get("ok", True):
+        return emit_error(str(read(row, "error") or tr("Failed to add model", "添加模型失败")), as_json=as_json)
     if as_json:
         emit_json(row)
     else:
@@ -120,8 +127,9 @@ def _cmd_fetch(provider: str, *, as_json: bool = False) -> int:
         return 0 if not result.get("error") else 1
     if result.get("error"):
         return emit_error(str(read(result, "error")), as_json=False)
-    models = result.get("models") or []
-    print(tr(f"Fetched {len(models)} model(s) from {provider}.", f"已从 {provider} 获取 {len(models)} 个模型。"))
+    fetched = result.get("fetched")
+    count = int(fetched) if isinstance(fetched, int) else len(result.get("models") or [])
+    print(tr(f"Fetched {count} model(s) from {provider}.", f"已从 {provider} 获取 {count} 个模型。"))
     return 0
 
 
@@ -242,6 +250,8 @@ def dispatch_models(args, parser) -> int:
             name=getattr(args, "name", None),
             context_window=getattr(args, "context_window", None),
             max_tokens=getattr(args, "max_tokens", None),
+            vision=getattr(args, "vision", None),
+            reasoning=getattr(args, "thinking", None),
             as_json=as_json,
         )
     if verb == "remove":

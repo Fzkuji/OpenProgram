@@ -1,67 +1,22 @@
 "use client";
-import { isMacPlatform } from "@/lib/shortcut-keys";
-import { formatSequence } from "@/lib/keybindings/core";
 import { registerShortcut } from "@/lib/keybindings/registry";
-import { useKeybindings } from "@/lib/keybindings/use-keybindings";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Equal, FileText, Globe, LayoutGrid, Maximize2, MessageSquare, Minus, SquareDashed, Undo2, X, Save } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FileText, Globe, Maximize2, MessageSquare, Minus, SquareDashed, X } from "lucide-react";
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import { captureCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
 import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
-import { canvasCssGeometry, canvasGeometry, canvasViewport, leaves, presetLayout, insertPane, removePane, equalize, resizeSplit, snapResize, tilePane, mapNode, type CanvasLayout, type CanvasPreset, type CanvasTile, type LayoutNode } from "@/lib/tabs/canvas/canvas-layout";
+import { canvasCssGeometry, canvasGeometry, canvasViewport, leaves, presetLayout, insertPane, removePane, resizeSplit, snapResize, tilePane, mapNode, type CanvasLayout, type CanvasPreset, type CanvasTile, type LayoutNode } from "@/lib/tabs/canvas/canvas-layout";
 import { smallCanvasPanes, useCenterBodySize } from "@/lib/tabs/canvas/center-body-size";
 import { rememberCanvas, takePreviousCanvas } from "@/lib/tabs/canvas/canvas-history";
 import { setCanvasDragging, startPaneDrag } from "@/lib/tabs/canvas/canvas-drag";
 import { useTranslation } from "@/lib/i18n";
+import { shellPart } from "@/components/shell-part";
 import { PaneDragLabel } from "../strip/tab-items";
 import { labelOf } from "../strip/tab-label";
-import { Button } from "@/components/ui/button";
-import { MotionDrawer } from "@/components/ui/disclosure-motion";
-import { Input } from "@/components/ui/input";
-import { GROUP_LABEL, MENU_SEPARATOR, SHORTCUT, itemCls } from "@/components/ui/menu/menu-styles";
-import { cn } from "@/lib/utils";
 import styles from "./canvas-controls.module.css";
 
-/** Glyph cells as [left, top, width, height] fractions of the canvas. */
-type Cells = ReadonlyArray<readonly [number, number, number, number]>;
-const HALF_L: Cells = [[0, 0, .5, 1]], HALF_R: Cells = [[.5, 0, .5, 1]];
-type MoveItem = { id: CanvasTile | "fill"; en: string; zh: string; keys?: string; cells: Cells };
-/** macOS green button ▸ Move & Resize: the four halves; Option swaps in the quarters. */
-const MOVE: ReadonlyArray<MoveItem> = [
-  { id: "left", en: "Left half", zh: "左半边", keys: "split.tileLeft", cells: HALF_L },
-  { id: "right", en: "Right half", zh: "右半边", keys: "split.tileRight", cells: HALF_R },
-  { id: "top", en: "Top half", zh: "上半边", keys: "split.tileUp", cells: [[0, 0, 1, .5]] },
-  { id: "bottom", en: "Bottom half", zh: "下半边", keys: "split.tileDown", cells: [[0, .5, 1, .5]] },
-];
-const QUARTERS: ReadonlyArray<MoveItem> = [
-  { id: "top-left", en: "Top-left quarter", zh: "左上四分之一", cells: [[0, 0, .5, .5]] },
-  { id: "top-right", en: "Top-right quarter", zh: "右上四分之一", cells: [[.5, 0, .5, .5]] },
-  { id: "bottom-left", en: "Bottom-left quarter", zh: "左下四分之一", cells: [[0, .5, .5, .5]] },
-  { id: "bottom-right", en: "Bottom-right quarter", zh: "右下四分之一", cells: [[.5, .5, .5, .5]] },
-];
-/** Fill & Arrange starts with Fill (zoom), then whole-canvas arrangements. */
-const FILL: MoveItem = { id: "fill", en: "Fill", zh: "填满", keys: "split.fill", cells: [[0, 0, 1, 1]] };
-/** macOS green button ▸ Fill & Arrange: the whole canvas, this pane in the first slot. */
-const ARRANGE: ReadonlyArray<{ id: CanvasPreset; en: string; zh: string; keys?: string; cells: Cells }> = [
-  { id: "1x2", en: "Left and right", zh: "左右", keys: "split.arrangeLeft", cells: [...HALF_L, ...HALF_R] },
-  { id: "main+2", en: "Left and stacked right", zh: "左 + 右侧上下", cells: [[0, 0, .58, 1], [.58, 0, .42, .5], [.58, .5, .42, .5]] },
-  { id: "2x2", en: "Quarters", zh: "四宫格", cells: [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5], [.5, .5, .5, .5]] },
-];
-const grid = (n: number): Cells => Array.from({ length: n * n }, (_, i) => [(i % n) / n, Math.floor(i / n) / n, 1 / n, 1 / n] as const);
-/** Rarely used grids live under "More layouts". */
-const MORE: ReadonlyArray<{ id: CanvasPreset; en: string; zh: string; cells: Cells }> = [
-  { id: "2x1", en: "Top and bottom", zh: "上下", cells: [[0, 0, 1, .5], [0, .5, 1, .5]] },
-  { id: "1x1", en: "Single", zh: "单屏", cells: [[0, 0, 1, 1]] },
-  { id: "3x3", en: "9", zh: "九宫格", cells: grid(3) },
-  { id: "4x4", en: "16", zh: "十六宫格", cells: grid(4) },
-];
+const CanvasTilingDrawer = shellPart(() => import("./canvas-tiling-drawer").then((m) => m.CanvasTilingDrawer));
 const SNAP_LABEL = (point: number) => point < .4 ? "1/3" : point < .6 ? "1/2" : "2/3";
-
-function Glyph({ cells }: { cells: Cells }) {
-  return <span className={styles.glyph} aria-hidden>
-    {cells.map(([l, t, w, h], i) => <i key={i} style={{ left: `${l * 100}%`, top: `${t * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }} />)}
-  </span>;
-}
 
 function TabIcon({ tab }: { tab: CenterTab | undefined }) {
   if (tab?.kind === "web") return <Globe aria-hidden />;
@@ -69,9 +24,6 @@ function TabIcon({ tab }: { tab: CenterTab | undefined }) {
   if (tab?.kind === "session") return <MessageSquare aria-hidden />;
   return <SquareDashed aria-hidden />;
 }
-
-/** A row of the tiling menu: the app's menu row, lit by keyboard focus as by hover. */
-const MENU_ITEM = cn(itemCls(false), "w-full text-left whitespace-nowrap outline-none focus-visible:bg-accent focus-visible:text-text-bright");
 
 /** How long a closed menu takes to fold back into its grip (the CSS --motion-slow tier). */
 const FOLD_MS = 240;
@@ -84,13 +36,8 @@ const FOLD_MS = 240;
 export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; targetId: string }) {
   const { t, text } = useTranslation();
   const tabs = useCenterTabs(s => s.tabs), groups = useCenterTabs(s => s.groups);
-  const [saved, setSaved] = useState<Array<{ name: string; layout: CanvasLayout }>>([]);
   const [menu, setMenu] = useState<{ paneId: string; hover: boolean } | null>(null);
   const [quarters, setQuarters] = useState(false);
-  const [more, setMore] = useState(false);
-  const [hint, setHint] = useState("");
-  const bindings = useKeybindings().resolved;
-  const [saveName, setSaveName] = useState<string | null>(null);
   const [activeDivider, setActiveDivider] = useState<{ key: string; snap: number | null } | null>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
   /** The pane whose menu is folding back into its grip after it closed. */
@@ -98,7 +45,6 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const foldTimer = useRef<number | undefined>(undefined);
   /** The current press on a grip, and whether it has moved like a drag. */
   const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  useEffect(() => { try { const v = JSON.parse(localStorage.getItem("centerCanvasPresets") || "[]"); if (Array.isArray(v)) setSaved(v); } catch {} }, []);
   useEffect(() => () => { window.clearTimeout(hoverTimer.current); window.clearTimeout(foldTimer.current); }, []);
   /** Close the menu: it stays drawn for a moment to fold away, not vanish. */
   const fold = (paneId: string) => {
@@ -108,7 +54,7 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   };
   useEffect(() => {
     if (!menu) return;
-    const dismiss = () => { fold(menu.paneId); setMenu(null); setSaveName(null); setQuarters(false); };
+    const dismiss = () => { fold(menu.paneId); setMenu(null); setQuarters(false); };
     // Option shows the quarters in place of the halves, as on macOS.
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") dismiss(); else if (e.key === "Alt") setQuarters(e.type === "keydown"); };
     window.addEventListener("pointerdown", dismiss);
@@ -164,12 +110,12 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
     if (previous) { captureCanvasTransition(); update(previous); }
     return !!previous;
   };
-  const closeMenu = () => { window.clearTimeout(hoverTimer.current); if (menu) fold(menu.paneId); setMenu(null); setSaveName(null); setQuarters(false); };
+  const closeMenu = () => { window.clearTimeout(hoverTimer.current); if (menu) fold(menu.paneId); setMenu(null); setQuarters(false); };
   const openMenu = (paneId: string, hover = false) => {
     window.clearTimeout(hoverTimer.current);
     window.clearTimeout(foldTimer.current); setFolding(null);
     if (!hover) focus(paneId);
-    setSaveName(null); setHint(""); setMore(false); setQuarters(false);
+    setQuarters(false);
     setMenu({ paneId, hover });
   };
   /** A menu unfolded by resting on green folds away when the pointer leaves the grip. */
@@ -191,110 +137,55 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
     const s = useCenterTabs.getState();
     s.ungroupTab(tabId); s.setActive(tabId);
   };
-  // Split-view keys (split.* in the shortcut table). Capture: they apply
-  // whichever pane has the keyboard.
-  useEffect(() => {
+  // Split-view keys (split.* in the shortcut table), registered once on mount.
+  const actionsRef = useRef<Record<string, (e: KeyboardEvent) => boolean | void>>({});
+  useLayoutEffect(() => {
     const focusToward = (dir: "left" | "right" | "top" | "bottom") => {
       const geometry = measure(), current = geometry.panes.get(layout.focusedPaneId); if (!current) return false;
-      const axis = dir === "left" || dir === "right" ? "x" : "y";
-      const sign = dir === "left" || dir === "top" ? -1 : 1;
-      const candidates = all.filter(p => p.id !== layout.focusedPaneId).map(p => {
+      const axis = dir === "left" || dir === "right" ? "x" : "y", sign = dir === "left" || dir === "top" ? -1 : 1;
+      const hit = all.filter(p => p.id !== layout.focusedPaneId).map(p => {
         const r = geometry.panes.get(p.id)!; const dx = r.left+r.width/2-current.left-current.width/2, dy = r.top+r.height/2-current.top-current.height/2;
         return { id:p.id, along: (axis === "x" ? dx : dy)*sign, score: Math.hypot(dx,dy)+Math.abs(axis === "x" ? dy : dx)*2 };
-      }).filter(p => p.along > 1).sort((a,b) => a.score-b.score);
-      if (!candidates[0]) return false;
-      focus(candidates[0].id);
+      }).filter(p => p.along > 1).sort((a,b) => a.score-b.score)[0];
+      if (!hit) return false;
+      focus(hit.id);
     };
-    const DIRS = { Left: "left", Right: "right", Up: "top", Down: "bottom" } as const;
-    const entries: Array<[string, (e: KeyboardEvent) => boolean | void]> = [
-      ["split.right", () => { split("right"); }],
-      ["split.down", () => { split("bottom"); }],
-      ["split.zoom", () => { zoom(layout.focusedPaneId); }],
-      ["split.close", (e) => { if (all.length <= 1) return false; e.stopImmediatePropagation(); close(layout.focusedPaneId); }],
-      ["split.fill", () => { if (all.length <= 1) return false; zoom(layout.focusedPaneId); }],
-      ["split.restore", () => { restore(); }],
-      ...Object.entries(DIRS).flatMap(([name, dir]): Array<[string, () => boolean | void]> => [
-        [`split.focus${name}`, () => focusToward(dir)],
-        [`split.tile${name}`, () => { tile(layout.focusedPaneId, dir); }],
-        [`split.arrange${name}`, () => { arrange(dir === "left" || dir === "right" ? "1x2" : "2x1", layout.focusedPaneId, dir === "right" || dir === "bottom"); }],
-      ]),
-    ];
-    const offs = entries.map(([id, run]) => registerShortcut(id, run, { capture: true }));
-    return () => { for (const off of offs) off(); };
+    const next: Record<string, (e: KeyboardEvent) => boolean | void> = {
+      "split.right": () => { split("right"); },
+      "split.down": () => { split("bottom"); },
+      "split.zoom": () => { zoom(layout.focusedPaneId); },
+      "split.close": (e) => { if (all.length <= 1) return false; e.stopImmediatePropagation(); close(layout.focusedPaneId); },
+      "split.fill": () => { if (all.length <= 1) return false; zoom(layout.focusedPaneId); },
+      "split.restore": () => { restore(); },
+    };
+    for (const [name, dir] of [["Left", "left"], ["Right", "right"], ["Up", "top"], ["Down", "bottom"]] as const) {
+      next[`split.focus${name}`] = () => focusToward(dir);
+      next[`split.tile${name}`] = () => { tile(layout.focusedPaneId, dir); };
+      next[`split.arrange${name}`] = () => { arrange(dir === "left" || dir === "right" ? "1x2" : "2x1", layout.focusedPaneId, dir === "right" || dir === "bottom"); };
+    }
+    actionsRef.current = next;
   });
-  const dockable = tabs.filter(t => !t.canvasAnchor && !findCenterTabGroup(groups, t.id));
+  useEffect(() => {
+    const ids = [
+      "split.right", "split.down", "split.zoom", "split.close", "split.fill", "split.restore",
+      ...["Left", "Right", "Up", "Down"].flatMap(n => [`split.focus${n}`, `split.tile${n}`, `split.arrange${n}`]),
+    ];
+    const offs = ids.map(id => registerShortcut(id, (e) => actionsRef.current[id]?.(e), { capture: true }));
+    return () => { for (const off of offs) off(); };
+  }, []);
+  const tabsById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs]);
+  const dockable = useMemo(() => tabs.filter(t => !t.canvasAnchor && !findCenterTabGroup(groups, t.id)), [tabs, groups]);
   const single = all.length === 1 && !!all[0].content;
   // Same names as the tab strip: built-in pages such as Review carry no title of their own.
   const titleOf = (tab: CenterTab | undefined) => tab ? labelOf(tab, t, text) || text("Untitled","未命名") : text("Empty pane","空格");
   const menuPane = menu ? all.find(p => p.id === menu.paneId) : undefined;
   const menuZoomed = !!menuPane && layout.zoomedPaneId === menuPane.id;
-  // A hint names an action's key only when it has one (the ⌃⌥ tiling keys
-  // are macOS defaults; elsewhere they start unbound).
-  const mac = isMacPlatform();
-  const keysOf = (id?: string) => {
-    const sequence = id ? bindings.byAction[id]?.[0] : undefined;
-    return sequence ? formatSequence(sequence, bindings.platform) : "";
-  };
-  const describe = (en: string, zh: string, action?: string) => ({
-    "aria-label": text(en, zh),
-    onPointerEnter: () => setHint(keysOf(action) ? `${text(en, zh)}  ${keysOf(action)}` : text(en, zh)),
-    onFocus: () => setHint(keysOf(action) ? `${text(en, zh)}  ${keysOf(action)}` : text(en, zh)),
-  });
-  /** The tiling menu, unfolded from the grip it belongs to (macOS green button). */
-  const drawer = (paneId: string, closing: boolean) => <div className={styles.drawerWrap} data-folding={closing || undefined} aria-hidden={closing || undefined}><div role="menu" className={styles.drawer} data-native-view-occluder="true"
-    onPointerDown={e => { e.stopPropagation(); pin(); }}>
-    {all.length > 1 && <>
-      <div className={GROUP_LABEL}>{text("Move and resize", "移动与调整大小")}</div>
-      <div className="grid grid-cols-[repeat(4,_1fr)] gap-[2px] p-[0_4px_2px]">
-        {(quarters ? QUARTERS : MOVE).map(m => <button key={m.id} type="button" role="menuitem" className={styles.tile} {...describe(m.en, m.zh, m.keys)}
-          onClick={() => { tile(paneId, m.id); closeMenu(); }}><Glyph cells={m.cells} /></button>)}
-      </div>
-    </>}
-    <div className={GROUP_LABEL}>{text("Fill and arrange", "填满与排列")}</div>
-    <div className="grid grid-cols-[repeat(4,_1fr)] gap-[2px] p-[0_4px_2px]">
-      {all.length > 1 && <button type="button" role="menuitemcheckbox" className={styles.tile} aria-checked={menuZoomed}
-        {...describe(menuZoomed ? "Exit fill" : FILL.en, menuZoomed ? "退出填满" : FILL.zh, FILL.keys)}
-        onClick={() => { tile(paneId, "fill"); closeMenu(); }}><Glyph cells={FILL.cells} /></button>}
-      {ARRANGE.map(a => <button key={a.id} type="button" role="menuitem" className={styles.tile} {...describe(a.en, a.zh, a.keys)}
-        onClick={() => { arrange(a.id, paneId); closeMenu(); }}><Glyph cells={a.cells} /></button>)}
-    </div>
-    <div className={styles.hint} aria-live="polite">{hint || (all.length > 1 ? text(`Hold ${mac ? "Option" : "Alt"} for quarters`, `按住 ${mac ? "Option" : "Alt"} 显示四分之一`) : "")}</div>
-    <div className={cn(MENU_SEPARATOR, "-mx-[5px]")} />
-    <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { if (!restore()) setHint(text("No earlier layout", "没有更早的布局")); else closeMenu(); }}><Undo2 aria-hidden />{text("Return to previous layout", "还原上次布局")}{keysOf("split.restore") ? <span className={cn(SHORTCUT, "ms-auto ps-3")}>{keysOf("split.restore")}</span> : null}</button>
-    <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { captureCanvasTransition(); remember(); update({ ...layout, root: equalize(layout.root) }); closeMenu(); }}><Equal aria-hidden />{text("Equalize sizes", "均分大小")}</button>
-    <button type="button" role="menuitem" className={MENU_ITEM} aria-expanded={more} onClick={() => setMore(!more)}>
-      <LayoutGrid aria-hidden />
-      {text("More layouts", "更多布局")}
-      <span className={cn(SHORTCUT, "ms-auto inline-flex items-center ps-3 [&>svg]:size-[14px]")}>
-        <ChevronRight className={cn("op-disclosure-chev", more && "rotate-90")} aria-hidden="true" />
-      </span>
-    </button>
-    <MotionDrawer open={more}>
-      <div className="p-[2px_0_2px_8px]">
-        <div className="grid grid-cols-2 gap-[2px] p-[2px_2px_4px]">
-          {MORE.map(p => <button key={p.id} type="button" role="menuitem" className={styles.preset} onClick={() => { arrange(p.id, paneId); closeMenu(); }}>
-            <Glyph cells={p.cells} />{text(p.en, p.zh)}
-          </button>)}
-        </div>
-        {saved.length > 0 && <>
-          <div className={GROUP_LABEL}>{text("Saved layouts", "已保存布局")}</div>
-          {saved.map((s, i) => <button key={i} type="button" role="menuitem" className={MENU_ITEM} onClick={() => { captureCanvasTransition(); remember(); update(s.layout); closeMenu(); }}><LayoutGrid aria-hidden />{s.name}</button>)}
-        </>}
-        {saveName === null
-          ? <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => setSaveName("")}><Save aria-hidden />{text("Save layout…", "保存布局…")}</button>
-          : <form className="flex items-center gap-[4px] p-[4px]" onSubmit={e => { e.preventDefault(); if (!saveName.trim()) return; const next=[...saved.filter(s => s.name !== saveName.trim()), { name:saveName.trim(),layout }]; setSaved(next); localStorage.setItem("centerCanvasPresets",JSON.stringify(next)); closeMenu(); }}>
-            <Input autoFocus className="h-(--ui-button-h-xs) min-w-0 flex-1 text-fs-xs" value={saveName} placeholder={text("Layout name", "布局名称")} aria-label={text("Layout name", "布局名称")} onChange={e => setSaveName(e.target.value)} />
-            <Button type="submit" size="xs">{text("Save", "保存")}</Button>
-          </form>}
-      </div>
-    </MotionDrawer>
-  </div></div>;
   return <>
     {all.map(p => {
       const visible = !layout.zoomedPaneId || layout.zoomedPaneId === p.id;
       const zoomed = layout.zoomedPaneId === p.id;
       const css = zoomed ? cssGeometry.viewport : cssGeometry.panes.get(p.id)!;
-      const tab=tabs.find(t => t.id === p.content), tiny=smallPanes.has(zoomed ? "viewport" : p.id);
+      const tab = p.content ? tabsById.get(p.content) : undefined, tiny = smallPanes.has(zoomed ? "viewport" : p.id);
       const title = titleOf(tab);
       return <div key={p.id} className={styles.pane} data-canvas-pane={p.id} data-canvas-target={targetId} data-canvas-content={p.content ?? undefined} data-single={single || undefined} data-focused={(!single && layout.focusedPaneId === p.id) || undefined} data-menu-open={menu?.paneId === p.id || folding === p.id || undefined} style={{ ...css, display: visible ? undefined : "none" }}>
         {!p.content
@@ -340,7 +231,23 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
             </span>
             {tab && <PaneDragLabel tab={tab} />}
           </div>
-          {(menu?.paneId === p.id || folding === p.id) && drawer(p.id, menu?.paneId !== p.id)}
+          {(menu?.paneId === p.id || folding === p.id) && (
+            <CanvasTilingDrawer
+              paneId={p.id}
+              closing={menu?.paneId !== p.id}
+              paneCount={all.length}
+              menuZoomed={menuZoomed}
+              quarters={quarters}
+              layout={layout}
+              pin={pin}
+              tile={tile}
+              arrange={arrange}
+              restore={restore}
+              remember={remember}
+              update={update}
+              closeMenu={closeMenu}
+            />
+          )}
         </div>}
       </div>;
     })}

@@ -6,6 +6,7 @@
 // - railSizing signaling into rail-motion, deferred aria-valuenow in useResizableRail,
 //   invisible tuck-band deferral in useTuckedControls, and frame-0 data-width-settling in useMessageViewport.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { installLoader } from "../../_support/load.mjs";
 import { installDom, render, resizeObservers, setRect } from "../../_support/dom.mjs";
@@ -18,6 +19,7 @@ const {
   railsMoving,
   railsSizing,
   setRailSizing,
+  setRailTransitioning,
   onRailMotionChange,
   onRailSizingChange,
 } = await import("../../../lib/tabs/canvas/rail-motion.ts");
@@ -32,6 +34,21 @@ const { Moves } = await import("../../../lib/motion/moves.ts");
 const { useResizableRail } = await import("../../../components/layout/use-resizable-rail.ts");
 const { useTuckedControls } = await import("../../../components/chat/composer/controls/use-tucked-controls.ts");
 const { useMessageViewport, WIDTH_SETTLING_ATTR } = await import("../../../components/chat/messages/list/use-message-viewport.ts");
+const { attachOverlayScrollbar } = await import("../../../lib/runtime-bridge/dom/scrollbar.ts");
+const { setCenterBodySize, useCenterBodySize, watchCenterBodySize } = await import("../../../lib/tabs/canvas/center-body-size.ts");
+const { partWritten, partOpen } = await import("../../../lib/chat/markdown/written-parts.ts");
+const { useCompactControlsRow } = await import("../../../components/chat/composer/controls/use-compact-controls-row.ts");
+const { useCompactEnvironmentRow } = await import("../../../components/chat/composer/environment-row/use-compact-environment-row.ts");
+const { useComposerInputEffects } = await import("../../../components/chat/composer/input/use-composer-input-effects.ts");
+const { useChatAreaStick } = await import("../../../components/chat/messages/list/use-chat-area-stick.ts");
+const { MessageRail } = await import("../../../components/chat/messages/navigation/message-rail.tsx");
+const { RecyclableRow } = await import("../../../components/chat/messages/list/rows/message-rows.tsx");
+const { useHistoryWindow } = await import("../../../components/chat/messages/list/use-history-window.ts");
+const { FileBreadcrumb } = await import("../../../components/files/file-management.tsx");
+const { getRowHeight } = await import("../../../lib/chat/history/message-window.ts");
+const { setCanvasAnimating, setCanvasDragFlag } = await import("../../../lib/tabs/canvas/canvas-motion.ts");
+const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+const { COMPOSER_RESERVE_SHRINK_EVENT, COMPOSER_TUCK_SHIFT_VAR } = await import("../../../lib/chat/history/chat-scroll.ts");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -506,6 +523,1397 @@ test("useResizableRail signals rail-motion on frame 0, defers aria-valuenow duri
       if (desc) Object.defineProperty(window.HTMLElement.prototype, prop, desc);
       else delete window.HTMLElement.prototype[prop];
     }
+    await view.unmount();
+  }
+});
+
+test("useResizableRail signals railsMoving() synchronously on Frame 0 of collapse/expand so chatArea enables data-width-settling before paint", async () => {
+  let railApi;
+  let shellEl;
+  let chatAreaEl;
+
+  function Harness({ open }) {
+    railApi = useResizableRail({
+      open,
+      minWidth: 200,
+      maxWidth: 800,
+      defaultWidth: 288,
+      direction: 1,
+      storageKey: "frame0-test-rail",
+    });
+    const areaRef = useRef(null);
+    useMessageViewport("chat-frame0", [], true, areaRef);
+    return h(
+      "div",
+      null,
+      h("div", {
+        id: "shell-f0",
+        className: "rail-shell",
+        style: railApi.style,
+        ...railApi.shellProps,
+        ref: (el) => { railApi.shellProps.ref.current = el; shellEl = el; },
+      }),
+      h("div", { id: "chatArea", ref: (el) => { areaRef.current = el; chatAreaEl = el; } }),
+    );
+  }
+
+  const view = await render(h(Harness, { open: true }));
+  try {
+    // Allow first drawn frame so subsequent toggles are real moves.
+    await view.act(async () => { await wait(25); });
+    assert.equal(railsMoving(), false);
+    assert.equal(chatAreaEl.hasAttribute(WIDTH_SETTLING_ATTR), false);
+
+    // Collapse: railsMoving() and data-width-settling engage synchronously on Frame 0 (no transitionrun needed).
+    await view.rerender(h(Harness, { open: false }));
+    assert.equal(railsMoving(), true, "railsMoving() is true on Frame 0 of collapse");
+    assert.equal(chatAreaEl.hasAttribute(WIDTH_SETTLING_ATTR), true, "chatArea enters data-width-settling on Frame 0 of collapse");
+
+    // Ending width transition releases railsMoving() immediately.
+    await view.act(async () => {
+      railApi.shellProps.onTransitionEnd({ target: shellEl, currentTarget: shellEl, propertyName: "width" });
+    });
+    assert.equal(railsMoving(), false, "width transitionend clears Frame-0 transitioning token");
+
+    // Expand: railsMoving() also engages synchronously on Frame 0.
+    await view.rerender(h(Harness, { open: true }));
+    assert.equal(railsMoving(), true, "railsMoving() is true on Frame 0 of expand");
+    assert.equal(chatAreaEl.hasAttribute(WIDTH_SETTLING_ATTR), true, "chatArea enters data-width-settling on Frame 0 of expand");
+
+    await view.act(async () => {
+      railApi.shellProps.onTransitionEnd({ target: shellEl, currentTarget: shellEl, propertyName: "width" });
+    });
+    assert.equal(railsMoving(), false);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("layout.css & sidebar.css shield drag-end custom property inheritance and eliminate non-composited will-change:width & inherited pointer-events:none", () => {
+  const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const layoutCss = stripComments(readFileSync(new URL("../../../app/styles/base/layout.css", import.meta.url), "utf8"));
+  const sidebarCss = stripComments(readFileSync(new URL("../../../app/styles/base/sidebar.css", import.meta.url), "utf8"));
+  assert.match(layoutCss, /@property --rail-open-w\s*\{[^}]*inherits:\s*false;/);
+  assert.match(layoutCss, /\.rail-open-width\s*>\s*#convList[\s\S]*--rail-open-card-w:\s*0px;/);
+  assert.match(layoutCss, /\.rail-open-width\s*\{[^}]*will-change:\s*opacity;/);
+  assert.doesNotMatch(layoutCss, /will-change:\s*width/, "will-change: width is non-composited and must be absent");
+  assert.doesNotMatch(layoutCss, /\.rail-shell\[data-rail-sizing\]\s+\.rail-scroll\s*\{\s*pointer-events:\s*none;/, "inherited pointer-events:none restyled 5,000+ nodes per drag");
+  assert.doesNotMatch(sidebarCss, /\.sidebar\.collapsed\s+\[data-scrollable\]/, "dead [data-scrollable] selector removed");
+});
+
+test("overlay scrollbars, center-body-size, and written-parts pause forced layouts/writes during railsMoving() and flush cleanly on settle", async () => {
+  const token = Symbol("gating-test");
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  let rectReads = 0;
+  Object.defineProperties(box, {
+    scrollHeight: { configurable: true, get: () => 1200 },
+    clientHeight: { configurable: true, get: () => 300 },
+    scrollWidth: { configurable: true, get: () => 400 },
+    clientWidth: { configurable: true, get: () => 400 },
+    scrollTop: { configurable: true, value: 0, writable: true },
+  });
+  box.getBoundingClientRect = () => {
+    rectReads += 1;
+    return { top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 };
+  };
+  const origGCS = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = window.getComputedStyle = () => ({
+    borderTopRightRadius: "0", borderBottomRightRadius: "0", zIndex: "auto", position: "static", display: "block",
+  });
+
+  // 1. Scrollbar: install and let thumb become visible, then verify zero measure() reads during railsMoving().
+  const detach = attachOverlayScrollbar(box);
+  // 2. center-body-size: watch single-pane body and verify zero Zustand churn mid-move.
+  const bodyHost = document.createElement("div");
+  const bodyEl = document.createElement("div");
+  bodyHost.appendChild(bodyEl);
+  document.body.appendChild(bodyHost);
+  setCenterBodySize(1300, 800);
+  const stopBody = watchCenterBodySize(bodyEl);
+  let bodyNotifies = 0;
+  const unsubBody = useCenterBodySize.subscribe(() => { bodyNotifies += 1; });
+  // 3. written-parts: verify zero contain-intrinsic-height writes during railsMoving().
+  const part = document.createElement("div");
+  document.body.appendChild(part);
+  partWritten(part);
+
+  try {
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(30);
+    rectReads = 0;
+    bodyNotifies = 0;
+
+    setRailTransitioning(token, true);
+    assert.equal(railsMoving(), true);
+    for (const w of [1260, 1220, 1180, 1140, 1100]) {
+      box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+      box.dispatchEvent(new window.Event("overlay-scrollbar:measure"));
+      setRect(bodyEl, { width: w, height: 800 });
+      resizeObservers.trigger(bodyEl);
+      setRect(part, { width: w, height: 220 });
+      resizeObservers.trigger(part);
+    }
+    await wait(35);
+    assert.equal(rectReads, 0, "scrollbar performs zero forced getBoundingClientRect reads while railsMoving()");
+    assert.equal(bodyNotifies, 0, "center-body-size skips pixel-by-pixel Zustand notifications while single-pane rail moves");
+    assert.equal(part.hasAttribute("data-written"), false, "written-parts defers contain-intrinsic-height writes while railsMoving()");
+
+    setRailTransitioning(token, false);
+    assert.equal(railsMoving(), false);
+    assert.equal(useCenterBodySize.getState().width, 1100, "center-body-size flushes final width once rail settles");
+    assert.equal(bodyNotifies, 1, "exactly one batched notification on settle");
+    await wait(160);
+    assert.ok(rectReads > 0, "scrollbar flushes a single settle measurement once rail motion ends");
+  } finally {
+    setRailTransitioning(token, false);
+    unsubBody();
+    stopBody();
+    partOpen(part);
+    detach();
+    box.remove();
+    bodyHost.remove();
+    part.remove();
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+  }
+});
+
+test("useCompactControlsRow and useCompactEnvironmentRow defer expensive DOM-cloning/measuring passes during railsMoving() and settle once idle", async () => {
+  const token = Symbol("composer-controls-motion");
+  let controlsRow;
+  let envRow;
+  let availControls = 300;
+  let availEnv = 400;
+  let clones = 0;
+  let envMeasureSawAttr = 0;
+
+  const origClone = window.HTMLElement.prototype.cloneNode;
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  const origGCS = globalThis.getComputedStyle;
+  window.HTMLElement.prototype.cloneNode = function cloneNode(...args) {
+    clones += 1;
+    return origClone.apply(this, args);
+  };
+  window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this.hasAttribute("data-c-chip")) {
+      return { left: 0, right: 180, width: 180, top: 0, bottom: 20, height: 20 };
+    }
+    if (this.hasAttribute("data-e-chip")) {
+      if (this.parentElement?.dataset?.measuring) envMeasureSawAttr += 1;
+      return { left: 0, right: 260, width: 260, top: 0, bottom: 20, height: 20 };
+    }
+    if (this === envRow) {
+      return { left: 0, right: availEnv, width: availEnv, top: 0, bottom: 20, height: 20 };
+    }
+    return origRect.call(this);
+  };
+  globalThis.getComputedStyle = window.getComputedStyle = () => ({
+    columnGap: "8px", position: "static", paddingRight: "0",
+  });
+
+  function Host() {
+    const cRef = useRef(null);
+    const eRef = useRef(null);
+    useCompactControlsRow(cRef);
+    useCompactEnvironmentRow(eRef);
+    return h(
+      "div",
+      null,
+      h("div", { ref: (el) => { cRef.current = el; controlsRow = el; }, className: "c-row" },
+        h("span", { "data-c-chip": "" }, "a"),
+        h("span", { "data-c-chip": "" }, "b"),
+      ),
+      h("div", { ref: (el) => { eRef.current = el; envRow = el; }, className: "e-row" },
+        h("span", { "data-e-chip": "" }, "p"),
+        h("span", { "data-e-chip": "" }, "w"),
+      ),
+    );
+  }
+
+  // Start rail motion BEFORE mounting so both rows start stale/unmeasured while a rail moves.
+  setRailTransitioning(token, true);
+  const view = await render(h(Host));
+  try {
+    Object.defineProperty(controlsRow, "clientWidth", { configurable: true, get: () => availControls });
+    Object.defineProperty(envRow, "clientWidth", { configurable: true, get: () => availEnv });
+
+    // Trigger resizes while rail is moving: zero DOM clones and zero data-measuring forced-layout loops!
+    availControls = 200;
+    availEnv = 200;
+    resizeObservers.trigger(controlsRow);
+    resizeObservers.trigger(envRow);
+    await wait(30);
+    assert.equal(clones, 0, "useCompactControlsRow must not clone DOM during railsMoving()");
+    assert.equal(envMeasureSawAttr, 0, "useCompactEnvironmentRow must not run data-measuring loop during railsMoving()");
+
+    // Once rail motion finishes, both rows measure cleanly once and compact as expected.
+    setRailTransitioning(token, false);
+    await view.act(async () => { await wait(35); });
+    assert.ok(clones > 0, "useCompactControlsRow measures once after rail settles");
+    assert.ok(envMeasureSawAttr > 0, "useCompactEnvironmentRow measures once after rail settles");
+    assert.equal(controlsRow.dataset.compact, "true");
+    assert.equal(envRow.dataset.compact, "true");
+  } finally {
+    setRailTransitioning(token, false);
+    window.HTMLElement.prototype.cloneNode = origClone;
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+    await view.unmount();
+  }
+});
+
+test("useChatAreaStick skips getComputedStyle, layout reads, and scrollTop writes on scroll & resize during railsMoving()/canvasPanesMoving() and snaps cleanly on settle", async () => {
+  const token = Symbol("chat-stick-motion");
+  let areaEl;
+  let msgsEl;
+  let styleReads = 0;
+  let layoutReads = 0;
+  let scrollWrites = 0;
+  let areaScrollHeight = 1400;
+  let areaScrollTop = 800;
+
+  const origGCS = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = window.getComputedStyle = () => {
+    styleReads += 1;
+    return { paddingBottom: "160px", getPropertyValue: () => "160px" };
+  };
+
+  function Host() {
+    const areaRef = useRef(null);
+    const colRef = useRef(null);
+    useChatAreaStick("stick-motion-test", "t1", true, {
+      sessionId: "stick-motion-test",
+      areaRef,
+      columnRef: colRef,
+    });
+    return h(
+      "div",
+      {
+        id: "chatAreaStickTest",
+        ref: (el) => { areaRef.current = el; areaEl = el; },
+      },
+      h("div", {
+        id: "chatMsgsStickTest",
+        ref: (el) => { colRef.current = el; msgsEl = el; },
+      }),
+    );
+  }
+
+  const view = await render(h(Host));
+  try {
+    Object.defineProperties(areaEl, {
+      clientHeight: { configurable: true, get: () => { layoutReads += 1; return 600; } },
+      clientWidth: { configurable: true, get: () => { layoutReads += 1; return 900; } },
+      scrollHeight: { configurable: true, get: () => { layoutReads += 1; return areaScrollHeight; } },
+      scrollTop: {
+        configurable: true,
+        get: () => { layoutReads += 1; return areaScrollTop; },
+        set: (v) => { scrollWrites += 1; areaScrollTop = Math.max(0, Math.min(areaScrollHeight - 600, v)); },
+      },
+    });
+    // Arm composer hold so trimHold() WOULD call getComputedStyle twice on any un-gated scroll.
+    document.dispatchEvent(Object.assign(new window.Event("openprogram:composer-reserve-shrink", { bubbles: true })));
+    styleReads = 0;
+    layoutReads = 0;
+    scrollWrites = 0;
+
+    setRailTransitioning(token, true);
+    for (let i = 0; i < 6; i += 1) {
+      areaScrollHeight += 40;
+      areaEl.dispatchEvent(new window.Event("scroll"));
+      setRect(areaEl, { width: 900 - i * 40, height: 600 });
+      setRect(msgsEl, { width: 900 - i * 40, height: areaScrollHeight });
+      resizeObservers.trigger(areaEl);
+      resizeObservers.trigger(msgsEl);
+    }
+    assert.equal(styleReads, 0, "useChatAreaStick performs zero getComputedStyle forced layouts during railsMoving()");
+    assert.equal(layoutReads, 0, "useChatAreaStick performs zero clientHeight/scrollHeight/scrollTop layout reads inside ResizeObserver during railsMoving()");
+    assert.equal(scrollWrites, 0, "useChatAreaStick performs zero scrollTop writes during railsMoving()");
+
+    // Settling snaps the bottom-pinned view cleanly to the new latest (1640 - 600 = 1040).
+    setRailTransitioning(token, false);
+    assert.equal(railsMoving(), false);
+    assert.equal(areaScrollTop, 1040, "bottom-pinned chat snaps cleanly to latest on rail settle");
+
+    // Same zero-layout-read guarantee during canvasPanesMoving().
+    layoutReads = 0;
+    scrollWrites = 0;
+    setCanvasAnimating(true);
+    areaScrollHeight += 80;
+    areaEl.dispatchEvent(new window.Event("scroll"));
+    setRect(areaEl, { width: 700, height: 600 });
+    resizeObservers.trigger(areaEl);
+    assert.equal(layoutReads, 0, "zero layout reads during canvasPanesMoving()");
+    assert.equal(scrollWrites, 0, "zero scrollTop writes during canvasPanesMoving()");
+    setCanvasAnimating(false);
+    assert.equal(areaScrollTop, 1120, "bottom-pinned chat snaps cleanly to latest on canvas settle");
+  } finally {
+    setRailTransitioning(token, false);
+    setCanvasAnimating(false);
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+    await view.unmount();
+  }
+});
+
+test("center-tab-strip.tsx & message-rows.tsx wire railsMoving() gates cleanly without altering visual layout logic", () => {
+  const tabStripSrc = readFileSync(new URL("../../../components/center-tabs/strip/center-tab-strip.tsx", import.meta.url), "utf8");
+  const msgRowsSrc = readFileSync(new URL("../../../components/chat/messages/list/rows/message-rows.tsx", import.meta.url), "utf8");
+  assert.match(tabStripSrc, /import \{ onRailMotionChange, railsMoving \} from "@\/lib\/tabs\/canvas\/rail-motion"/);
+  assert.match(tabStripSrc, /if \(railsMoving\(\)\)/);
+  assert.match(tabStripSrc, /availableWidthRef\.current = Math\.max\(0, availableWidthRef\.current \+ \(w - prevWidth\)\)/);
+  assert.match(msgRowsSrc, /import \{ onRailMotionChange, railsMoving \} from "@\/lib\/tabs\/canvas\/rail-motion"/);
+  assert.match(msgRowsSrc, /if \(moving\(\)\)/);
+  assert.match(msgRowsSrc, /onRailMotionChange\(onMotion\)/);
+});
+
+test("useCompactEnvironmentRow & useCompactControlsRow read ResizeObserverEntry borderBoxSize without forcing row.clientWidth layouts", async () => {
+  let envRow;
+  let controlsRow;
+  let envClientWidthReads = 0;
+  let controlsClientWidthReads = 0;
+
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  const origGCS = globalThis.getComputedStyle;
+  window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this.hasAttribute("data-r2-e-chip")) {
+      const lvl = Number(this.parentElement?.dataset?.squeeze ?? 0);
+      const right = [320, 260, 200][Math.min(lvl, 2)];
+      return { left: 0, right, width: right, top: 0, bottom: 20, height: 20 };
+    }
+    if (this.hasAttribute("data-r2-c-chip")) {
+      const tier = Number(this.parentElement?.dataset?.compactTier ?? 0);
+      const width = [180, 150, 120, 95, 70, 40][Math.min(tier, 5)];
+      return { left: 0, right: width, width, top: 0, bottom: 20, height: 20 };
+    }
+    if (this === envRow) return { left: 0, right: 400, width: 400, top: 0, bottom: 20, height: 20 };
+    return origRect.call(this);
+  };
+  globalThis.getComputedStyle = window.getComputedStyle = () => ({
+    columnGap: "8px", position: "static", paddingRight: "0",
+  });
+
+  function Host() {
+    const eRef = useRef(null);
+    const cRef = useRef(null);
+    useCompactEnvironmentRow(eRef);
+    useCompactControlsRow(cRef);
+    return h(
+      "div",
+      null,
+      h("div", { ref: (el) => { eRef.current = el; envRow = el; }, className: "r2-env" },
+        h("span", { "data-r2-e-chip": "" }, "env"),
+      ),
+      h("div", { ref: (el) => { cRef.current = el; controlsRow = el; }, className: "r2-ctrl" },
+        h("span", { "data-r2-c-chip": "" }, "left"),
+        h("span", { "data-r2-c-chip": "" }, "right"),
+      ),
+    );
+  }
+
+  const triggerBorderBox = (target, inlineSize, blockSize = 32) => {
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(target)) {
+        obs.callback(
+          [{
+            target,
+            borderBoxSize: [{ inlineSize, blockSize }],
+            contentRect: { width: inlineSize - 12, height: blockSize, left: 0, top: 0, right: inlineSize - 12, bottom: blockSize },
+          }],
+          obs,
+        );
+      }
+    }
+  };
+
+  const view = await render(h(Host));
+  try {
+    envRow.scrollLeft = 0;
+    Object.defineProperty(envRow, "clientWidth", {
+      configurable: true,
+      get() { envClientWidthReads += 1; return 400; },
+    });
+    Object.defineProperty(controlsRow, "clientWidth", {
+      configurable: true,
+      get() { controlsClientWidthReads += 1; return 420; },
+    });
+
+    // Complete initial measurement passes at rest.
+    envRow.appendChild(document.createElement("i"));
+    controlsRow.firstChild.className = "seed";
+    await view.act(async () => { await wait(30); });
+
+    // Force tierNeeds population on controls row once at rest so steady-state resize runs pure comparisons.
+    triggerBorderBox(controlsRow, 220);
+    await view.act(async () => { await wait(20); });
+
+    envClientWidthReads = 0;
+    controlsClientWidthReads = 0;
+
+    // Sweep widths using borderBoxSize entries: zero clientWidth forced layout reads, exact transitions!
+    for (const w of [350, 280, 220, 150, 275, 400]) {
+      triggerBorderBox(envRow, w);
+      triggerBorderBox(controlsRow, w);
+    }
+    assert.equal(envClientWidthReads, 0, "useCompactEnvironmentRow must read borderBoxSize[0].inlineSize with 0 row.clientWidth reads");
+    assert.equal(controlsClientWidthReads, 0, "useCompactControlsRow must read borderBoxSize[0].inlineSize with 0 row.clientWidth reads");
+
+    // Verify exact squeeze & tier state still updates from borderBoxSize entries.
+    triggerBorderBox(envRow, 280);
+    assert.equal(envRow.dataset.squeeze, "1");
+    triggerBorderBox(envRow, 150);
+    assert.equal(envRow.dataset.compact, "true");
+    triggerBorderBox(controlsRow, 120);
+    assert.equal(controlsRow.dataset.compact, "true");
+    triggerBorderBox(controlsRow, 420);
+    assert.equal(controlsRow.dataset.compact, undefined);
+    assert.equal(envClientWidthReads, 0);
+    assert.equal(controlsClientWidthReads, 0);
+  } finally {
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+    await view.unmount();
+  }
+});
+
+test("useComposerInputEffects publishes --main-composer-height from borderBoxSize with 0 offsetHeight reads mid-drag and gates fallback during railsMoving()", async () => {
+  const token = Symbol("composer-height-r2");
+  let chatViewEl;
+  let areaEl;
+  let offsetHeightReads = 0;
+  let mockOffsetHeight = 140;
+
+  function Host() {
+    const textareaRef = useRef(null);
+    const inputAreaRef = useComposerInputEffects({
+      bound: null,
+      input: "",
+      focusTick: 0,
+      textareaRef,
+    });
+    return h(
+      "div",
+      { id: "chatView", ref: (el) => { chatViewEl = el; } },
+      h("div", {
+        ref: (el) => { inputAreaRef.current = el; areaEl = el; },
+        className: "inputArea",
+      }),
+    );
+  }
+
+  const triggerResize = (target, borderBlock) => {
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(target)) {
+        const entry = borderBlock === undefined
+          ? { target, contentRect: { width: 600, height: 116 } }
+          : { target, borderBoxSize: [{ inlineSize: 600, blockSize: borderBlock }], contentRect: { width: 552, height: borderBlock - 24 } };
+        obs.callback([entry], obs);
+      }
+    }
+  };
+
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(window.HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      if (this === areaEl) offsetHeightReads += 1;
+      return this === areaEl ? mockOffsetHeight : 0;
+    },
+  });
+
+  const view = await render(h(Host));
+  try {
+    assert.equal(chatViewEl.style.getPropertyValue("--main-composer-height"), "140px");
+    offsetHeightReads = 0;
+
+    let shrinks = 0;
+    chatViewEl.addEventListener(COMPOSER_RESERVE_SHRINK_EVENT, () => { shrinks += 1; });
+
+    // 1. Repeated width-only resizes with Chromium borderBoxSize: 0 offsetHeight forced reads!
+    setRailSizing(token, true);
+    for (let i = 0; i < 10; i += 1) triggerResize(areaEl, 140);
+    assert.equal(offsetHeightReads, 0, "width-only resizes must not read element.offsetHeight");
+    assert.equal(chatViewEl.style.getPropertyValue("--main-composer-height"), "140px");
+
+    // 2. Real height change via borderBoxSize updates --main-composer-height & tuck shift with 0 offsetHeight reads.
+    triggerResize(areaEl, 180);
+    assert.equal(chatViewEl.style.getPropertyValue("--main-composer-height"), "180px");
+    areaEl.style.setProperty(COMPOSER_TUCK_SHIFT_VAR, "28px");
+    triggerResize(areaEl, 180);
+    assert.equal(chatViewEl.style.getPropertyValue("--main-composer-height"), "152px");
+    assert.equal(shrinks, 1, "shrinking reserve still fires COMPOSER_RESERVE_SHRINK_EVENT");
+    assert.equal(offsetHeightReads, 0, "borderBoxSize path performs 0 offsetHeight reads");
+
+    // 3. Fallback ResizeObserver without borderBoxSize defers offsetHeight read during railsMoving() and flushes on settle.
+    areaEl.style.setProperty(COMPOSER_TUCK_SHIFT_VAR, "0px");
+    mockOffsetHeight = 164;
+    triggerResize(areaEl, undefined);
+    assert.equal(offsetHeightReads, 0, "fallback observer must not read offsetHeight while railsMoving()");
+    setRailSizing(token, false);
+    assert.ok(offsetHeightReads > 0 && offsetHeightReads <= 2, "flushes cleanly after rail stops");
+    assert.equal(chatViewEl.style.getPropertyValue("--main-composer-height"), "164px");
+  } finally {
+    setRailSizing(token, false);
+    if (origOffsetHeight) Object.defineProperty(window.HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    else delete window.HTMLElement.prototype.offsetHeight;
+    await view.unmount();
+  }
+});
+
+test("MessageRail skips scroll & resize forced layout reads during railsMoving()/canvasPanesMoving() and syncs once on settle", async () => {
+  const token = Symbol("msg-rail-r2");
+  const seeded = {};
+  const order = [];
+  for (const id of ["m1", "m2", "m3"]) {
+    seeded[id] = { id, role: "user", content: `prompt ${id}` };
+    seeded[`${id}_a`] = { id: `${id}_a`, role: "assistant", content: `reply ${id}`, status: "done" };
+    order.push(id, `${id}_a`);
+  }
+  useSessionStore.setState({
+    currentSessionId: "s-r2-msg-rail",
+    rowsByView: { "s-r2-msg-rail": seeded },
+    messageOrder: { "s-r2-msg-rail": order },
+  });
+
+  let areaEl;
+  let containerEl;
+  let areaScrollTop = 0;
+  let areaScrollHeight = 1600;
+  let areaLayoutReads = 0;
+
+  function Host() {
+    const areaRef = useRef(null);
+    const containerRef = useRef(null);
+    return h(
+      "div",
+      null,
+      h(
+        "div",
+        { ref: (el) => { areaRef.current = el; areaEl = el; }, id: "r2ChatArea" },
+        h(MessageRail, { sessionId: "s-r2-msg-rail", areaRef, containerRef }),
+        h(
+          "div",
+          { ref: (el) => { containerRef.current = el; containerEl = el; }, id: "r2ChatMessages" },
+          h("div", { "data-msg-id": "m1" }, "m1"),
+          h("div", { "data-msg-id": "m2" }, "m2"),
+          h("div", { "data-msg-id": "m3" }, "m3"),
+        ),
+      ),
+      h("div", { className: "inputArea" }),
+    );
+  }
+
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  const view = await render(h(Host));
+  try {
+    Object.defineProperties(areaEl, {
+      clientHeight: { configurable: true, get: () => { areaLayoutReads += 1; return 600; } },
+      scrollHeight: { configurable: true, get: () => { areaLayoutReads += 1; return areaScrollHeight; } },
+      scrollTop: { configurable: true, get: () => { areaLayoutReads += 1; return areaScrollTop; } },
+    });
+    window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+      if (this === areaEl || this.hasAttribute?.("data-msg-id")) areaLayoutReads += 1;
+      if (this === areaEl) return { top: 0, bottom: 600, left: 0, right: 900, width: 900, height: 600 };
+      const id = this.getAttribute?.("data-msg-id");
+      if (id === "m1") return { top: 20 - areaScrollTop, bottom: 120 - areaScrollTop, left: 0, right: 800, width: 800, height: 100 };
+      if (id === "m2") return { top: 500 - areaScrollTop, bottom: 600 - areaScrollTop, left: 0, right: 800, width: 800, height: 100 };
+      if (id === "m3") return { top: 1000 - areaScrollTop, bottom: 1100 - areaScrollTop, left: 0, right: 800, width: 800, height: 100 };
+      return origRect.call(this);
+    };
+
+    // Baseline scroll at rest highlights m1.
+    await view.act(async () => {
+      areaEl.dispatchEvent(new window.Event("scroll"));
+      await wait(20);
+    });
+    let ticks = [...view.container.querySelectorAll(".msg-rail-dash")];
+    assert.equal(ticks[0].classList.contains("active"), true);
+    areaLayoutReads = 0;
+
+    // 1. During railsMoving(), repeated width-reflow scroll events perform 0 layout reads.
+    setRailTransitioning(token, true);
+    areaScrollTop = 1000;
+    for (let i = 0; i < 8; i += 1) {
+      areaEl.dispatchEvent(new window.Event("scroll"));
+    }
+    await view.act(async () => { await wait(30); });
+    assert.equal(areaLayoutReads, 0, "MessageRail performs 0 getBoundingClientRect/scrollHeight reads while railsMoving()");
+
+    // 2. Settling runs 1 clean sync and updates the active tick to m3.
+    await view.act(async () => {
+      setRailTransitioning(token, false);
+      await wait(25);
+    });
+    assert.ok(areaLayoutReads > 0, "MessageRail syncs once after rail motion settles");
+    ticks = [...view.container.querySelectorAll(".msg-rail-dash")];
+    assert.equal(ticks[2].classList.contains("active"), true, "active tick reflects settled scroll position");
+
+    // 3. Same protection during canvasPanesMoving().
+    areaLayoutReads = 0;
+    setCanvasAnimating(true);
+    areaScrollTop = 0;
+    areaEl.dispatchEvent(new window.Event("scroll"));
+    await view.act(async () => { await wait(25); });
+    assert.equal(areaLayoutReads, 0, "MessageRail performs 0 layout reads while canvasPanesMoving()");
+    await view.act(async () => {
+      setCanvasAnimating(false);
+      await wait(25);
+    });
+    ticks = [...view.container.querySelectorAll(".msg-rail-dash")];
+    assert.equal(ticks[0].classList.contains("active"), true, "active tick syncs after canvas motion settles");
+  } finally {
+    setRailTransitioning(token, false);
+    setCanvasAnimating(false);
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    await view.unmount();
+  }
+});
+
+test("RecyclableRow performs zero offsetHeight reads on mount, shares one ResizeObserver with borderBoxSize, deduplicates onMeasured, and flushes dirty heights after paint", async () => {
+  const token = Symbol("recyclable-row-perf");
+  const sid = "s-recyclable-120hz";
+  useSessionStore.setState({
+    currentSessionId: sid,
+    rowsByView: {
+      [sid]: {
+        r1: { id: "r1", role: "user", rowKind: "user", origin: "person", content: "one", status: "done", timestamp: 1 },
+        r2: { id: "r2", role: "user", rowKind: "user", origin: "person", content: "two", status: "done", timestamp: 2 },
+        r3: { id: "r3", role: "user", rowKind: "user", origin: "person", content: "three", status: "done", timestamp: 3 },
+        r4: { id: "r4", role: "assistant", rowKind: "silent", content: "", status: "done", timestamp: 4 },
+      },
+    },
+    messageOrder: { [sid]: ["r1", "r2", "r3", "r4"] },
+  });
+
+  let offsetHeightReads = 0;
+  let mockSettledHeight = 148;
+  let measuredCalls = 0;
+  const onMeasured = () => { measuredCalls += 1; };
+
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(window.HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      if (this.hasAttribute?.("data-msg-slot")) {
+        offsetHeightReads += 1;
+        return this.getAttribute("data-msg-slot") === "r4" ? 0 : mockSettledHeight;
+      }
+      return 0;
+    },
+  });
+
+  function Host() {
+    return h(
+      "div",
+      { className: "chat-area" },
+      ["r1", "r2", "r3", "r4"].map((id) =>
+        h(RecyclableRow, { key: id, id, chatKey: sid, live: true, onMeasured, sessionIdOverride: sid }),
+      ),
+    );
+  }
+
+  const observersBefore = new Set(resizeObservers.instances);
+  const view = await render(h(Host));
+  try {
+    // 1. Mounting 4 live rows performs ZERO synchronous el.offsetHeight reads in useLayoutEffect.
+    assert.equal(offsetHeightReads, 0, "RecyclableRow mount must not read el.offsetHeight inside useLayoutEffect");
+
+    const slots = [...view.container.querySelectorAll("[data-msg-slot]")];
+    assert.equal(slots.length, 4);
+    const rowObservers = [...resizeObservers.instances].filter((o) => !observersBefore.has(o) && slots.some((s) => o.targets.has(s)));
+    assert.equal(rowObservers.length, 1, "all RecyclableRow slots share a single ResizeObserver");
+    for (const slot of slots) {
+      assert.equal(rowObservers[0].targets.has(slot), true, "shared observer tracks every live slot");
+    }
+
+    // 2. Delivering borderBoxSize entries (including 0px silent/hidden row) reads 0 offsetHeight and deduplicates onMeasured to 1 call.
+    rowObservers[0].callback(
+      [
+        { target: slots[0], borderBoxSize: [{ inlineSize: 700, blockSize: 96.4 }], contentRect: { width: 700, height: 96.4 } },
+        { target: slots[1], borderBoxSize: [{ inlineSize: 700, blockSize: 120 }], contentRect: { width: 700, height: 120 } },
+        { target: slots[2], borderBoxSize: [{ inlineSize: 700, blockSize: 84 }], contentRect: { width: 700, height: 84 } },
+        { target: slots[3], borderBoxSize: [{ inlineSize: 0, blockSize: 0 }], contentRect: { width: 0, height: 0 } },
+      ],
+      rowObservers[0],
+    );
+    assert.equal(offsetHeightReads, 0, "borderBoxSize path (including 0px rows) performs 0 offsetHeight reads");
+    assert.equal(getRowHeight(sid, "r1"), 96);
+    assert.equal(getRowHeight(sid, "r2"), 120);
+    assert.equal(getRowHeight(sid, "r3"), 84);
+    assert.equal(getRowHeight(sid, "r4"), undefined);
+    assert.equal(measuredCalls, 1, "onMeasured is deduplicated to a single call per ResizeObserver batch");
+
+    // 3. During canvasPanesMoving() / railsMoving(), ResizeObserver ticks defer reads without mutating cache or calling offsetHeight.
+    setCanvasDragFlag(true);
+    rowObservers[0].callback(
+      [
+        { target: slots[0], borderBoxSize: [{ inlineSize: 480, blockSize: 148 }], contentRect: { width: 480, height: 148 } },
+        { target: slots[1], borderBoxSize: [{ inlineSize: 480, blockSize: 148 }], contentRect: { width: 480, height: 148 } },
+      ],
+      rowObservers[0],
+    );
+    assert.equal(offsetHeightReads, 0, "zero offsetHeight reads during canvas drag");
+    assert.equal(getRowHeight(sid, "r1"), 96, "height cache stays untouched mid-drag");
+
+    // 4. Settling schedules a single post-paint flush (afterNextPaint) that reads dirty slots cleanly.
+    setCanvasDragFlag(false);
+    assert.equal(offsetHeightReads, 0, "flush is deferred post-paint via afterNextPaint, not synchronous inside motion-end");
+    await wait(35);
+    assert.equal(getRowHeight(sid, "r1"), 148, "dirty slot height updates after paint once drag settles");
+    assert.equal(getRowHeight(sid, "r2"), 148);
+
+    // 5. Same deferral guarantee during railsMoving().
+    offsetHeightReads = 0;
+    mockSettledHeight = 172;
+    setRailTransitioning(token, true);
+    rowObservers[0].callback(
+      [{ target: slots[2], borderBoxSize: [{ inlineSize: 520, blockSize: 172 }], contentRect: { width: 520, height: 172 } }],
+      rowObservers[0],
+    );
+    assert.equal(offsetHeightReads, 0);
+    setRailTransitioning(token, false);
+    await wait(35);
+    assert.equal(getRowHeight(sid, "r3"), 172, "dirty slot height updates after rail motion settles");
+  } finally {
+    setCanvasDragFlag(false);
+    setRailTransitioning(token, false);
+    if (origOffsetHeight) Object.defineProperty(window.HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    else delete window.HTMLElement.prototype.offsetHeight;
+    await view.unmount();
+  }
+});
+
+test("useHistoryWindow skips scrollHeight/anchor layout reads on scroll during railsMoving() and canvasPanesMoving() and syncs once on settle", async () => {
+  const token = Symbol("history-window-motion");
+  let areaEl;
+  let layoutReads = 0;
+
+  function Host() {
+    const areaRef = useRef(null);
+    useHistoryWindow("s-history-motion", true, areaRef, "s-history-motion");
+    return h(
+      "div",
+      { id: "historyAreaTest", ref: (el) => { areaRef.current = el; areaEl = el; } },
+      h("div", { "data-msg-slot": "h1" }, "row 1"),
+      h("div", { "data-msg-slot": "h2" }, "row 2"),
+    );
+  }
+
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  const view = await render(h(Host));
+  try {
+    // Allow useHistoryWindow's async init to attach its scroll listener.
+    await view.act(async () => { await wait(20); });
+
+    Object.defineProperties(areaEl, {
+      scrollHeight: { configurable: true, get: () => { layoutReads += 1; return 2000; } },
+      scrollTop: { configurable: true, get: () => { layoutReads += 1; return 200; } },
+      clientHeight: { configurable: true, get: () => { layoutReads += 1; return 600; } },
+    });
+    window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+      if (this === areaEl || this.hasAttribute?.("data-msg-slot")) layoutReads += 1;
+      return { top: 0, bottom: 200, left: 0, right: 800, width: 800, height: 200 };
+    };
+
+    // 1. During canvasPanesMoving() (split-pane drag/animation), scroll events perform 0 layout reads.
+    layoutReads = 0;
+    setCanvasDragFlag(true);
+    for (let i = 0; i < 6; i += 1) {
+      areaEl.dispatchEvent(new window.Event("scroll"));
+    }
+    await view.act(async () => { await wait(30); });
+    assert.equal(layoutReads, 0, "useHistoryWindow performs 0 scrollHeight/rect reads during canvasPanesMoving()");
+
+    // Settling runs 1 clean anchor sync.
+    setCanvasDragFlag(false);
+    await view.act(async () => { await wait(30); });
+    assert.ok(layoutReads > 0, "useHistoryWindow syncs anchor once after canvas motion settles");
+
+    // 2. Same zero-read guarantee during railsMoving().
+    layoutReads = 0;
+    setRailTransitioning(token, true);
+    for (let i = 0; i < 6; i += 1) {
+      areaEl.dispatchEvent(new window.Event("scroll"));
+    }
+    await view.act(async () => { await wait(30); });
+    assert.equal(layoutReads, 0, "useHistoryWindow performs 0 layout reads during railsMoving()");
+
+    setRailTransitioning(token, false);
+    await view.act(async () => { await wait(30); });
+    assert.ok(layoutReads > 0, "useHistoryWindow syncs anchor once after rail motion settles");
+  } finally {
+    setCanvasDragFlag(false);
+    setRailTransitioning(token, false);
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    await view.unmount();
+  }
+});
+
+test("overlay scrollbars pause forced getBoundingClientRect reads during canvasPanesMoving() (including queued rAF) and flush cleanly on settle", async () => {
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  let rectReads = 0;
+  Object.defineProperties(box, {
+    scrollHeight: { configurable: true, get: () => 1200 },
+    clientHeight: { configurable: true, get: () => 300 },
+    scrollWidth: { configurable: true, get: () => 400 },
+    clientWidth: { configurable: true, get: () => 400 },
+    scrollTop: { configurable: true, value: 0, writable: true },
+  });
+  box.getBoundingClientRect = () => {
+    rectReads += 1;
+    return { top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 };
+  };
+  const origGCS = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = window.getComputedStyle = () => ({
+    borderTopRightRadius: "0", borderBottomRightRadius: "0", zIndex: "auto", position: "static", display: "block",
+  });
+
+  const detach = attachOverlayScrollbar(box);
+  try {
+    // Let thumb become visible at rest.
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(30);
+    rectReads = 0;
+
+    // Queue a rAF via scroll, then enter canvas drag BEFORE that rAF fires: frame() must bail with 0 reads!
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    setCanvasDragFlag(true);
+    for (let i = 0; i < 5; i += 1) {
+      box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+      box.dispatchEvent(new window.Event("overlay-scrollbar:measure"));
+    }
+    await wait(35);
+    assert.equal(rectReads, 0, "scrollbar performs 0 getBoundingClientRect reads during canvas drag (even if rAF was already queued)");
+
+    // Transition into canvas animation before releasing drag: still 0 reads until BOTH end.
+    setCanvasAnimating(true);
+    setCanvasDragFlag(false);
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(35);
+    assert.equal(rectReads, 0, "scrollbar stays paused while canvas animation is still active");
+
+    // Once canvas motion finishes completely, scrollbar flushes a single settle measurement.
+    setCanvasAnimating(false);
+    await wait(160);
+    assert.ok(rectReads > 0, "scrollbar flushes a settle measurement once canvas motion ends");
+  } finally {
+    setCanvasDragFlag(false);
+    setCanvasAnimating(false);
+    detach();
+    box.remove();
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+  }
+});
+
+test("FileBreadcrumb reads width strictly from post-layout ResizeObserver, caches segment widths across paths, and performs zero DOM reads or rAF flushes on warm tab reveals", async () => {
+  const segWidths = { Repo: 36, apps: 40, web: 36, components: 84, files: 44, "index.tsx": 68, docs: 36, "guide.md": 62 };
+  let clientWidthReads = 0;
+  let rectReads = 0;
+  let rafCalls = 0;
+
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  const origClientWidth = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, "clientWidth");
+  const origRaf = globalThis.requestAnimationFrame;
+  window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this.tagName === "SPAN" && Object.hasOwn(segWidths, this.textContent)) {
+      rectReads += 1;
+      const w = segWidths[this.textContent];
+      return { left: 0, right: w, width: w, top: 0, bottom: 18, height: 18 };
+    }
+    return origRect.call(this);
+  };
+  Object.defineProperty(window.HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get() {
+      if (this.tagName === "NAV") clientWidthReads += 1;
+      return 600;
+    },
+  });
+  globalThis.requestAnimationFrame = window.requestAnimationFrame = (cb) => {
+    rafCalls += 1;
+    return origRaf(cb);
+  };
+
+  const fireEntry = (target, width) => {
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(target)) {
+        obs.callback([{ target, contentRect: { width, height: 24, left: 0, top: 0, right: width, bottom: 24 } }], obs);
+      }
+    }
+  };
+
+  const view = await render(
+    h(FileBreadcrumb, { root: "Repo", path: "apps/web/components/files/index.tsx", onLocate: () => {} }),
+  );
+  try {
+    const nav = view.container.querySelector("nav");
+    const measure = nav.querySelector('[aria-hidden="true"]');
+    // 1. Mount itself performs ZERO DOM reads and schedules ZERO rAFs!
+    assert.equal(clientWidthReads, 0, "mount never reads nav.clientWidth");
+    assert.equal(rectReads, 0, "mount never reads getBoundingClientRect synchronously");
+    assert.equal(rafCalls, 0, "FileBreadcrumb never schedules rAF layout reads");
+
+    // 2. Post-layout ResizeObserver delivers container width -> 0 clientWidth reads, 0 rAFs, measures 6 segments once.
+    await view.act(async () => { fireEntry(nav, 600); });
+    assert.equal(clientWidthReads, 0, "FileBreadcrumb reads entry.contentRect.width instead of forcing nav.clientWidth");
+    assert.equal(rectReads, 6, "segment widths measured exactly once for path A");
+    assert.equal(rafCalls, 0, "zero rAF calls");
+    assert.equal(view.container.querySelectorAll("nav button").length, 6, "all segments fit at 600px");
+
+    // 3. Warm tab hide (width: 0) -> reveal (width: 600) cycles: ZERO clientWidth, ZERO getBoundingClientRect, ZERO rAF!
+    clientWidthReads = 0;
+    rectReads = 0;
+    rafCalls = 0;
+    for (let i = 0; i < 4; i += 1) {
+      await view.act(async () => {
+        fireEntry(nav, 0);
+        fireEntry(nav, 600);
+      });
+    }
+    assert.equal(clientWidthReads, 0, "hidden/warm-reveal cycles perform 0 nav.clientWidth reads");
+    assert.equal(rectReads, 0, "hidden/warm-reveal cycles reuse cached segment widths with 0 getBoundingClientRect reads");
+    assert.equal(rafCalls, 0, "warm reveals schedule 0 rAF layout flushes");
+
+    // 4. Switch to path B (cold: measures once on post-layout measureRef observer), then switch back to path A (warm: ZERO reads!).
+    await view.rerender(h(FileBreadcrumb, { root: "Repo", path: "docs/guide.md", onLocate: () => {} }));
+    assert.equal(rectReads, 0, "path change defers measurement off commit onto post-layout ResizeObserver");
+    await view.act(async () => { fireEntry(measure, 140); });
+    assert.equal(rectReads, 3, "path B measured once post-layout (Repo, docs, guide.md)");
+    assert.equal(clientWidthReads, 0, "path B reuses cached container width with 0 clientWidth reads");
+
+    rectReads = 0;
+    clientWidthReads = 0;
+    rafCalls = 0;
+    await view.rerender(h(FileBreadcrumb, { root: "Repo", path: "apps/web/components/files/index.tsx", onLocate: () => {} }));
+    await view.rerender(h(FileBreadcrumb, { root: "Repo", path: "docs/guide.md", onLocate: () => {} }));
+    await view.rerender(h(FileBreadcrumb, { root: "Repo", path: "apps/web/components/files/index.tsx", onLocate: () => {} }));
+    assert.equal(clientWidthReads, 0, "warm multi-path tab switches perform 0 clientWidth reads");
+    assert.equal(rectReads, 0, "warm multi-path tab switches reuse cached segment widths with 0 getBoundingClientRect reads");
+    assert.equal(rafCalls, 0, "warm multi-path tab switches schedule 0 rAFs");
+
+    // 5. Resizing to a narrower width recomputes truncation from cached segment widths with ZERO DOM reads!
+    await view.act(async () => { fireEntry(nav, 240); });
+    assert.equal(clientWidthReads, 0, "resize uses entry.contentRect.width with 0 clientWidth reads");
+    assert.equal(rectReads, 0, "resize reuses cached segment widths with 0 getBoundingClientRect reads");
+    assert.equal(rafCalls, 0, "resize schedules 0 rAFs");
+    assert.ok(view.container.querySelector('button[aria-label="Parent folders"]'), "narrower width still collapses ancestors cleanly");
+  } finally {
+    globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    if (origClientWidth) Object.defineProperty(window.HTMLElement.prototype, "clientWidth", origClientWidth);
+    else delete window.HTMLElement.prototype.clientWidth;
+    await view.unmount();
+  }
+});
+
+test("useChatAreaStick defers arrival/un-hide snap out of useLayoutEffect onto pre-paint ResizeObserver with zero commit-phase forced layout reads", async () => {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  const frames = new Map();
+  let nextId = 1;
+  globalThis.requestAnimationFrame = window.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+
+  let areaEl;
+  let msgsEl;
+  let layoutReads = 0;
+  let scrollWrites = 0;
+  let scrollHeight = 2400;
+  let scrollTop = 0;
+
+  function Host({ id, visible }) {
+    const areaRef = useRef(null);
+    const colRef = useRef(null);
+    useChatAreaStick(id, "m_last", visible, { sessionId: id, areaRef, columnRef: colRef });
+    return h(
+      "div",
+      {
+        ref: (el) => {
+          areaRef.current = el;
+          areaEl = el;
+          if (el && !Object.getOwnPropertyDescriptor(el, "scrollHeight")) {
+            Object.defineProperties(el, {
+              scrollHeight: { configurable: true, get: () => { layoutReads += 1; return scrollHeight; } },
+              clientHeight: { configurable: true, get: () => { layoutReads += 1; return 600; } },
+              clientWidth: { configurable: true, get: () => { layoutReads += 1; return 900; } },
+              scrollTop: {
+                configurable: true,
+                get: () => scrollTop,
+                set: (v) => { scrollWrites += 1; scrollTop = Math.max(0, Math.min(scrollHeight - 600, v)); },
+              },
+            });
+          }
+        },
+      },
+      h("div", { ref: (el) => { colRef.current = el; msgsEl = el; } }),
+    );
+  }
+
+  const view = await render(h(Host, { id: "s-unhide-a", visible: true }));
+  try {
+    // 1. Initial mount commit performed ZERO synchronous scrollHeight/clientHeight reads inside useLayoutEffect!
+    assert.equal(layoutReads, 0, "initial arrival defers snap off useLayoutEffect commit");
+    assert.equal(scrollWrites, 0);
+    assert.equal(frames.size, 1, "fallback rAF queued in case ResizeObserver does not fire");
+
+    // Pre-paint ResizeObserver fires on clean layout, cancels fallback rAF, and snaps cleanly to bottom (2400 - 600 = 1800).
+    setRect(areaEl, { width: 900, height: 600 });
+    setRect(msgsEl, { width: 900, height: 2400 });
+    await view.act(async () => { resizeObservers.trigger(msgsEl); });
+    assert.equal(scrollTop, 1800, "pre-paint ResizeObserver lands chat cleanly at latest");
+    assert.equal(frames.size, 0, "pre-paint ResizeObserver cancels redundant fallback rAF");
+
+    // 2. Switching to a File tab (visible: false) and back (visible: true): ZERO forced layout reads in useLayoutEffect!
+    await view.rerender(h(Host, { id: "s-unhide-a", visible: false }));
+    layoutReads = 0;
+    scrollWrites = 0;
+    await view.rerender(h(Host, { id: "s-unhide-a", visible: true }));
+    assert.equal(layoutReads, 0, "un-hiding chat tab performs 0 forced layout reads in useLayoutEffect");
+
+    // If scrollTop was already preserved at 1800 when ResizeObserver fires, snapToLatest skips redundant scrollTop write!
+    await view.act(async () => { resizeObservers.trigger(msgsEl); });
+    assert.equal(scrollWrites, 0, "already-at-bottom scroller skips redundant scrollTop write on warm reveal");
+
+    // If scrollTop was reset to 0 while hidden, fallback rAF still snaps cleanly to 1800 even without ResizeObserver.
+    await view.rerender(h(Host, { id: "s-unhide-a", visible: false }));
+    scrollTop = 0;
+    layoutReads = 0;
+    scrollWrites = 0;
+    await view.rerender(h(Host, { id: "s-unhide-a", visible: true }));
+    assert.equal(layoutReads, 0, "no synchronous layout read during commit");
+    // Synthetic scroll events or 0px hidden ResizeObserver ticks before arrival snap fire 0 layout reads.
+    areaEl.dispatchEvent(new window.Event("scroll"));
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(areaEl)) {
+        obs.callback([{ target: areaEl, borderBoxSize: [{ inlineSize: 900, blockSize: 0 }], contentRect: { width: 900, height: 0 } }], obs);
+      }
+    }
+    assert.equal(layoutReads, 0, "synthetic scroll and 0px hidden area ResizeObserver perform 0 layout reads before arrival snap");
+    assert.equal(frames.size, 1);
+    await view.act(async () => {
+      for (const cb of [...frames.values()]) cb(performance.now());
+      frames.clear();
+    });
+    assert.equal(scrollTop, 1800, "fallback rAF guarantees landing at latest when ResizeObserver does not fire");
+    assert.equal(scrollWrites, 1);
+  } finally {
+    globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = window.cancelAnimationFrame = origCancel;
+    await view.unmount();
+  }
+});
+
+test("overlay scrollbars skip hidden/0x0 panes, unchanged-size warm reveals, and hidden-thumb mutations, and defer hidden settlement post-paint", async () => {
+  const pane = document.createElement("div");
+  const box = document.createElement("div");
+  pane.appendChild(box);
+  document.body.appendChild(pane);
+
+  let layoutReads = 0;
+  Object.defineProperties(box, {
+    scrollHeight: { configurable: true, get: () => { layoutReads += 1; return 1200; } },
+    clientHeight: { configurable: true, get: () => { layoutReads += 1; return 300; } },
+    scrollWidth: { configurable: true, get: () => { layoutReads += 1; return 400; } },
+    clientWidth: { configurable: true, get: () => { layoutReads += 1; return 400; } },
+    scrollTop: { configurable: true, value: 0, writable: true },
+  });
+  box.getBoundingClientRect = () => {
+    layoutReads += 1;
+    return { top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 };
+  };
+  const origGCS = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = window.getComputedStyle = () => ({
+    borderTopRightRadius: "0", borderBottomRightRadius: "0", zIndex: "auto", position: "static", display: "block",
+  });
+
+  const fireBoxResize = (width, height) => {
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(box)) {
+        obs.callback([{ target: box, contentRect: { width, height, left: 0, top: 0, right: width, bottom: height } }], obs);
+      }
+    }
+  };
+
+  const detach = attachOverlayScrollbar(box);
+  try {
+    // Seed initial size and let a real scroll reveal the thumb at rest.
+    fireBoxResize(400, 300);
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(25);
+    const thumb = document.querySelector(".overlay-thumb");
+    assert.ok(thumb?.classList.contains("visible"), "real scroll shows thumb");
+
+    // 1. Hiding the pane via data-file-pane-hidden immediately hides thumb and blocks all layout reads.
+    layoutReads = 0;
+    pane.setAttribute("data-file-pane-hidden", "");
+    fireBoxResize(400, 300);
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    box.dispatchEvent(new window.Event("overlay-scrollbar:measure"));
+    box.appendChild(document.createElement("span"));
+    await wait(160);
+    assert.equal(layoutReads, 0, "hidden [data-file-pane-hidden] pane performs 0 scrollbar layout reads");
+    assert.equal(thumb.classList.contains("visible"), false, "thumb hides immediately when pane hides");
+    assert.equal(thumb.style.display, "none");
+
+    // 2. Warm reveal at identical dimensions (400x300) performs 0 layout reads.
+    pane.removeAttribute("data-file-pane-hidden");
+    fireBoxResize(400, 300);
+    await wait(160);
+    assert.equal(layoutReads, 0, "unchanged-size warm tab reveal performs 0 layout reads");
+
+    // 3. DOM mutations while thumb is hidden perform 0 layout reads.
+    box.appendChild(document.createElement("div"));
+    box.appendChild(document.createElement("div"));
+    await wait(160);
+    assert.equal(layoutReads, 0, "MutationObserver skips re-measuring while thumb is hidden");
+
+    // 4. Hiding via content-visibility: hidden and revealing WITHOUT ResizeObserver still allows next scroll to show thumb.
+    pane.style.contentVisibility = "hidden";
+    fireBoxResize(400, 300);
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(25);
+    assert.equal(layoutReads, 0, "content-visibility: hidden pane performs 0 layout reads");
+    pane.style.contentVisibility = "";
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(25);
+    assert.ok(layoutReads > 0 && thumb.classList.contains("visible"), "scroll immediately shows thumb after content-visibility reveal without ResizeObserver");
+
+    // 5. 0x0 ResizeObserver entry hides thumb and blocks reads until non-zero size returns.
+    layoutReads = 0;
+    fireBoxResize(0, 0);
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    box.dispatchEvent(new window.Event("overlay-scrollbar:measure"));
+    await wait(160);
+    assert.equal(layoutReads, 0, "0x0 box performs 0 layout reads");
+    assert.equal(thumb.style.display, "none");
+
+    // 6. Hidden-thumb settlement defers post-paint (not synchronous on the first rAF tick).
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    const frames = new Map();
+    let nextId = 1;
+    globalThis.requestAnimationFrame = window.requestAnimationFrame = (cb) => {
+      const id = nextId++;
+      frames.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = window.cancelAnimationFrame = (id) => {
+      frames.delete(id);
+    };
+    try {
+      layoutReads = 0;
+      fireBoxResize(460, 320); // real size change while thumb is hidden -> 120ms idleTimer -> afterNextPaint
+      await wait(140);
+      assert.equal(layoutReads, 0, "hidden settlement waits for rAF + post-paint before reading layout");
+      assert.equal(frames.size, 1, "afterNextPaint queued one rAF");
+      for (const cb of [...frames.values()]) cb(performance.now());
+      frames.clear();
+      assert.equal(layoutReads, 0, "first rAF tick schedules post-paint task instead of forcing pre-paint layout");
+      await wait(10);
+      assert.ok(layoutReads > 0, "post-paint task completes hidden-thumb placement cleanly");
+    } finally {
+      globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = window.cancelAnimationFrame = origCancel;
+    }
+  } finally {
+    detach();
+    pane.remove();
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+  }
+});
+
+test("MessageRail defers mount/switch sync post-paint, skips hidden panes and bottom-parked rect reads, batches fit() before writes, and keeps ResizeObserver across chat switches", async () => {
+  const makeSession = (sid, ids) => {
+    const rows = {};
+    const order = [];
+    for (const id of ids) {
+      rows[id] = { id, role: "user", content: `prompt ${id}` };
+      rows[`${id}_a`] = { id: `${id}_a`, role: "assistant", content: `reply ${id}`, status: "done" };
+      order.push(id, `${id}_a`);
+    }
+    return { rows, order };
+  };
+  const sA = makeSession("s-o3-a", ["a1", "a2", "a3"]);
+  const sB = makeSession("s-o3-b", ["b1", "b2", "b3", "b4"]);
+  useSessionStore.setState({
+    currentSessionId: "s-o3-a",
+    rowsByView: { "s-o3-a": sA.rows, "s-o3-b": sB.rows },
+    messageOrder: { "s-o3-a": sA.order, "s-o3-b": sB.order },
+  });
+
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  const frames = new Map();
+  let nextId = 1;
+  globalThis.requestAnimationFrame = window.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+
+  let paneEl;
+  let areaEl;
+  let iaEl;
+  let areaLayoutReads = 0;
+  let rectReads = 0;
+  const fitOps = [];
+  let areaScrollTop = 1000;
+  const areaScrollHeight = 1600;
+
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this === areaEl) {
+      areaLayoutReads += 1;
+      rectReads += 1;
+      fitOps.push("read:areaRect");
+      return { top: 40, bottom: 640, left: 0, right: 900, width: 900, height: 600 };
+    }
+    if (this === iaEl) {
+      rectReads += 1;
+      fitOps.push("read:iaRect");
+      return { top: 540, bottom: 620, left: 0, right: 900, width: 900, height: 80 };
+    }
+    if (this.hasAttribute?.("data-msg-id")) {
+      areaLayoutReads += 1;
+      rectReads += 1;
+      return { top: 100, bottom: 200, left: 0, right: 800, width: 800, height: 100 };
+    }
+    return origRect.call(this);
+  };
+
+  function Host({ sid }) {
+    const areaRef = useRef(null);
+    const containerRef = useRef(null);
+    const ids = sid === "s-o3-a" ? ["a1", "a2", "a3"] : ["b1", "b2", "b3", "b4"];
+    return h(
+      "div",
+      { className: "center-pane-chat", ref: (el) => { paneEl = el; } },
+      h(
+        "div",
+        {
+          id: "o3ChatArea",
+          ref: (el) => {
+            areaRef.current = el;
+            areaEl = el;
+            if (el && !Object.getOwnPropertyDescriptor(el, "scrollHeight")) {
+              Object.defineProperties(el, {
+                clientHeight: { configurable: true, get: () => { areaLayoutReads += 1; return 600; } },
+                scrollHeight: { configurable: true, get: () => { areaLayoutReads += 1; return areaScrollHeight; } },
+                scrollTop: { configurable: true, get: () => { areaLayoutReads += 1; return areaScrollTop; } },
+              });
+            }
+          },
+        },
+        h(MessageRail, { sessionId: sid, areaRef, containerRef }),
+        h(
+          "div",
+          { ref: (el) => { containerRef.current = el; }, id: "o3ChatMessages" },
+          ids.map((id) => h("div", { key: id, "data-msg-id": id }, id)),
+        ),
+      ),
+      h("div", { className: "inputArea", ref: (el) => { iaEl = el; } }),
+    );
+  }
+
+  const observersBefore = new Set(resizeObservers.instances);
+  const view = await render(h(Host, { sid: "s-o3-a" }));
+  try {
+    // 1. Initial mount performs ZERO synchronous layout/rect reads (deferred via afterNextPaint + post-layout ResizeObserver).
+    assert.equal(areaLayoutReads, 0, "MessageRail mount performs 0 synchronous area layout reads");
+    assert.equal(rectReads, 0, "MessageRail mount performs 0 synchronous getBoundingClientRect reads");
+    const railObsA = [...resizeObservers.instances].filter((o) => !observersBefore.has(o) && o.targets.has(areaEl));
+    assert.equal(railObsA.length, 1, "one ResizeObserver attached to area/ia/rail");
+
+    // 2. Switching to another multi-message chat performs 0 synchronous layout reads and reuses the same ResizeObserver.
+    await view.rerender(h(Host, { sid: "s-o3-b" }));
+    assert.equal(areaLayoutReads, 0, "chat switch performs 0 synchronous layout reads");
+    assert.equal(rectReads, 0, "chat switch performs 0 synchronous rect reads");
+    const railObsB = [...resizeObservers.instances].filter((o) => !observersBefore.has(o) && o.targets.has(areaEl));
+    assert.equal(railObsB.length, 1, "switching between multi-message chats preserves ResizeObserver");
+    assert.equal(railObsB[0], railObsA[0], "exact same ResizeObserver instance is reused");
+
+    // 3. While hidden via content-visibility: hidden, flushing afterNextPaint + ResizeObserver performs 0 layout reads.
+    paneEl.style.contentVisibility = "hidden";
+    await view.act(async () => {
+      for (const cb of [...frames.values()]) cb(performance.now());
+      frames.clear();
+      await wait(10);
+    });
+    railObsB[0].callback([{ target: areaEl, contentRect: { width: 900, height: 600 } }], railObsB[0]);
+    assert.equal(areaLayoutReads, 0, "hidden .center-pane-chat performs 0 layout reads");
+    assert.equal(rectReads, 0, "hidden .center-pane-chat performs 0 rect reads");
+
+    // 4. Reveal and re-trigger chat switch while bottom-parked (1000 + 600 >= 1600 - 4):
+    //    highlights last message (b4) after paint with 0 getBoundingClientRect reads!
+    paneEl.style.contentVisibility = "";
+    await view.rerender(h(Host, { sid: "s-o3-a" }));
+    await view.rerender(h(Host, { sid: "s-o3-b" }));
+    assert.equal(areaLayoutReads, 0, "no synchronous reads before paint");
+    await view.act(async () => {
+      for (const cb of [...frames.values()]) cb(performance.now());
+      frames.clear();
+      await wait(10);
+    });
+    assert.equal(rectReads, 0, "bottom-parked post-paint sync skips area/message getBoundingClientRect");
+    const ticks = [...view.container.querySelectorAll(".msg-rail-dash")];
+    assert.equal(ticks[3].classList.contains("active"), true, "bottom-parked sync highlights last user message");
+
+    // 5. fit() triggered by post-layout ResizeObserver reads all geometry BEFORE writing rail.style.maxHeight,
+    //    and 0px hidden area ticks perform 0 reads.
+    const railEl = view.container.querySelector(".msg-rail");
+    Object.defineProperties(railEl, {
+      scrollTop: { configurable: true, get: () => { fitOps.push("read:railScrollTop"); return 0; } },
+      scrollHeight: { configurable: true, get: () => { fitOps.push("read:railScrollHeight"); return 600; } },
+      clientHeight: { configurable: true, get: () => { fitOps.push("read:railClientHeight"); return 300; } },
+    });
+    const rawRailStyle = railEl.style;
+    Object.defineProperty(railEl, "style", {
+      configurable: true,
+      value: new Proxy(rawRailStyle, {
+        get: (t, k) => t[k],
+        set: (t, k, v) => {
+          if (k === "maxHeight") fitOps.push("write:maxHeight");
+          t[k] = v;
+          return true;
+        },
+      }),
+    });
+
+    fitOps.length = 0;
+    railObsB[0].callback([{ target: areaEl, contentRect: { width: 900, height: 0 } }], railObsB[0]);
+    assert.equal(fitOps.length, 0, "0px area ResizeObserver entry skips fit()");
+
+    railObsB[0].callback([{ target: areaEl, contentRect: { width: 900, height: 600 } }], railObsB[0]);
+    const writeIdx = fitOps.indexOf("write:maxHeight");
+    assert.ok(writeIdx > 0, `fit() wrote maxHeight after geometry reads: ${fitOps.join(", ")}`);
+    const lastReadIdx = Math.max(
+      fitOps.lastIndexOf("read:areaRect"),
+      fitOps.lastIndexOf("read:iaRect"),
+      fitOps.lastIndexOf("read:railScrollTop"),
+      fitOps.lastIndexOf("read:railScrollHeight"),
+      fitOps.lastIndexOf("read:railClientHeight"),
+    );
+    assert.ok(writeIdx > lastReadIdx, `every geometry read must precede rail.style.maxHeight write: ${fitOps.join(", ")}`);
+    assert.equal(railEl.classList.contains("fade-bottom"), true, "fade-bottom computed without post-write clientHeight read");
+  } finally {
+    globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = window.cancelAnimationFrame = origCancel;
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
     await view.unmount();
   }
 });

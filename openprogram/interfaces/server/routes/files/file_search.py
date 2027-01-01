@@ -212,7 +212,7 @@ def register(app) -> None:
         })
 
     @app.get("/api/file-raw", dependencies=[Depends(refuse_outside_projects)])
-    def file_raw(path: str, session_id: str = "", text: bool = False):
+    def file_raw(request: Request, path: str, session_id: str = "", text: bool = False):
         """Raw bytes of an absolute path inside the attachment roots.
 
         Response headers mirror ``/files/raw``: untrusted bytes, so
@@ -232,10 +232,17 @@ def register(app) -> None:
             raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.is_file():
             raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
-        from .documents import disk_version
+        from .documents import _etag_matches, disk_version
+        version = disk_version(target)
+        etag = f'"{version}:t"' if (version and text) else (f'"{version}"' if version else "")
         headers = {"X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox",
-                   "Cache-Control": "no-store", "X-Document-Version": disk_version(target)}
+                   "Cache-Control": "no-store", "X-Document-Version": version,
+                   "Accept-Ranges": "bytes"}
+        if etag:
+            headers["ETag"] = etag
+            if _etag_matches(request.headers.get("if-none-match", ""), etag):
+                return Response(status_code=304, headers=headers)
         from openprogram.state.store.document_history import MAX_BYTES
         if text and target.stat().st_size <= MAX_BYTES:
             from .documents import shown

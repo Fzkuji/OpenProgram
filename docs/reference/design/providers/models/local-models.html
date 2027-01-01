@@ -6,10 +6,10 @@
 <table class="stack">
 <thead><tr><th scope="col">Preset</th><th scope="col">Default</th><th scope="col">Notes</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">localhost:11434/v1</code></td><td>Installed model identifiers. Native management APIs excluded.</td></tr>
-<tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/openai-compat">LM Studio</a></th><td><code translate="no">localhost:1234/v1</code></td><td>Models and streaming chat</td></tr>
-<tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">localhost:8000/v1</code></td><td>Optional server API key</td></tr>
-<tr><th scope="row">llama.cpp, generic endpoint</th><td>Configured address</td><td>Resolved offline</td></tr>
+<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">localhost:11434/v1</code></td><td>Model list plus native show introspection (<code translate="no">vision</code>, <code translate="no">thinking</code>, <code translate="no">tools</code>, <code translate="no">num_ctx</code>). Honors <code translate="no">OLLAMA_BASE_URL</code> / <code translate="no">OLLAMA_HOST</code>.</td></tr>
+<tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/openai-compat">LM Studio</a></th><td><code translate="no">localhost:1234/v1</code></td><td>Models, v0 metadata enrichment (<code translate="no">vlm</code>, <code translate="no">loaded_context_length</code>), and streaming chat</td></tr>
+<tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">localhost:8000/v1</code></td><td><code translate="no">max_model_len</code> extraction and optional server API key</td></tr>
+<tr><th scope="row">llama.cpp, generic endpoint</th><td>Configured address</td><td>Resolved offline; enriches llama.cpp from <code translate="no">/props</code>; custom local servers may select <code translate="no">openai-completions</code> or <code translate="no">anthropic-messages</code></td></tr>
 </tbody>
 </table>
 
@@ -27,7 +27,8 @@
 <tr><th scope="row">Enablement</th><td>Persisted through the existing provider and model registry</td></tr>
 <tr><th scope="row">Settings</th><td>Address, optional accounts, connectivity, discovery, manual model IDs and limits</td></tr>
 <tr><th scope="row">Errors</th><td>Invalid URLs, missing servers, HTTP failures and non-JSON replies are reported as actionable failures</td></tr>
-<tr><th scope="row">Compatibility</th><td>Conservative OpenAI compatibility settings</td></tr>
+<tr><th scope="row">Compatibility</th><td>Local OpenAI-compatible providers use <code translate="no">max_tokens</code> (not <code translate="no">max_completion_tokens</code>), default to non-strict tool schemas unless <code translate="no">OPENPROGRAM_STRICT_TOOLS=1</code>, stream inline <code translate="no">&lt;think&gt;</code>/<code translate="no">&lt;thought&gt;</code> tags alongside structured reasoning fields, and default unknown limits to 32,768 / 8,192.</td></tr>
+<tr><th scope="row">Proxy bypass</th><td>Loopback, private RFC1918 LAN, <code translate="no">.local</code>, and Tailscale <code translate="no">100.64.0.0/10</code> targets bypass ambient HTTP proxies automatically.</td></tr>
 </tbody>
 </table>
 
@@ -76,4 +77,4 @@
 
 <p>Inference against a real locally deployed model has not been exercised end to end; it needs an operator-provided server.</p>
 
-<p>The setting is set from the CLI (<code translate="no">openprogram providers local-server</code>) and the provider config route (<code translate="no">server_autostart</code>, <code translate="no">server_command</code>). The Web provider panel has no control for it yet.</p>
+<p>The setting is set from the CLI (<code translate="no">openprogram providers local-server</code>) and the provider config route (<code translate="no">server_autostart</code>, <code translate="no">server_command</code>, <code translate="no">server_loopback</code>, <code translate="no">server_running</code>).</p>

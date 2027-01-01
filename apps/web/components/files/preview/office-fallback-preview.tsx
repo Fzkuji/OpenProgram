@@ -72,37 +72,58 @@ function Removed({ changes, at }: { changes?: DocumentChanges; at: string }) {
 /** The class and the mark of a place that a change left different. */
 const changedAt = (changes: DocumentChanges | undefined, at: string) => changes?.before.has(at) || changes?.looks.has(at) ? { "data-changed": "", className: placeStyles.changed } : undefined;
 
-function Blocks({ blocks, list, changes }: { blocks: OfficeBlock[]; /** The name of the blocks in the changes' keys. */ list: string; changes?: DocumentChanges }) {
-  const { text } = useTranslation();
+const DOCX_CHUNK_THRESHOLD = 40;
+const DOCX_CHUNK_SIZE = 25;
+const XLSX_CHUNK_THRESHOLD = 60;
+const XLSX_CHUNK_SIZE = 50;
+const PPTX_VIRTUALIZE_THRESHOLD = 8;
+
+function renderBlock(block: OfficeBlock, index: number, list: string, changes: DocumentChanges | undefined, text: ReturnType<typeof useTranslation>["text"]) {
   const place = (value: string | undefined) => value ? { "data-pick": value } : undefined;
-  return <>{blocks.map((block, index) => {
-    const at = blockKey(list, index);
-    const changed = changedAt(changes, at);
-    const gone = changes?.removed.has(at) ? <Removed key={`${index}-gone`} changes={changes} at={at} /> : null;
-    if (block.type === "table") {
-      return [gone, <div key={index} {...changed} className={cn("overflow-x-auto", changed?.className)}>
-        <table className={TABLE}><tbody>{block.rows.map((row, number) => <tr key={number}>
-          {row.map((cell, column) => {
-            const inTable = blockKey(list, index, number, column);
-            const cellChanged = changedAt(changes, inTable);
-            return <td key={column} {...place(block.places?.[number]?.[column])} {...cellChanged} className={cn(CELL, cellChanged?.className)}>
-              {localizedMarks(cell, text)}<Was changes={changes} at={inTable} /></td>;
-          })}
-        </tr>)}</tbody></table>
-      </div>];
+  const at = blockKey(list, index);
+  const changed = changedAt(changes, at);
+  const gone = changes?.removed.has(at) ? <Removed key={`${index}-gone`} changes={changes} at={at} /> : null;
+  if (block.type === "table") {
+    return [gone, <div key={index} {...changed} className={cn("overflow-x-auto", changed?.className)}>
+      <table className={TABLE}><tbody>{block.rows.map((row, number) => <tr key={number}>
+        {row.map((cell, column) => {
+          const inTable = blockKey(list, index, number, column);
+          const cellChanged = changedAt(changes, inTable);
+          return <td key={column} {...place(block.places?.[number]?.[column])} {...cellChanged} className={cn(CELL, cellChanged?.className)}>
+            {localizedMarks(cell, text)}<Was changes={changes} at={inTable} /></td>;
+        })}
+      </tr>)}</tbody></table>
+    </div>];
+  }
+  if (block.type === "chart") return [gone, <div key={index} {...changed}><ChartTable chart={block.chart} /></div>];
+  if (block.type === "heading") {
+    const Tag = (["h2", "h3", "h4"] as const)[Math.min(block.level ?? 1, 3) - 1]!;
+    return [gone, <Tag key={index} {...place(block.place)} {...changed} className={cn("pt-2 font-semibold text-(--text-bright)", (block.level ?? 1) === 1 ? "text-fs-lg" : "text-fs-md", changed?.className)}>
+      {block.text}<Was changes={changes} at={at} /></Tag>];
+  }
+  return [gone, <p key={index} {...place(block.place)} {...changed} className={cn("flex gap-2 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]", changed?.className)}
+    style={block.indent ? { paddingInlineStart: `${block.indent * 1.25}rem` } : undefined}>
+    {block.label ? <span className="shrink-0 text-(--text-muted)">{block.label === "-" ? "•" : block.label}</span> : null}
+    <span className="min-w-0">{localizedMarks(block.text, text)}<Was changes={changes} at={at} /></span>
+  </p>];
+}
+
+function Blocks({ blocks, list, changes, chunked = false }: { blocks: OfficeBlock[]; /** The name of the blocks in the changes' keys. */ list: string; changes?: DocumentChanges; chunked?: boolean }) {
+  const { text } = useTranslation();
+  if (chunked && blocks.length > DOCX_CHUNK_THRESHOLD) {
+    const groups: React.ReactNode[] = [];
+    for (let start = 0; start < blocks.length; start += DOCX_CHUNK_SIZE) {
+      const end = Math.min(blocks.length, start + DOCX_CHUNK_SIZE);
+      const count = end - start;
+      groups.push(
+        <div key={`chunk-${start}`} className="space-y-3" style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${count * 32}px` }}>
+          {blocks.slice(start, end).map((block, offset) => renderBlock(block, start + offset, list, changes, text))}
+        </div>,
+      );
     }
-    if (block.type === "chart") return [gone, <div key={index} {...changed}><ChartTable chart={block.chart} /></div>];
-    if (block.type === "heading") {
-      const Tag = (["h2", "h3", "h4"] as const)[Math.min(block.level ?? 1, 3) - 1]!;
-      return [gone, <Tag key={index} {...place(block.place)} {...changed} className={cn("pt-2 font-semibold text-(--text-bright)", (block.level ?? 1) === 1 ? "text-fs-lg" : "text-fs-md", changed?.className)}>
-        {block.text}<Was changes={changes} at={at} /></Tag>];
-    }
-    return [gone, <p key={index} {...place(block.place)} {...changed} className={cn("flex gap-2 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]", changed?.className)}
-      style={block.indent ? { paddingInlineStart: `${block.indent * 1.25}rem` } : undefined}>
-      {block.label ? <span className="shrink-0 text-(--text-muted)">{block.label === "-" ? "•" : block.label}</span> : null}
-      <span className="min-w-0">{localizedMarks(block.text, text)}<Was changes={changes} at={at} /></span>
-    </p>];
-  })}<Removed changes={changes} at={`end:${list}`} /></>;
+    return <>{groups}<Removed changes={changes} at={`end:${list}`} /></>;
+  }
+  return <>{blocks.map((block, index) => renderBlock(block, index, list, changes, text))}<Removed changes={changes} at={`end:${list}`} /></>;
 }
 
 function SheetTable({ sheet, formulas, changes }: { sheet: OfficeSheet; formulas: boolean; changes?: DocumentChanges }) {
@@ -111,30 +132,44 @@ function SheetTable({ sheet, formulas, changes }: { sheet: OfficeSheet; formulas
   // A sheet may be a chart alone, which is described below.
   if (rows.length === 0) return sheet.charts.length ? null : <Note>{text("Empty sheet.", "空工作表。")}</Note>;
   const head = "border border-(--border-light) bg-(--bg-secondary) px-2 py-1 font-normal text-(--text-muted)";
+  const renderRow = (row: (typeof rows)[number]) => row.gap
+    ? <tr key={`gap-${row.number}`}><td colSpan={columns + 1} className={cn(head, "text-center")}>
+      {text(`${row.gap} empty rows`, `${row.gap} 个空行`)}</td></tr>
+    : [changes?.removed.has(cellKey(sheet.name, row.number, 0)) ? <tr key={`${row.number}-gone`}><td colSpan={columns + 1} className={CELL}><Removed changes={changes} at={cellKey(sheet.name, row.number, 0)} /></td></tr> : null,
+    <tr key={row.number} data-row={row.number}>
+      <th scope="row" className={cn(head, "text-right")}>{row.number}</th>
+      {row.cells.map((cell) => {
+        const at = cellKey(sheet.name, row.number, cell.column);
+        const changed = changedAt(changes, at);
+        return <td key={cell.column} colSpan={cell.columns} rowSpan={cell.rows} data-pick={`${row.number}:${cell.column}`} data-tip={cell.formula ? `=${cell.formula}` : undefined} {...changed}
+          className={cn(CELL, NUMBER.test(cell.text) && !(formulas && cell.formula) && "text-right", cell.columns && cell.columns > 1 && "text-center", changed?.className)}>
+          {cell.formula && (formulas || !cell.text) ? <span className={formulas ? undefined : "text-(--text-muted)"}>={cell.formula}</span> : cell.text}
+          <Was changes={changes} at={at} />
+        </td>;
+      })}
+    </tr>];
+  const bodies: React.ReactNode[] = [];
+  if (rows.length > XLSX_CHUNK_THRESHOLD) {
+    for (let start = 0; start < rows.length; start += XLSX_CHUNK_SIZE) {
+      const slice = rows.slice(start, start + XLSX_CHUNK_SIZE);
+      bodies.push(
+        <tbody key={`rows-${start}`} style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${slice.length * 28}px` }}>
+          {slice.map(renderRow)}
+        </tbody>,
+      );
+    }
+  } else {
+    bodies.push(<tbody key="rows-0">{rows.map(renderRow)}</tbody>);
+  }
   return <table className={TABLE}>
     <thead><tr><td className={head} />{Array.from({ length: columns }, (_, column) => <th key={column} scope="col" className={cn(head, "text-center")}>{columnName(column + 1)}</th>)}</tr></thead>
-    <tbody>{rows.map((row) => row.gap
-      ? <tr key={`gap-${row.number}`}><td colSpan={columns + 1} className={cn(head, "text-center")}>
-        {text(`${row.gap} empty rows`, `${row.gap} 个空行`)}</td></tr>
-      : [changes?.removed.has(cellKey(sheet.name, row.number, 0)) ? <tr key={`${row.number}-gone`}><td colSpan={columns + 1} className={CELL}><Removed changes={changes} at={cellKey(sheet.name, row.number, 0)} /></td></tr> : null,
-      <tr key={row.number} data-row={row.number}>
-        <th scope="row" className={cn(head, "text-right")}>{row.number}</th>
-        {row.cells.map((cell) => {
-          const at = cellKey(sheet.name, row.number, cell.column);
-          const changed = changedAt(changes, at);
-          return <td key={cell.column} colSpan={cell.columns} rowSpan={cell.rows} data-pick={`${row.number}:${cell.column}`} data-tip={cell.formula ? `=${cell.formula}` : undefined} {...changed}
-            className={cn(CELL, NUMBER.test(cell.text) && !(formulas && cell.formula) && "text-right", cell.columns && cell.columns > 1 && "text-center", changed?.className)}>
-            {cell.formula && (formulas || !cell.text) ? <span className={formulas ? undefined : "text-(--text-muted)"}>={cell.formula}</span> : cell.text}
-            <Was changes={changes} at={at} />
-          </td>;
-        })}
-      </tr>])}</tbody>
+    {bodies}
   </table>;
 }
 
 /** Read-only content of a document, workbook or presentation, without its layout: shown where ONLYOFFICE
  *  is turned off, not installed or cannot open the file, and for formats it does not take. */
-export function OfficeFallbackPreview({ place, pick, requests, asking = false, before, ...source }: Source & {
+export function OfficeFallbackPreview({ place, pick, requests, asking = false, before, silentError = false, ...source }: Source & {
   /** The slide, or the sheet and row, to show first. */
   place?: Place;
   /** The paragraph to show first (`p12`, `slide3:p4`). */
@@ -145,6 +180,8 @@ export function OfficeFallbackPreview({ place, pick, requests, asking = false, b
   asking?: boolean;
   /** The document before a change; what differs from it is marked. */
   before?: Blob;
+  /** Hide loading placeholders and error banners while rendered underneath an opening editor. */
+  silentError?: boolean;
 }) {
   const { text } = useTranslation();
   const url = previewUrl(source);
@@ -162,13 +199,18 @@ export function OfficeFallbackPreview({ place, pick, requests, asking = false, b
     const settle = (value: { data?: OfficePreviewPayload; failure?: Failure }) => {
       if (!abort.signal.aborted) setResult({ key, bytes, ...value });
     };
-    void fetch(url, { signal: abort.signal, cache: "no-store", ...(bytes ? { method: "POST", body: bytes } : {}) }).then(async (response) => {
+    const requestInit: RequestInit = bytes
+      ? { signal: abort.signal, cache: "no-store", method: "POST", body: bytes }
+      : attempt > 0
+        ? { signal: abort.signal, cache: "no-store" }
+        : { signal: abort.signal };
+    void fetch(url, requestInit).then(async (response) => {
       if (response.ok) return settle({ data: await response.json() as OfficePreviewPayload });
       const body = await response.json().catch(() => ({})) as { code?: string };
       settle({ failure: { code: body.code ?? "", retry: response.status >= 500 } });
     }).catch(() => settle({ failure: { code: "", retry: true } }));
     return () => abort.abort();
-  }, [url, bytes, key]);
+  }, [url, bytes, key, attempt]);
 
   const active = result?.key === key && result.bytes === bytes ? result : null;
   const loaded = !!active?.data;
@@ -214,6 +256,7 @@ export function OfficeFallbackPreview({ place, pick, requests, asking = false, b
     found?.scrollIntoView({ block: "start" });
   }, [loaded, place, pick]);
   if (active?.failure) {
+    if (silentError) return null;
     const reasons: Record<string, string> = {
       password: text("This file is protected by a password. Open it in the program it was made with, or save a copy without a password.",
         "此文件受密码保护。请用创建它的程序打开，或另存为不带密码的副本。"),
@@ -232,7 +275,7 @@ export function OfficeFallbackPreview({ place, pick, requests, asking = false, b
     </div>;
   }
   const data = active?.data;
-  if (!data) return <DelayedLoading className="p-5" label={text("Loading preview", "正在加载预览")} />;
+  if (!data) return silentError ? null : <DelayedLoading className="p-5" label={text("Loading preview", "正在加载预览")} />;
   const said = changes ? <div role="status" className={previewStyles.subtoolbar}>
     <span>{changes.count === 0 && changes.looks.size ? changes.looks.size === 1 ? text("The text is the same as before; the look of 1 place was changed.", "文字与修改前相同；有 1 处的格式已更改。")
       : text(`The text is the same as before; the look of ${changes.looks.size} places was changed.`, `文字与修改前相同；有 ${changes.looks.size} 处的格式已更改。`)
@@ -250,7 +293,7 @@ export function OfficeFallbackPreview({ place, pick, requests, asking = false, b
   if (data.kind === "docx") {
     return <div ref={shown}>{said ? <div className="sticky top-0 z-(--z-sticky)">{said}</div> : null}
     <PlacePicker model={models?.[0] ?? null} requests={requests} className="mx-auto w-full max-w-3xl space-y-3 p-5 text-fs-sm text-(--text-primary)">
-      {data.blocks.length === 0 ? <Note>{text("Empty document.", "空文档。")}</Note> : <Blocks blocks={data.blocks} list="blocks" changes={changes} />}
+      {data.blocks.length === 0 ? <Note>{text("Empty document.", "空文档。")}</Note> : <Blocks blocks={data.blocks} list="blocks" changes={changes} chunked />}
       {data.notes.length ? <section className="space-y-1 border-t border-(--border-light) pt-3 text-fs-xs text-(--text-secondary)"
         aria-label={text("Notes and comments", "注释和批注")}>
         {data.notes.map((note, index) => <p key={index} data-pick={data.note_places?.[index] || undefined} {...changedAt(changes, blockKey("notes", index))}>
@@ -293,12 +336,15 @@ export function OfficeFallbackPreview({ place, pick, requests, asking = false, b
     </div>;
   }
 
+  const virtualizeSlides = data.slides.length > PPTX_VIRTUALIZE_THRESHOLD;
   return <div ref={shown}>{said ? <div className="sticky top-0 z-(--z-sticky)">{said}</div> : null}
   <PlacePicker model={models?.[0] ?? null} requests={requests} className="mx-auto w-full max-w-3xl space-y-3 p-4 text-fs-sm text-(--text-primary)">
     {data.slides.length === 0 ? <Note>{text("This presentation has no slides.", "此演示文稿没有幻灯片。")}</Note> : data.slides.map((slide) => {
       const list = `slide${slide.index}`;
       const [title, notes] = [changedAt(changes, `${list}#title`), changedAt(changes, `${list}#notes`)];
-      return <section key={slide.index} data-slide={slide.index} data-pick={data.changeable ? list : undefined} className="space-y-2 rounded-md border border-(--border-light) bg-(--bg-secondary) p-4">
+      return <section key={slide.index} data-slide={slide.index} data-pick={data.changeable ? list : undefined}
+        style={virtualizeSlides ? { contentVisibility: "auto", containIntrinsicSize: "auto 260px" } : undefined}
+        className="space-y-2 rounded-md border border-(--border-light) bg-(--bg-secondary) p-4">
         <div className="flex items-center gap-2 text-fs-xs text-(--text-muted)">
           {text(`Slide ${slide.index}`, `第 ${slide.index} 页`)}<Removed changes={changes} at={list} />{slide.hidden ? <Badge variant="secondary">{text("Hidden", "已隐藏")}</Badge> : null}
         </div>

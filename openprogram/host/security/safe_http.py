@@ -1009,8 +1009,11 @@ def _ambient_proxy_route(
     ):
         return None
     from httpx._utils import URLPattern
+    from openprogram.host.security.http_proxy import is_private_or_local_host
 
     target = httpx.URL(normalized_url)
+    if is_private_or_local_host(target.host):
+        return None
     mounts = sorted(
         (URLPattern(pattern), proxy_url)
         for pattern, proxy_url in security.service_proxy_mounts

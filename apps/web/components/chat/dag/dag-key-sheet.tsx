@@ -58,9 +58,11 @@ const GESTURE: Record<string, string> = { Drag: "拖动", "Right-drag": "右键�
  *  same 100ms, both ways. The minimap's CSS (dag/panels/tools.css)
  *  matches it. */
 export const PANEL_MOTION = {
-  initial: { opacity: 0, scale: 0.95, x: 8 },
-  animate: { opacity: 1, scale: 1, x: 0 },
-  exit: { opacity: 0, scale: 0.95, x: 8 },
+  // Whole transform strings hand the spring/ease straight to the GPU compositor
+  // instead of stepping separate x/scale motion values on the main thread.
+  initial: { opacity: 0, transform: "translate3d(8px, 0, 0) scale(0.95)" },
+  animate: { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+  exit: { opacity: 0, transform: "translate3d(8px, 0, 0) scale(0.95)" },
   transition: { duration: 0.1, ease: "easeOut" },
   style: { transformOrigin: "top right" },
 } as const;

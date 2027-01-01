@@ -52,10 +52,8 @@ export function fade(steps: number, at: (moment: number) => number): Frame[] {
   }));
 }
 
-const onScreen = new Set<Element>();
-const motions = new Map<Element, () => Motion[]>();
-const moving = new Map<Element, Animation[]>();
-let reduced: MediaQueryList | undefined;
+const onScreen = new Set<Element>(), motions = new Map<Element, () => Motion[]>(), moving = new Map<Element, Animation[]>(), deferred = new Set<Element>();
+let deferredFrame = 0, reduced: MediaQueryList | undefined;
 
 /** Resolving a pseudo-element can read layout. Resolve all of a mark's
  *  targets before any animation or CSS change invalidates the next read. */
@@ -84,24 +82,51 @@ function prepare({ target, pseudoElement, keyframes, steps }: Motion): () => Ani
   };
 }
 
+function sync(mark: Element, animations: Animation[]) {
+  const seen = onScreen.has(mark) && document.visibilityState !== "hidden";
+  for (const a of animations) {
+    // A start time on the grid runs it from where every mark is.
+    if (seen) { if (a.startTime !== 0) a.startTime = 0; }
+    else if (a.playState !== "paused") a.pause();
+  }
+}
+
+function flushDeferred() {
+  deferredFrame = 0;
+  const due = [...deferred];
+  deferred.clear();
+  const ready: Array<[Element, Array<() => Animation>]> = [];
+  for (const m of due) {
+    if (motions.has(m) && !reduced?.matches && !moving.has(m)) ready.push([m, motions.get(m)!().map(prepare)]);
+  }
+  for (const [m, starters] of ready) {
+    const a = starters.map((s) => s());
+    moving.set(m, a);
+    sync(m, a);
+  }
+}
+
 /** Move `mark`, pause it, or take its motion away, as things are now. */
 function settle(mark: Element) {
   let now = moving.get(mark);
   if (!motions.has(mark) || reduced?.matches) {
-    for (const animation of now ?? []) animation.cancel();
+    deferred.delete(mark);
+    if (!deferred.size && deferredFrame) { cancelAnimationFrame(deferredFrame); deferredFrame = 0; }
+    for (const a of now ?? []) a.cancel();
     moving.delete(mark);
     return;
   }
   if (!now) {
-    now = motions.get(mark)!().map(prepare).map((start) => start());
+    const spec = motions.get(mark)!();
+    if (spec.some((m) => m.pseudoElement) && typeof requestAnimationFrame === "function") {
+      deferred.add(mark);
+      if (!deferredFrame) deferredFrame = requestAnimationFrame(flushDeferred);
+      return;
+    }
+    now = spec.map(prepare).map((s) => s());
     moving.set(mark, now);
   }
-  const seen = onScreen.has(mark) && document.visibilityState !== "hidden";
-  for (const animation of now) {
-    // A start time on the grid runs it from where every mark is.
-    if (seen) { if (animation.startTime !== 0) animation.startTime = 0; }
-    else if (animation.playState !== "paused") animation.pause();
-  }
+  sync(mark, now);
 }
 
 function listen() {

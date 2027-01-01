@@ -56,7 +56,12 @@
   font-family: var(--right-panel-font-family);
 }
 
-/* View host — one child visible at a time, matching data-view. */
+/* View host — one child visible at a time, matching data-view.
+   Uses non-inherited `content-visibility: hidden` + `opacity: 0` instead of
+   `display: none` so inactive views (including `@pierre/trees` FileTree and
+   RunningPanel) preserve their laid-out subtrees without tearing down boxes
+   or triggering descendant restyle storms on view/tab switches, while remaining
+   invisible to paint, hit-testing, focus, accessibility, and pane recording. */
 .right-view-host {
   margin-top: 12px;
   min-height: 0;
@@ -67,8 +72,11 @@
 .right-view {
   position: absolute;
   inset: 0;
-  display: none;
+  display: flex;
   flex-direction: column;
+  content-visibility: hidden;
+  opacity: 0;
+  z-index: 0;
 }
 .right-sidebar[data-view="resources"] .right-view[data-view="resources"],
 .right-sidebar[data-view="overview"] .right-view[data-view="overview"],
@@ -77,7 +85,22 @@
 .right-sidebar[data-view="running"] .right-view[data-view="running"],
 .right-sidebar[data-view="debugger"] .right-view[data-view="debugger"],
 .right-sidebar[data-view="files"] .right-view[data-view="files"] {
+  content-visibility: visible;
+  opacity: 1;
+  z-index: 1;
+}
+.right-file-tree-host {
   display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.right-file-tree-host[data-hidden] {
+  position: absolute;
+  inset: 0;
+  content-visibility: hidden;
+  opacity: 0;
+  z-index: -1;
 }
 
 /* Detail / Context 的入口开关（在中央 DAG 视角里选中节点后出现在这两个

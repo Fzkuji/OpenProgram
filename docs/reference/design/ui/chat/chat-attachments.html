@@ -35,7 +35,7 @@
 <tbody>
 <tr><th scope="row">Image, video, audio</th><td>Shown or played in place</td></tr>
 <tr><th scope="row">PDF</th><td>First page, cut to a 16:9 frame</td></tr>
-<tr><th scope="row">Word, PowerPoint, Excel</th><td>First page as the worker draws it (<code translate="no">/api/file-thumbnail</code>): macOS Quick Look, else the picture the authoring app saved in the file; cut to a 16:9 frame. Neither: name row only. The in-app editor is an optional 730 MB install, too heavy to boot per card</td></tr>
+<tr><th scope="row">Word, PowerPoint, Excel</th><td>First page as the worker draws it (<code translate="no">/api/file-thumbnail</code>): the picture the authoring app saved in the file first (sub-millisecond), else macOS Quick Look or LibreOffice with a short timeout and negative-cache TTL; cut to a 16:9 frame. Neither: name row only. The in-app editor is an optional 730 MB install, too heavy to boot per card</td></tr>
 <tr><th scope="row">HTML</th><td>Drawn at 1280 × 720, scaled into a 16:9 frame</td></tr>
 <tr><th scope="row">zip, tar</th><td>First level, with a file count per folder</td></tr>
 <tr><th scope="row">Text</th><td>Opening lines</td></tr>

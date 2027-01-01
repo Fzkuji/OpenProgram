@@ -22,6 +22,7 @@ policy proxy is configured.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import ipaddress
 import os
 import urllib.request
 
@@ -35,6 +36,57 @@ _LOOPBACK_BYPASS: dict[str, None] = {
     "all://127.0.0.1": None,
     "all://[::1]": None,
 }
+_PRIVATE_DIRECT_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale / CGNAT
+    ipaddress.ip_network("fc00::/7"),       # IPv6 ULA
+)
+_METADATA_BYPASS_EXCLUDE = frozenset({
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+_LOCAL_DOMAIN_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".lan",
+    ".home",
+    ".home.arpa",
+    ".internal",
+    ".intranet",
+    ".corp",
+)
+
+
+def is_private_or_local_host(hostname: str | None) -> bool:
+    """Whether ``hostname`` targets loopback, a local domain, LAN, or Tailscale.
+
+    These addresses should never traverse an ambient forward proxy such as
+    Clash or Surge; cloud metadata addresses and proxy fake-IP ranges
+    (198.18.0.0/15) are deliberately excluded.
+    """
+    raw = (hostname or "").strip().lower().rstrip(".")
+    if not raw:
+        return False
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    if raw == "localhost" or raw.endswith(_LOCAL_DOMAIN_SUFFIXES):
+        return True
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        # Bare single-label hostname (e.g. ``ollama``, ``nas``, ``legion``).
+        return "." not in raw
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr in _METADATA_BYPASS_EXCLUDE:
+        return False
+    if addr.is_loopback:
+        return True
+    return any(addr.version == net.version and addr in net for net in _PRIVATE_DIRECT_NETWORKS)
 _PROXY_ROUTE_KEYS = (
     "HTTPS_PROXY", "https_proxy",
     "HTTP_PROXY", "http_proxy",
@@ -224,6 +276,8 @@ def proxy_for_url(url: str) -> str | None:
     elif url.startswith("ws://"):
         url = "http://" + url[len("ws://"):]
     target = URL(url)
+    if is_private_or_local_host(target.host):
+        return None
     for pattern in sorted(URLPattern(key) for key in mounts):
         if pattern.matches(target):
             return mounts[pattern.pattern]

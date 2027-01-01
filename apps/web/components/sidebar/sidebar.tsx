@@ -27,7 +27,6 @@ import {
   SearchIcon,
 } from "../animated-icons";
 import { usePathname } from "next/navigation";
-import { motion } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
 import { activateOnKey } from "@/lib/utils";
 import { HoverTrack } from "@/components/ui/active-pill";
@@ -53,7 +52,8 @@ import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { useResizableRail } from "../layout/use-resizable-rail";
 import { useStableScrollEnd } from "./use-stable-scroll-end";
-import { useNavLinksReturn } from "./use-nav-links-return";
+import { NavScrollSnapshot, useNavLinksReturn } from "./use-nav-links-return";
+import { useTrackWideScroller } from "./sessions/wide-window";
 import { usePinnedEntries } from "./use-pinned-entries";
 import { UpdateBadge } from "./update-badge";
 import { isPhoneViewport } from "@/lib/layout/phone";
@@ -291,9 +291,11 @@ export const Sidebar = memo(function Sidebar() {
   /** Wide, the links stand on that line, over the scroll area, until a close
    *  has settled: they leave it and come back to it in view. */
   const overList = columns > 0 && !closedSettled;
-  // 下面滚动区一旦向下滚动就为 true —— 驱动固定 New chat 行底部的
-  // 分隔线（Claude 风格）。
-  const [navScrolled, setNavScrolled] = useState(false);
+  // 下面滚动区一旦向下滚动就通过 DOM 属性 data-nav-scrolled 驱动固定 New chat
+  // 行底部的分隔线（Claude 风格），滚动时不触发 <Sidebar /> React 重渲染。
+  const navScrolledRef = useRef(false);
+  const topStripRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
   const navScrollerRef = useRef<HTMLDivElement>(null);
   const navSpacerRef = useRef<HTMLDivElement>(null);
   const detailRoomRef = useRef<HTMLDivElement>(null);
@@ -301,7 +303,8 @@ export const Sidebar = memo(function Sidebar() {
   const navLinksRef = useRef<HTMLDivElement>(null);
   const convListRef = useRef<HTMLDivElement>(null);
   useStableScrollEnd(navScrollerRef, navSpacerRef, detailRoomRef);
-  useNavLinksReturn(open, closedSettled, navScrollerRef, navLinksRef);
+  const captureNavScroll = useNavLinksReturn(open, closedSettled, navScrollerRef, navLinksRef);
+  useTrackWideScroller(navScrollerRef);
 
   // 挂载时从 localStorage 同步。必须在首次绘制前（useLayoutEffect）：
   // useEffect 在绘制后才跑，收起状态刷新页面会先画一帧展开、再播
@@ -383,6 +386,7 @@ export const Sidebar = memo(function Sidebar() {
 
   return (
     <>
+    <NavScrollSnapshot watch={`${open}:${closedSettled}`} onCapture={captureNavScroll} />
     <MovesOn form={String(columns)} />
     <MovesOn form={String(hasSearchRoom)} only="[data-flip^='link:'], [data-flip^='program:'], [data-flip^='field:']" />
     {/* Wide, the line of links becomes a column; narrow, they move only with a scrolled list. */}
@@ -462,30 +466,28 @@ export const Sidebar = memo(function Sidebar() {
       {/* New chat 以下（导航链接 + 固定的程序 + 会话列表）一起滚动。滚动区外
           包一层 relative 容器，用来锚定「滚动时才出现的浮层」和底部的
           会话详情抽屉。 */}
-      <div className={styles.view + " relative flex flex-1 min-h-0 flex-col"}>
+      <div ref={viewRef} className={styles.view + " relative flex flex-1 min-h-0 flex-col"}>
         {/* 滚动时才出现的浮层：绝对定位贴在滚动区顶部，画一小段空白 +
-          底部分隔线，盖在滚动内容之上。未滚动时不渲染。外层随侧栏一直
-          挂着，收起时与只在展开态出现的内容一起淡出。 */}
+          底部分隔线，盖在滚动内容之上。通过 data-nav-scrolled 控制显隐，
+          避免滚动触发整个侧栏 React 重渲染。 */}
         <div
+          ref={topStripRef}
           className={styles.topStrip + " rail-open-only pointer-events-none absolute inset-x-0 top-0 z-[6] h-[8px]"}
           aria-hidden="true"
         >
-          {navScrolled && (
-            <div className={styles.topEdge + " size-full"} />
-          )}
+          <div className={styles.topEdge + " size-full"} />
         </div>
-        {/* layoutScroll: project groups animate layout inside this
-            scroller, so their positions are measured in its content, not
-            shifted by its scrollTop. */}
-        <motion.div
+        <div
           ref={navScrollerRef}
-          layoutScroll
           data-scrollbar="none"
           className="rail-scroll flex flex-1 min-h-0 flex-col overflow-y-auto overflow-x-hidden
           [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           onScroll={(e) => {
-            const s = e.currentTarget.scrollTop > 0;
-            setNavScrolled((prev) => (prev === s ? prev : s));
+            const scrolled = e.currentTarget.scrollTop > 0;
+            if (scrolled !== navScrolledRef.current) {
+              navScrolledRef.current = scrolled;
+              topStripRef.current?.toggleAttribute("data-nav-scrolled", scrolled);
+            }
           }}
         >
           <div ref={navLinksRef} className={overList ? styles.linksAway : "shrink-0"} data-flip="links" data-flip-edge="">
@@ -528,8 +530,8 @@ export const Sidebar = memo(function Sidebar() {
           <div ref={navSpacerRef} className="shrink-0" aria-hidden="true" />
           {/* As tall as the details that lie over the list's foot. */}
           <div ref={detailRoomRef} className={styles.detailRoom + " shrink-0 h-0"} aria-hidden="true" />
-        </motion.div>
-        <SessionDetail detailClickRef={detailClickRef} />
+        </div>
+        <SessionDetail detailClickRef={detailClickRef} viewRef={viewRef} />
       </div>
       {/* /relative 浮层容器 */}
 

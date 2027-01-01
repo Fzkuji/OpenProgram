@@ -22,7 +22,7 @@ import { normalizeWebUrl, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { collapseWebTabToPip } from "@/lib/browser/web-tab/web-tab-pip-store";
 import { browserTakeoverKind, presentedControlState, revealPendingApproval, setControlNotice, toggleShowActions } from "@/lib/browser/control/browser-control";
 import { useBrowserResourceStore } from "@/lib/chat/resources/session-resources";
-import { isMovedByAnimation, isWebTabOccluded, measureWebTabBounds, measureWebTabCorners } from "@/lib/browser/web-tab/web-tab-bounds";
+import { isMovedByAnimation, isWebTabOccluded, measureWebTabBounds, measureWebTabCorners, type WebTabBounds } from "@/lib/browser/web-tab/web-tab-bounds";
 import styles from "../browser.module.css";
 import { webToolbarButton } from "../toolbar/toolbar-button";
 import { BookmarksLibraryButton, BrowserMenu } from "../toolbar/browser-controls";
@@ -200,8 +200,40 @@ export function DesktopWebTabPane({
     // a narrow pane never flashes an empty "paused" card first.
     const OCCLUDER_SELECTOR =
       '[role="dialog"], [role="menu"], [role="listbox"], [data-native-view-occluder="true"]';
+    const WATCHED_BODY_ATTRS = [
+      "role",
+      "data-native-view-occluder",
+      "style",
+      "class",
+      "hidden",
+      "data-state",
+      "data-open",
+      "aria-hidden",
+    ];
     let disposed = false, capturing = false, hidden = false;
     let occluders: Element[] = [];
+    // Cache corner geometry (which walks ancestors calling getComputedStyle)
+    // until bounds, resize, ancestor attributes, or theme actually change.
+    let cachedCorners: ReturnType<typeof measureWebTabCorners> = null;
+    let cachedCornersBounds: WebTabBounds | null = null;
+    let cornersDirty = true;
+    const invalidateCorners = () => { cornersDirty = true; };
+    const cornersFor = (bounds: WebTabBounds) => {
+      if (
+        !cornersDirty
+        && cachedCornersBounds
+        && cachedCornersBounds.x === bounds.x
+        && cachedCornersBounds.y === bounds.y
+        && cachedCornersBounds.width === bounds.width
+        && cachedCornersBounds.height === bounds.height
+      ) {
+        return cachedCorners;
+      }
+      cachedCorners = measureWebTabCorners(el, bounds);
+      cachedCornersBounds = bounds;
+      cornersDirty = false;
+      return cachedCorners;
+    };
     const hide = () => {
       if (disposed || hidden || !capturing) return;
       hidden = true;
@@ -234,7 +266,7 @@ export function DesktopWebTabPane({
         setWebTabReady(tabId, false);
         return;
       }
-      registerVisibleWebTabBounds(bridge, tabId, bounds, measureWebTabCorners(el, bounds));
+      registerVisibleWebTabBounds(bridge, tabId, bounds, cornersFor(bounds));
       setWebTabReady(tabId, true);
     };
     // While an animation moves the pane (picking a window in the overview
@@ -242,9 +274,24 @@ export function DesktopWebTabPane({
     // last frame changes neither the DOM nor the pane's size, so nothing
     // else would report the final position and the native view would stay
     // where the animation was mid-way.
+    // Query only `el` and its ancestors via `node.getAnimations()` instead of
+    // scanning the entire document with `document.getAnimations()`.
     let followFrame = 0;
     let reportFrame = 0;
-    const moving = () => isMovedByAnimation(el, document.getAnimations?.() ?? []);
+    const collectAncestorAnimations = (): Animation[] => {
+      if (typeof el.getAnimations !== "function") {
+        return document.getAnimations?.() ?? [];
+      }
+      const found: Animation[] = [];
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        const list = node.getAnimations?.();
+        if (list && list.length > 0) {
+          for (const anim of list) found.push(anim);
+        }
+      }
+      return found;
+    };
+    const moving = () => isMovedByAnimation(el, collectAncestorAnimations());
     const follow = () => {
       followFrame = 0;
       report();
@@ -265,8 +312,16 @@ export function DesktopWebTabPane({
         if (!disposed) reportAndFollow();
       });
     };
+    const scheduleCornerReport = () => {
+      invalidateCorners();
+      scheduleReport();
+    };
+    const reportResize = () => {
+      invalidateCorners();
+      reportAndFollow();
+    };
     reportAndFollow();
-    const ro = new ResizeObserver(scheduleReport);
+    const ro = new ResizeObserver(scheduleCornerReport);
     ro.observe(el);
     // Filter document.body mutations so chat streaming, spinners, or tooltips
     // never force getBoundingClientRect/querySelectorAll/getComputedStyle per mutation;
@@ -278,26 +333,36 @@ export function DesktopWebTabPane({
     const affects = (record: MutationRecord) => {
       const target = record.target;
       if ((target as SVGElement).ownerSVGElement) return false;
-      if (record.type === "attributes" && target.nodeType === 1 && target.contains(el)) return true;
+      if (record.type === "attributes" && target.nodeType === 1 && target.contains(el)) {
+        invalidateCorners();
+        return true;
+      }
       if (record.type === "childList") {
+        if (target.nodeType === 1 && (target as Element).closest?.("#messages, #convList")) return false;
         return Array.from(record.addedNodes).some(holdsOccluder)
           || Array.from(record.removedNodes).some(holdsOccluder);
       }
       if (record.attributeName === "role" || record.attributeName === "data-native-view-occluder") return true;
+      if (occluders.length === 0) return false;
       return occluders.some((occluder) => occluder.contains(target) || (target.nodeType === 1 && target.contains(occluder)));
     };
     const mo = new MutationObserver((records) => {
       if (records.some(affects)) scheduleReport();
     });
-    mo.observe(document.body, { subtree: true, childList: true, attributes: true });
+    mo.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: WATCHED_BODY_ATTRS,
+    });
     // A theme switch recolours the card edge the page's corners are painted to match.
-    const themeMo = new MutationObserver(scheduleReport);
+    const themeMo = new MutationObserver(scheduleCornerReport);
     themeMo.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme", "data-theme-mode", "class", "style"],
     });
-    const offCanvasDrag = onCanvasMotionChange(reportAndFollow);
-    window.addEventListener("resize", reportAndFollow);
+    const offCanvasDrag = onCanvasMotionChange(reportResize);
+    window.addEventListener("resize", reportResize);
     window.addEventListener("scroll", scheduleReport, true);
     return () => {
       disposed = true;
@@ -307,7 +372,7 @@ export function DesktopWebTabPane({
       ro.disconnect();
       mo.disconnect();
       themeMo.disconnect();
-      window.removeEventListener("resize", reportAndFollow);
+      window.removeEventListener("resize", reportResize);
       window.removeEventListener("scroll", scheduleReport, true);
       removeVisibleWebTabBounds(bridge, tabId);
     };

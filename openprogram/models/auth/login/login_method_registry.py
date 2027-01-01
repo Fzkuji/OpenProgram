@@ -208,10 +208,11 @@ def provider_auth(provider: str) -> ProviderAuth:
     entry = _ENTRIES.get(provider)
     if entry is not None:
         return entry
-    from ..provider_port import is_local_provider
+    from ..provider_port import default_api_for, is_local_provider
     if is_local_provider(provider):
+        check = "anthropic_compat" if default_api_for(provider) == "anthropic-messages" else "openai_bearer"
         return _entry(provider, env_vars=(provider.upper().replace("-", "_") + "_API_KEY",),
-                      check="openai_bearer")
+                      check=check)
     return _entry(provider)
 
 

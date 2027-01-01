@@ -9,6 +9,9 @@ import { selectRow, useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { appearProgress } from "@/lib/session-store/messages/message-arrivals";
 import { holdViewBelow } from "@/lib/chat/history/history-viewport";
 import { ROW_ESTIMATE_PX, getRowHeight, setRowHeight } from "@/lib/chat/history/message-window";
+import { afterNextPaint } from "@/lib/nav/after-paint";
+import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 import { AgentNoticeRows, ReceivedMessageRow } from "../../cards/agent-event-row";
 import { AssistantBubble } from "../../bubbles/assistant-bubble";
 import { AttachCard } from "../../cards/attach-card";
@@ -30,6 +33,113 @@ const ComparisonColumns = lazy(() => import("../../../compare/comparison-columns
 
 /** A row mounted this soon after its message arrived still plays msgAppear. */
 const APPEAR_WINDOW_MS = 1000;
+
+interface ObservedRow {
+  el: HTMLElement;
+  chatKey: string;
+  id: string;
+  onMeasured: () => void;
+  measured: number;
+}
+
+// Single shared ResizeObserver + motion-settle batcher across all mounted
+// RecyclableRow slots. Avoids per-row synchronous `el.offsetHeight` forced
+// layouts during tab-switch mount bursts and batches post-drag height reads
+// cleanly after paint when Blink's layout tree is already clean.
+const observedRows = new Map<Element, ObservedRow>();
+const dirtyRows = new Set<ObservedRow>();
+let sharedRowObserver: ResizeObserver | null = null;
+let rowMotionSubscribed = false;
+let cancelRowMotionFlush: (() => void) | null = null;
+
+const moving = () => railsMoving() || canvasPanesMoving();
+
+function recordRowHeight(
+  row: ObservedRow,
+  next: number,
+  anchorBelow: boolean,
+  notified: Set<() => void>,
+): void {
+  if (anchorBelow && next > 0 && row.measured > 0 && next !== row.measured) {
+    holdViewBelow(row.el, next - row.measured);
+  }
+  if (next > 0) row.measured = next;
+  if (next > 0 && setRowHeight(row.chatKey, row.id, next) === "first") {
+    notified.add(row.onMeasured);
+  }
+}
+
+function flushDirtyRows(): void {
+  cancelRowMotionFlush = null;
+  if (moving() || dirtyRows.size === 0) return;
+  const rows = [...dirtyRows];
+  dirtyRows.clear();
+  // Read all dirty heights before any cache/React notification writes.
+  const updates: Array<[ObservedRow, number]> = [];
+  for (const row of rows) {
+    if (!row.el.isConnected) continue;
+    const h = row.el.offsetHeight;
+    if (h > 0) updates.push([row, h]);
+  }
+  const notified = new Set<() => void>();
+  for (const [row, h] of updates) {
+    recordRowHeight(row, h, false, notified);
+  }
+  for (const fn of notified) fn();
+}
+
+function ensureRowMotionListeners(): void {
+  if (rowMotionSubscribed) return;
+  rowMotionSubscribed = true;
+  const onMotion = () => {
+    if (moving()) {
+      cancelRowMotionFlush?.();
+      cancelRowMotionFlush = null;
+      return;
+    }
+    if (dirtyRows.size === 0 || cancelRowMotionFlush) return;
+    cancelRowMotionFlush = afterNextPaint(flushDirtyRows);
+  };
+  onRailMotionChange(onMotion);
+  onCanvasMotionChange(onMotion);
+}
+
+function getSharedRowObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  if (sharedRowObserver) return sharedRowObserver;
+  sharedRowObserver = new ResizeObserver((entries) => {
+    // While a rail or canvas pane is moving, skip per-row height reads and
+    // holdViewBelow (which reads getBoundingClientRect and mutates scrollTop,
+    // fighting native overflow-anchor: auto under data-width-settling).
+    if (moving()) {
+      for (const entry of entries) {
+        const row = observedRows.get(entry.target);
+        if (row) dirtyRows.add(row);
+      }
+      return;
+    }
+    const updates: Array<[ObservedRow, number]> = [];
+    for (const entry of entries) {
+      const row = observedRows.get(entry.target);
+      if (!row) continue;
+      dirtyRows.delete(row);
+      const borderBlock = entry.borderBoxSize?.[0]?.blockSize;
+      const contentHeight = entry.contentRect?.height;
+      const next = typeof borderBlock === "number"
+        ? Math.round(borderBlock)
+        : typeof contentHeight === "number" && contentHeight > 0
+          ? Math.round(contentHeight)
+          : row.el.offsetHeight;
+      if (next > 0) updates.push([row, next]);
+    }
+    const notified = new Set<() => void>();
+    for (const [row, next] of updates) {
+      recordRowHeight(row, next, true, notified);
+    }
+    for (const fn of notified) fn();
+  });
+  return sharedRowObserver;
+}
 
 /** msgAppear, part of it already played by the indicator this row replaces. */
 function appearStyle(played: number | null): CSSProperties | undefined {
@@ -218,17 +328,29 @@ export const RecyclableRow = memo(function RecyclableRow({
       el.dataset.seen = "1";
       return;
     }
-    let measured = el.offsetHeight;
-    const write = () => {
-      const next = el.offsetHeight;
-      if (next > 0 && measured > 0 && next !== measured) holdViewBelow(el, next - measured);
-      if (next > 0) measured = next;
-      if (next > 0 && setRowHeight(chatKey, id, next) === "first") onMeasured();
+    ensureRowMotionListeners();
+    const row: ObservedRow = { el, chatKey, id, onMeasured, measured: 0 };
+    observedRows.set(el, row);
+    const ro = getSharedRowObserver();
+    if (ro) {
+      ro.observe(el, { box: "border-box" });
+    } else {
+      dirtyRows.add(row);
+      if (!moving() && !cancelRowMotionFlush) {
+        cancelRowMotionFlush = afterNextPaint(flushDirtyRows);
+      }
+    }
+    return () => {
+      observedRows.delete(el);
+      dirtyRows.delete(row);
+      ro?.unobserve(el);
+      if (observedRows.size === 0) {
+        cancelRowMotionFlush?.();
+        cancelRowMotionFlush = null;
+        sharedRowObserver?.disconnect();
+        sharedRowObserver = null;
+      }
     };
-    write();
-    const ro = new ResizeObserver(write);
-    ro.observe(el);
-    return () => ro.disconnect();
   }, [live, id, chatKey, onMeasured]);
   return (
     <div

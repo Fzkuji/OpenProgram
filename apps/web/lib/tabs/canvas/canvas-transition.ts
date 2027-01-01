@@ -14,6 +14,7 @@
  *  animates. Geometry runs through the Web Animations API, which never
  *  touches the panes' inline calc() geometry: when an animation ends the
  *  pane is simply back on its own style. */
+import { prefersReducedMotion } from "../../reduced-motion";
 import { setCanvasAnimating } from "./canvas-motion";
 
 /** The side of the canvas a pane docked by a drop comes in from. */
@@ -40,7 +41,7 @@ let pending: Capture | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
 function reducedMotion(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return prefersReducedMotion();
 }
 
 function canvasRoot(): HTMLElement | null {
@@ -62,29 +63,51 @@ function paneElements(root: HTMLElement): Map<string, HTMLElement> {
   return out;
 }
 
+const SCROLL_SEL = "div,main,section,aside,pre,ul,ol,textarea";
+const STRIP_SEL = "[id],[data-center-tab-id],[data-file-pane-id],[data-canvas-pane]";
+
+function clonePane(el: HTMLElement): HTMLElement {
+  const msg = el.querySelector<HTMLElement>(".chat-messages"), area = msg?.closest<HTMLElement>(".chat-area");
+  if (!msg || !area || msg.children.length <= 16) return el.cloneNode(true) as HTMLElement;
+  const top = area.scrollTop - 200, bot = top + (area.clientHeight || 800) + 400, kids = Array.from(msg.children) as HTMLElement[];
+  let a = -1, b = -1;
+  for (let i = 0; i < kids.length; i++) if (kids[i].offsetTop + kids[i].offsetHeight >= top && kids[i].offsetTop <= bot) { if (a < 0) a = i; b = i; }
+  if (a < 0 || (!a && b === kids.length - 1)) return el.cloneNode(true) as HTMLElement;
+  const path = new Set<Node>([el]);
+  for (let n: Node | null = msg; n && n !== el; n = n.parentNode) path.add(n);
+  const pad = (h: number) => { const d = document.createElement("div"); d.style.cssText = `height:${h}px;flex:none`; return d; };
+  const copy = (n: Node): Node => {
+    if (n === msg) {
+      const box = n.cloneNode(false) as HTMLElement, h0 = kids[a].offsetTop, h1 = msg.scrollHeight - kids[b].offsetTop - kids[b].offsetHeight;
+      if (h0 > 0) box.append(pad(h0));
+      for (let i = a; i <= b; i++) box.append(kids[i].cloneNode(true));
+      if (h1 > 0) box.append(pad(h1));
+      return box;
+    }
+    if (!path.has(n)) return n.cloneNode(true);
+    const out = n.cloneNode(false);
+    n.childNodes.forEach(c => out.appendChild(copy(c)));
+    return out;
+  };
+  return copy(el) as HTMLElement;
+}
+
 /** A still copy of a pane: no ids or pane markers (nothing may find it as
  *  the real thing), inert, and scrolled where the pane was. */
 function ghostOf(el: HTMLElement): { node: HTMLElement; scroll: [number, number, number][] } {
-  const node = el.cloneNode(true) as HTMLElement;
-  const scroll: [number, number, number][] = [];
-  const from = el.querySelectorAll<HTMLElement>("*");
-  const to = node.querySelectorAll<HTMLElement>("*");
-  from.forEach((source, index) => {
-    if (source.scrollTop || source.scrollLeft) scroll.push([index, source.scrollTop, source.scrollLeft]);
-    // A copied canvas is blank: it takes the picture the pane was showing.
-    if (source.tagName === "CANVAS" && (source as HTMLCanvasElement).width && (source as HTMLCanvasElement).height) {
-      try { (to[index] as HTMLCanvasElement).getContext("2d")?.drawImage(source as HTMLCanvasElement, 0, 0); } catch { /* tainted */ }
-    }
-  });
-  for (const item of [node, ...to]) {
-    item.removeAttribute("id");
-    item.removeAttribute("data-center-tab-id");
-    item.removeAttribute("data-file-pane-id");
-    item.removeAttribute("data-canvas-pane");
+  const node = clonePane(el), scroll: [number, number, number][] = [];
+  const fs = el.querySelectorAll<HTMLElement>(SCROLL_SEL), ts = node.querySelectorAll<HTMLElement>(SCROLL_SEL);
+  if (fs.length === ts.length) fs.forEach((s, i) => { if (s.scrollTop || s.scrollLeft) scroll.push([i, s.scrollTop, s.scrollLeft]); });
+  else {
+    const src = el.querySelector<HTMLElement>(".chat-area"), idx = src && (src.scrollTop || src.scrollLeft) ? Array.from(ts).findIndex(c => c.classList?.contains("chat-area")) : -1;
+    if (idx >= 0 && src) scroll.push([idx, src.scrollTop, src.scrollLeft]);
   }
-  node.setAttribute("data-canvas-ghost", "");
-  node.setAttribute("aria-hidden", "true");
-  node.inert = true;
+  const fc = el.querySelectorAll<HTMLCanvasElement>("canvas"), tc = node.querySelectorAll<HTMLCanvasElement>("canvas");
+  if (fc.length && fc.length === tc.length) fc.forEach((s, i) => { if (s.width && s.height) try { tc[i].getContext("2d")?.drawImage(s, 0, 0); } catch { /* tainted */ } });
+  for (const item of [node, ...node.querySelectorAll<HTMLElement>(STRIP_SEL)]) {
+    item.removeAttribute("id"); item.removeAttribute("data-center-tab-id"); item.removeAttribute("data-file-pane-id"); item.removeAttribute("data-canvas-pane");
+  }
+  node.setAttribute("data-canvas-ghost", ""); node.setAttribute("aria-hidden", "true"); node.inert = true;
   return { node, scroll };
 }
 
@@ -279,7 +302,7 @@ export function playCanvasTransition(): void {
     // fewer panes) stays under the panes that take its place as it fades.
     place(node, rect, origin);
     root.prepend(node);
-    const all = node.querySelectorAll<HTMLElement>("*");
+    const all = node.querySelectorAll<HTMLElement>(SCROLL_SEL);
     for (const [index, top, left] of ghost.scroll) {
       const item = all[index];
       if (item) { item.scrollTop = top; item.scrollLeft = left; }

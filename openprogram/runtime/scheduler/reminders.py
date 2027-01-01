@@ -164,11 +164,19 @@ def notification_support(platform: str | None = None) -> dict:
     return {"available": False, "reason": f"Notifications from the worker are not supported on {platform}."}
 
 
-def system_notify(title: str, message: str, session_id: str = "") -> bool:
+def system_notify(
+    title: str,
+    message: str,
+    session_id: str = "",
+    *,
+    allow_script_fallback: bool = True,
+) -> bool:
     """Post an operating-system notification from the worker itself.
 
     On Windows a click opens ``session_id`` in the App; the other systems
-    answer a click only to a process that shows windows.
+    answer a click only to a process that shows windows. When
+    ``allow_script_fallback`` is false on macOS, notifications stay inside
+    OpenProgram's own bundle and never spawn Script Editor via ``osascript``.
 
     The texts can be anything an Agent wrote; ``--`` keeps one that starts
     with a dash from being read as a command option.
@@ -177,6 +185,8 @@ def system_notify(title: str, message: str, session_id: str = "") -> bool:
         if sys.platform == "darwin":
             if _bundle_notify(title, message):
                 return True
+            if not allow_script_fallback:
+                return False
             # Script Editor posts it, under its own name and icon.
             script = ('on run argv\n'
                       'display notification (item 2 of argv) with title (item 1 of argv) '

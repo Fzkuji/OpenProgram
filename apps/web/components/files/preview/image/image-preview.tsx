@@ -68,43 +68,65 @@ export function ImagePreview({
       downloadName={fileName(path)}
       extraToolbar={editInChat ? <>{extraToolbar}<EditInChat path={path} projectId={projectId} savedPath={savedPath} /></> : extraToolbar}
     >
-      {({ fit, scale }) => (
-        <div className={fit ? "flex h-full w-full min-h-0 items-center justify-center" : "flex min-h-full items-start justify-center"}>
-          {!failed && (
-            <img
-              src={sourceUrl}
-              alt={path}
-              onLoad={(event) => {
-                const img = event.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                  setSize({ width: img.naturalWidth, height: img.naturalHeight });
-                }
-              }}
-              onError={() => setFailed(true)}
-              style={
-                fit
-                  ? { width: size?.width, maxWidth: "100%", maxHeight: "100%", height: "auto", objectFit: "contain", display: "block" }
-                  : size?.width
-                    ? { width: Math.max(1, Math.round(size.width * scale)), maxWidth: "none", height: "auto", display: "block" }
-                    : { transform: `scale(${scale})`, transformOrigin: "top center", maxWidth: "100%", display: "block" }
+      {({ fit, scale }) => {
+        const scaledWidth = size?.width ? Math.max(1, Math.round(size.width * scale)) : undefined;
+        const scaledHeight = size?.height ? Math.max(1, Math.round(size.height * scale)) : undefined;
+        const imageEl = !failed ? (
+          <img
+            src={sourceUrl}
+            alt={path}
+            decoding="async"
+            onLoad={(event) => {
+              const img = event.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setSize({ width: img.naturalWidth, height: img.naturalHeight });
               }
-            />
-          )}
-          {failed && (
-            <div className="flex flex-col items-center gap-2 text-center">
-              <p role="alert">
-                {text(
-                  "This image could not be displayed. It may be damaged or unsupported.",
-                  "无法显示此图片。文件可能已损坏，或格式不受支持。",
-                )}
-              </p>
-              <a href={sourceUrl} download={fileName(path)}>
-                {text("Download original", "下载原文件")}
-              </a>
-            </div>
-          )}
-        </div>
-      )}
+            }}
+            onError={() => setFailed(true)}
+            style={
+              fit
+                ? { width: size?.width, maxWidth: "100%", maxHeight: "100%", height: "auto", objectFit: "contain", display: "block" }
+                : size?.width
+                  ? {
+                      width: size.width,
+                      height: size.height,
+                      maxWidth: "none",
+                      display: "block",
+                      transform: `scale(${scale})`,
+                      transformOrigin: "top left",
+                      willChange: "transform",
+                    }
+                  : { transform: `scale(${scale})`, transformOrigin: "top center", maxWidth: "100%", display: "block" }
+            }
+          />
+        ) : null;
+        return (
+          <div className={fit ? "flex h-full w-full min-h-0 items-center justify-center" : "flex min-h-full items-start justify-center"}>
+            {!failed ? (
+              <div
+                data-zoom-stage=""
+                className={fit ? "flex h-full w-full min-h-0 items-center justify-center" : undefined}
+                style={!fit && scaledWidth && scaledHeight ? { width: scaledWidth, height: scaledHeight, position: "relative", flexShrink: 0 } : undefined}
+              >
+                {imageEl}
+              </div>
+            ) : null}
+            {failed && (
+              <div className="flex flex-col items-center gap-2 text-center">
+                <p role="alert">
+                  {text(
+                    "This image could not be displayed. It may be damaged or unsupported.",
+                    "无法显示此图片。文件可能已损坏，或格式不受支持。",
+                  )}
+                </p>
+                <a href={sourceUrl} download={fileName(path)}>
+                  {text("Download original", "下载原文件")}
+                </a>
+              </div>
+            )}
+          </div>
+        );
+      }}
     </ImageZoomShell>
   );
 }

@@ -1200,6 +1200,11 @@ def _waiter(
         "log.open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
         "sys.exit(int((os.environ.get('LATE', '1').split() + ['1'] * 99)[calls]))\n"
     ))
+    _file(root / "scripts/release/notify-release.py", (
+        "import json, os, pathlib, sys\n"
+        "pathlib.Path(os.environ['WAITER_NOTICES']).open('a', encoding='utf-8')"
+        ".write(json.dumps(sys.argv[1:], ensure_ascii=False) + '\\n')\n"
+    ))
     subprocess.run(["git", "init", "--quiet", str(root)], check=True)
     fake_bin = tmp_path / "bin"
     _file(fake_bin / "gh", (
@@ -1211,12 +1216,14 @@ def _waiter(
         'if [ "$n" -ge "$#" ]; then exit 1; fi\n'
         'shift "$n"; echo "$1" | tr _ " "\n'
     ))
-    _file(fake_bin / "osascript", "#!/bin/sh\n")
+    _file(fake_bin / "osascript", '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$OSASCRIPT_CALLS"\nexit 99\n')
     for name in ("gh", "osascript"):
         (fake_bin / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GH_COUNT", str(tmp_path / "gh-count"))
     monkeypatch.setenv("GH_CALLS", str(tmp_path / "gh-calls.log"))
+    monkeypatch.setenv("OSASCRIPT_CALLS", str(tmp_path / "osascript.log"))
+    monkeypatch.setenv("WAITER_NOTICES", str(tmp_path / "notices.jsonl"))
     monkeypatch.setenv("RUNS", runs)
     monkeypatch.setenv("ANNOUNCES", announces)
     monkeypatch.setenv("WAITER_LOG", str(tmp_path / "announce.log"))
@@ -1225,6 +1232,7 @@ def _waiter(
     result = subprocess.run(["bash", str(root / "scripts/release/announce-when-built.sh"), "v1.2.0", "101"],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "osascript.log").exists(), "announce-when-built.sh must never invoke osascript"
     calls = (tmp_path / "announce.log").read_text().splitlines() if (tmp_path / "announce.log").exists() else []
     return root, calls, result.stdout + result.stderr
 
@@ -1235,6 +1243,15 @@ def test_a_release_is_announced_by_itself_once_its_run_completed(tmp_path: Path,
     gh_calls = (tmp_path / "gh-calls.log").read_text()
     assert "workflow run docs-pages.yml -R Fzkuji/OpenProgram --ref main" in gh_calls
     assert "dispatched docs-pages.yml" in output
+    notices = [json.loads(line) for line in (tmp_path / "notices.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(notices) == 1
+    assert notices[0] == [
+        "--title", "OpenProgram v1.2.0",
+        "--body", "v1.2.0 is live; installed Apps will prompt to update within an hour.",
+        "--body-zh", "v1.2.0 已发布，用户的 App 一小时内会提示更新",
+        "--kind", "report",
+        "--key", "release:announce:v1.2.0:published",
+    ]
 
 
 def test_a_refused_announcement_waits_for_the_run_to_be_rerun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1273,3 +1290,63 @@ def test_a_package_that_came_after_the_publish_job_runs_that_job_again_once(
     )
     assert calls == ["announce v1.2.0"]
     assert (tmp_path / "late.log").read_text().splitlines() == ["late v1.2.0 101"] * 2
+
+
+def test_notify_release_posts_to_local_worker_and_logs_without_osascript_when_unreachable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import importlib.util
+    from openprogram.host.security import backend_endpoint
+    from openprogram.interfaces.cli import worker_client
+
+    spec = importlib.util.spec_from_file_location("notify_release", ROOT / "scripts/release/notify-release.py")
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+
+    sent: list[tuple] = []
+    fake_endpoint = object()
+    monkeypatch.setattr(backend_endpoint, "resolve_backend_endpoint", lambda: fake_endpoint)
+    monkeypatch.setattr(
+        worker_client,
+        "request",
+        lambda ep, method, path, body=None, **kw: sent.append((ep, method, path, body, kw))
+        or (200, {"ok": True, "key": body["key"], "desktop_connected": True}),
+    )
+
+    rc = helper.main([
+        "--title", "OpenProgram v1.18.1",
+        "--body", "v1.18.1 is live",
+        "--body-zh", "v1.18.1 已发布",
+        "--kind", "report",
+        "--key", "release:announce:v1.18.1:published",
+    ])
+    assert rc == 0
+    assert capsys.readouterr().err == ""
+    assert len(sent) == 1
+    ep, method, path, body, kw = sent[0]
+    assert ep is fake_endpoint
+    assert (method, path) == ("POST", "/api/desktop/notices")
+    assert kw["direct"] is True and kw["exit_if_unreachable"] is False and kw["timeout"] == 3.0
+    assert body == {
+        "title": "OpenProgram v1.18.1",
+        "body": {"en": "v1.18.1 is live", "zh": "v1.18.1 已发布"},
+        "kind": "report",
+        "key": "release:announce:v1.18.1:published",
+        "session_id": "",
+        "urgent": True,
+        "allow_script_fallback": False,
+    }
+
+    # Worker unreachable -> logs cleanly to stderr, returns 0, never invokes osascript
+    spawned: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: spawned.append((a, kw)))
+    monkeypatch.setattr(
+        backend_endpoint,
+        "resolve_backend_endpoint",
+        lambda: (_ for _ in ()).throw(backend_endpoint.OwnerAuthError("worker not running")),
+    )
+    rc_offline = helper.main(["--title", "OpenProgram v1.18.1", "--body", "v1.18.1 is live"])
+    assert rc_offline == 0
+    assert "worker not running" in capsys.readouterr().err
+    assert spawned == []

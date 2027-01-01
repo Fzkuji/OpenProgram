@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import hashlib
 import json
 import os
 import re
+import stat as stat_mod
+import threading
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host._platform.language import said, tr
 from openprogram.host.file_changes import follow
@@ -26,6 +29,44 @@ from .limited_callers import refuse_home_project, refuse_outside_projects
 _WITHIN = [Depends(refuse_outside_projects)]
 #: What the ONLYOFFICE editor tells about its selection: at most 2000 paragraphs and those around them.
 MAX_SELECTION_BYTES = 4 * 1024 * 1024
+_REVISION_CACHE_MAX = 256
+#: Binary files larger than this (or any ``Range`` request) stream via ``FileResponse`` without buffering in RAM.
+_STREAM_THRESHOLD_BYTES = 256 * 1024
+_revision_cache_lock = threading.Lock()
+_revision_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+
+
+def _etag_matches(header_value: str, etag: str) -> bool:
+    if not header_value or not etag:
+        return False
+    if header_value.strip() == "*":
+        return True
+    bare = etag.removeprefix("W/").strip()
+    return any(item.strip().removeprefix("W/").strip() == bare for item in header_value.split(","))
+
+
+def _cached_revision(key: tuple[str, str]) -> str | None:
+    with _revision_cache_lock:
+        value = _revision_cache.get(key)
+        if value is not None:
+            _revision_cache.move_to_end(key)
+        return value
+
+
+def _remember_revision(key: tuple[str, str], revision: str) -> None:
+    with _revision_cache_lock:
+        _revision_cache[key] = revision
+        _revision_cache.move_to_end(key)
+        while len(_revision_cache) > _REVISION_CACHE_MAX:
+            _revision_cache.popitem(last=False)
+
+
+def _content_etag(version: str, *, text: bool = False, read_as: str = "") -> str:
+    if not version:
+        return ""
+    if text:
+        return f'"{version}:t:{read_as}"'
+    return f'"{version}"'
 
 
 def _error(exc: DocumentHistoryError) -> JSONResponse:
@@ -100,9 +141,12 @@ async def _raw_body(request: Request, maximum: int = MAX_BYTES) -> bytes:
     return b"".join(chunks)
 
 
-def disk_version(target: Path) -> str:
-    info = os.stat(filesystem_path(target))
+def _version_from_stat(info: os.stat_result) -> str:
     return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def disk_version(target: Path) -> str:
+    return _version_from_stat(os.stat(filesystem_path(target)))
 
 
 def _document(project_id: str, path: str) -> tuple[Path, str]:
@@ -169,37 +213,125 @@ def _bytes_response(raw: bytes, relative: str, version: str, *, text: bool = Fal
         fits = fitting(raw)
         encoding["X-Document-Fits"] = ",".join(fits)
         body = fits[read_as].encode("utf-8") if read_as in fits else body
+    etag = _content_etag(version, text=text, read_as=read_as)
+    extra = {"ETag": etag} if etag else {}
     return Response(body, media_type="application/octet-stream", headers={
         "X-Document-Path": quote(relative, safe="/"), "X-Document-Version": version,
-        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **headers, **encoding,
+        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **extra, **headers, **encoding,
         "Content-Disposition": "inline; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""),
         "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
         "Cache-Control": "no-store",
     })
 
 
-def _current_content(project_id: str, path: str, text: bool, read_as: str) -> Response:
+def _stat_and_digest_bounded(path: Path) -> tuple[os.stat_result, str, int]:
+    """Validate regular file <= MAX_BYTES without symlinks and compute SHA-256 streamingly."""
+    native = filesystem_path(path)
+    try:
+        info = os.lstat(native)
+        if not stat_mod.S_ISREG(info.st_mode):
+            raise DocumentHistoryError("target must be an ordinary file", "INVALID_REQUEST")
+        if info.st_size > MAX_BYTES:
+            raise DocumentHistoryError("content exceeds 64 MiB", "PAYLOAD_TOO_LARGE")
+        version = _version_from_stat(info)
+        cache_key = (str(native), version)
+        cached = _cached_revision(cache_key)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(native, flags), "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino):
+                raise DocumentHistoryError("document changed while opening", "CONFLICT")
+            if opened.st_size > MAX_BYTES:
+                raise DocumentHistoryError("content exceeds 64 MiB", "PAYLOAD_TOO_LARGE")
+            if cached is not None and _version_from_stat(opened) == version:
+                revision = cached
+                after = opened
+            else:
+                revision = hashlib.file_digest(handle, "sha256").hexdigest()
+                after = os.fstat(handle.fileno())
+        identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+        if identity(opened) != identity(after) or identity(info) != identity(os.lstat(native)):
+            raise DocumentHistoryError("document changed while reading", "CONFLICT")
+        _remember_revision((str(native), _version_from_stat(after)), revision)
+        return after, revision, stat_mod.S_IMODE(after.st_mode)
+    except FileNotFoundError as exc:
+        raise DocumentHistoryError("document not found", "NOT_FOUND") from exc
+
+
+def _current_content(project_id: str, path: str, text: bool, read_as: str,
+                     if_none_match: str = "", range_header: str = "") -> Response:
     there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path, text, read_as))
     if there is not None:
         return there
     target, relative = _document(project_id, path)
     before = disk_version(target)
+    etag = _content_etag(before, text=text, read_as=read_as)
+    if etag and _etag_matches(if_none_match, etag):
+        headers = {
+            "X-Document-Path": quote(relative, safe="/"),
+            "X-Document-Version": before,
+            "ETag": etag,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "no-store",
+        }
+        cached = _cached_revision((str(filesystem_path(target)), before))
+        if cached is not None:
+            headers["X-Document-Revision"] = cached
+        return Response(status_code=304, headers=headers)
+    if not text:
+        try:
+            quick_size = os.lstat(filesystem_path(target)).st_size
+        except OSError:
+            quick_size = 0
+        if range_header or quick_size > _STREAM_THRESHOLD_BYTES:
+            st, revision, mode = _stat_and_digest_bounded(target)
+            version = before if before == disk_version(target) else ""
+            resolved_etag = _content_etag(version)
+            headers = {
+                "X-Document-Path": quote(relative, safe="/"),
+                "X-Document-Version": version,
+                "X-Document-Revision": revision,
+                "X-Document-Mode": str(mode),
+                "Content-Disposition": "inline; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""),
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "no-store",
+                "Accept-Ranges": "bytes",
+            }
+            if resolved_etag:
+                headers["ETag"] = resolved_etag
+            return FileResponse(
+                filesystem_path(target),
+                media_type="application/octet-stream",
+                headers=headers,
+                stat_result=st,
+            )
     raw, mode = DocumentHistory._read_bounded(target)
     version = before if before == disk_version(target) else ""
-    return _bytes_response(raw, relative, version, text=text, read_as=read_as, **{"X-Document-Mode": str(mode)})
+    if version:
+        _remember_revision((str(filesystem_path(target)), version), hashlib.sha256(raw).hexdigest())
+    extra_headers = {"X-Document-Mode": str(mode)}
+    if not text:
+        extra_headers["Accept-Ranges"] = "bytes"
+    return _bytes_response(raw, relative, version, text=text, read_as=read_as, **extra_headers)
 
 
 def register(app):
     router = APIRouter()
 
     @router.get("/api/documents/content", dependencies=_WITHIN)
-    async def get_content(project_id: str, path: str, text: bool = False, encoding: str = ""):
+    async def get_content(request: Request, project_id: str, path: str, text: bool = False, encoding: str = ""):
         """The bytes of the file, or with ``text`` its text (:func:`shown`). The revision is always that of the file.
 
         When the encoding of a text is not known, ``X-Document-Fits`` lists those it may be read in, and
         ``encoding`` names the one of them to read it in."""
+        if_none_match = request.headers.get("if-none-match", "")
+        range_header = request.headers.get("range", "")
         try:
-            return await asyncio.to_thread(_current_content, project_id, path, text, encoding)
+            return await asyncio.to_thread(
+                _current_content, project_id, path, text, encoding, if_none_match, range_header,
+            )
         except DocumentHistoryError as exc:
             return _error(exc)
         except FileNotFoundError:
@@ -311,11 +443,24 @@ def register(app):
             return _error(DocumentHistoryError(tr("document restore could not be confirmed", "无法确认文档是否已恢复"), "RECOVERY_REQUIRED"))
 
     @router.get("/api/documents/office-preview", dependencies=_WITHIN)
-    async def get_office_preview(path: str, project_id: str = "", session_id: str = "", looks: bool = False):
+    async def get_office_preview(request: Request, path: str, project_id: str = "", session_id: str = "", looks: bool = False):
+        if_none_match = request.headers.get("if-none-match", "")
+
         def load_preview():
             from .office_fallback import extract_office_preview
-            return extract_office_preview(_office_source(project_id, path, session_id), path, looks=looks)
-        return await _office_preview(load_preview)
+            source = _office_source(project_id, path, session_id)
+            headers: dict[str, str] = {"Cache-Control": "no-store"}
+            if isinstance(source, Path):
+                version = disk_version(source)
+                if version:
+                    etag = f'"{version}:looks={int(looks)}"'
+                    headers["X-Document-Version"] = version
+                    headers["ETag"] = etag
+                    if _etag_matches(if_none_match, etag):
+                        return Response(status_code=304, headers=headers)
+            return JSONResponse(extract_office_preview(source, path, looks=looks), headers=headers)
+
+        return await _office_preview_response(load_preview)
 
     def _office_source(project_id: str, path: str, session_id: str) -> Path | bytes:
         """The file of a document, or its bytes when it is on another machine."""
@@ -362,9 +507,9 @@ def register(app):
             return extract_office_preview(raw, path, looks=looks)
         return await _office_preview(load_preview)
 
-    async def _office_preview(load_preview: Callable[[], dict]):
+    async def _office_preview_response(load_response: Callable[[], Response]):
         try:
-            return JSONResponse(await asyncio.to_thread(load_preview), headers={"Cache-Control": "no-store"})
+            return await asyncio.to_thread(load_response)
         except DocumentHistoryError as exc:
             return _error(exc)
         except Exception as exc:
@@ -372,5 +517,10 @@ def register(app):
             if isinstance(exc, OfficeFallbackError):
                 return JSONResponse({"error": said(exc), "code": exc.code}, status_code=exc.status_code)
             raise
+
+    async def _office_preview(load_preview: Callable[[], dict]):
+        return await _office_preview_response(
+            lambda: JSONResponse(load_preview(), headers={"Cache-Control": "no-store"})
+        )
 
     app.include_router(router)

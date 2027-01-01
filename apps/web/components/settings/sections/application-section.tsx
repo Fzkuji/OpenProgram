@@ -305,8 +305,10 @@ export function ApplicationSection() {
                       <span
                         className={progressView.indeterminate
                           ? "block h-full rounded-full bg-primary updateProgressIndeterminate"
-                          : "block h-full rounded-full bg-primary transition-[width] duration-200 ease-out"}
-                        style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
+                          : "block h-full w-full rounded-full bg-primary transition-transform duration-200 ease-out"}
+                        style={progressView.percent !== null
+                          ? { transform: `translateX(-${100 - Math.max(0, Math.min(100, progressView.percent))}%)` }
+                          : undefined}
                       />
                     </span>
                   )}

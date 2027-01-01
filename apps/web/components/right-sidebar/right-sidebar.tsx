@@ -22,7 +22,6 @@
  */
 
 import { memo, useEffect, useRef, useState } from "react";
-import { LayoutGroup } from "framer-motion";
 import { BrowserResourceProjection } from "@/lib/browser/browser-resource-projection";
 import { usePathname } from "next/navigation";
 import { useSessionStore } from "@/lib/session-store";
@@ -207,36 +206,53 @@ export const RightSidebar = memo(function RightSidebar() {
   const resourcesIconRef = useRef<AnimatedNavIconHandle>(null);
   // Files 视图的树 scope：当前中央 tab 的项目（文件 tab 自带
   // projectId；会话/新标签页回落到会话绑定的项目）。
-  const activeTab = useCenterTabs((s) =>
-    s.tabs.find((tab) => tab.id === s.activeId),
-  );
-  const canvasGroup = useCenterTabs(s => s.groups.find(group =>
-    group.canvas && group.visibleIds.includes(s.activeId ?? "")));
+  // Pack active tab primitives into one string selector so split-divider resizes,
+  // title edits, and unrelated tab updates never re-render the right sidebar.
+  const activeTabSig = useCenterTabs((s) => {
+    const tab = s.tabs.find((item) => item.id === s.activeId);
+    const inGroup = s.groups.some((group) => Boolean(group.canvas) && group.visibleIds.includes(s.activeId ?? ""));
+    return [
+      tab?.kind ?? "",
+      tab?.kind === "session" && tab.draft ? "1" : "",
+      tab?.kind === "session" ? (tab.sessionId ?? "") : "",
+      resourceSessionId(tab) ?? "",
+      tab?.kind === "file" ? (tab.projectId ?? "") : "",
+      inGroup ? "1" : "",
+    ].join("\0");
+  });
+  const [activeTabKind, activeTabDraftFlag, activeTabSessionRaw, activeTabResRaw, activeTabFileProjRaw, inCanvasFlag] = activeTabSig.split("\0");
+  const activeTabDraft = activeTabDraftFlag === "1";
+  const activeTabSessionId = activeTabSessionRaw || null;
+  const activeTabResourceSessionId = activeTabResRaw || null;
+  const activeTabFileProjectId = activeTabFileProjRaw || null;
+  const inCanvasGroup = inCanvasFlag === "1";
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   const [lastCanvasSessionId, setLastCanvasSessionId] = useState<string | null>(null);
-  const canvasSessionId = useCenterTabs(s => {
-    if (!canvasGroup) return null;
-    if (activeTab?.kind === "session") return resourceSessionId(activeTab);
-    const sessions = s.tabs.filter(tab => tab.kind === "session" && !tab.draft
-      && canvasGroup.visibleIds.includes(tab.id));
-    return sessions.find(tab => tab.sessionId === lastCanvasSessionId)?.sessionId
-      ?? sessions.find(tab => tab.sessionId === currentSessionId)?.sessionId
+  const canvasSessionId = useCenterTabs((s) => {
+    const group = s.groups.find((item) => item.canvas && item.visibleIds.includes(s.activeId ?? ""));
+    if (!group) return null;
+    const active = s.tabs.find((tab) => tab.id === s.activeId);
+    if (active?.kind === "session") return resourceSessionId(active);
+    const sessions = s.tabs.filter((tab) => tab.kind === "session" && !tab.draft
+      && group.visibleIds.includes(tab.id));
+    return sessions.find((tab) => tab.sessionId === lastCanvasSessionId)?.sessionId
+      ?? sessions.find((tab) => tab.sessionId === currentSessionId)?.sessionId
       ?? sessions[0]?.sessionId ?? null;
   });
   useEffect(() => {
-    if (canvasGroup && activeTab?.kind === "session") {
-      setLastCanvasSessionId(resourceSessionId(activeTab));
+    if (inCanvasGroup && activeTabKind === "session") {
+      setLastCanvasSessionId(activeTabResourceSessionId);
     }
-  }, [canvasGroup, activeTab]);
+  }, [inCanvasGroup, activeTabKind, activeTabResourceSessionId]);
   // Tab metadata can briefly retain the previous session while /chat resets.
   // Never query or show that session unless the visible route and chat agree.
-  const activitySessionId = canvasGroup ? canvasSessionId
-    : activeTab?.kind === "session"
-      ? !activeTab.draft && activeTab.sessionId === currentSessionId
+  const activitySessionId = inCanvasGroup ? canvasSessionId
+    : activeTabKind === "session"
+      ? !activeTabDraft && activeTabSessionId === currentSessionId
         && pathname === `/s/${encodeURIComponent(currentSessionId ?? "")}`
-        ? activeTab.sessionId ?? null : null
-      : resourceSessionId(activeTab);
-  const currentProject = useCurrentProject(canvasGroup || activitySessionId
+        ? activeTabSessionId : null
+      : activeTabResourceSessionId;
+  const currentProject = useCurrentProject(inCanvasGroup || activitySessionId
     ? { sessionId: activitySessionId, chatKey: activitySessionId }
     : undefined);
   // A New chat keeps its conversation id when its first message is sent,
@@ -244,7 +260,7 @@ export const RightSidebar = memo(function RightSidebar() {
   // the project it shows for that one conversation meanwhile: dropping it
   // for that moment reloads the tree and closes its folders. Another
   // conversation's project is never shown.
-  const treeConversation = activeTab?.kind === "session" ? activeTab.sessionId ?? null : null;
+  const treeConversation = activeTabKind === "session" ? activeTabSessionId : null;
   const shownProject = useRef<{ conversation: string | null; projectId: string | null }>({ conversation: null, projectId: null });
   if (currentProject !== undefined) {
     shownProject.current = { conversation: treeConversation, projectId: currentProject?.id ?? null };
@@ -252,8 +268,8 @@ export const RightSidebar = memo(function RightSidebar() {
   const heldProjectId = treeConversation && shownProject.current.conversation === treeConversation
     ? shownProject.current.projectId : null;
   const routedProjectId =
-    activeTab?.kind === "file"
-      ? (activeTab.projectId ?? null)
+    activeTabKind === "file"
+      ? activeTabFileProjectId
       : currentProject !== undefined ? (currentProject?.id ?? null) : heldProjectId;
   // Off the chat routes (Settings and other pages) the panel is hidden but
   // stays mounted, and the route no longer names a conversation, so the
@@ -269,11 +285,22 @@ export const RightSidebar = memo(function RightSidebar() {
   // and idle: put away for that moment and brought back with the same
   // project, it was built again whole (every node of the tree, on every
   // switch whose route commits before the project resolves).
-  const resolvingFrom = onProjectChatRoute && activeTab?.kind !== "file" && currentProject === undefined && !treeProjectId
+  const resolvingFrom = onProjectChatRoute && activeTabKind !== "file" && currentProject === undefined && !treeProjectId
     ? shownProject.current.projectId : null;
   const filesReadable = useMachines((s) =>
     !currentProject || currentProject.id !== treeProjectId || projectFilesReadable(currentProject, s.items),
   );
+  // Once FileTree has mounted for a project, keep its `@pierre/trees` host
+  // alive (hidden via non-inherited `content-visibility: hidden` and
+  // `active={false}`) across temporary switches to NTP or projectless chats so
+  // returning to a project never tears down and remounts `<file-tree-container>`.
+  const visibleTreeProjectId = treeProjectId && !filesReadable ? null : (treeProjectId || resolvingFrom);
+  const [keptTreeProjectId, setKeptTreeProjectId] = useState<string | null>(visibleTreeProjectId);
+  if (visibleTreeProjectId && visibleTreeProjectId !== keptTreeProjectId) {
+    setKeptTreeProjectId(visibleTreeProjectId);
+  }
+  const mountedTreeProjectId = visibleTreeProjectId ?? keptTreeProjectId;
+  const treeHostHidden = !visibleTreeProjectId;
 
   function onToggleRail() {
     setRightDockOpen(!open);
@@ -355,7 +382,6 @@ export const RightSidebar = memo(function RightSidebar() {
         </button>
       </div>
 
-      <LayoutGroup id="right-sidebar-nav">
       <div className="flex flex-col gap-px shrink-0 px-[8px] pt-[8px]">
         {/* Detail / Context 不进图标轨：图标轨是并列的顶层入口，而这两个
             是 DAG 节点的从属面板。选中 DAG 节点时它们自己弹出，彼此之间
@@ -451,7 +477,6 @@ export const RightSidebar = memo(function RightSidebar() {
           <span className={sidebarNavLabelClass}>{text("Resources", "资源")}</span>
         </div>
       </div>
-      </LayoutGroup>
 
       {/* Mounted in both states at the open width, against the card's
           right edge, which stays put; collapsed, faded out, and inert
@@ -467,15 +492,18 @@ export const RightSidebar = memo(function RightSidebar() {
             >
               {text("This project's files live on its remote machine.", "该项目的文件夹位于远程机器上。")}
             </div>
-          ) : treeProjectId || resolvingFrom ? (
-            profiled("FileTree", <FileTree projectId={(treeProjectId || resolvingFrom)!} active={!!treeProjectId && open && visible && view === VIEW_FILES} />)
-          ) : (
+          ) : !treeProjectId && !resolvingFrom ? (
             <div
               style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}
             >
               {text("Bind a project to browse files", "绑定项目后可浏览文件")}
             </div>
-          )}
+          ) : null}
+          {mountedTreeProjectId ? (
+            <div className="right-file-tree-host" data-hidden={treeHostHidden ? "" : undefined} aria-hidden={treeHostHidden ? true : undefined}>
+              {profiled("FileTree", <FileTree projectId={mountedTreeProjectId} active={!!treeProjectId && filesReadable && open && visible && view === VIEW_FILES} />)}
+            </div>
+          ) : null}
         </div>
         {/* Session Overview view — derived Outputs, Subagents, Sources. */}
         <div className="right-view" data-view={VIEW_OVERVIEW}>
@@ -483,7 +511,7 @@ export const RightSidebar = memo(function RightSidebar() {
         </div>
         {/* One conversation-owned view for Agents and their managed programs. */}
         <div className="right-view" data-view={VIEW_RUNNING}>
-          <RunningPanel key={activitySessionId || "no-session"} sessionId={activitySessionId} active={open && visible && view === VIEW_RUNNING} resetSignal={activityResetSignal} />
+          <RunningPanel sessionId={activitySessionId} active={open && visible && view === VIEW_RUNNING} resetSignal={activityResetSignal} />
         </div>
         <div id="sessionResourcesPanel" className="right-view" data-view={VIEW_RESOURCES} data-resource-drop-session={open && view === VIEW_RESOURCES ? activitySessionId || undefined : undefined}>
           <SessionResourcesPanel sessionId={activitySessionId} active={open && visible && view === VIEW_RESOURCES} />

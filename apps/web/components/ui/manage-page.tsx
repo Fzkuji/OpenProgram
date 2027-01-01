@@ -64,22 +64,28 @@ function useHorizontalOverflowFade(ref: RefObject<HTMLDivElement | null>, dep: s
     if (!el) return;
     const sync = () => {
       const overflow = el.scrollWidth - el.clientWidth;
-      if (overflow <= 1) {
-        delete el.dataset.fade;
-        return;
+      let nextFade: string | undefined;
+      if (overflow > 1) {
+        const left = el.scrollLeft > 1;
+        const right = el.scrollLeft < overflow - 1;
+        if (left && right) nextFade = "both";
+        else if (left) nextFade = "left";
+        else if (right) nextFade = "right";
       }
-      const left = el.scrollLeft > 1;
-      const right = el.scrollLeft < overflow - 1;
-      if (left && right) el.dataset.fade = "both";
-      else if (left) el.dataset.fade = "left";
-      else if (right) el.dataset.fade = "right";
+      if (nextFade === el.dataset.fade) return;
+      if (nextFade) el.dataset.fade = nextFade;
       else delete el.dataset.fade;
     };
-    sync();
     el.addEventListener("scroll", sync, { passive: true });
+    // Let ResizeObserver's initial post-layout delivery perform the first sync
+    // instead of forcing a synchronous layout read inside useEffect on mount.
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
-    observer?.observe(el);
-    if (el.firstElementChild) observer?.observe(el.firstElementChild);
+    if (observer) {
+      observer.observe(el);
+      if (el.firstElementChild) observer.observe(el.firstElementChild);
+    } else {
+      sync();
+    }
     return () => {
       el.removeEventListener("scroll", sync);
       observer?.disconnect();
@@ -128,12 +134,19 @@ function ManageTabButton({
     const button = buttonRef.current;
     if (!active || !button) return;
     const scroller = findHorizontalScroller(button);
-    if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+    if (!scroller) return;
+    // Batch all geometry reads before deciding whether scrollLeft needs a write
+    // so non-overflowing bars and already-centered tabs never trigger reflow.
+    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+    if (maxScroll <= 0) return;
+    const currentScroll = scroller.scrollLeft;
     const b = button.getBoundingClientRect();
     const s = scroller.getBoundingClientRect();
-    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
-    const target = scroller.scrollLeft + (b.left - s.left) - (s.width - b.width) / 2;
-    scroller.scrollLeft = Math.max(0, Math.min(maxScroll, target));
+    const target = currentScroll + (b.left - s.left) - (s.width - b.width) / 2;
+    const clamped = Math.max(0, Math.min(maxScroll, target));
+    if (Math.abs(clamped - currentScroll) >= 0.5) {
+      scroller.scrollLeft = clamped;
+    }
   }, [active]);
   const Icon = tab.icon;
   return (

@@ -155,7 +155,8 @@ test('pane grip drags a full tab label rather than the three dots',()=>{
   assert.equal(preview.textContent,'Google');assert.ok(preview.querySelector('svg'));
   assert.equal(preview.querySelectorAll('i').length,0);
   assert.equal(preview.hasAttribute('hidden'),false);assert.equal(preview.style.width,'220px');
-  assert.equal(preview.style.left,'240px');assert.equal(preview.style.top,'224px');
+  assert.equal(preview.style.left,'0px');assert.equal(preview.style.top,'0px');
+  assert.equal(preview.style.transform,'translate3d(240px, 224px, 0)');
   assert.ok(grip.hasAttribute('data-pane-dragging'),'the dragged pane hides its grip through an attribute, not inline style');
   fire('pointermove',350,20);
   const cue=document.querySelector('.canvas-drop-preview[data-drop-target="tab-strip"]');

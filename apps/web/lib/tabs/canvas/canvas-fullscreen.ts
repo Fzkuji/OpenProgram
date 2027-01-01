@@ -31,6 +31,7 @@
  * skips it.
  */
 
+import { prefersReducedMotion } from "../../reduced-motion";
 import { setCanvasAnimating } from "./canvas-motion";
 
 /** A window-sized move: longer than the canvas's 300ms pane moves
@@ -72,7 +73,7 @@ function announce(): void {
 }
 
 function reducedMotion(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return prefersReducedMotion();
 }
 
 /** Where the center body sits in the layout: its column, under the tab

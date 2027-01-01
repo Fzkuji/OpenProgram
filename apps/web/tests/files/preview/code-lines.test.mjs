@@ -8,12 +8,15 @@ import { installDom, render, setRect } from "../../_support/dom.mjs";
 installLoader({ stubs: {
   "@/components/animated-icons": "export const SearchIcon = () => null; export const XIcon = () => null;",
   "@/lib/documents/code-highlighter": "export const extToHljsLang = () => null; export const highlightCodeLines = () => null;",
+  "@/lib/documents/code-highlighter-core": "export const extToHljsLang = () => null; export const ensureHljsLanguage = async () => false; export const highlightLoadedLines = () => null; export const highlightCodeLinesAsync = async () => null;",
 } });
 installDom();
 const observers = new Map();
+let observerInstances = 0;
 globalThis.IntersectionObserver = window.IntersectionObserver = class {
-  constructor(callback) { this.callback = callback; }
+  constructor(callback) { this.callback = callback; observerInstances += 1; }
   observe(target) { observers.set(target, this.callback); }
+  unobserve(target) { observers.delete(target); }
   disconnect() { for (const [target, callback] of observers) if (callback === this.callback) observers.delete(target); }
 };
 window.getSelection = () => null;
@@ -22,16 +25,17 @@ const { NumberedCode } = await import("../../../components/files/preview/code-pr
 
 const text = Array.from({ length: 20_000 }, (_, n) => (n % 7 !== 3 ? `line ${n}` : "")).join("\n");
 let view;
-afterEach(async () => { await view?.unmount(); view = undefined; });
+afterEach(async () => { await view?.unmount(); view = undefined; observerInstances = 0; });
 const drawn = () => [...view.container.querySelectorAll(".codeLine")];
 const blocks = () => [...view.container.querySelector("pre").children];
 const scrolled = (block, isIntersecting, height = 900) => view.act(() => {
   setRect(block, { height });
-  observers.get(block)([{ isIntersecting, boundingClientRect: block.getBoundingClientRect() }]);
+  observers.get(block)([{ target: block, isIntersecting, boundingClientRect: block.getBoundingClientRect() }]);
 });
 
 test("twenty thousand lines draw the ones on screen and hold the text of all", async () => {
   view = await render(h(NumberedCode, { content: text, path: "big.txt" }));
+  assert.equal(observerInstances, 1, "one shared IntersectionObserver observes all blocks");
   assert.ok(drawn().length <= 300, `${drawn().length} lines`);
   assert.ok(view.container.querySelectorAll("*").length < 3000);
   const held = () => blocks().map((block) => [...block.querySelectorAll(".lineText")].map((line) => line.textContent).join("\n")).join("\n");

@@ -20,11 +20,20 @@ export function useSectionEnter(memory: string | undefined, index: number, targe
     LAST.set(memory, index)
     if (last === undefined || last === index) return
     const direction = index > last ? "forward" : "back"
-    for (const element of targets()) {
-      if (!(element instanceof HTMLElement)) continue
-      // Restart the entrance (motion.css) even if the last one is still on.
-      delete element.dataset.sectionEnter
-      void element.offsetWidth
+    const elements = targets().filter((element): element is HTMLElement => element instanceof HTMLElement)
+    if (!elements.length) return
+    // Restart an in-flight entrance only when an element still carries the
+    // previous attribute; normal section switches need zero forced reflows,
+    // and rapid re-switches batch all elements behind one reflow instead of N.
+    let restarted: HTMLElement | null = null
+    for (const element of elements) {
+      if (element.dataset.sectionEnter !== undefined) {
+        delete element.dataset.sectionEnter
+        restarted ??= element
+      }
+    }
+    if (restarted) void restarted.offsetWidth
+    for (const element of elements) {
       element.dataset.sectionEnter = direction
       element.addEventListener("animationend", function done(event) {
         if (event.target !== element) return

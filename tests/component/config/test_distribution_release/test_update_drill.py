@@ -228,3 +228,33 @@ def test_what_a_commit_leaves_unchanged_is_taken_from_the_installation(drill, in
     base, frontend = drill.build_runtime(tmp_path / "gate", head)
     assert [base.name] == [found.name for found in installed.bases.iterdir()]
     assert (frontend / "index.html").is_file() and not log.read_text()
+
+
+def test_unregister_macos_bundles_passes_nested_app_dirs_to_lsregister(drill, tmp_path, monkeypatch):
+    outer = tmp_path / "live" / "identity" / "OpenProgram.app"
+    inner = outer / "Contents" / "Resources" / "Helper.app"
+    inner.mkdir(parents=True)
+    link_target = tmp_path / "elsewhere"
+    link_target.mkdir()
+    if os.name != "nt":
+        (tmp_path / "Linked.app").symlink_to(link_target)
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(drill.sys, "platform", "darwin")
+    real_is_file = Path.is_file
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda self: True if self.name == "lsregister" else real_is_file(self),
+    )
+    monkeypatch.setattr(
+        drill.subprocess,
+        "run",
+        lambda cmd, **_kwargs: calls.append(list(cmd)) or subprocess.CompletedProcess(cmd, 0),
+    )
+
+    drill._unregister_macos_bundles(tmp_path)
+    assert len(calls) == 1
+    assert calls[0][0].endswith("/lsregister")
+    assert calls[0][1] == "-u"
+    assert set(calls[0][2:]) == {str(outer), str(inner)}

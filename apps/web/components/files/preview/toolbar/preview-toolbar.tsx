@@ -25,6 +25,8 @@ import { SearchInput } from "@/components/ui/search-input";
 const ROW = cn(itemCls(false), MENU_ITEM_STATES);
 import { useTranslation } from "@/lib/i18n";
 import { platformKeys } from "@/lib/shortcut-keys";
+import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 import { cn } from "@/lib/utils";
 import styles from "./preview-toolbar.module.css";
 
@@ -43,9 +45,47 @@ export function PreviewToolbar({ label, children, className }: { label: string; 
   useLayoutEffect(() => {
     const element = host.current;
     if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry.contentRect.width)));
+    let pendingWidth: number | null = null;
+    let flushRaf = 0;
+    const commit = (next: number) => setWidth((prev) => (prev === next ? prev : next));
+    const flush = () => {
+      if (pendingWidth === null || railsMoving() || canvasPanesMoving()) return;
+      const next = pendingWidth;
+      pendingWidth = null;
+      if (flushRaf) cancelAnimationFrame(flushRaf);
+      if (typeof requestAnimationFrame === "function") {
+        flushRaf = requestAnimationFrame(() => {
+          flushRaf = 0;
+          if (railsMoving() || canvasPanesMoving()) {
+            pendingWidth = next;
+            return;
+          }
+          commit(next);
+        });
+      } else {
+        commit(next);
+      }
+    };
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.round(entry.contentRect.width);
+      // Defer per-pixel toolbar React re-renders during 200ms rail transitions
+      // or split-pane drags; apply once cleanly when motion settles.
+      if (railsMoving() || canvasPanesMoving()) {
+        pendingWidth = next;
+        return;
+      }
+      pendingWidth = null;
+      commit(next);
+    });
     observer.observe(element);
-    return () => observer.disconnect();
+    const offRail = onRailMotionChange(flush);
+    const offCanvas = onCanvasMotionChange(flush);
+    return () => {
+      offRail();
+      offCanvas();
+      if (flushRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(flushRaf);
+      observer.disconnect();
+    };
   }, []);
   return (
     <div ref={host} role="toolbar" aria-label={label} className={cn(styles.bar, "flex shrink-0 items-center gap-0.5 overflow-hidden px-2", className)}>

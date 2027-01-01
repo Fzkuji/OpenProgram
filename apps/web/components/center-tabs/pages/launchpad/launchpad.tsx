@@ -16,7 +16,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useSensor, useSensors, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from "framer-motion";
+import { AnimatePresence, animate, motion, useMotionValue } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { Search, X } from "lucide-react";
 import { WheelGestures } from "wheel-gestures";
 import { Button } from "@/components/ui/button";
@@ -183,7 +184,7 @@ function Cell({ entry, items, icon, labelMaxWidth, editing, selected, mergeTarge
 
 export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
   const { text } = useTranslation();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const stored = useLaunchpadLayout();
   const items = useMemo(() => new Map(itemList.map(item => [item.id, item])), [itemList]);
   const ids = useMemo(() => itemList.map(item => item.id), [itemList]);

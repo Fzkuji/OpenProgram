@@ -24,15 +24,16 @@ import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
 import { parsePlace, placeText, type Place } from "@/lib/files/file-place";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
 import { freeName } from "@/lib/files/upload-free";
-import { convertOfficeDocument } from "@/lib/documents/office-editor";
+import * as officeEditor from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { OfficeContent } from "./office-content";
 import { OfficeSurface, type ReadSelection } from "./office-surface";
 import { DocumentNoticeBar } from "./document-notice";
 import { useDocumentRequests } from "./document-requests";
 import { convertRasterToPng } from "@/lib/documents/raster-format";
-import { PdfSurface } from "./pdf-surface";
+import * as pdfSurface from "./pdf-surface";
 import { RasterSurface } from "./raster-surface";
+const { PdfSurface } = pdfSurface;
 import { DEFAULT_RASTER_COLOR, type RasterEditorInstance } from "@/lib/documents/raster-editor";
 
 const HtmlPreview = lazy(() => import("../preview/html-preview").then((module) => ({ default: module.HtmlPreview })));
@@ -247,8 +248,8 @@ function DocumentToolbarActions({
   );
 }
 
-export function DocumentWindow({ projectId, path, sessionId, readOnly = false, sectionNavigation, previewSessionId, line, lineSequence = 0, onPageOpened, onGone }: {
-  projectId: string; path: string; sessionId?: string; readOnly?: boolean; sectionNavigation?: FileSectionNavigation;
+export function DocumentWindow({ projectId, path, sessionId, readOnly = false, paneVisible = true, sectionNavigation, previewSessionId, line, lineSequence = 0, onPageOpened, onGone }: {
+  projectId: string; path: string; sessionId?: string; readOnly?: boolean; paneVisible?: boolean; sectionNavigation?: FileSectionNavigation;
   /** The chat this file previews for; an HTML page opens beside it. */
   previewSessionId?: string;
   /** Text files: shows the source at this line. ``lineSequence`` changes when it is asked for again. */
@@ -359,6 +360,11 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const canSplit = !fixedText && format.supportsSplit && isText;
   const isSplit = canSplit && mode === "split" && !selected;
   const atLine = shownLine !== null && isText && mode === restingMode && !selected && !!state.snapshot;
+
+  useEffect(() => {
+    if (isOffice && !selected) officeEditor.prefetchOfficeHost?.();
+    if (isPdf && !selected) pdfSurface.prefetchPdfSurface?.();
+  }, [isOffice, isPdf, selected]);
 
   useEffect(() => controller.subscribe(setState), [controller]);
   // Opening reads the file until it answers: a network failure or a 5xx is
@@ -521,7 +527,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     const abort = new AbortController(); conversionAbort.current = abort;
     try {
       if (!conversion.current || conversion.current.path !== target) {
-        const bytes = await convertOfficeDocument(controller, currentBytes, fileName(path), office.format, abort.signal);
+        const bytes = await officeEditor.convertOfficeDocument(controller, currentBytes, fileName(path), office.format, abort.signal);
         conversion.current = { path: target, bytes, key: crypto.randomUUID() };
       }
       abort.signal.throwIfAborted();
@@ -837,7 +843,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking || documentRequests.pointing}><OfficeSurface onEditor={(read) => { readSelection.current = read; }} requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking || documentRequests.pointing}><OfficeSurface onEditor={(read) => { readSelection.current = read; }} requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} paneVisible={paneVisible && !selected} mode={mode === "edit" ? "edit" : "preview"} /></div>
         {/* The editor keeps its place behind the content that is picked from. */}
         {documentRequests.asking && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
           place={documentRequests.near?.place ?? shownPlace?.at} pick={documentRequests.near?.pick} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}

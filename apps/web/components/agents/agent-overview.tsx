@@ -6,7 +6,8 @@
 // still there in the other.
 
 import { useEffect, useRef, type ReactNode } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { BoxIcon, BrainIcon, ChevronRightIcon, ClockIcon, FlameIcon, MessageCircleIcon, PlugZapIcon, RocketIcon, SearchIcon, SparklesIcon, XIcon } from "@/components/animated-icons";
 import { Button } from "@/components/ui/button";
 import { ManageEmptyState } from "@/components/ui/manage-page";
@@ -100,12 +101,18 @@ function SheenField({ children }: { children: ReactNode }) {
     const grid = ref.current;
     if (!grid) return;
     const place = () => {
+      // Batch all offsetLeft/offsetTop reads before writing CSS custom properties
+      // to avoid N interleaved read->write layout thrashes across always-on cards.
+      const entries: Array<{ frame: HTMLElement; x: number; y: number }> = [];
       for (const slot of grid.children) {
         if (!(slot instanceof HTMLElement)) continue;
         const frame = slot.querySelector<HTMLElement>(`.${styles.cardFrameLive}`);
         if (!frame) continue;
-        frame.style.setProperty("--agent-sheen-x", `${slot.offsetLeft}px`);
-        frame.style.setProperty("--agent-sheen-y", `${slot.offsetTop}px`);
+        entries.push({ frame, x: slot.offsetLeft, y: slot.offsetTop });
+      }
+      for (const { frame, x, y } of entries) {
+        frame.style.setProperty("--agent-sheen-x", `${x}px`);
+        frame.style.setProperty("--agent-sheen-y", `${y}px`);
         for (const layer of frame.querySelectorAll<HTMLElement>(`.${styles.sheen}`)) {
           for (const animation of layer.getAnimations()) animation.startTime = 0;
         }
@@ -114,8 +121,13 @@ function SheenField({ children }: { children: ReactNode }) {
     place();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
     observer?.observe(grid);
-    return () => observer?.disconnect();
-  });
+    const mutation = typeof MutationObserver !== "undefined" ? new MutationObserver(place) : null;
+    mutation?.observe(grid, { childList: true });
+    return () => {
+      observer?.disconnect();
+      mutation?.disconnect();
+    };
+  }, []);
   return <div ref={ref} className={`${GRID} relative`}>{children}</div>;
 }
 
@@ -192,7 +204,7 @@ export function AgentGrid({ agents, search, quickOpen, onOpen, busy, ...quick }:
   draft: Agent | null; agents: Agent[]; search: string;
   quickOpen: boolean; onOpen: (agent: Agent) => void;
 }) {
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   const { draft, text } = quick;
   const visible = agents.filter((agent) => `${agent.name} ${agent.id} ${agent.description}`.toLowerCase().includes(search.trim().toLowerCase()));
   // The always-on switch tells the two kinds apart: the Agents you talk

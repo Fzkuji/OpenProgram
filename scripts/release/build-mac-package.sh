@@ -28,13 +28,36 @@ repository="Fzkuji/OpenProgram"
 version="${tag#v}"
 name="OpenProgram-$version-runtime-macos-arm64.tar.gz"
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo_common_dir="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || printf '%s/.git' "$root")"
+python="${OPENPROGRAM_DOCS_PYTHON:-$(dirname "$repo_common_dir")/.venv/bin/python}"
+test -x "$python" || python="$(command -v python3 || true)"
 temporary="${TMPDIR:-/tmp}"
 temporary="${temporary%/}"
 work=""
 
+notify() {
+  local en="$1" zh="$2" key="$3"
+  printf '%s %s\n' "$(date '+%F %T')" "$zh" >&2
+  local helper="${OPENPROGRAM_RELEASE_NOTIFY:-$root/scripts/release/notify-release.py}"
+  test -f "$helper" && test -n "$python" && test -x "$python" || return 0
+  (cd "$root" && "$python" -B "$helper" \
+    --title "OpenProgram $tag" \
+    --body "$en" \
+    --body-zh "$zh" \
+    --kind failures \
+    --key "$key") || true
+}
+
+unregister_macos_bundles() {
+  local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  test "$(uname -s)" = Darwin && test -x "$lsregister" && test -d "$1" || return 0
+  find "$1" -depth -type d -name '*.app' -exec "$lsregister" -u {} \; >/dev/null 2>&1 || true
+}
+
 remove_work() {
   git -C "$root" worktree remove --force "$1/source" >/dev/null 2>&1 || true
   chmod -R u+w "$1" 2>/dev/null || true  # A read-only folder would keep its files.
+  unregister_macos_bundles "$1"
   rm -rf "$1"
 }
 finish() {
@@ -42,8 +65,10 @@ finish() {
   trap - EXIT
   test -z "$work" || remove_work "$work"
   if test "$status" -ne 0 && test "$upload" -eq 1; then
-    osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' \
-      -- "Apple 芯片命令行安装包没有做成，见 ~/.openprogram-release/mac-package-$tag.log" "OpenProgram $tag" >/dev/null 2>&1 || true
+    notify \
+      "The Apple silicon CLI package build failed; see ~/.openprogram-release/mac-package-$tag.log" \
+      "Apple 芯片命令行安装包没有做成，见 ~/.openprogram-release/mac-package-$tag.log" \
+      "release:mac-package:$tag:failed:$$"
   fi
   exit "$status"
 }

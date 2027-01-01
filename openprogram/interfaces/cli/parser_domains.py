@@ -180,6 +180,8 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_m_add.add_argument("--name", default=None, help="Display name")
     p_m_add.add_argument("--context-window", type=int, default=None, help="Context window token limit")
     p_m_add.add_argument("--max-tokens", type=int, default=None, help="Max output tokens")
+    p_m_add.add_argument("--vision", action=argparse.BooleanOptionalAction, default=None, help="Mark model as supporting image input")
+    p_m_add.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=None, help="Mark model as supporting thinking / reasoning chains")
     p_m_add.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_m_rm = mod_sub.add_parser("remove", help="Remove a custom or manual model")

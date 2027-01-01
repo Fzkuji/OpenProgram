@@ -9,8 +9,8 @@
 # this keeps waiting and tries again once the same run was re-run. When all it
 # lacked was the Apple silicon package this Mac makes, and that arrived since,
 # it runs the publish job again itself, once. Checks the
-# run every five minutes, for two days at most; a macOS notification says
-# how it ended, and the log is ~/.openprogram-release/announce-<tag>.log.
+# run every five minutes, for two days at most; an OpenProgram notification
+# says how it ended, and the log is ~/.openprogram-release/announce-<tag>.log.
 #
 # Usage: scripts/release/announce-when-built.sh vX.Y.Z <run id>
 set -uo pipefail
@@ -27,12 +27,16 @@ interval="${OPENPROGRAM_ANNOUNCE_INTERVAL:-300}"
 deadline=$(( $(date +%s) + 2 * 86400 ))
 
 notify() {
-  printf '%s %s\n' "$(date '+%F %T')" "$1"
-  osascript \
-    -e 'on run argv' \
-    -e 'display notification (item 1 of argv) with title (item 2 of argv)' \
-    -e 'end run' \
-    -- "$1" "OpenProgram $tag" >/dev/null 2>&1 || true
+  local en="$1" zh="$2" kind="$3" key="$4"
+  printf '%s %s\n' "$(date '+%F %T')" "$zh"
+  local helper="${OPENPROGRAM_RELEASE_NOTIFY:-$root/scripts/release/notify-release.py}"
+  test -f "$helper" && test -n "$python" && test -x "$python" || return 0
+  (cd "$root" && "$python" -B "$helper" \
+    --title "OpenProgram $tag" \
+    --body "$en" \
+    --body-zh "$zh" \
+    --kind "$kind" \
+    --key "$key") || true
 }
 
 _gh_run_state() {
@@ -102,12 +106,20 @@ while test "$(date +%s)" -lt "$deadline"; do
       else
         printf '%s warning: failed to dispatch docs-pages.yml for %s\n' "$(date '+%F %T')" "$tag" >&2
       fi
-      notify "$tag 已发布，用户的 App 一小时内会提示更新"
+      notify \
+        "$tag is live; installed Apps will prompt to update within an hour." \
+        "$tag 已发布，用户的 App 一小时内会提示更新" \
+        "report" \
+        "release:announce:$tag:published"
       printf '%s X release post draft: .venv/bin/python scripts/publishing/draft_x_release_post.py %s --intent-url\n' "$(date '+%F %T')" "$tag"
       exit 0
     fi
     if printf '%s\n' "$announce_out" | grep -Eiq 'No space left on device|Errno 28'; then
-      notify "$tag 自动通知因磁盘空间不足退出，见 ~/.openprogram-release/announce-$tag.log"
+      notify \
+        "$tag auto-announce exited due to low disk space; see ~/.openprogram-release/announce-$tag.log" \
+        "$tag 自动通知因磁盘空间不足退出，见 ~/.openprogram-release/announce-$tag.log" \
+        "failures" \
+        "release:announce:$tag:disk-full:$$"
       exit "$status"
     fi
     # Refused: the run lacks something; wait for it to be re-run. Any other
@@ -117,5 +129,9 @@ while test "$(date +%s)" -lt "$deadline"; do
   fi
   sleep "$interval"
 done
-notify "$tag 没能自动通知更新，见 ~/.openprogram-release/announce-$tag.log"
+notify \
+  "$tag could not announce automatically; see ~/.openprogram-release/announce-$tag.log" \
+  "$tag 没能自动通知更新，见 ~/.openprogram-release/announce-$tag.log" \
+  "failures" \
+  "release:announce:$tag:failed:$$"
 exit 1

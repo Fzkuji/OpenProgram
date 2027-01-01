@@ -1700,5 +1700,17 @@
   "Cloud speech providers explicitly approved under `ask_before_cloud` (for example `[\"openai\"]`).": "在 `ask_before_cloud` 策略下已明确授权的云端语音服务商列表（例如 `[\"openai\"]`）。",
   "Automatically transcribe incoming voice notes from iOS and chat channels according to the privacy policy.": "按隐私策略自动转写来自 iOS 与聊天渠道的入站语音条。",
   "Recordings longer than this limit are kept as files without automatic transcription. Default: 30 minutes.": "超过此时长的录音只保留原文件，不自动转写。默认 30 分钟。",
-  "How uploaded audio files (MP3, WAV, M4A, OGG, FLAC) are supplied to the model. `path_only` stores files without automatic transcription or inline audio delivery.": "控制上传的音频文件（MP3、WAV、M4A、OGG、FLAC）如何提供给模型。`path_only` 只落盘保存文件，不自动转写也不内联发送音频。"
+  "How uploaded audio files (MP3, WAV, M4A, OGG, FLAC) are supplied to the model. `path_only` stores files without automatic transcription or inline audio delivery.": "控制上传的音频文件（MP3、WAV、M4A、OGG、FLAC）如何提供给模型。`path_only` 只落盘保存文件，不自动转写也不内联发送音频。",
+  "Add a custom OpenAI- or Anthropic-compatible provider (local or remote)": "添加自定义 OpenAI 或 Anthropic 兼容服务商（本地或远程）",
+  "Display name (e.g. \"MLX Server\")": "显示名称（例如 \"MLX Server\"）",
+  "Endpoint base URL (e.g. http://127.0.0.1:8080/v1)": "接口 Base URL（例如 http://127.0.0.1:8080/v1）",
+  "Optional kebab-case provider id (derived from name when omitted)": "可选的 kebab-case 服务商 ID（省略时按名称生成）",
+  "Mark as a local server (API key optional)": "标记为本地服务（API 密钥可选）",
+  "Wire protocol (default: openai-completions)": "接口协议（默认：openai-completions）",
+  "Show or update a provider's endpoint base URL and non-secret settings": "查看或更新服务商的接口 Base URL 与非密钥设置",
+  "Provider id (e.g. ollama, lmstudio, custom id)": "服务商 ID（例如 ollama、lmstudio 或自定义 ID）",
+  "Set or override the provider API base URL": "设置或覆盖服务商的 API Base URL",
+  "Clear a saved base URL override and return to the default": "清除已保存的 Base URL 覆盖并恢复默认值",
+  "Mark model as supporting image input": "标记该模型支持图像输入",
+  "Mark model as supporting thinking / reasoning chains": "标记该模型支持思考/推理链"
 }

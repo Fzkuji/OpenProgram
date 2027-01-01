@@ -8,7 +8,7 @@ test("provider detail sections never share a React key", () => {
   // Siblings keyed alike made React leave a second API Base URL block behind.
   const detail = read("components/settings/providers/detail.tsx");
   const keys = [...detail.matchAll(/key=\{`\$\{provider\.id\}:([a-z-]+)`\}/g)].map(m => m[1]);
-  assert.deepEqual(keys, ["setup", "credentials", "base-url", "usage", "check", "models"]);
+  assert.deepEqual(keys, ["setup", "credentials", "base-url", "local-server", "usage", "check", "add-model", "models"]);
   assert.doesNotMatch(detail, /key=\{provider\.id\}/);
 });
 

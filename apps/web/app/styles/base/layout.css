@@ -186,6 +186,14 @@
    `:last-child`: a target without one makes every change of the state
    restyle the rail's whole subtree (4,500 elements, about 27 ms of the
    click's frame in the left sidebar, traced). */
+/* Register --rail-open-w as non-inherited so committing the final width at
+   drag end only restyles .rail-shell itself rather than cascading into every
+   descendant of the sidebar. */
+@property --rail-open-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 288px;
+}
 .rail-shell {
   /* The card's width when open: the shell's p-2 gutter, two spacing
      units a side. */
@@ -196,6 +204,13 @@
      never shift when the rail opens or closes, and every icon below them
      (Pinned, projects, chats) aligns on the same vertical axis. */
   --rail-row-pad-l: calc((var(--rail-collapsed-card-w) - 2 * var(--rail-card-pad) - 2px - 16px) / 2);
+}
+/* Stop --rail-open-card-w inheritance at the scrollable list and right-panel
+   view subtrees: nothing inside them reads --rail-open-card-w, so a drag-end
+   width commit no longer restyles thousands of conversation rows or file rows. */
+.rail-open-width > #convList,
+.right-view-host > .right-view {
+  --rail-open-card-w: 0px;
 }
 .rail-shell .ui-list-item {
   padding-left: var(--rail-row-pad-l);
@@ -211,10 +226,14 @@
   opacity: 0;
 }
 /* A part as wide as the open card, against the edge that stays put: the
-   left sidebar grows from its left edge, the right panel from its right. */
+   left sidebar grows from its left edge, the right panel from its right.
+   Keeping its opacity layer promoted prevents mid-flight layer demotion and
+   full-subtree re-rasterization between the 150ms fade end and 200ms width end
+   (released at rest collapsed by content-visibility: hidden). */
 .rail-open-width {
   width: var(--rail-open-card-w);
   align-self: flex-start;
+  will-change: opacity;
 }
 .right-sidebar .rail-open-width {
   align-self: flex-end;
@@ -271,10 +290,12 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
 }
 /* While the handle is dragged these follow the card itself, which is the
    same width: --rail-open-w holds until the drag ends, since every element
-   in the rail inherits it (use-resizable-rail.ts). */
+   in the rail inherits it (use-resizable-rail.ts). Never set inherited
+   pointer-events: none on .rail-scroll (restyles 5,000+ nodes on drag start
+   and end; pointer capture on .rail-resize-handle and [data-rail-sizing]
+   checks in HoverTrack already keep .rail-scroll quiet) or non-composited
+   will-change: width. */
 .rail-scroll { contain: layout style; }
-.rail-shell[data-rail-sizing] { will-change: width; }
-.rail-shell[data-rail-sizing] .rail-scroll { pointer-events: none; }
 .rail-shell[data-rail-sizing] :is(.rail-open-width, .user-menu-footer) { width: 100%; }
 .rail-shell[data-rail-sizing] .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) { flex: 1; width: auto; }
 /* At rest collapsed, what only the open rail shows is out of reach and

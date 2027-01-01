@@ -89,7 +89,7 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
         </dl>
       </section>}
       {missing && <p role="status" className={styles.missing}>{text("Section not found.", "未找到章节。")}</p>}
-      <Markdown source={body} escapeRawHtml obsidian resolveImage={resolveImage} />
+      <Markdown source={body} escapeRawHtml obsidian resolveImage={resolveImage} chunked />
     </article>
   </div>
   </div>;

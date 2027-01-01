@@ -20,6 +20,7 @@ import { rowLayout, type LayoutNode } from "@/lib/tabs/canvas/canvas-layout";
 import type { TabDragSubject } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import { useTranslation } from "@/lib/i18n";
 import { localPathFromUrl } from "@/lib/files/local-file-url";
+import { prefersReducedMotion } from "@/lib/reduced-motion";
 import { labelOf } from "./tab-label";
 export { labelOf } from "./tab-label";
 import { shiftStyle } from "./tab-strip-geometry";
@@ -64,15 +65,17 @@ function readableUrl(url: string | undefined): string | undefined {
   }
 }
 
-export function CompoundMemberIcon({ tab, animate }: { tab: CenterTab; animate: boolean }) {
-  const iconRef = useRef<AnimatedNavIconHandle>(null);
+export function CompoundMemberIcon({ tab, animate, iconRef }: { tab: CenterTab; animate?: boolean; iconRef?: React.RefObject<AnimatedNavIconHandle | null> }) {
+  const localRef = useRef<AnimatedNavIconHandle>(null);
+  const ref = iconRef ?? localRef;
   useEffect(() => {
-    if (animate) iconRef.current?.startAnimation?.();
-    else iconRef.current?.stopAnimation?.();
-  }, [animate]);
+    if (animate === undefined) return;
+    if (animate) ref.current?.startAnimation?.();
+    else ref.current?.stopAnimation?.();
+  }, [animate, ref]);
   return (
     <span className={styles.tabIcon} aria-hidden="true">
-      <TabIcon tab={tab} size={14} sessionIcon={<MessageCircleIcon ref={iconRef} size={14} />} />
+      <TabIcon tab={tab} size={14} sessionIcon={<MessageCircleIcon ref={ref} size={14} />} />
     </span>
   );
 }
@@ -101,11 +104,24 @@ function SplitGlyph({ root, current }: { root: LayoutNode; current: string }) {
   );
 }
 
+function sameCompoundTabProps(a: CompoundTabItemProps, b: CompoundTabItemProps): boolean {
+  const ids = a.group.memberIds;
+  return a.group === b.group && a.shiftX === b.shiftX && a.fresh === b.fresh
+    && a.onActivate === b.onActivate && a.onFocusTab === b.onFocusTab && a.onOpenMenu === b.onOpenMenu
+    && a.onClose === b.onClose && a.onExited === b.onExited && a.onDragPointerDown === b.onDragPointerDown
+    && ids.includes(a.activeId ?? "") === ids.includes(b.activeId ?? "")
+    && ids.includes(a.focusedTabId ?? "") === ids.includes(b.focusedTabId ?? "")
+    && (a.closingIds === b.closingIds || ids.every(id => a.closingIds.has(id) === b.closingIds.has(id)))
+    && (a.tabs === b.tabs || ids.every(id => a.tabs.find(t => t.id === id) === b.tabs.find(t => t.id === id)));
+}
+
 /** A split window is one tab, like Chrome's and Arc's split views: it
  *  names the pane in focus, and a miniature of the split with the number
  *  of panes stands for the rest (the overview shows them all). Its close
  *  closes the whole window; a single pane closes from its own grip. */
-export function CompoundTabItem({
+export const CompoundTabItem = memo(CompoundTabItemView, sameCompoundTabProps);
+
+function CompoundTabItemView({
   group,
   tabs,
   activeId,
@@ -121,7 +137,7 @@ export function CompoundTabItem({
   onDragPointerDown,
 }: CompoundTabItemProps) {
   const { t, text } = useTranslation();
-  const [hovered, setHovered] = useState(false);
+  const iconRef = useRef<AnimatedNavIconHandle>(null);
   const nameRef = useRef<HTMLSpanElement>(null);
   const active = group.memberIds.includes(activeId ?? "");
   const memberTabs = group.memberIds.flatMap((tabId) => {
@@ -135,16 +151,16 @@ export function CompoundTabItem({
   // focus, or a merge forms the split) the new name and icon rise in, so
   // the swap reads as a change rather than a different tab appearing.
   const shownId = useRef<string | null>(fresh ? null : canonicalTab?.id ?? null);
+  const canonicalTabId = canonicalTab?.id ?? null;
   useLayoutEffect(() => {
-    const id = canonicalTab?.id ?? null;
-    if (shownId.current === id) return;
-    shownId.current = id;
+    if (shownId.current === canonicalTabId) return;
+    shownId.current = canonicalTabId;
     const name = nameRef.current;
-    if (!name || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (!name || prefersReducedMotion()) return;
     for (const el of [name.previousElementSibling, name]) {
       el?.animate([{ opacity: 0, transform: "translateY(5px)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: "cubic-bezier(.2, .8, .2, 1)" });
     }
-  });
+  }, [canonicalTabId]);
   // One pane closing leaves the tab as it is and is removed at once
   // (onTabsClose); only the whole split closing plays the exit.
   const closingTabs = memberTabs.filter((tab) => closingIds.has(tab.id));
@@ -162,8 +178,8 @@ export function CompoundTabItem({
       style={shiftStyle(shiftX)}
       role="presentation"
       onClick={() => onActivate(canonicalTab)}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => iconRef.current?.startAnimation?.()}
+      onMouseLeave={() => iconRef.current?.stopAnimation?.()}
       onContextMenu={(event) => onOpenMenu(event, canonicalTab.id)}
       onPointerDown={(event) => onDragPointerDown({
         kind: "group",
@@ -203,7 +219,7 @@ export function CompoundTabItem({
       />
       <div className={styles.compoundMembers}>
         <span className={styles.compoundMember}>
-          <CompoundMemberIcon tab={canonicalTab} animate={hovered} />
+          <CompoundMemberIcon tab={canonicalTab} iconRef={iconRef} />
           <span ref={nameRef} className={styles.compoundMemberName} aria-hidden="true">{label}</span>
           {memberTabs.some((tab) => tab.dirty) ? (
             <span className={styles.tabDirtyDot} aria-hidden="true">

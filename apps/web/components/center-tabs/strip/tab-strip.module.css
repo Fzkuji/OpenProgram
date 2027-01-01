@@ -69,6 +69,7 @@
   padding: 0 8px;
   margin: 0 -8px;
   overflow: hidden;
+  contain: layout style;
 }
 .tabsFlow:empty {
   display: none;
@@ -127,31 +128,35 @@
   transition: transform var(--motion-medium) var(--ease-standard);
 }
 
-/* 新建 tab 入场动画：宽度从 0 长到基准宽，flex 布局逐帧回流，邻居被平滑
-   挤开（Chrome 式）。只在【新增】的 tab 上挂 .tabEnter（初始加载的不播），
-   动画结束由 onAnimationEnd 摘掉 class —— overflow:hidden 只在入场期间
-   裁一下内容，摘掉后不会裁活动 tab 的 fillet。 */
+/* 新建 tab 入场动画：GPU 合成 clip-path 展开，配合中心条里的邻居
+   translateX 同步让位（零逐帧 flex-basis 回流）。只在【新增】的 tab 上挂
+   .tabEnter（初始加载的不播），动画结束由 onAnimationEnd 摘掉 class ——
+   overflow:hidden 只在入场期间生效，摘掉后不会裁活动 tab 的 fillet。 */
 @keyframes tabEnter {
   from {
-    flex-basis: 0;
-    min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
+    clip-path: inset(0 100% 0 0 round var(--radius-md));
+    opacity: 0;
+  }
+  to {
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+    opacity: 1;
   }
 }
 .tabEnter {
   animation: tabEnter 180ms ease-out;
   overflow: hidden;
 }
-/* 关闭 tab 退场动画：入场的镜像 —— 宽度收缩到 0，邻居平滑回填。真正从
-   store 移除发生在 animationend 之后（strip 组件里延迟 closeTab），
-   forwards 保住收缩完的终态、避免移除前闪回原宽。 */
+/* 关闭 tab 退场动画：入场的镜像 —— GPU 合成 clip-path 收缩到 0，配合
+   邻居 translateX 同步回填（零逐帧 flex-basis 回流）。真正从 store 移除
+   发生在 animationend 之后（strip 组件里延迟 closeTab），forwards 保住
+   终态、避免移除前闪回。 */
 @keyframes tabExit {
+  from {
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+    opacity: 1;
+  }
   to {
-    flex-basis: 0;
-    min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
+    clip-path: inset(0 100% 0 0 round var(--radius-md));
     opacity: 0;
   }
 }
@@ -432,6 +437,7 @@
   border-radius: var(--radius-md);
   box-shadow: var(--drag-surface-shadow) !important;
   transform-origin: center;
+  will-change: transform;
 }
 /* 拖动中的 tab 不画左侧分隔条（它已脱离栏内节奏）。 */
 .tab[data-pointer-drag="true"]::before {
@@ -1030,7 +1036,7 @@
 
 /* Keep dragged labels above neighboring tabs without clipping their effects. */
 :global(html[data-canvas-dragging]) .strip,
-:global(html[data-canvas-dragging]) .tabsFlow { overflow: visible; z-index: var(--z-fullscreen); }
+:global(html[data-canvas-dragging]) .tabsFlow { overflow: visible; z-index: var(--z-fullscreen); contain: none; }
 /* Only the stacking changes here: the drag rule above keeps transform out of
    the transition (JS writes it every frame) but animates the slot closing. */
 .tab[data-pointer-drag="true"], .compoundTab[data-pointer-drag="true"] { z-index: calc(var(--z-drag) + 1); }

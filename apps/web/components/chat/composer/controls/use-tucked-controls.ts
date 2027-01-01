@@ -145,6 +145,7 @@ export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled
     // observer does not dirty layout mid-frame for every downstream observer.
     let dirtyWhileMoving = false;
     let settleRaf = 0;
+    let settleTimer = 0;
     const place = () => {
       const left = box.offsetLeft, top = box.offsetTop, width = box.offsetWidth, height = box.offsetHeight;
       set("left", left - RIM_OUT);
@@ -167,15 +168,23 @@ export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled
       if (railsMoving() || !dirtyWhileMoving) return;
       dirtyWhileMoving = false;
       if (settleRaf) cancelAnimationFrame(settleRaf);
+      if (settleTimer) { window.clearTimeout(settleTimer); settleTimer = 0; }
+      // Run post-paint (rAF -> setTimeout(0)) so offsetLeft/Top/Width/Height
+      // read a clean layout tree instead of forcing an 8ms synchronous layout
+      // inside FireAnimationFrame right after transitionend (traced).
       settleRaf = requestAnimationFrame(() => {
         settleRaf = 0;
-        if (!railsMoving()) place();
-        else dirtyWhileMoving = true;
+        settleTimer = window.setTimeout(() => {
+          settleTimer = 0;
+          if (!railsMoving()) place();
+          else dirtyWhileMoving = true;
+        }, 0);
       });
     });
     return () => {
       offMotion();
       if (settleRaf) cancelAnimationFrame(settleRaf);
+      if (settleTimer) window.clearTimeout(settleTimer);
       observer.disconnect();
     };
   }, [boxRef, enabled]);

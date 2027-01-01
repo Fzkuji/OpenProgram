@@ -67,27 +67,35 @@ export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: num
     const host = hostRef.current;
     if (!host) return;
     const anchor = visibleCenterColumn(document);
-    const syncOffset = () => {
-      const height = Math.ceil(host.getBoundingClientRect().height || host.offsetHeight || 0);
-      if (height > 0) {
-        document.documentElement.style.setProperty(
-          CONNECTION_BANNER_OFFSET_VAR,
-          `${height + BANNER_TOAST_GAP_PX}px`,
-        );
-      } else {
-        document.documentElement.style.removeProperty(CONNECTION_BANNER_OFFSET_VAR);
-      }
-    };
+    let lastLeft: number | null = null;
+    let lastOffset = "";
     const place = () => {
       const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+      const currentAnchor = viewportWidth
+        ? (anchor?.isConnected ? anchor : visibleCenterColumn(document))
+        : null;
+      const box = currentAnchor?.isConnected ? currentAnchor.getBoundingClientRect() : null;
+      // Batch all reads before writing host.style.left or :root CSS variables
+      // so ResizeObserver callbacks never trigger a write-then-read forced layout.
+      const hostRect = host.getBoundingClientRect();
+      const bubbleWidth = hostRect.width || host.offsetWidth || 0;
+      const height = Math.ceil(hostRect.height || host.offsetHeight || 0);
       if (viewportWidth) {
-        const currentAnchor = anchor?.isConnected ? anchor : visibleCenterColumn(document);
-        const box = currentAnchor?.isConnected ? currentAnchor.getBoundingClientRect() : null;
-        const bubbleWidth = host.offsetWidth || host.getBoundingClientRect().width;
         const x = toastCentreX(box, viewportWidth, bubbleWidth);
-        host.style.left = `${x}px`;
+        if (x !== lastLeft) {
+          lastLeft = x;
+          host.style.left = `${x}px`;
+        }
       }
-      syncOffset();
+      const nextOffset = height > 0 ? `${height + BANNER_TOAST_GAP_PX}px` : "";
+      if (nextOffset !== lastOffset) {
+        lastOffset = nextOffset;
+        if (nextOffset) {
+          document.documentElement.style.setProperty(CONNECTION_BANNER_OFFSET_VAR, nextOffset);
+        } else {
+          document.documentElement.style.removeProperty(CONNECTION_BANNER_OFFSET_VAR);
+        }
+      }
     };
     place();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;

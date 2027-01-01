@@ -34,7 +34,7 @@
  * coverage is simply what the fill means.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { SolarIcon } from "@/components/solar-icons";
@@ -52,8 +52,10 @@ import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { focusAgent, resetZoom, zoomStep } from "@/lib/runtime-bridge/dag/interaction/view/canvas";
 import { minimapOn, stowMinimap, subscribeMinimap, toggleMinimap } from "@/lib/runtime-bridge/dag/interaction/view/minimap";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
-import { DagCanvasTools } from "@/components/chat/dag/dag-tools";
+import { shellPart } from "@/components/shell-part";
 import { DagKeySheet, PANEL_MOTION, useKeySheetOpen } from "@/components/chat/dag/dag-key-sheet";
+
+const DagCanvasTools = shellPart(() => import("@/components/chat/dag/dag-tools").then((m) => m.DagCanvasTools));
 import { PipDockSlot } from "@/components/center-tabs/pip/pip-dock-slot";
 import { hasSessionMenu } from "@/components/chat/pane/view-controls";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -243,7 +245,7 @@ function DagZoomColumn() {
   );
 }
 
-export function DagView({ visible }: { visible: boolean }) {
+export const DagView = memo(function DagView({ visible }: { visible: boolean }) {
   const sessionId=useSessionStore(s=>s.currentSessionId);
   // Replies on the graph wear the conversation Agent's character.
   const agentShape=useConversationAgentShape(sessionId);
@@ -262,25 +264,45 @@ export function DagView({ visible }: { visible: boolean }) {
     // placed child, which page-shell.tsx portals in after mount — and
     // which grows with a decision card or the run status above the input.
     let box:Element|null=null;
+    let mount:HTMLElement|null=null;
     let queued=false;
     let live=true;
+    let lastInset="";
+    const watchMount=()=>{
+      const nextMount=document.getElementById("composer-mount");
+      if(nextMount && nextMount!==mount){
+        mount=nextMount;
+        // Once #composer-mount exists, observe only its direct children instead
+        // of the whole .center-pane-chat subtree (transcript + DAG mutations).
+        mo.disconnect();
+        mo.observe(mount,{childList:true});
+      }
+    };
     const measure=()=>{
       queued=false;
       if(!live) return;
-      const next=document.getElementById("composer-mount")?.firstElementChild ?? null;
+      watchMount();
+      const next=mount?.firstElementChild ?? null;
       if(next!==box){ if(box) ro.unobserve(box); box=next; if(box) ro.observe(box); }
-      if(!box){ root.style.removeProperty("--dag-bottom-inset"); return; }
+      if(!box){
+        if(lastInset!==""){ lastInset=""; root.style.removeProperty("--dag-bottom-inset"); }
+        return;
+      }
       const inset=root.getBoundingClientRect().bottom-box.getBoundingClientRect().top;
-      root.style.setProperty("--dag-bottom-inset",`${Math.max(16,Math.ceil(inset)+16)}px`);
+      const nextInset=`${Math.max(16,Math.ceil(inset)+16)}px`;
+      if(nextInset!==lastInset){
+        lastInset=nextInset;
+        root.style.setProperty("--dag-bottom-inset",nextInset);
+      }
     };
     const schedule=()=>{ if(!queued){ queued=true; queueMicrotask(measure); } };
     const ro=new ResizeObserver(schedule);
     ro.observe(root);
-    // Watched from the pane, which exists before either of its children:
-    // a graph restored at startup mounts before `#chatView` and the
-    // composer do, and must still find the box when they arrive.
+    // Watched from the pane only until #composer-mount arrives: a graph restored
+    // at startup mounts before `#chatView` and the composer do.
     const mo=new MutationObserver(schedule);
-    if(root.parentElement) mo.observe(root.parentElement,{childList:true,subtree:true});
+    watchMount();
+    if(!mount && root.parentElement) mo.observe(root.parentElement,{childList:true,subtree:true});
     measure();
     return ()=>{ live=false; ro.disconnect(); mo.disconnect(); };
   },[visible]);
@@ -353,4 +375,4 @@ export function DagView({ visible }: { visible: boolean }) {
       {visible && <DagZoomColumn />}
     </div>
   );
-}
+});

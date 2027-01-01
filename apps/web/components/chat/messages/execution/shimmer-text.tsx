@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 
 import { fade, moveWhileSeen } from "@/lib/motion/while-seen";
 
@@ -28,7 +28,7 @@ const PLACES = PASSES.map((_, slice) => ({ "--slice": slice }) as CSSProperties)
  */
 export function ShimmerText({ className, text }: { className: string; text: string }) {
   const light = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const lit = light.current;
     if (!lit) return;
     return moveWhileSeen(lit, () => Array.from(lit.children, (target, slice) => (

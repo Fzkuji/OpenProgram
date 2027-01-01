@@ -17,7 +17,9 @@
 "use client";
 
 import { useEffect, useRef, type CSSProperties } from "react";
-import { motion, useAnimation, useReducedMotion } from "framer-motion";
+import { motion, useAnimation } from "framer-motion";
+
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 
 import { HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "@/components/ui/hover-pop";
 import { cn } from "@/lib/utils";
@@ -109,7 +111,7 @@ function darkDrawing(url: string, size: number, optical?: Optical): CSSPropertie
 function FilledBrandMark({ logo, size = 16, color = "currentColor", className, attributes }: BrandMarkProps) {
   const self = useRef<HTMLSpanElement>(null);
   const pop = useAnimation();
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
 
   useEffect(() => {
     const element = self.current;

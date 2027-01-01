@@ -94,7 +94,13 @@ export function VoiceStrip({ state, levels, sending = false, modelProgress = nul
     <div className={styles.strip} role="status" aria-label={text("Listening", "正在听")}>
       {levels.map((sample, index) =>
         sample.speaking ? (
-          <i key={index} className={styles.bar} style={{ height: `${4 + sample.level * 14}px` }} />
+          <i
+            key={index}
+            className={styles.bar}
+            style={{
+              clipPath: `inset(${Math.max(0, (18 - (4 + sample.level * 14)) / 2).toFixed(2)}px 0 round var(--radius-2xs))`,
+            }}
+          />
         ) : (
           <i key={index} className={styles.dot} />
         ),

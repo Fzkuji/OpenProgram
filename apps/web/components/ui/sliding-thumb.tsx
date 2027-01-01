@@ -19,6 +19,7 @@
 
 import * as React from "react"
 
+import { prefersReducedMotion } from "@/lib/reduced-motion"
 import { cn } from "@/lib/utils"
 
 const WATCHED = ["data-state", "aria-selected", "aria-checked"]
@@ -54,46 +55,73 @@ export function SlidingThumb({ selector, memory, className }: {
       x: groove.offsetWidth && rect.width ? rect.width / groove.offsetWidth : 1,
       y: groove.offsetHeight && rect.height ? rect.height / groove.offsetHeight : 1,
     })
+    const spotFrom = (
+      at: DOMRect,
+      outer: DOMRect,
+      sx: number,
+      sy: number,
+      clientLeft: number,
+      clientTop: number,
+    ): Spot => ({
+      x: (at.left - outer.left) / sx - clientLeft,
+      y: (at.top - outer.top) / sy - clientTop,
+      width: at.width / sx,
+      height: at.height / sy,
+    })
     const spotOf = (option: HTMLElement): Spot => {
       const box = groove.getBoundingClientRect()
       const at = option.getBoundingClientRect()
       const { x: sx, y: sy } = scaleOf(box)
-      return {
-        x: (at.left - box.left) / sx - groove.clientLeft,
-        y: (at.top - box.top) / sy - groove.clientTop,
-        width: at.width / sx,
-        height: at.height / sy,
-      }
+      return spotFrom(at, box, sx, sy, groove.clientLeft, groove.clientTop)
     }
+    let lastWidth = ""
+    let lastHeight = ""
     const set = ({ x, y, width, height }: Spot) => {
       face.style.transform = `translate(${x}px, ${y}px)`
-      face.style.width = `${width}px`
-      face.style.height = `${height}px`
-    }
-    /** Where the face is drawn now, mid-slide included. */
-    const current = (): Spot | null => {
-      const box = face.getBoundingClientRect()
-      const outer = groove.getBoundingClientRect()
-      if (!box.width) return null
-      const { x: sx, y: sy } = scaleOf(outer)
-      return {
-        x: (box.left - outer.left) / sx - groove.clientLeft,
-        y: (box.top - outer.top) / sy - groove.clientTop,
-        width: box.width / sx,
-        height: box.height / sy,
+      const nextWidth = `${width}px`
+      const nextHeight = `${height}px`
+      if (nextWidth !== lastWidth) {
+        lastWidth = nextWidth
+        face.style.width = nextWidth
+      }
+      if (nextHeight !== lastHeight) {
+        lastHeight = nextHeight
+        face.style.height = nextHeight
       }
     }
-    const still = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    const slide = (from: Spot, to: Spot) => {
+    /** Where the face is drawn now, mid-slide included. */
+    const current = (outer?: DOMRect, sx?: number, sy?: number, clientLeft?: number, clientTop?: number): Spot | null => {
+      const box = face.getBoundingClientRect()
+      if (!box.width) return null
+      const grooveBox = outer ?? groove.getBoundingClientRect()
+      const scale = sx !== undefined && sy !== undefined ? { x: sx, y: sy } : scaleOf(grooveBox)
+      return spotFrom(
+        box,
+        grooveBox,
+        scale.x,
+        scale.y,
+        clientLeft ?? groove.clientLeft,
+        clientTop ?? groove.clientTop,
+      )
+    }
+    const still = () => prefersReducedMotion()
+    const slide = (from: Spot, to: Spot, grooveWidth: number) => {
       set(to)
       if (typeof face.animate !== "function" || still()) return
       for (const running of face.getAnimations()) running.cancel()
       const travel = to.x - from.x
       const direction = Math.sign(travel)
-      const frame = ({ x, y, width, height }: Spot) => ({ transform: `translate(${x}px, ${y}px)`, width: `${width}px`, height: `${height}px` })
+      // When width and height are unchanged (equal-width segments), omit them
+      // from WAAPI keyframes so Chromium runs the entire damped spring on the
+      // GPU compositor with zero per-frame layout.
+      const sameSize = Math.abs(from.width - to.width) < 0.5 && Math.abs(from.height - to.height) < 0.5
+      const frame = ({ x, y, width, height }: Spot): Keyframe =>
+        sameSize
+          ? { transform: `translate(${x}px, ${y}px)` }
+          : { transform: `translate(${x}px, ${y}px)`, width: `${width}px`, height: `${height}px` }
       // Runs past the option and swings back once, like a damped spring. The
       // groove's walls stop it: it never leaves the groove's padding box.
-      const wall = Math.max(0, groove.clientWidth - to.width)
+      const wall = Math.max(0, grooveWidth - to.width)
       const past = Math.min(Math.max(to.x + direction * Math.min(Math.abs(travel) * OVERSHOOT_SHARE, OVERSHOOT_MAX), 0), wall)
       const back = to.x - (past - to.x) * 0.3
       const keys = direction
@@ -113,7 +141,15 @@ export function SlidingThumb({ selector, memory, className }: {
       if (dragging) return
       const chosen = chosenOption()
       if (!chosen) { face.style.opacity = "0"; shown = false; return }
-      const spot = spotOf(chosen)
+      // Batch all DOM geometry reads before writing opacity/transform/size.
+      const outer = groove.getBoundingClientRect()
+      const at = chosen.getBoundingClientRect()
+      const { x: sx, y: sy } = scaleOf(outer)
+      const clientLeft = groove.clientLeft
+      const clientTop = groove.clientTop
+      const grooveWidth = groove.clientWidth
+      const spot = spotFrom(at, outer, sx, sy, clientLeft, clientTop)
+      const from = shown && moving ? current(outer, sx, sy, clientLeft, clientTop) : null
       const before = memory ? LAST.get(memory) : undefined
       if (memory) LAST.set(memory, spot)
       face.style.opacity = "1"
@@ -121,12 +157,11 @@ export function SlidingThumb({ selector, memory, className }: {
         shown = true
         // Drawn again after a change of section: slide from where the last
         // one stood. Otherwise the first placement lands without a slide.
-        if (before && (before.x !== spot.x || before.width !== spot.width)) slide(before, spot)
+        if (before && (before.x !== spot.x || before.width !== spot.width)) slide(before, spot, grooveWidth)
         else set(spot)
         return
       }
-      const from = current()
-      if (moving && from) slide(from, spot)
+      if (moving && from) slide(from, spot, grooveWidth)
       else { for (const running of face.getAnimations?.() ?? []) running.cancel(); set(spot) }
     }
     // The first placement waits for the ResizeObserver below: its first
@@ -140,28 +175,56 @@ export function SlidingThumb({ selector, memory, className }: {
     // the pointer at once and follows it while held; the option under it on
     // release is chosen. Each frame the face closes part of the gap to the
     // pointer, so a press far away and a drag both move it smoothly.
-    let press: { id: number; pointer: number; at: Spot; frame: number } | null = null
+    type DragSnapshot = {
+      grooveLeft: number
+      clientLeft: number
+      sx: number
+      entries: Array<{ option: HTMLElement; spot: Spot }>
+      first: Spot
+      last: Spot
+    }
+    let press: { id: number; pointer: number; at: Spot; frame: number; snap: DragSnapshot } | null = null
     const live = () => options().filter((option) => !(option as HTMLButtonElement).disabled && option.getAttribute("aria-disabled") !== "true")
-    /** The option nearest a point measured from the groove's inner left edge. */
-    const optionAt = (x: number) => {
-      let best: HTMLElement | undefined
+    const nearestEntry = (entries: Array<{ option: HTMLElement; spot: Spot }>, x: number) => {
+      let best: { option: HTMLElement; spot: Spot } | undefined
       let gap = Infinity
-      for (const option of live()) {
-        const spot = spotOf(option)
+      for (const entry of entries) {
+        const { spot } = entry
         const distance = x < spot.x ? spot.x - x : x > spot.x + spot.width ? x - spot.x - spot.width : 0
-        if (distance < gap) { gap = distance; best = option }
+        if (distance < gap) { gap = distance; best = entry }
       }
       return best
     }
-    const inner = (clientX: number) => clientX - groove.getBoundingClientRect().left - groove.clientLeft
+    const snapshotDrag = (): DragSnapshot | null => {
+      const all = live()
+      if (!all.length) return null
+      const outer = groove.getBoundingClientRect()
+      const { x: sx, y: sy } = scaleOf(outer)
+      const clientLeft = groove.clientLeft
+      const clientTop = groove.clientTop
+      const entries = all.map((option) => ({
+        option,
+        spot: spotFrom(option.getBoundingClientRect(), outer, sx, sy, clientLeft, clientTop),
+      }))
+      return {
+        grooveLeft: outer.left,
+        clientLeft,
+        sx,
+        entries,
+        first: entries[0].spot,
+        last: entries[entries.length - 1].spot,
+      }
+    }
+    const inner = (clientX: number, snap?: DragSnapshot) =>
+      snap
+        ? (clientX - snap.grooveLeft) / snap.sx - snap.clientLeft
+        : clientX - groove.getBoundingClientRect().left - groove.clientLeft
     const follow = () => {
       if (!press) return
-      const under = optionAt(press.pointer)
+      const under = nearestEntry(press.snap.entries, press.pointer)
       if (under) {
-        const all = live()
-        const first = spotOf(all[0])
-        const last = spotOf(all[all.length - 1])
-        const goal = spotOf(under)
+        const { first, last } = press.snap
+        const goal = under.spot
         const width = goal.width
         const x = Math.min(Math.max(press.pointer - width / 2, first.x), last.x + last.width - width)
         const ease = 0.35
@@ -193,7 +256,9 @@ export function SlidingThumb({ selector, memory, className }: {
           return x >= spot.x && x <= spot.x + spot.width
         }) : undefined)
       if (!option) return
-      if (!live().includes(option)) {
+      const snap = snapshotDrag()
+      const matched = snap?.entries.find((entry) => entry.option === option)
+      if (!snap || !matched) {
         if (option !== chosenOption()) refuse(option)
         return
       }
@@ -203,18 +268,18 @@ export function SlidingThumb({ selector, memory, className }: {
       event.preventDefault()
       groove.setPointerCapture?.(event.pointerId)
       for (const running of face.getAnimations?.() ?? []) running.cancel()
-      const at = current() ?? spotOf(option)
+      const at = current() ?? matched.spot
       dragging = true
       groove.dataset.dragging = ""
-      press = { id: event.pointerId, pointer: inner(event.clientX), at, frame: requestAnimationFrame(follow) }
+      press = { id: event.pointerId, pointer: inner(event.clientX, snap), at, frame: requestAnimationFrame(follow), snap }
     }
     const onMove = (event: PointerEvent) => {
-      if (press && event.pointerId === press.id) press.pointer = inner(event.clientX)
+      if (press && event.pointerId === press.id) press.pointer = inner(event.clientX, press.snap)
     }
     const end = (event: PointerEvent, choose: boolean) => {
       if (!press || event.pointerId !== press.id) return
       cancelAnimationFrame(press.frame)
-      const target = choose ? optionAt(inner(event.clientX)) : undefined
+      const target = choose ? nearestEntry(press.snap.entries, inner(event.clientX, press.snap))?.option : undefined
       press = null
       dragging = false
       delete groove.dataset.dragging
@@ -272,6 +337,7 @@ export function SlidingThumb({ selector, memory, className }: {
       ref={thumb}
       aria-hidden="true"
       data-slot="sliding-thumb"
+      style={{ contain: "layout style" }}
       className={cn(
         "pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-bg-input opacity-0 shadow-raised",
         className

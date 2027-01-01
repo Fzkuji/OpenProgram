@@ -13,6 +13,9 @@ const RAIL_SHELL = "rail-shell";
 /** Width transitions running, per rail shell. A reversal cancels one and
  *  starts another, so the count, not a flag, says whether one runs. */
 const running = new Map<Element, number>();
+/** Frame-0 open/close transitions registered synchronously by useResizableRail
+ *  before the browser dispatches `transitionrun`. */
+const transitioning = new Set<unknown>();
 /** Active pointer-drag / glide sizing tokens registered by useResizableRail. */
 const sizing = new Set<unknown>();
 const listeners = new Set<() => void>();
@@ -38,7 +41,18 @@ export function railsSizing(): boolean {
 export function railsMoving(): boolean {
   install();
   prune();
-  return running.size > 0 || sizing.size > 0;
+  return running.size > 0 || sizing.size > 0 || transitioning.size > 0;
+}
+
+/** Register or release a Frame-0 rail open/close width transition so
+ *  downstream observers (chat viewport settling, scrollbars, tab strip,
+ *  composer controls) pause from the click's own frame rather than one frame
+ *  late after `transitionrun`. */
+export function setRailTransitioning(token: unknown, active: boolean): void {
+  const beforeMoving = railsMoving();
+  if (active) transitioning.add(token);
+  else transitioning.delete(token);
+  if (railsMoving() !== beforeMoving) listeners.forEach((listener) => listener());
 }
 
 /** Register or release an active rail pointer-drag / glide sizing session. */
@@ -64,7 +78,7 @@ const onRun = (event: Event) => { const shell = railOf(event); if (shell) update
 const onStop = (event: Event) => { const shell = railOf(event); if (shell) update(shell, -1); };
 
 function install() {
-  if (installed || typeof document === "undefined") return;
+  if (installed || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
   installed = true;
   document.addEventListener("transitionrun", onRun, true);
   document.addEventListener("transitionend", onStop, true);

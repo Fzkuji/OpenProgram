@@ -16,7 +16,7 @@
  * Closing a tab with unsaved edits (dirty=true, set by the file
  * editor) saves the document first; a failed save keeps the tab open.
  */
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CirclePlus, LayoutGrid, Plus, SquarePen } from "lucide-react";
 
@@ -34,9 +34,11 @@ import { MainMenu } from "./main-menu";
 import { PhoneDrawerButton } from "../../layout/phone-drawer-button";
 import { PhoneTitleMenu } from "../../layout/phone-title-menu";
 import { dismissOverview, useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 import { SplitViewPicker } from "../canvas/split-view-picker";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
+import { prefersReducedMotion } from "@/lib/reduced-motion";
 import styles from "./tab-strip.module.css";
 import {
   computeLiveShifts,
@@ -105,6 +107,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
 
   const stripRef = useRef<HTMLDivElement>(null);
   const tabsFlowRef = useRef<HTMLDivElement>(null);
+  const plusBtnRef = useRef<HTMLButtonElement>(null);
 
   const { targetBeforeId, applyDrop } = useTabDropActions();
 
@@ -278,7 +281,8 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   }));
 
   const overviewMode = useCanvasOverview((s) => s.mode);
-  const visibleTabs = topLevelTabs(tabs, groups);
+  const visibleTabs = useMemo(() => topLevelTabs(tabs, groups), [tabs, groups]);
+  const tabsById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs]);
   const stripFocusId = visibleTabs.some(tab => tab.id === focusedTabId)
     ? focusedTabId : visibleTabs[0]?.id;
   // Splits formed since the last render (a merge) — not those restored
@@ -290,10 +294,10 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   useEffect(() => {
     prevGroupIds.current = new Set(groups.map((group) => group.id));
   }, [groups]);
-  const stripEntries = centerTabStripEntries({
+  const stripEntries = useMemo(() => centerTabStripEntries({
     tabIds: visibleTabs.map((tab) => tab.id),
     groups,
-  });
+  }), [visibleTabs, groups]);
 
   const overflowEntryIdsRef = useRef<ReadonlySet<string>>(EMPTY_IDS);
   const stripGapRef = useRef(STRIP_GAP);
@@ -317,7 +321,10 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     const flow = tabsFlowRef.current;
     const strip = stripRef.current;
     if (!flow || !strip || widthFrozenRef.current) return;
-    const siblingCount = strip.children.length;
+    let siblingCount = 0;
+    for (const child of Array.from(strip.children) as HTMLElement[]) {
+      if (!child.hasAttribute("data-strip-overlay") && child.getAttribute("role") !== "menu") siblingCount += 1;
+    }
     if (
       remeasure
       || availableWidthRef.current === null
@@ -330,11 +337,9 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       lastPhoneRef.current = phone;
     }
     const availableWidth = availableWidthRef.current;
-    const activeIndex = stripEntries.findIndex((entry) =>
-      entry.kind === "group"
-        ? entry.group.memberIds.includes(shownActiveId ?? "")
-        : entry.tabId === shownActiveId,
-    );
+    const activeIndex = shownActiveId
+      ? stripEntries.findIndex(e => e.kind === "group" ? e.group.memberIds.includes(shownActiveId) : e.tabId === shownActiveId)
+      : -1;
     const activeIsCompound =
       activeIndex >= 0 && stripEntries[activeIndex]?.kind === "group";
     const plan = computeStripLayout(
@@ -358,19 +363,11 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       if (entry) nextOverflow.add(entry.id);
     }
 
-    for (const child of Array.from(flow.children) as HTMLElement[]) {
-      const tabId = child.querySelector<HTMLElement>("[data-tab-id]")?.getAttribute("data-tab-id");
-      const entryIndex = tabId
-        ? stripEntries.findIndex((entry) =>
-            entry.kind === "group"
-              ? entry.group.memberIds.includes(tabId)
-              : entry.tabId === tabId,
-          )
-        : -1;
-      if (entryIndex >= 0 && overflowIndexSet.has(entryIndex)) {
-        if (child.getAttribute("data-tab-overflow") !== "true") {
-          child.setAttribute("data-tab-overflow", "true");
-        }
+    const children = Array.from(flow.children) as HTMLElement[];
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (i < stripEntries.length && overflowIndexSet.has(i)) {
+        if (child.getAttribute("data-tab-overflow") !== "true") child.setAttribute("data-tab-overflow", "true");
       } else if (child.hasAttribute("data-tab-overflow")) {
         child.removeAttribute("data-tab-overflow");
       }
@@ -396,18 +393,95 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     syncStripLayout(false);
   }, [stripEntries, shownActiveId, phone]);
 
+  // Pure-math GPU sibling slides for clip-path tabEnter (180ms) and tabExit (160ms).
+  const exitAnimsRef = useRef<Animation[]>([]);
+  const enteringKey = enteringIds.size ? [...enteringIds].join(",") : "";
+  const closingKey = closingIds.size ? [...closingIds].join(",") : "";
+  const slideX = (el: HTMLElement | null, a: number, b: number, o: KeyframeAnimationOptions) =>
+    el?.animate?.([{ transform: `translateX(${a}px)` }, { transform: `translateX(${b}px)` }], o);
+  const stripMetrics = (n: number) => {
+    const gap = stripGapRef.current, max = document.documentElement.classList.contains("is-desktop") ? 240 : 200, avail = availableWidthRef.current ?? 0;
+    const span = (c: number) => { const s = c > 0 ? c * max + (c - 1) * gap : 0; return avail > 0 ? Math.min(avail, s) : s; };
+    const step = (el?: HTMLElement) => {
+      const p = el ? Number.parseFloat(el.style.width) : Number.NaN;
+      return (Number.isFinite(p) && p > 0 ? p : avail > 0 && n > 0 ? Math.min(max, Math.max(30, (avail - (n - 1) * gap) / n)) : max) + gap;
+    };
+    return { span, step };
+  };
+  useLayoutEffect(() => {
+    const flow = tabsFlowRef.current;
+    if (!enteringKey || !flow || prefersReducedMotion()) return;
+    const kids = Array.from(flow.children) as HTMLElement[], m = stripMetrics(stripEntries.length), step = m.step(), o = { duration: 180, easing: "ease-out" };
+    let shift = 0, added = 0;
+    for (let i = 0; i < stripEntries.length && i < kids.length; i++) {
+      const e = stripEntries[i];
+      if (e.kind === "tab" && enteringIds.has(e.tabId)) { shift += step; added += 1; } else if (shift > 0) slideX(kids[i], -shift, 0, o);
+    }
+    const ps = Math.min(shift, Math.max(0, m.span(stripEntries.length) - m.span(stripEntries.length - added)));
+    if (ps > 0) slideX(plusBtnRef.current, -ps, 0, o);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enteringKey]);
+  useLayoutEffect(() => {
+    exitAnimsRef.current.forEach(a => a?.cancel?.()); exitAnimsRef.current = [];
+    const flow = tabsFlowRef.current;
+    if (!closingKey || !flow || prefersReducedMotion()) return;
+    const kids = Array.from(flow.children) as HTMLElement[], m = stripMetrics(stripEntries.length), o: KeyframeAnimationOptions = { duration: 160, easing: "ease-in", fill: "forwards" };
+    const run = (el: HTMLElement | null, a: number, b: number) => { const anim = slideX(el, a, b, o); if (anim) exitAnimsRef.current.push(anim); };
+    let shift = 0, closed = 0;
+    for (let i = 0; i < stripEntries.length && i < kids.length; i++) {
+      const e = stripEntries[i];
+      const hit = e.kind === "group" ? e.group.memberIds.length > 0 && e.group.memberIds.every(id => closingIds.has(id)) : closingIds.has(e.tabId);
+      if (hit) { if (shift > 0) run(kids[i], -shift, -shift); shift += m.step(kids[i]); closed += 1; } else if (shift > 0) run(kids[i], 0, -shift);
+    }
+    const ps = widthFrozenRef.current ? shift : Math.min(shift, Math.max(0, m.span(stripEntries.length) - m.span(stripEntries.length - closed)));
+    if (ps > 0) run(plusBtnRef.current, 0, -ps);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closingKey, stripEntries]);
+  useEffect(() => () => { exitAnimsRef.current.forEach(a => a?.cancel?.()); exitAnimsRef.current = []; }, []);
+
   useEffect(() => {
     const strip = stripRef.current;
     if (!strip || typeof ResizeObserver === "undefined") return;
     let lastWidth = -1;
+    let dirtyWhileMoving = false;
+    let settleRaf = 0;
     const observer = new ResizeObserver((entries) => {
       const w = entries?.[entries.length - 1]?.contentRect?.width;
       if (typeof w === "number" && lastWidth >= 0 && Math.abs(w - lastWidth) <= 0.5) return;
+      const prevWidth = lastWidth;
       if (typeof w === "number") lastWidth = w;
+      if (railsMoving()) {
+        dirtyWhileMoving = true;
+        // Derive available flow width from the observer's contentRect delta
+        // instead of calling measureAvailableFlowWidth (which reads
+        // getComputedStyle + getBoundingClientRect on every sibling and forced
+        // 19-20ms full-document layouts mid-drag, traced). Live density and
+        // overflow decisions stay identical frame-for-frame; a single exact
+        // remeasure runs once the rail settles.
+        if (availableWidthRef.current !== null && prevWidth > 0 && typeof w === "number" && w > 0) {
+          availableWidthRef.current = Math.max(0, availableWidthRef.current + (w - prevWidth));
+          syncStripLayoutRef.current(false);
+        }
+        return;
+      }
       syncStripLayoutRef.current(true);
     });
     observer.observe(strip);
-    return () => observer.disconnect();
+    const offMotion = onRailMotionChange(() => {
+      if (railsMoving() || !dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      if (settleRaf) cancelAnimationFrame(settleRaf);
+      settleRaf = requestAnimationFrame(() => {
+        settleRaf = 0;
+        if (!railsMoving()) syncStripLayoutRef.current(true);
+        else dirtyWhileMoving = true;
+      });
+    });
+    return () => {
+      offMotion();
+      if (settleRaf) cancelAnimationFrame(settleRaf);
+      observer.disconnect();
+    };
   }, []);
 
   // Live-reorder geometry for this render: entry id → translateX px.
@@ -520,18 +594,18 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
                 activeId={shownActiveId}
                 focusedTabId={stripFocusId ?? null}
                 closingIds={closingIds}
-                onActivate={onTabClickFromPointer}
+                onActivate={tabHandlers.onActivate}
                 onFocusTab={setFocusedTabId}
-                onOpenMenu={menu.openTabMenu}
-                onClose={onTabsClose}
-                onExited={finishClose}
+                onOpenMenu={tabHandlers.onOpenMenu}
+                onClose={tabHandlers.onCloseTabs}
+                onExited={tabHandlers.onExited}
                 shiftX={liveShifts.get(entry.id) ?? 0}
                 fresh={freshGroupIds.has(entry.group.id)}
-                onDragPointerDown={onTabPointerDown}
+                onDragPointerDown={tabHandlers.onDragPointerDown}
               />
             );
           }
-          const tab = tabs.find((candidate) => candidate.id === entry.tabId);
+          const tab = tabsById.get(entry.tabId);
           if (!tab) return null;
           return (
             <TabItem
@@ -556,6 +630,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
         })}
       </div>
       <button
+        ref={plusBtnRef}
         type="button"
         className={styles.plusBtn}
         title={phone ? text("New chat", "新对话") : text("New tab", "新标签页")}
@@ -649,7 +724,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
             splitPickerHost,
           )
         : null}
-      {resourceDropError ? <div className={styles.resourceDropError} role="alert">{resourceDropError}</div> : null}
+      {resourceDropError ? <div className={styles.resourceDropError} data-strip-overlay="true" role="alert">{resourceDropError}</div> : null}
       {/* Cross-window drop cue (destination side): a drag from another window
          is hovering this one, so release merges the tab in here. Confined to
          the TOP TAB STRIP — the .strip gets a subtle accent highlight (see
@@ -657,7 +732,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
          Rendered as a direct child of .strip (NOT inside the overflow-clipped
          .tabsFlow) and pointer-events:none so it never blocks the drop. */}
       {transferHover ? (
-        <div className={styles.transferHoverPill} aria-hidden="true">
+        <div className={styles.transferHoverPill} data-strip-overlay="true" aria-hidden="true">
           <CirclePlus size={14} />
           {text("Drop to open here", "松开以在此打开")}
         </div>

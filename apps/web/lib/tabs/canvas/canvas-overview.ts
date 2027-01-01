@@ -31,12 +31,14 @@ export const overviewLandingFrom = () => landingFrom;
 export function openOverview(mode: "drag" | "browse", sourceIds: string[] = []) {
   const s = useCanvasOverview.getState();
   if (s.mode === mode && s.sourceIds.join("\n") === sourceIds.join("\n")) return;
+  invalidateOverviewGeometry();
   useCanvasOverview.setState({ mode, sourceIds, hover: null, label: "", slot: null });
 }
 /** A held merge still commits when the overview closes early. */
 export function closeOverview() {
   const apply = landingFrom?.apply;
   landingFrom = null;
+  invalidateOverviewGeometry();
   if (useCanvasOverview.getState().mode) useCanvasOverview.setState({ mode: null, sourceIds: [], hover: null, label: "", landing: null, landed: false, slot: null });
   apply?.();
 }
@@ -58,6 +60,7 @@ export function holdOverviewLanding(drop: CanvasDrop, sourceIds: string[]): void
 export const overviewHeld = () => landingFrom !== null;
 /** A drag picked up in the overview ended without a merge: browse on. */
 export function browseOverview(): void {
+  invalidateOverviewGeometry();
   if (useCanvasOverview.getState().mode) useCanvasOverview.setState({ mode: "browse", sourceIds: [], hover: null, label: "", slot: null });
 }
 /** The merge is ready: the overview commits it once its zoom is done.
@@ -86,13 +89,16 @@ const SIDE_LABEL: Record<OverviewSide, [string, string]> = {
 function setHover(hover: OverviewHover, label: string, slot = useCanvasOverview.getState().slot) {
   const s = useCanvasOverview.getState();
   const same = s.hover?.card === hover?.card && s.hover?.side === hover?.side;
+  if (s.slot !== slot) invalidateOverviewGeometry();
   if (!same || s.label !== label || s.slot !== slot) useCanvasOverview.setState({ hover, label, slot });
 }
 
 type Box = { left: number; top: number; width: number; height: number };
-/** Where an element is laid out, without the transform framer-motion
- *  moves it with: a card on its way to a new place already counts there,
- *  so the gap never chases the pointer. */
+type CachedCard = { id: string; target: string; title: string; first: string; mini: DOMRect | null; box: Box };
+type OverviewCache = { root: HTMLElement; rect: DOMRect; key: string; slot: number | null; cards: CachedCard[]; gap: Box | null; at: number };
+let geometryCache: OverviewCache | null = null;
+export function invalidateOverviewGeometry(): void { geometryCache = null; }
+
 function laidOut(el: HTMLElement, root: HTMLElement, r: DOMRect): Box {
   let left = 0, top = 0;
   for (let node: HTMLElement | null = el; node && node !== root; node = node.offsetParent as HTMLElement | null) { left += node.offsetLeft; top += node.offsetTop; }
@@ -100,15 +106,30 @@ function laidOut(el: HTMLElement, root: HTMLElement, r: DOMRect): Box {
 }
 const outside = (b: Box, x: number, y: number) => Math.hypot(Math.max(b.left - x, 0, x - b.left - b.width), Math.max(b.top - y, 0, y - b.top - b.height));
 
-/** The gap the dragged window would stand in: kept while it is nearer
- *  the pointer than any card, otherwise beside the card nearest the
- *  pointer, on the side the pointer is. */
-function slotAt(root: HTMLElement, r: DOMRect, x: number, y: number, cards: HTMLElement[]): number | null {
-  const gap = root.querySelector<HTMLElement>("[data-overview-slot]");
+function readOverviewGeometry(root: HTMLElement, sourceIds: readonly string[], slot: number | null): OverviewCache {
+  const key = sourceIds.join("\n"), now = performance.now();
+  if (geometryCache && geometryCache.root === root && root.isConnected && geometryCache.key === key && geometryCache.slot === slot && now - geometryCache.at < 120) {
+    return geometryCache;
+  }
+  const rect = root.getBoundingClientRect();
+  const gapEl = root.querySelector<HTMLElement>("[data-overview-slot]");
+  const cards = [...root.querySelectorAll<HTMLElement>("[data-overview-card]")].map((card) => ({
+    id: card.dataset.overviewCard ?? "",
+    target: card.dataset.overviewTarget ?? "",
+    title: card.dataset.overviewTitle ?? "",
+    first: card.dataset.overviewFirst ?? "",
+    mini: card.querySelector<HTMLElement>("[data-overview-mini]")?.getBoundingClientRect() ?? null,
+    box: laidOut(card, root, rect),
+  }));
+  geometryCache = { root, rect, key, slot, cards, gap: gapEl ? laidOut(gapEl, root, rect) : null, at: now };
+  return geometryCache;
+}
+
+function slotAt(cache: OverviewCache, x: number, y: number): number | null {
   const current = useCanvasOverview.getState().slot;
-  let best = -1, bestDistance = gap ? outside(laidOut(gap, root, r), x, y) : Infinity, after = false;
-  cards.forEach((card, i) => {
-    const b = laidOut(card, root, r), d = outside(b, x, y);
+  let best = -1, bestDistance = cache.gap ? outside(cache.gap, x, y) : Infinity, after = false;
+  cache.cards.forEach((card, i) => {
+    const b = card.box, d = outside(b, x, y);
     if (d < bestDistance) { best = i; bestDistance = d; after = x > b.left + b.width / 2; }
   });
   return best < 0 ? current : best + (after ? 1 : 0);
@@ -117,15 +138,15 @@ function slotAt(root: HTMLElement, r: DOMRect, x: number, y: number, cards: HTML
 /** The drop under the pointer while the drag overview is open, or null
  *  outside it (the strip, the sidebars, beyond the window). */
 export function overviewDropAt(x: number, y: number): CanvasDrop | null {
-  const { mode, sourceIds } = useCanvasOverview.getState();
-  const root = mode === "drag" ? document.querySelector<HTMLElement>("[data-canvas-overview]") : null;
+  const { mode, sourceIds, slot: currentSlot } = useCanvasOverview.getState();
+  const root = mode === "drag"
+    ? (geometryCache?.root.isConnected ? geometryCache.root : document.querySelector<HTMLElement>("[data-canvas-overview]"))
+    : null;
   if (!root || !sourceIds.length) return null;
-  const r = root.getBoundingClientRect();
+  const cache = readOverviewGeometry(root, sourceIds, currentSlot), r = cache.rect;
   if (x < r.left || x > r.right || y < r.top || y > r.bottom) { setHover(null, ""); return null; }
-  const cards = [...root.querySelectorAll<HTMLElement>("[data-overview-card]")];
-  for (const card of cards) {
-    const mini = card.querySelector<HTMLElement>("[data-overview-mini]");
-    const b = mini?.getBoundingClientRect();
+  for (const card of cache.cards) {
+    const b = card.mini;
     if (!b || x < b.left || x > b.right || y < b.top || y > b.bottom) continue;
     const px = (x - b.left) / b.width, py = (y - b.top) / b.height;
     const side: OverviewSide = px < OVERVIEW_SIDE ? "left" : px > 1 - OVERVIEW_SIDE ? "right" : py < 0.5 ? "top" : "bottom";
@@ -133,16 +154,14 @@ export function overviewDropAt(x: number, y: number): CanvasDrop | null {
       : side === "right" ? { left: b.left + b.width / 2, top: b.top, width: b.width / 2, height: b.height }
       : side === "top" ? { left: b.left, top: b.top, width: b.width, height: b.height / 2 }
       : { left: b.left, top: b.top + b.height / 2, width: b.width, height: b.height / 2 };
-    const title = card.dataset.overviewTitle ?? "";
-    const label = translateText(`Merge with “${title}”, ${SIDE_LABEL[side][0]}`, `和「${title}」合并，${SIDE_LABEL[side][1]}`);
-    setHover({ card: card.dataset.overviewCard!, side }, label);
-    return { targetId: card.dataset.overviewTarget!, paneId: "root", side, rect, action: "dock", label };
+    const label = translateText(`Merge with “${card.title}”, ${SIDE_LABEL[side][0]}`, `和「${card.title}」合并，${SIDE_LABEL[side][1]}`);
+    setHover({ card: card.id, side }, label);
+    return { targetId: card.target, paneId: "root", side, rect, action: "dock", label };
   }
   const label = translateText("Open on its own, here", "单独放在这里");
-  const slot = slotAt(root, r, x, y, cards);
+  const slot = slotAt(cache, x, y);
   setHover({ card: null, side: null }, label, slot);
-  // The window goes before the card that follows the gap in the strip.
-  const next = slot === null ? undefined : cards[slot];
-  const before = slot === null ? undefined : next?.dataset.overviewFirst ?? null;
+  const next = slot === null ? undefined : cache.cards[slot];
+  const before = slot === null ? undefined : (next?.first || null);
   return { targetId: sourceIds[0], paneId: "root", side: "center", rect: { left: r.left, top: r.top, width: r.width, height: r.height }, action: "fill", label, before };
 }

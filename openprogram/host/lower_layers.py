@@ -106,6 +106,35 @@ def _git_host_request(*args: Any, **options: Any) -> tuple[int, dict[str, str], 
     return git_host_http.request(*args, **options)
 
 
+def _configured_http_post_json(
+    url: str,
+    *,
+    configured_base_url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    timeout: float,
+) -> tuple[int, Any]:
+    from openprogram.host.security import safe_http
+    from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
+
+    origin = normalize_origin(configured_base_url)
+    with safe_http.configured_safe_client(
+        "provider.configured_api",
+        configured_base_url,
+        owner_exception=OwnerURLException(
+            consumer="provider.configured_api",
+            origin=origin,
+        ),
+        timeout=timeout,
+        overall_timeout=max(timeout + 5.0, 35.0),
+    ) as client:
+        response = client.post(url, headers=headers, json=body, timeout=timeout)
+        if response.status_code == 404:
+            return 404, None
+        response.raise_for_status()
+        return response.status_code, response.json()
+
+
 def _leave_folder(folder: str) -> None:
     from openprogram.host import project_commands
 
@@ -190,6 +219,7 @@ def register() -> None:
         read_violation=_read_violation,
         command_runs=_command_runs,
         git_host_request=_git_host_request,
+        configured_http_post_json=_configured_http_post_json,
         leave_folder=_leave_folder,
         move_to_trash=_move_to_trash,
     )

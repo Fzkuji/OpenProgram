@@ -1,11 +1,11 @@
 <title>本地模型</title>
-<meta name="description" content="连接 Ollama、LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容的本地服务。">
+<meta name="description" content="连接 Ollama、LM Studio、vLLM、llama.cpp 或其他 OpenAI / Anthropic 兼容的本地服务。">
 <h1>本地模型</h1>
-<p>OpenProgram 连接你运行的服务。模型下载、GPU 分配和服务生命周期由该服务管理；打开自动启动后，OpenProgram 只在调用需要时把它启动起来。</p>
+<p>OpenProgram 连接你运行的服务。模型下载、GPU 分配和服务生命周期由该服务管理；打开自动启动后，OpenProgram 也可以在调用需要时按需启动它。</p>
 <table class="stack">
 <thead><tr><th scope="col">设置 → 模型服务 里的预设</th><th scope="col">默认 API Base URL</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">http://localhost:11434/v1</code></td></tr>
+<tr><th scope="row"><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></th><td><code translate="no">http://localhost:11434/v1</code>（支持 <code translate="no">OLLAMA_BASE_URL</code> / <code translate="no">OLLAMA_HOST</code>）</td></tr>
 <tr><th scope="row"><a href="https://lmstudio.ai/docs/developer/core/server">LM Studio</a></th><td><code translate="no">http://localhost:1234/v1</code></td></tr>
 <tr><th scope="row"><a href="https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/">vLLM</a></th><td><code translate="no">http://localhost:8000/v1</code></td></tr>
 <tr><th scope="row">llama.cpp</th><td><code translate="no">http://localhost:8080/v1</code></td></tr>
@@ -14,19 +14,21 @@
 </table>
 <ol>
 <li>用服务自己的工具启动并加载模型。</li>
-<li>启用该 Provider，保存 API Base URL。</li>
+<li>启用该 Provider，保存 API Base URL（正在运行的本机回环服务会自动出现在<strong>添加服务商</strong>的<strong>本机</strong>分组中）。</li>
 <li>点 <strong>Fetch models</strong>，启用一个模型。</li>
 <li>在聊天输入框选择它。</li>
 </ol>
-<p class="note"><code translate="no">localhost</code> 指运行 Worker 的机器；远程 Worker 要填它能访问的地址。只有主机和端口时补 <code translate="no">/v1</code>；明确的路径保留。保存新 URL 会改变已启用模型后续的发现和推理。</p>
+<p class="note"><code translate="no">localhost</code> 指运行 Worker 的机器；局域网或 Tailscale 主机请填写其 IP 或 <code translate="no">.local</code> 地址（回环地址、RFC1918 私网段、<code translate="no">.local</code> 与 Tailscale <code translate="no">100.64.0.0/10</code> 会自动绕过系统 HTTP 代理）。仅填主机和端口的 OpenAI 兼容地址自动补 <code translate="no">/v1</code>；Anthropic 兼容地址保留根路径。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">做法或结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">服务需要密钥</th><td>在 Provider 账户面板添加。没有密钥时，发现、检查和推理都不带 Authorization；云端 OpenAI 密钥绝不会发送。</td></tr>
-<tr><th scope="row">多个服务</th><td><strong>Add custom provider</strong>：名称、URL、<strong>Local server (API key optional)</strong>。普通自定义云 Provider 的凭据要求不变。</td></tr>
+<tr><th scope="row">服务需要密钥</th><td>在 Provider 账户面板添加。没有密钥时，发现、检查和推理都不带 Authorization 与 <code translate="no">x-api-key</code>；云端密钥绝不会发送。</td></tr>
+<tr><th scope="row">多个服务或 Anthropic 协议</th><td><strong>Add custom provider</strong>（或 <code translate="no">openprogram providers add-custom</code>）：填写名称、URL、勾选 <strong>Local server (API key optional)</strong>，并选择协议（<code translate="no">openai-completions</code> 或 <code translate="no">anthropic-messages</code>）。普通自定义云 Provider 的凭据要求不变。</td></tr>
+<tr><th scope="row">自动能力发现</th><td>获取模型时自动读取服务端原生元数据：Ollama 模型详情接口（<code translate="no">vision</code>、<code translate="no">thinking</code>、<code translate="no">tools</code>、<code translate="no">num_ctx</code>、<code translate="no">context_length</code>）、LM Studio v0 模型元数据、llama.cpp <code translate="no">/props</code> 以及 vLLM / SGLang <code translate="no">max_model_len</code>。</td></tr>
+<tr><th scope="row">思考链</th><td>同时支持结构化推理字段（<code translate="no">reasoning_content</code>、<code translate="no">reasoning</code>、<code translate="no">reasoning_text</code>）与流式内联 <code translate="no">&lt;think&gt;...&lt;/think&gt;</code> / <code translate="no">&lt;thought&gt;...&lt;/thought&gt;</code> 标签解析，在思考面板中实时渲染并在工具调用轮次间保持重放。Ollama 关闭思考时自动发送 <code translate="no">reasoning_effort: "none"</code>。</td></tr>
+<tr><th scope="row">工具调用</th><td>本地 OpenAI 兼容 Provider 默认发送标准 JSON Schema，不附带专有 <code translate="no">strict: true</code>（显式设置 <code translate="no">OPENPROGRAM_STRICT_TOOLS=1</code> 可启用），并保留文本工具调用恢复机制。</td></tr>
 <tr><th scope="row">检查服务</th><td><strong>Connectivity</strong>：能列出模型说明接口有响应；测试具体模型还会检查推理。服务不可用、密钥被拒或响应无效都报失败。</td></tr>
-<tr><th scope="row">无法发现</th><td><strong>Add model by id</strong>，填准确的标识符。也可更新已有模型的限制。</td></tr>
-<tr><th scope="row">Token 限制</th><td>填与部署及其配置的上下文大小一致的值。未知时默认上下文 4,096、输出 1,024。模型宣称的训练上下文不算数。</td></tr>
+<tr><th scope="row">修改限制或能力</th><td><strong>Add model by id</strong>（或 <code translate="no">openprogram models add ollama qwen3.5:9b --context-window 32768 --max-tokens 8192 --vision --thinking</code>）可添加模型或更新已有模型的上下文、输出上限与视觉/思考能力。未知本地模型默认上下文 32,768、输出 8,192。</td></tr>
 </tbody>
 </table>
 <h2>调用需要时启动服务</h2>
@@ -40,9 +42,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram providers local-server ollama --autostart on</code></th><td>打开。所有 Provider 默认关闭</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers local-server ollama --autostart on</code></th><td>打开。所有 Provider 默认关闭（也可在 设置 → 模型服务 中配置）</td></tr>
 <tr><th scope="row"><code translate="no">openprogram providers local-server vllm --command "vllm serve Qwen/Qwen3-8B"</code></th><td>设置启动命令</td></tr>
 <tr><th scope="row"><code translate="no">openprogram providers local-server ollama</code></th><td>查看设置和正在用的命令</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers add-custom "MLX" --base-url http://127.0.0.1:8080/v1 --local</code></th><td>添加自定义本地服务商（Anthropic 兼容服务加 <code translate="no">--api anthropic-messages</code>）</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers config ollama --base-url http://192.168.1.50:11434/v1</code></th><td>查看或修改服务商的 API Base URL</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -56,4 +60,6 @@
 <tr><th scope="row">远程地址</th><td>从不启动</td></tr>
 </tbody>
 </table>
-<p>本地模型使用 OpenAI Chat Completions，流式、取消和工具调用走与其他兼容 Provider 相同的传输。工具、图片、推理和严格 JSON 取决于模型和服务。启用状态和限制保存在标准配置里。</p>
+<h2>记忆检索的本地向量接口</h2>
+<p>语义记忆检索默认使用内置的本地 ONNX Runtime 编码器。如需改用本地向量接口（例如 Ollama 的 <code translate="no">nomic-embed-text</code> 或 <code translate="no">bge-m3</code>），可在 <code translate="no">~/.openprogram/config.json</code> 中将 <code translate="no">memory.retrieval.embedding_model</code> 设为 <code translate="no">"ollama/nomic-embed-text"</code> 或 <code translate="no">"http://127.0.0.1:11434/v1#nomic-embed-text"</code>（也可同时设置 <code translate="no">memory.retrieval.embedding_base_url</code> 与 <code translate="no">memory.retrieval.embedding_model</code>）。</p>
+<p>本地模型使用 OpenAI Chat Completions（自定义 Anthropic 兼容服务使用 Anthropic Messages），流式输出、取消、思考链、视觉输入和工具调用与云端 Provider 共用同一传输链路。启用状态、能力标记和限制保存在标准配置里。</p>

@@ -478,3 +478,53 @@ def test_scripts_are_found_without_comparing_the_api_routes(client):
     for other in ("/api/x", "/_next/image", "/chat"):
         assert first.matches({**scope, "path": other})[0] is not Match.FULL
     assert client.head(path).status_code == client.get(path).status_code
+
+
+def test_pdfjs_document_assets_are_public_cacheable_with_etag_and_304(out_tree):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
+
+    _wd, out = out_tree
+    pdfjs_dir = out / "document-assets" / "pdfjs"
+    pdfjs_dir.mkdir(parents=True, exist_ok=True)
+    payload = b"export const pdfjs = true;\n" * 40
+    (pdfjs_dir / "pdf.mjs").write_bytes(payload)
+
+    app = FastAPI()
+    state = OwnerAuthState.from_raw_token(
+        bytes(range(32)),
+        owner_principal_id="owner/install/0123456789abcdef",
+        bind_host="127.0.0.1",
+        port=18100,
+        allowed_origins=(),
+    )
+    app.add_middleware(OwnerAuthMiddleware, auth_state=state)
+    frontend.mount_frontend(app)
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+            first = client.get("/document-assets/pdfjs/pdf.mjs")
+            assert first.status_code == 200
+            assert first.content == payload
+            assert first.headers["cache-control"] == "public, max-age=86400"
+            etag = first.headers["etag"]
+            assert etag
+            second = client.get("/document-assets/pdfjs/pdf.mjs", headers={"If-None-Match": etag})
+            assert second.status_code == 304
+            assert second.content == b""
+            head = client.head("/document-assets/pdfjs/pdf.mjs")
+            assert head.status_code == 200
+            assert int(head.headers["content-length"]) == len(payload)
+    finally:
+        state.close()
+
+
+@pytest.mark.parametrize("media_type", [
+    "application/wasm",
+    "font/ttf",
+    "font/otf",
+    "font/collection",
+    "application/font-sfnt",
+])
+def test_precompressed_media_types_skip_gzip_for_wasm_and_fonts(media_type):
+    assert frontend._is_precompressed_media_type(media_type) is True

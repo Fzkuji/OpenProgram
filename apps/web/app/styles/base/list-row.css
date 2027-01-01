@@ -42,49 +42,112 @@
   right: calc(var(--ui-list-action-inset) - 1px);
 }
 
-/* 侧边栏会话标题的右缘渐隐。渐变本身在两组值之间不可插值——直接
-   transition mask-image 会瞬变——所以把两个停靠点抽成注册过的百分比
-   属性，只对它们做过渡，渐变每帧按当前值重算。
-   静止：最后 8px 淡出（截断处不硬切），用 calc 把 8px 折成百分比，
-   与悬停态同一套单位才能插值。悬停：70% → 92%，给右缘的 ⋮ 按钮腾出
-   可读的底。 */
-@property --fade-a {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 100%;
-}
-@property --fade-b {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 100%;
-}
+/* 侧边栏会话标题的右缘渐隐（纯 GPU 合成，不使用 @property 驱动 mask-image
+   逐帧重算）：
+   静止：静态 mask-image 在最后 3.5%（227px 宽行上约 8px）淡出，截断处不硬切。
+   悬停 / 键盘聚焦 / 菜单打开：右侧 ::after 渐隐遮罩以 GPU 合成的 opacity +
+   translate3d(88% → 0) 滑入，停靠点与原先的 70%→92%（单按钮）及 52%→76%
+   （双按钮）完全一致，颜色叠加层与行底色（侧栏底 / 宽模式卡片底 / 悬停 /
+   选中）逐像素对齐，零主线程样式重算与层化开销。 */
 .title-fade {
-  /* 静止：96.5% 起淡，到 100% 全透——在 227px 宽的行上约合最后 8px。
-     用百分比而非 8px，是为了和悬停态同一套单位，两端才能插值。 */
-  --fade-a: 96.5%;
-  --fade-b: 100%;
-  transition: --fade-a var(--motion-slow) var(--ease-standard), --fade-b var(--motion-slow) var(--ease-standard);
-  -webkit-mask-image: linear-gradient(to right, #000 var(--fade-a), transparent var(--fade-b));
-  mask-image: linear-gradient(to right, #000 var(--fade-a), transparent var(--fade-b));
+  position: relative;
+  -webkit-mask-image: linear-gradient(to right, #000 96.5%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 96.5%, transparent 100%);
+}
+.title-fade::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 30%;
+  pointer-events: none;
+  background: linear-gradient(var(--row-fade-tint, transparent), var(--row-fade-tint, transparent)),
+    var(--row-fade-base, var(--color-sidebar));
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 73.333%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 73.333%, #000 100%);
+  opacity: 0;
+  transform: translate3d(88%, 0, 0);
+  transition: opacity var(--motion-slow) var(--ease-standard), transform var(--motion-slow) var(--ease-standard);
 }
 /* 菜单打开由行自己标 data-menu-open（conv-item.tsx、project-group-header.tsx）。
    不写 .group:has([data-state="open"])：那样页面上每次增删节点，浏览器都要
    沿祖先重新判断一遍 :has()，多一轮样式重算。 */
 .group:hover .title-fade,
 .group[data-key-focus] .title-fade,
-.group[data-menu-open] .title-fade { --fade-a: 70%; --fade-b: 92%; }
-/* 项目行右缘有 ＋ 和 ⋯ 两个按钮，悬停（或键盘聚焦、菜单打开）时淡出提前，
-   让名字在两个按钮下面淡掉。 */
-.group:hover .title-fade-two,
-.group[data-key-focus] .title-fade-two,
-.group[data-menu-open] .title-fade-two { --fade-a: 52%; --fade-b: 76%; }
+.group[data-menu-open] .title-fade {
+  --row-fade-tint: var(--bg-hover);
+}
+.group[data-key-focus]:not(:hover):not([data-menu-open]):not([aria-current="true"]):not([data-selected="true"]) .title-fade {
+  --row-fade-tint: transparent;
+}
+.group[aria-current="true"] .title-fade,
+.group[data-selected="true"] .title-fade {
+  --row-fade-tint: var(--bg-selected);
+}
+.group[data-dragging] .title-fade {
+  --row-fade-tint: transparent;
+}
+.group:hover .title-fade::after,
+.group[data-key-focus] .title-fade::after,
+.group[data-menu-open] .title-fade::after {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+/* 项目行右缘有 ＋ 和 ⋯ 两个按钮，悬停（或键盘聚焦、菜单打开）时淡出提前至
+   52% → 76%，让名字在两个按钮下面淡掉。 */
+.title-fade-two::after {
+  width: 48%;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 50%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 50%, #000 100%);
+  transform: translate3d(93%, 0, 0);
+}
 /* 行尾有 logo、电脑名或时间：⋯ 原位换掉它，不压在标题上，悬停时标题不变。 */
-.group .title-fade-clear.title-fade-clear { --fade-a: 96.5%; --fade-b: 100%; }
-/* 滚动中：右缘保持悬停时的停靠点（按钮还在），左缘再加一段承接滚出去
-   的文字。 */
-.title-fade-scrolling {
-  --fade-a: 70%;
-  --fade-b: 92%;
-  -webkit-mask-image: linear-gradient(to right, transparent 1%, #000 10%, #000 var(--fade-a), transparent var(--fade-b));
-  mask-image: linear-gradient(to right, transparent 1%, #000 10%, #000 var(--fade-a), transparent var(--fade-b));
+.title-fade-clear::after {
+  display: none;
+}
+/* 运行中 / 刚结束的会话带有动态底光，不使用纯色遮罩层，改用静态 mask 保持真透明。 */
+.convRunning .title-fade::before,
+.convRunning .title-fade::after,
+.convFinishing .title-fade::before,
+.convFinishing .title-fade::after {
+  display: none;
+}
+.convRunning:hover .title-fade:not(.title-fade-clear),
+.convRunning[data-key-focus] .title-fade:not(.title-fade-clear),
+.convRunning[data-menu-open] .title-fade:not(.title-fade-clear),
+.convFinishing:hover .title-fade:not(.title-fade-clear),
+.convFinishing[data-key-focus] .title-fade:not(.title-fade-clear),
+.convFinishing[data-menu-open] .title-fade:not(.title-fade-clear) {
+  -webkit-mask-image: linear-gradient(to right, #000 70%, transparent 92%);
+  mask-image: linear-gradient(to right, #000 70%, transparent 92%);
+}
+/* 滚动中：右缘保持悬停时的停靠点（按钮还在），左缘再加一段承接滚出去的文字。 */
+.title-fade-scrolling::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 10%;
+  pointer-events: none;
+  background: linear-gradient(var(--row-fade-tint, transparent), var(--row-fade-tint, transparent)),
+    var(--row-fade-base, var(--color-sidebar));
+  -webkit-mask-image: linear-gradient(to right, #000 10%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 10%, transparent 100%);
+}
+.title-fade-scrolling::after {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+.convRunning .title-fade-scrolling,
+.convFinishing .title-fade-scrolling {
+  -webkit-mask-image: linear-gradient(to right, transparent 1%, #000 10%, #000 70%, transparent 92%);
+  mask-image: linear-gradient(to right, transparent 1%, #000 10%, #000 70%, transparent 92%);
+}
+.convRunning .title-fade-clear.title-fade-scrolling,
+.convFinishing .title-fade-clear.title-fade-scrolling {
+  -webkit-mask-image: linear-gradient(to right, transparent 1%, #000 10%, #000 96.5%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 1%, #000 10%, #000 96.5%, transparent 100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .title-fade::after {
+    transition: none;
+  }
 }

@@ -4,16 +4,21 @@ import { BetweenHorizontalEnd, BetweenVerticalEnd, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSpacer } from "./toolbar/preview-toolbar";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { delimiterForPath, parseDelimited, serializeDelimited } from "@/lib/documents/tabular";
 import previewStyles from "./preview.module.css";
 
 type SortState = { col: number; dir: "asc" | "desc" } | null;
-const PAGE_SIZE = 300;
 
-/** Interactive CSV / TSV table preview with sort, filter, pagination,
- *  and optional inline cell editing persisted via `onChange`. */
+/** Fixed virtual row height (px) for deterministic 120Hz windowing across
+ *  arbitrarily large CSV / TSV files. */
+const ROW_HEIGHT = 28;
+const OVERSCAN = 15;
+const DEFAULT_VIEWPORT_HEIGHT = 560;
+
+/** Interactive CSV / TSV table preview with fixed-height row virtualization,
+ *  sort, filter, and optional inline cell editing persisted via `onChange`. */
 export function TabularPreview({
   source,
   path,
@@ -28,8 +33,11 @@ export function TabularPreview({
   const rows = useMemo(() => parseDelimited(source, delimiter), [source, delimiter]);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortState>(null);
-  const [limit, setLimit] = useState(PAGE_SIZE);
   const [editing, setEditing] = useState<{ row: number; col: number; value: string } | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number>(0);
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: DEFAULT_VIEWPORT_HEIGHT });
 
   const header = rows[0] ?? [];
   const colCount = useMemo(
@@ -40,6 +48,20 @@ export function TabularPreview({
     () => rows.slice(1).map((cells, idx) => ({ rowIndex: idx + 1, cells })),
     [rows],
   );
+
+  // Sample header + first 64 rows once to derive stable column min-widths so
+  // column widths do not jitter horizontally as virtual rows scroll in/out.
+  const colMinWidths = useMemo(() => {
+    const sampleCount = Math.min(rows.length, 65);
+    return Array.from({ length: colCount }, (_, colIndex) => {
+      let maxChars = (header[colIndex] ?? "").length;
+      for (let r = 1; r < sampleCount; r++) {
+        const len = (rows[r]?.[colIndex] ?? "").length;
+        if (len > maxChars) maxChars = len;
+      }
+      return Math.max(72, Math.min(288, maxChars * 7.5 + 28));
+    });
+  }, [rows, header, colCount]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -63,29 +85,96 @@ export function TabularPreview({
     return result;
   }, [dataRows, query, sort]);
 
-  const visible = filtered.slice(0, limit);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof ResizeObserver === "undefined") {
+      const h = el.clientHeight;
+      if (h > 0) setViewport((prev) => (prev.height === h ? prev : { ...prev, height: h }));
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[entries.length - 1]?.contentRect?.height;
+      if (measured && measured > 0) {
+        const h = Math.round(measured);
+        setViewport((prev) => (prev.height === h ? prev : { ...prev, height: h }));
+      }
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+    };
+  }, [rows.length]);
 
+  const onScroll = useCallback(() => {
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const el = scrollRef.current;
+      if (!el) return;
+      const top = el.scrollTop;
+      const h = el.clientHeight || DEFAULT_VIEWPORT_HEIGHT;
+      setViewport((prev) => (prev.scrollTop === top && prev.height === h ? prev : { scrollTop: top, height: h }));
+    });
+  }, []);
+
+  const totalRows = filtered.length;
+  const startIdx = Math.max(0, Math.floor(viewport.scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIdx = Math.min(totalRows, Math.ceil((viewport.scrollTop + viewport.height) / ROW_HEIGHT) + OVERSCAN);
+  const visibleSlice = filtered.slice(startIdx, endIdx);
+  const topSpacerHeight = startIdx * ROW_HEIGHT;
+  const bottomSpacerHeight = Math.max(0, (totalRows - endIdx) * ROW_HEIGHT);
+  const totalCols = colCount + 1 + (onChange ? 1 : 0);
+
+  const ensureRowVisible = (visIndex: number) => {
+    const el = scrollRef.current;
+    if (!el || visIndex < 0) return;
+    const rowTop = visIndex * ROW_HEIGHT;
+    const rowBottom = rowTop + ROW_HEIGHT;
+    if (rowTop < el.scrollTop) {
+      el.scrollTop = rowTop;
+      setViewport((prev) => ({ ...prev, scrollTop: rowTop }));
+    } else if (rowBottom > el.scrollTop + (el.clientHeight || DEFAULT_VIEWPORT_HEIGHT) - ROW_HEIGHT) {
+      const nextTop = Math.max(0, rowBottom - (el.clientHeight || DEFAULT_VIEWPORT_HEIGHT) + ROW_HEIGHT);
+      el.scrollTop = nextTop;
+      setViewport((prev) => ({ ...prev, scrollTop: nextTop }));
+    }
+  };
+
+  // Shallow-copy outer array and clone only the edited row to avoid O(N*M)
+  // allocations on every cell commit in large spreadsheets.
   const commitCell = (rowIndex: number, colIndex: number, nextValue: string, closeEdit = true) => {
     if (!onChange) return;
-    const nextRows = rows.map((row) => [...row]);
-    while (nextRows.length <= rowIndex) nextRows.push([]);
-    while (nextRows[rowIndex].length <= colIndex) nextRows[rowIndex].push("");
-    if (nextRows[rowIndex][colIndex] !== nextValue) {
-      nextRows[rowIndex][colIndex] = nextValue;
-      onChange(serializeDelimited(nextRows, delimiter));
+    const current = rows[rowIndex]?.[colIndex] ?? "";
+    if (current !== nextValue || rowIndex >= rows.length || (rows[rowIndex]?.length ?? 0) <= colIndex) {
+      const nextRows = rows.slice();
+      while (nextRows.length <= rowIndex) nextRows.push([]);
+      const targetRow = nextRows[rowIndex].slice();
+      while (targetRow.length <= colIndex) targetRow.push("");
+      if (targetRow[colIndex] !== nextValue) {
+        targetRow[colIndex] = nextValue;
+        nextRows[rowIndex] = targetRow;
+        onChange(serializeDelimited(nextRows, delimiter));
+      }
     }
     if (closeEdit) setEditing(null);
   };
 
   const stepEdit = (rowIndex: number, colIndex: number, currentValue: string, direction: "down" | "next" | "prev") => {
     commitCell(rowIndex, colIndex, currentValue, false);
-    const visPos = rowIndex === 0 ? -1 : visible.findIndex((entry) => entry.rowIndex === rowIndex);
+    const visPos = rowIndex === 0 ? -1 : filtered.findIndex((entry) => entry.rowIndex === rowIndex);
     if (direction === "down") {
-      if (rowIndex === 0 && visible.length > 0) {
-        const nextEntry = visible[0];
+      if (rowIndex === 0 && filtered.length > 0) {
+        const nextEntry = filtered[0];
+        ensureRowVisible(0);
         setEditing({ row: nextEntry.rowIndex, col: colIndex, value: nextEntry.cells[colIndex] ?? "" });
-      } else if (visPos >= 0 && visPos + 1 < visible.length) {
-        const nextEntry = visible[visPos + 1];
+      } else if (visPos >= 0 && visPos + 1 < filtered.length) {
+        const nextEntry = filtered[visPos + 1];
+        ensureRowVisible(visPos + 1);
         setEditing({ row: nextEntry.rowIndex, col: colIndex, value: nextEntry.cells[colIndex] ?? "" });
       } else {
         setEditing(null);
@@ -118,8 +207,9 @@ export function TabularPreview({
       setEditing({ row: 0, col: nextCol, value: header[nextCol] ?? "" });
       return;
     }
-    if (nextVisPos >= 0 && nextVisPos < visible.length) {
-      const nextEntry = visible[nextVisPos];
+    if (nextVisPos >= 0 && nextVisPos < filtered.length) {
+      const nextEntry = filtered[nextVisPos];
+      ensureRowVisible(nextVisPos);
       setEditing({ row: nextEntry.rowIndex, col: nextCol, value: nextEntry.cells[nextCol] ?? "" });
       return;
     }
@@ -128,16 +218,15 @@ export function TabularPreview({
 
   const addRow = () => {
     if (!onChange) return;
-    const nextRows = rows.length ? rows.map((row) => [...row]) : [Array.from({ length: Math.max(1, colCount) }, (_, i) => `col_${i + 1}`)];
+    const nextRows = rows.length ? rows.slice() : [Array.from({ length: Math.max(1, colCount) }, (_, i) => `col_${i + 1}`)];
     nextRows.push(Array.from({ length: Math.max(1, colCount) }, () => ""));
     onChange(serializeDelimited(nextRows, delimiter));
   };
 
   const addColumn = () => {
     if (!onChange) return;
-    const nextRows = rows.length ? rows.map((row) => [...row]) : [[]];
+    const nextRows = rows.length ? rows.map((row) => row.slice()) : [[]];
     const nextColIndex = colCount + 1;
-    nextRows[0] = [...nextRows[0]];
     while (nextRows[0].length < colCount) nextRows[0].push("");
     nextRows[0].push(`col_${nextColIndex}`);
     for (let i = 1; i < nextRows.length; i++) {
@@ -176,7 +265,15 @@ export function TabularPreview({
   return (
     <div className="@container flex h-full min-h-0 flex-col">
       <PreviewToolbar label={text("Table controls", "表格控制")}>
-        <ToolbarFilter value={query} onChange={(value) => { setQuery(value); setLimit(PAGE_SIZE); }} placeholder={text("Filter rows", "筛选行")} />
+        <ToolbarFilter
+          value={query}
+          onChange={(value) => {
+            setQuery(value);
+            if (scrollRef.current) scrollRef.current.scrollTop = 0;
+            setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+          }}
+          placeholder={text("Filter rows", "筛选行")}
+        />
         <span className={previewStyles.meta}>
           {text(`${filtered.length} rows × ${colCount} cols`, `${filtered.length} 行 × ${colCount} 列`)}
         </span>
@@ -193,7 +290,7 @@ export function TabularPreview({
           </>
         ) : null}
       </PreviewToolbar>
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
         <table className="w-full border-collapse text-left font-mono text-fs-xs">
           <thead className="sticky top-0 z-10 bg-(--bg-secondary)">
             <tr>
@@ -205,6 +302,7 @@ export function TabularPreview({
                 return (
                   <th
                     key={colIndex}
+                    style={{ minWidth: colMinWidths[colIndex] }}
                     onDoubleClick={() => {
                       if (onChange) setEditing({ row: 0, col: colIndex, value: label });
                     }}
@@ -241,9 +339,14 @@ export function TabularPreview({
             </tr>
           </thead>
           <tbody>
-            {visible.map(({ rowIndex, cells }) => (
-              <tr key={rowIndex} className="hover:bg-(--bg-hover)">
-                <td className="border-b border-r border-(--border-light) px-2 py-1 text-right text-(--text-muted)">
+            {topSpacerHeight > 0 ? (
+              <tr aria-hidden="true" data-virtual-spacer="top" style={{ height: topSpacerHeight }}>
+                <td colSpan={totalCols} className="border-0 p-0" />
+              </tr>
+            ) : null}
+            {visibleSlice.map(({ rowIndex, cells }) => (
+              <tr key={rowIndex} style={{ height: ROW_HEIGHT }} className="hover:bg-(--bg-hover)">
+                <td className="border-b border-r border-(--border-light) px-2 py-0.5 text-right text-(--text-muted)">
                   {rowIndex}
                 </td>
                 {Array.from({ length: colCount }, (_, colIndex) => {
@@ -256,7 +359,7 @@ export function TabularPreview({
                       onDoubleClick={() => {
                         if (onChange) setEditing({ row: rowIndex, col: colIndex, value: cell });
                       }}
-                      className={`max-w-72 border-b border-r border-(--border-light) px-2 py-1 text-(--text-primary) ${numeric ? "text-right" : ""}`}
+                      className={`max-w-72 border-b border-r border-(--border-light) px-2 py-0.5 text-(--text-primary) ${numeric ? "text-right" : ""}`}
                     >
                       {isEditing ? (
                         <Input
@@ -278,7 +381,7 @@ export function TabularPreview({
                   );
                 })}
                 {onChange ? (
-                  <td className="border-b border-(--border-light) px-1 py-1 text-center">
+                  <td className="border-b border-(--border-light) px-1 py-0.5 text-center">
                     <button
                       type="button"
                       className="inline-flex size-(--ui-control-inline) cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-text-muted opacity-45 transition-opacity hover:bg-(--bg-hover) hover:text-text-bright hover:opacity-100 focus-visible:opacity-100"
@@ -291,15 +394,13 @@ export function TabularPreview({
                 ) : null}
               </tr>
             ))}
+            {bottomSpacerHeight > 0 ? (
+              <tr aria-hidden="true" data-virtual-spacer="bottom" style={{ height: bottomSpacerHeight }}>
+                <td colSpan={totalCols} className="border-0 p-0" />
+              </tr>
+            ) : null}
           </tbody>
         </table>
-        {filtered.length > limit ? (
-          <div className="flex justify-center border-t border-(--border-light) p-3">
-            <Button type="button" variant="elevated" size="sm" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
-              {text(`Show more (${filtered.length - limit} remaining)`, `显示更多（还剩 ${filtered.length - limit} 行）`)}
-            </Button>
-          </div>
-        ) : null}
       </div>
     </div>
   );

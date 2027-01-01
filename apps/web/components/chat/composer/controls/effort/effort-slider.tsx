@@ -6,7 +6,7 @@ import { EffortField } from "./effort-field";
 import { formatEffortLabel } from "@/lib/effort/effort-color";
 import type { ThinkingOption } from "./use-thinking-effort";
 
-type Drag = { id: number; x: number; offset: number };
+type Drag = { id: number; x: number; offset: number; left: number; width: number };
 
 /** Discrete selection with continuous, bounded pointer feedback between stops. */
 export function EffortSlider({ options, index, onPreview, onCommit, label }: {
@@ -24,10 +24,9 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
   function lean() {
     const node = root.current, pointer = drag.current;
     if (!node || !pointer || maximum < 1) return;
-    const box = node.getBoundingClientRect();
-    const width = box.width - 16;
+    const width = pointer.width - 16;
     if (width <= 0) return;
-    const fraction = Math.max(0, Math.min(1, (pointer.x - pointer.offset - box.left - 8) / width));
+    const fraction = Math.max(0, Math.min(1, (pointer.x - pointer.offset - pointer.left - 8) / width));
     const steps = (fraction - current.current / maximum) * maximum;
     const strength = Math.min(.12 * (1 - Math.exp(-Math.abs(steps) / .12)), .48);
     const pixels = Math.round(Math.sign(steps) * strength * width / maximum / .5) * .5;
@@ -36,7 +35,7 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
   function end() {
     drag.current = null; root.current?.style.removeProperty("--effort-lean"); setDragging(false);
   }
-  useLayoutEffect(() => { current.current = index; lean(); });
+  useLayoutEffect(() => { current.current = index; lean(); }, [index, maximum]);
   return <SliderRoot ref={root} className="effort-slider" value={[index]} min={0} max={maximum} step={1}
     style={{ "--effort-position": ratio } as React.CSSProperties}
     data-dragging={dragging ? "true" : undefined} data-thumb-tip={hover || dragging ? "true" : undefined}
@@ -47,7 +46,13 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
       if (event.button !== 0 || !root.current) return;
       const box = root.current.getBoundingClientRect();
       const offset = event.clientX - (box.left + 8 + ratio * (box.width - 16));
-      drag.current = { id: event.pointerId, x: event.clientX, offset: Math.abs(offset) <= .7 * 16 / 2 ? offset : 0 };
+      drag.current = {
+        id: event.pointerId,
+        x: event.clientX,
+        offset: Math.abs(offset) <= .7 * 16 / 2 ? offset : 0,
+        left: box.left,
+        width: box.width,
+      };
       setDragging(true); lean();
     }}
     onPointerMove={event => {

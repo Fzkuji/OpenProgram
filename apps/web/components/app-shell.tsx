@@ -52,7 +52,7 @@ const BrowserHomePage = shellPart(() => import("./center-tabs/browser/browser-ho
 const WindowTabPane = shellPart(() => import("./center-tabs/window/window-tab-pane").then((m) => m.WindowTabPane), PENDING_PANE);
 const AgentTerminalTab = shellPart(() => import("./center-tabs/pages/agent-terminal-tab").then((m) => m.AgentTerminalTab), PENDING_PANE);
 const ApplicationTabPane = shellPart(() => import("./center-tabs/pages/application-tab-pane").then((m) => m.ApplicationTabPane), PENDING_PANE);
-const PersistentFilePanes = shellPart(() => import("./center-tabs/files/persistent-file-panes").then((m) => m.PersistentFilePanes));
+const CenterFilePanes = shellPart(() => import("./center-tabs/files/persistent-file-panes").then((m) => m.CenterFilePanes));
 const FilesPage = shellPart(() => import("./center-tabs/files/files-page").then((m) => m.FilesPage), PENDING_PANE);
 const NewTabPage = shellPart(() => import("./center-tabs/pages/new-tab-page").then((m) => m.NewTabPage), PENDING_PANE);
 const TerminalPage = shellPart(() => import("./center-tabs/pages/terminal-page").then((m) => m.TerminalPage), PENDING_PANE);
@@ -83,6 +83,8 @@ const FirstRunPermissions = dynamic(
 );
 
 const LONE_PANE = { left: "0px", top: "0px", width: "100%", height: "100%" };
+/** Hidden keep-alive style for the singleton chat pane (non-inherited `contentVisibility`). */
+const HIDDEN_CHAT_PANE: CSSProperties = { position: "absolute", ...LONE_PANE, display: "flex", flexDirection: "column", contentVisibility: "hidden", zIndex: -1 };
 
 // Scripts shared by every page — loaded once on shell mount and kept alive for
 // the whole session. Page-specific scripts live in PageShell. Files sit in
@@ -255,7 +257,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // A layout change the canvas buttons announced (red, yellow, green, the
   // tiling menu) animates from here, before its first frame paints.
-  useLayoutEffect(() => { playCanvasTransition(); });
+  useLayoutEffect(() => {
+    playCanvasTransition();
+  }, [canvas, activeId, panes, showChat, activeTabDagView]);
 
   function centerPaneClassName(_index: number) { return "center-canvas-content"; }
   function centerPaneStyle(index: number): CSSProperties {
@@ -274,6 +278,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const css = !canvasInset ? LONE_PANE : zoomed ? cssGeometry.viewport : cssGeometry.panes.get(p.id)!;
     return { position:"absolute",...css,minWidth:0,minHeight:0,overflow:"hidden",borderRadius:canvasInset ? 16 : undefined,display:hidden?"none":"flex",flexDirection:"column" };
   }
+
+  const fileLayoutEntries = panes.flatMap((pane, index) =>
+    pane.kind !== "session" && tabs.find((tab) => tab.id === pane.tabId)?.kind === "file"
+      ? [[pane.tabId, { className: centerPaneClassName(index), style: centerPaneStyle(index) }] as const]
+      : [],
+  );
+  const activeFileIdsKey = fileLayoutEntries.map(([id]) => id).join("\0");
+  const fileLayoutsJson = fileLayoutEntries.length ? JSON.stringify(fileLayoutEntries) : "";
+  const chatHidden = sessionPaneIndex < 0 && activePeerIndex < 0;
 
   function renderTabPane(tabId: string, kind: "peer" | "tab") {
     const tab = tabs.find((candidate) => candidate.id === tabId);
@@ -396,12 +409,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }
             data-fullscreen-target={fullscreenTarget?.host === "chat" ? "true" : undefined}
             data-center-view={activeTabDagView ? "dag" : "session"}
+            aria-hidden={chatHidden ? true : undefined}
             style={
               sessionPaneIndex >= 0
                 ? centerPaneStyle(sessionPaneIndex)
                 : activePeerIndex >= 0
                   ? { ...centerPaneStyle(activePeerIndex), zIndex: 4 }
-                  : { display: "none" }
+                  : HIDDEN_CHAT_PANE
             }
           >
             <PageShell page="chat" />
@@ -436,7 +450,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })
             : null}
           {mountFilePanes ? (
-            <PersistentFilePanes tabs={tabs} layouts={new Map(panes.flatMap((pane, index) => pane.kind === "session" ? [] : [[pane.tabId, { className: centerPaneClassName(index), style: centerPaneStyle(index) }]]))} activeFileIds={new Set(panes.flatMap((pane) => pane.kind === "session" ? [] : tabs.find((tab) => tab.id === pane.tabId)?.kind === "file" ? [pane.tabId] : []))} />
+            <CenterFilePanes tabs={tabs} activeFileIdsKey={activeFileIdsKey} fileLayoutsJson={fileLayoutsJson} />
           ) : null}
           {showChat ? <AfterStartup now={hasWebTabPip}><WebTabPip /></AfterStartup> : null}
           {showChat ? <AfterStartup><AppPreviewPip /></AfterStartup> : null}

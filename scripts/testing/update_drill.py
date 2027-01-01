@@ -300,6 +300,7 @@ class Drill:
 
     def restore(self) -> None:
         self.stop_everything()
+        _unregister_macos_bundles(self.home)
         subprocess.run(["chmod", "-R", "u+w", str(self.home)], capture_output=True)
         shutil.rmtree(self.home)
         clone_tree(self.root / "snapshot", self.home)
@@ -771,6 +772,40 @@ def build_both(folder: Path, old: str) -> dict[str, Path]:
     return {"base": base, "frontend": frontend, "old_base": build_runtime(folder, released, frontend=False)[0]}
 
 
+def _unregister_macos_bundles(*roots: Path) -> None:
+    """Unregister any temporary ``*.app`` bundles under ``roots`` from macOS LaunchServices."""
+    if sys.platform != "darwin":
+        return
+    lsregister = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+    if not lsregister.is_file():
+        return
+    bundles: list[str] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if entry.name.lower().endswith(".app"):
+                            bundles.append(entry.path)
+                        stack.append(Path(entry.path))
+            except OSError:
+                continue
+    if bundles:
+        try:
+            subprocess.run([str(lsregister), "-u", *bundles], capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--from", dest="old", default="HEAD", help="the installed version: a tag or a commit")
@@ -819,6 +854,7 @@ def main() -> int:
     finally:
         if drill is not None:
             drill.stop_everything()
+        _unregister_macos_bundles(root)
         if not options.keep and not failed:
             removal.remove_tree(root)
     say(f"{len(faults) - len(failed)} of {len(faults)} updates ended on the new version"

@@ -83,6 +83,7 @@ from ...streams.stream_idle import (
 )
 from ...failures.errors import classify_error
 from ...streams.json_parse import parse_partial_json
+from ...streams.think_tag_stream import InlineThinkStreamParser
 from ...streams.tool_arguments import ReadArguments, read_tool_arguments
 from ...streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
 from ...request_hygiene.sanitize_unicode import sanitize_surrogates
@@ -143,8 +144,19 @@ def _uses_developer_role(model: Model) -> bool:
 
 
 def _uses_max_completion_tokens(model: Model) -> bool:
-    """Check if model uses max_completion_tokens instead of max_tokens."""
-    return bool(getattr(model, "reasoning", False))
+    """Check if model uses max_completion_tokens instead of max_tokens.
+
+    Local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp, vLLM,
+    custom local servers) expect standard ``max_tokens`` even for reasoning
+    models, whereas OpenAI-family cloud reasoning endpoints expect
+    ``max_completion_tokens``.
+    """
+    if not getattr(model, "reasoning", False):
+        return False
+    from ...catalog.local import is_local_provider
+    if is_local_provider(getattr(model, "provider", "") or ""):
+        return False
+    return True
 
 
 def _completions_tool_call_id(id_: str) -> str:
@@ -315,24 +327,28 @@ def _build_tools(context: Context, model: Model) -> list[dict[str, Any]] | None:
     if not context.tools:
         return None
     # Schema dialect + strict flag are decided by the unified
-    # ``providers.schema`` layer, keyed on (api, model). Chat
-    # Completions is always strict-family, so this resolves to the
-    # openai_strict dialect + strict:true when enabled, except mapping tools.
+    # ``providers.schema`` layer, keyed on (api, model, provider_id).
+    # Cloud Chat Completions resolves to openai_strict + strict:true;
+    # local OpenAI-compatible servers default to passthrough without
+    # sending proprietary ``strict`` unless OPENPROGRAM_STRICT_TOOLS=1.
+    from openprogram.models.providers.catalog.local import is_local_provider
     from openprogram.models.providers.schema import normalize_for, wants_strict_flag
     api = model.api
     mid = model.id
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": normalize_for(api, tool.parameters, mid),
-                "strict": wants_strict_flag(api, mid, tool.parameters),
-            },
+    pid = getattr(model, "provider", None)
+    local = is_local_provider(pid or "")
+    out: list[dict[str, Any]] = []
+    for tool in context.tools:
+        strict = wants_strict_flag(api, mid, tool.parameters, provider_id=pid)
+        fn_obj: dict[str, Any] = {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": normalize_for(api, tool.parameters, mid, provider_id=pid),
         }
-        for tool in context.tools
-    ]
+        if not local or strict:
+            fn_obj["strict"] = strict
+        out.append({"type": "function", "function": fn_obj})
+    return out
 
 
 async def stream_simple(
@@ -560,6 +576,7 @@ async def stream_simple(
     usage = Usage()
     actual_tier = None
     finish_reason = None
+    think_parser = InlineThinkStreamParser()
     # After finish_reason, Grok/xAI often keep SSE open for a usage
     # chunk or [DONE] that never arrives. Hang here = text done, UI
     # still running. Drain usage briefly, then stop.
@@ -611,12 +628,84 @@ async def stream_simple(
         continuations_used = 0
         base_messages: list[dict[str, Any]] | None = None
 
+        def _emit_thinking_piece(field: str | None, piece: str) -> list[AssistantMessageEvent]:
+            nonlocal text_index, thinking_index, thinking_open, partial
+            out_events: list[AssistantMessageEvent] = []
+            if text_index >= 0:
+                out_events.append(EventTextEnd(
+                    type="text_end",
+                    content_index=text_index,
+                    content=content_blocks[text_index].text,
+                    partial=partial,
+                ))
+                text_index = -1
+            if thinking_index == -1:
+                thinking_index = len(content_blocks)
+                thinking_open = True
+                content_blocks.append(ThinkingContent(
+                    type="thinking", thinking="", reasoning_field=field))
+                partial = partial.model_copy(update={"content": list(content_blocks)})
+                out_events.append(EventThinkingStart(type="thinking_start", content_index=thinking_index, partial=partial))
+
+            content_blocks[thinking_index] = ThinkingContent(
+                type="thinking",
+                thinking=content_blocks[thinking_index].thinking + piece,
+                reasoning_field=content_blocks[thinking_index].reasoning_field,
+            )
+            partial = partial.model_copy(update={"content": list(content_blocks)})
+            out_events.append(EventThinkingDelta(
+                type="thinking_delta",
+                content_index=thinking_index,
+                delta=piece,
+                partial=partial,
+            ))
+            return out_events
+
+        def _emit_text_piece(piece: str) -> list[AssistantMessageEvent]:
+            nonlocal text_index, thinking_index, thinking_open, partial
+            out_events: list[AssistantMessageEvent] = []
+            if thinking_open and thinking_index >= 0:
+                out_events.append(EventThinkingEnd(
+                    type="thinking_end",
+                    content_index=thinking_index,
+                    content=content_blocks[thinking_index].thinking,
+                    partial=partial,
+                ))
+                thinking_open = False
+                thinking_index = -1
+
+            if text_index == -1:
+                text_index = len(content_blocks)
+                content_blocks.append(TextContent(type="text", text=""))
+                partial = partial.model_copy(update={"content": list(content_blocks)})
+                out_events.append(EventTextStart(type="text_start", content_index=text_index, partial=partial))
+
+            content_blocks[text_index] = TextContent(
+                type="text",
+                text=content_blocks[text_index].text + piece,
+            )
+            partial = partial.model_copy(update={"content": list(content_blocks)})
+            out_events.append(EventTextDelta(
+                type="text_delta",
+                content_index=text_index,
+                delta=piece,
+                partial=partial,
+            ))
+            return out_events
+
         def _finalize_open_blocks():
             nonlocal blocks_finalized, thinking_open, thinking_index
             if blocks_finalized:
                 return []
             blocks_finalized = True
             end_events: list[AssistantMessageEvent] = []
+            for kind, piece in think_parser.flush():
+                if not piece:
+                    continue
+                if kind == "thinking":
+                    end_events.extend(_emit_thinking_piece(None, piece))
+                else:
+                    end_events.extend(_emit_text_piece(piece))
             if thinking_open and thinking_index >= 0:
                 end_events.append(EventThinkingEnd(
                     type="thinking_end",
@@ -698,65 +787,22 @@ async def stream_simple(
                         # in the same field (_build_messages).
                         reasoning_field, reasoning_content = _reasoning_delta(delta)
                         if reasoning_content:
-                            if text_index >= 0:
-                                yield EventTextEnd(
-                                    type="text_end",
-                                    content_index=text_index,
-                                    content=content_blocks[text_index].text,
-                                    partial=partial,
-                                )
-                                text_index = -1
-                            if thinking_index == -1:
-                                thinking_index = len(content_blocks)
-                                thinking_open = True
-                                content_blocks.append(ThinkingContent(
-                                    type="thinking", thinking="", reasoning_field=reasoning_field))
-                                partial = partial.model_copy(update={"content": list(content_blocks)})
-                                yield EventThinkingStart(type="thinking_start", content_index=thinking_index, partial=partial)
+                            think_parser.disable()
+                            for ev in _emit_thinking_piece(reasoning_field, reasoning_content):
+                                yield ev
 
-                            content_blocks[thinking_index] = ThinkingContent(
-                                type="thinking",
-                                thinking=content_blocks[thinking_index].thinking + reasoning_content,
-                                reasoning_field=content_blocks[thinking_index].reasoning_field,
-                            )
-                            partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventThinkingDelta(
-                                type="thinking_delta",
-                                content_index=thinking_index,
-                                delta=reasoning_content,
-                                partial=partial,
-                            )
-
-                        # Text delta
+                        # Text delta (also parses leading inline <think>/<thought> tags
+                        # when a local server streams reasoning inside delta.content).
                         if delta.content:
-                            # Close thinking block if transitioning to text
-                            if thinking_open and thinking_index >= 0:
-                                yield EventThinkingEnd(
-                                    type="thinking_end",
-                                    content_index=thinking_index,
-                                    content=content_blocks[thinking_index].thinking,
-                                    partial=partial,
-                                )
-                                thinking_open = False
-                                thinking_index = -1
-
-                            if text_index == -1:
-                                text_index = len(content_blocks)
-                                content_blocks.append(TextContent(type="text", text=""))
-                                partial = partial.model_copy(update={"content": list(content_blocks)})
-                                yield EventTextStart(type="text_start", content_index=text_index, partial=partial)
-
-                            content_blocks[text_index] = TextContent(
-                                type="text",
-                                text=content_blocks[text_index].text + delta.content,
-                            )
-                            partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventTextDelta(
-                                type="text_delta",
-                                content_index=text_index,
-                                delta=delta.content,
-                                partial=partial,
-                            )
+                            for kind, piece in think_parser.feed(delta.content):
+                                if not piece:
+                                    continue
+                                if kind == "thinking":
+                                    for ev in _emit_thinking_piece(None, piece):
+                                        yield ev
+                                else:
+                                    for ev in _emit_text_piece(piece):
+                                        yield ev
 
                         # Tool call deltas
                         if delta.tool_calls:
@@ -1006,6 +1052,7 @@ async def stream_simple(
                 finish_reason = None
                 finished_at = None
                 partial = AssistantMessage.empty(model)
+                think_parser = InlineThinkStreamParser()
                 yield retry_event
                 await _sleep_unless_aborted(sleep_s, _user_cancelled)
 

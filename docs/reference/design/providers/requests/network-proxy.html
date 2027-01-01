@@ -33,7 +33,7 @@
 <ol>
 <li>Explicit <code translate="no">security.outbound_url.policy_proxy</code>, with its enforcement requirement; ordinary routing is then unused.</li>
 <li><code translate="no">OPENPROGRAM_PROXY_URL</code>, keeping <code translate="no">NO_PROXY</code>.</li>
-<li>Standard variables through HTTPX, with Python's macOS and Windows system settings as fallback. Loopback is always bypassed.</li>
+<li>Standard variables through HTTPX, with Python's macOS and Windows system settings as fallback. Loopback, private RFC1918 LAN, <code translate="no">.local</code>, and Tailscale <code translate="no">100.64.0.0/10</code> hosts are always bypassed.</li>
 </ol>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behaviour</th></tr></thead>

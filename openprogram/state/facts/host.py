@@ -29,6 +29,7 @@ FACTS = frozenset({
     "read_violation",
     "command_runs",
     "git_host_request",
+    "configured_http_post_json",
     "leave_folder",
     "move_to_trash",
 })
@@ -119,12 +120,35 @@ def git_host_request(method: str, url: str, headers: dict[str, str], body: bytes
     return provider(method, url, headers, body, certificate=certificate, timeout=timeout)
 
 
+def configured_http_post_json(
+    url: str,
+    *,
+    configured_base_url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    timeout: float,
+) -> tuple[int, Any]:
+    """POST JSON to an owner-configured service URL via the host HTTP security layer."""
+    provider = _providers.get("configured_http_post_json")
+    if provider is None:
+        raise ConnectionError("no configured HTTP client is registered")
+    return provider(
+        url,
+        configured_base_url=configured_base_url,
+        headers=headers,
+        body=body,
+        timeout=timeout,
+    )
+
+
 __all__ = [
     "FACTS",
     "command_runs",
+    "configured_http_post_json",
     "environment_refusal",
     "file_there",
     "git_host_request",
+    "configured_http_post_json",
     "leave_folder",
     "machine",
     "move_to_trash",

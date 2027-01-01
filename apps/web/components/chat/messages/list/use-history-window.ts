@@ -5,6 +5,8 @@ import { startHistoryAutoload } from '@/lib/chat/history/history-autoload';
 import { captureHistoryAnchor, restoreHistoryAnchor, type HistoryAnchor } from '@/lib/chat/history/history-viewport';
 import { loadSessionHistoryWindow, registerHistoryViewport } from '@/lib/runtime-bridge/session/session-history-loader';
 import { useSessionStore } from '@/lib/session-store';
+import { canvasPanesMoving, onCanvasMotionChange } from '@/lib/tabs/canvas/canvas-motion';
+import { onRailMotionChange, railsMoving } from '@/lib/tabs/canvas/rail-motion';
 
 /** Owns the visible pane's history lifecycle, not message rendering: the
  *  pane is registered as a viewport of its session and pages load as the
@@ -23,18 +25,38 @@ export function useHistoryWindow(sessionId: string | null, enabled: boolean, are
     const area=areaRef?.current ?? document.getElementById('chatArea');
     if (!area) return;
     const release=registerHistoryViewport(sessionId,area,chatKey??sessionId);
-    let stopped=false, frame=0, interacted=false;
+    let stopped=false, frame=0, interacted=false, dirtyWhileMoving=false;
     let dispose: (()=>void) | undefined;
+    const moving=()=>railsMoving() || canvasPanesMoving();
     if (reading.current?.sessionId!==sessionId) reading.current=null;
     const saved=reading.current?.anchor ?? null;
     const onInteract=()=>{interacted=true;};
     const note=()=>{
+      if (moving()) {
+        dirtyWhileMoving=true;
+        return;
+      }
       const page=useSessionHistory.getState().pages[sessionId];
       const atLatest=!page?.after && area.scrollHeight-area.scrollTop-area.clientHeight<100;
       const anchor=atLatest ? null : captureHistoryAnchor(area);
       reading.current=anchor ? {sessionId,anchor} : null;
     };
-    const onScroll=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;note();});};
+    const onScroll=()=>{
+      // Width changes during rail or canvas-pane moves fire synthetic scroll
+      // clamping events; skip anchor capture until motion settles.
+      if (moving()) {
+        dirtyWhileMoving=true;
+        return;
+      }
+      if(!frame)frame=requestAnimationFrame(()=>{frame=0;note();});
+    };
+    const onMotionEnd=()=>{
+      if (stopped || moving() || !dirtyWhileMoving) return;
+      dirtyWhileMoving=false;
+      if(!frame)frame=requestAnimationFrame(()=>{frame=0;note();});
+    };
+    const offRail=onRailMotionChange(onMotionEnd);
+    const offCanvas=onCanvasMotionChange(onMotionEnd);
     area.addEventListener('wheel',onInteract,{passive:true});
     area.addEventListener('pointerdown',onInteract,{passive:true});
     area.addEventListener('keydown',onInteract);
@@ -57,6 +79,8 @@ export function useHistoryWindow(sessionId: string | null, enabled: boolean, are
       area.addEventListener('scroll',onScroll,{passive:true});
     })();
     return ()=>{
+      offRail();
+      offCanvas();
       if(frame)cancelAnimationFrame(frame);
       stopped=true;
       dispose?.();

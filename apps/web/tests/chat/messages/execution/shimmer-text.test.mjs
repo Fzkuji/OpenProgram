@@ -80,6 +80,8 @@ test("at rest the bright text is hidden on both animation targets", () => {
   assert.equal(opacity.get(box + "[data-motion-before]::before"), "0");
 });
 
+const nextFrame = () => new Promise((resolve) => setTimeout(resolve, 10));
+
 for (const mode of ["supported", "missing", "ignored", "throws", "animation-throws"]) {
   test(`running label prepares all targets before starting one fade per slice (pseudo-element option: ${mode})`, async () => {
     support = mode;
@@ -89,6 +91,7 @@ for (const mode of ["supported", "missing", "ignored", "throws", "animation-thro
       const lit = view.container.querySelector(".tl-shimmer-light");
       assert.equal(lit.getAttribute("aria-hidden"), "true");
       assert.equal(view.container.textContent, "Thinking…");
+      await nextFrame();
       const check = () => {
         assert.equal(running.size, 24);
         assert.deepEqual([...running].map((a) => a.target), [...lit.children]);
@@ -120,6 +123,7 @@ for (const mode of ["supported", "missing", "ignored", "throws", "animation-thro
       assert.equal(running.size, 0);
       prepared = 0;
       reduce(false);
+      await nextFrame();
       check();
     } finally {
       await view.unmount();
@@ -130,3 +134,46 @@ for (const mode of ["supported", "missing", "ignored", "throws", "animation-thro
     assert.equal(running.size, 0);
   });
 }
+
+test("ShimmerText defers KeyframeEffect creation to requestAnimationFrame and cancels cleanly on early unmount", async () => {
+  support = "supported";
+  prepared = 0;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  const frames = new Map();
+  let nextId = 1;
+  globalThis.requestAnimationFrame = window.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+  try {
+    // 1. Mount: zero synchronous KeyframeEffect instantiation before the frame callback fires.
+    const view = await render(label("Switching…"));
+    assert.equal(prepared, 0, "no synchronous KeyframeEffect on mount");
+    assert.equal(running.size, 0);
+    assert.equal(frames.size, 1, "one batched animation frame scheduled");
+
+    // 2. Early unmount cancels the frame with zero KeyframeEffect allocations.
+    await view.unmount();
+    assert.equal(frames.size, 0, "pending frame cancelled on unmount");
+    assert.equal(prepared, 0);
+    assert.equal(running.size, 0);
+
+    // 3. Running the frame callback prepares all 24 pseudo-element effects before any start().
+    const live = await render(label("Running…"));
+    assert.equal(prepared, 0);
+    for (const cb of [...frames.values()]) cb(performance.now());
+    frames.clear();
+    assert.equal(prepared, 24);
+    assert.equal(running.size, 24);
+    for (const a of running) assert.equal(a.preparedAtStart, 24);
+    await live.unmount();
+  } finally {
+    globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = window.cancelAnimationFrame = origCancel;
+  }
+});

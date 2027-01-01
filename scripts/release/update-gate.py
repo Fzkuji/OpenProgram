@@ -22,6 +22,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -91,7 +92,39 @@ def _number(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split(".")) if re.fullmatch(r"\d+(\.\d+){2,3}", text) else ()
 
 
+def _unregister_macos_bundles(root: Path) -> None:
+    """Unregister any temporary ``*.app`` bundles under ``root`` from macOS LaunchServices."""
+    if sys.platform != "darwin" or not root.is_dir():
+        return
+    lsregister = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+    if not lsregister.is_file():
+        return
+    bundles: list[str] = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if entry.name.lower().endswith(".app"):
+                        bundles.append(entry.path)
+                    stack.append(Path(entry.path))
+        except OSError:
+            continue
+    if bundles:
+        try:
+            subprocess.run([str(lsregister), "-u", *bundles], capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def _remove(path: Path) -> None:
+    _unregister_macos_bundles(path)
     subprocess.run(["chmod", "-R", "u+w", str(path)], capture_output=True)  # what is installed cannot be written to
     shutil.rmtree(path, ignore_errors=True)
 

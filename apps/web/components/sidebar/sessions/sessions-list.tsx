@@ -26,7 +26,7 @@
  * side (meta.json) through WS actions; the store is patched at once, before
  * the server's echo lands.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivePillLayout } from "@/components/ui/active-pill";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { copyText } from "@/lib/clipboard";
@@ -255,13 +255,17 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
   /** Light the row at once and open its conversation once that is on
    *  screen: opening draws the conversation, and in the click's render the
-   *  row lit only after all of it was drawn (lib/nav/after-paint.ts). */
+   *  row lit only after all of it was drawn (lib/nav/after-paint.ts). Wrapping
+   *  the tab/route commit in startTransition lets the sidebar's active pill
+   *  glide at 120Hz without being blocked by a synchronous chat-pane mount. */
   function switchTo(id: string, title: string, newTab = false) {
     pick(id);
     pendingOpen.current?.();
     pendingOpen.current = afterNextPaint(() => {
       pendingOpen.current = null;
-      openFromList(id, title, newTab);
+      // Start fetching/hydrating eagerly before yielding to the transition.
+      preloadSession(id);
+      startTransition(() => openFromList(id, title, newTab));
     });
   }
 

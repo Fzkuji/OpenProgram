@@ -2,8 +2,9 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
-import { Brain, Eye, MoreHorizontal, Star, Wrench } from "lucide-react";
+import { Brain, Eye, MoreHorizontal, Pencil, Star, Wrench } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
@@ -14,10 +15,11 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { api } from "@/lib/net/api";
 import { errorDetailText } from "@/lib/net/error-text";
+import { modelHasVision } from "@/lib/settings/provider-config";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { cn } from "@/lib/utils";
 
-
+import { ModelCapabilitiesDialog } from "./detail/model-capabilities-dialog";
 import { fmtContext, fmtPrice, fmtUsd } from "./status/model";
 import styles from "./status/status.module.css";
 import { refreshAgentChip, type Model, type Provider } from "./types";
@@ -52,6 +54,8 @@ export function ModelList({
   const [fetchStatus, setFetchStatus] = useState<string | null>(null);
   const [starred, setStarred] = useState<string | null>(null);
   const [editingUpstream, setEditingUpstream] = useState<string | null>(null);
+  const [editingModel, setEditingModel] = useState<Model | null>(null);
+  const isEditable = Boolean(provider.local || provider.custom);
   const base = provider.base_url || provider.default_base_url || "";
   const hasUpstreams = URL.canParse(base) && new URL(base).hostname === "openrouter.ai";
   const enabledCount = models.filter((m) => m.enabled).length;
@@ -154,7 +158,7 @@ export function ModelList({
             <tr>
               <th aria-label={text("On", "启用")} />
               <th>{text("Model", "模型")}</th>
-              <th className={cn(styles.num, styles.modelColSecondary)}>{text("Context", "上下文")}</th>
+              <th className={cn(styles.num, !isEditable && styles.modelColSecondary)}>{text("Context", "上下文")}</th>
               <th className={styles.num}>{text("In / Out / Cache $/M", "输入 / 输出 / 缓存 $/M")}</th>
               <th>{text("Can", "能力")}</th>
               <th className={cn(styles.num, styles.modelColSecondary)}>{text("30 days", "30 天")}</th>
@@ -165,11 +169,15 @@ export function ModelList({
             {rows.map((m) => {
               const info = meta(m);
               const isDefault = current === m.id;
+              const hasVision = modelHasVision(m);
+              const hasReasoning = Boolean(m.reasoning);
+              const hasTools = m.tools !== false && m.tools != null;
               const caps = [
-                { on: m.tools !== false && m.tools != null, icon: <Wrench key="t" aria-hidden="true" />, label: text("Tool use", "工具调用") },
-                { on: !!m.vision, icon: <Eye key="v" aria-hidden="true" />, label: text("Vision", "视觉") },
-                { on: !!m.reasoning, icon: <Brain key="r" aria-hidden="true" />, label: text("Reasoning", "推理") },
+                { on: hasTools, icon: <Wrench key="t" aria-hidden="true" />, label: text("Tool use", "工具调用") },
+                { on: hasVision, icon: <Eye key="v" aria-hidden="true" />, label: text("Vision", "视觉") },
+                { on: hasReasoning, icon: <Brain key="r" aria-hidden="true" />, label: text("Reasoning", "推理") },
               ].filter((c) => c.on);
+              const contextLabel = fmtContext(m.context_window);
               return (
                 <tr key={m.id} className={cn(!m.enabled && styles.off)} data-model={m.id}>
                   <td><Switch size="sm" checked={m.enabled} onCheckedChange={(v) => void toggle(m.id, v)} aria-label={text(`Enable ${m.id}`, `启用 ${m.id}`)} /></td>
@@ -177,15 +185,46 @@ export function ModelList({
                     {hasUpstreams && <Button variant="ghost" size="icon-xs" aria-label={text(`Set upstream for ${m.id}`, `设置 ${m.id} 的上游`)}
                       onClick={() => setEditingUpstream(m.id)}><MoreHorizontal /></Button>}
                   </td>
-                  <td className={cn(styles.num, styles.modelColSecondary)}>{fmtContext(m.context_window) || "—"}</td>
+                  <td className={cn(styles.num, !isEditable && styles.modelColSecondary)}>
+                    {isEditable && m.context_window ? (
+                      <Badge variant="muted" data-capability="context">{contextLabel}</Badge>
+                    ) : contextLabel}
+                  </td>
                   <td className={styles.num}>
                     {m.input_cost == null && m.output_cost == null ? "—"
                       : `${fmtPrice(m.input_cost)} / ${fmtPrice(m.output_cost)} / ${fmtPrice(m.cache_read_cost)}`}
                   </td>
                   <td>
-                    <span className={styles.caps}>
-                      {caps.map((c) => <HoverTip key={c.label} label={c.label}><span className={styles.on} aria-label={c.label} role="img">{c.icon}</span></HoverTip>)}
-                    </span>
+                    {isEditable ? (
+                      hasVision || hasReasoning || hasTools ? (
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {hasVision ? (
+                            <Badge variant="secondary" data-capability="vision">
+                              <Eye aria-hidden="true" />
+                              {text("Vision", "视觉")}
+                            </Badge>
+                          ) : null}
+                          {hasReasoning ? (
+                            <Badge variant="secondary" data-capability="reasoning">
+                              <Brain aria-hidden="true" />
+                              {text("Thinking", "思考")}
+                            </Badge>
+                          ) : null}
+                          {hasTools ? (
+                            <Badge variant="outline" data-capability="tools">
+                              <Wrench aria-hidden="true" />
+                              {text("Tools", "工具")}
+                            </Badge>
+                          ) : null}
+                        </span>
+                      ) : (
+                        <span className={styles.muted}>—</span>
+                      )
+                    ) : (
+                      <span className={styles.caps}>
+                        {caps.map((c) => <HoverTip key={c.label} label={c.label}><span className={styles.on} aria-label={c.label} role="img">{c.icon}</span></HoverTip>)}
+                      </span>
+                    )}
                   </td>
                   <td className={cn(styles.num, styles.modelColSecondary, included && spend?.[m.id] ? styles.secondary : undefined)} data-spend>
                     {!spend?.[m.id] ? "—" : included ? (
@@ -195,13 +234,28 @@ export function ModelList({
                     ) : fmtUsd(spend[m.id], text)}
                   </td>
                   <td className={styles.modelColDefault}>
-                    <HoverTip label={isDefault ? text("Default model", "默认模型") : text("Make default", "设为默认")}>
-                      <Button variant="ghost" size="icon-xs" className={cn("text-text-muted", isDefault && "text-(--accent-fill) [&_svg]:fill-current")} aria-pressed={isDefault}
-                        aria-label={isDefault ? text(`${m.id} is the default`, `${m.id} 是默认模型`) : text(`Make ${m.id} the default`, `将 ${m.id} 设为默认`)}
-                        onClick={() => { if (!isDefault) void makeDefault(m); }}>
-                        <Star />
-                      </Button>
-                    </HoverTip>
+                    <div className="inline-flex items-center gap-0.5">
+                      <HoverTip label={isDefault ? text("Default model", "默认模型") : text("Make default", "设为默认")}>
+                        <Button variant="ghost" size="icon-xs" className={cn("text-text-muted", isDefault && "text-(--accent-fill) [&_svg]:fill-current")} aria-pressed={isDefault}
+                          aria-label={isDefault ? text(`${m.id} is the default`, `${m.id} 是默认模型`) : text(`Make ${m.id} the default`, `将 ${m.id} 设为默认`)}
+                          onClick={() => { if (!isDefault) void makeDefault(m); }}>
+                          <Star />
+                        </Button>
+                      </HoverTip>
+                      {isEditable ? (
+                        <HoverTip label={text("Edit model capabilities", "编辑模型能力")}>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            className="text-text-muted"
+                            aria-label={text(`Edit ${m.id}`, `编辑 ${m.id}`)}
+                            onClick={() => setEditingModel(m)}
+                          >
+                            <Pencil />
+                          </Button>
+                        </HoverTip>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               );
@@ -210,6 +264,15 @@ export function ModelList({
         </table>
       </div>
       {editingUpstream && <Suspense fallback={null}><ModelUpstream key={editingUpstream} model={`${provider.id}/${editingUpstream}`} onClose={() => setEditingUpstream(null)} /></Suspense>}
+      {editingModel ? (
+        <ModelCapabilitiesDialog
+          key={editingModel.id}
+          provider={provider}
+          model={editingModel}
+          onClose={() => setEditingModel(null)}
+          onSaved={changed}
+        />
+      ) : null}
     </section>
   );
 }

@@ -695,9 +695,6 @@
     "import openprogram.models.gateway": 1,
     "import openprogram.models.gateway.conversion": 1
   },
-  "openprogram/programs/applications/office_editor/host.py": {
-    "os.open": 1
-  },
   "openprogram/programs/tools/runtime/mcp_meta/shared.py": {
     "import openprogram.extensions.mcp.registry": 1
   },

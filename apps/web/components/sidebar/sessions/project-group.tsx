@@ -17,6 +17,12 @@ import { drawRun, GAP, INITIAL_ROWS, useRun, type Metrics } from "./list-window"
 import { RowRun } from "./row-run";
 import type { MarkedState } from "./state-dot";
 import { standsFor, type UndrawnProject } from "./undrawn";
+import {
+  computeColumnWindow,
+  computeGridRowWindow,
+  useWideWindowBounds,
+  WIDE_VIRTUAL_MIN_PROJECTS,
+} from "./wide-window";
 
 /** A project's chats before "Show more", and how many more each press adds. */
 export const PROJECT_PREVIEW = 8;
@@ -260,6 +266,7 @@ export function ProjectRun({ items, name, filter, chats }: {
 }) {
   const { window: list, windowed, keep, view } = useContext(ListContext);
   const columns = useListColumns();
+  const runShape = shapeOf(items);
   const [element, shown] = useRun(list, "data-project-id",
     () => items.filter((item, index) => item.start + index < INITIAL_ROWS).length,
     (run, metrics) => {
@@ -280,11 +287,27 @@ export function ProjectRun({ items, name, filter, chats }: {
         return { from, to };
       };
     },
-    shapeOf(items));
+    runShape);
+  const wideVirtual = columns > 0 && !windowed && items.length >= WIDE_VIRTUAL_MIN_PROJECTS;
+  const wideBounds = useWideWindowBounds(
+    wideVirtual,
+    element,
+    `${columns}:${items[0]?.squares ? "sq" : "st"}:${runShape}`,
+  );
   const draw = (item: ProjectGroupProps) => <ProjectGroup key={itemKey(item)} {...item} />;
-  const kept = () => {
-    const ids = new Set([shown.focused, ...keep.map((id) => view.groupOf(id))]);
-    return items.flatMap((item, index) => (item.dragging || ids.has(itemKey(item)) ? [index] : []));
+  const keepIds = new Set([shown.focused, ...keep.map((id) => view.groupOf(id))]);
+  const isKeptItem = (item: ProjectGroupProps): boolean =>
+    item.dragging || item.dropGrow !== null || item.dropSide !== undefined || keepIds.has(itemKey(item));
+  const kept = () => items.flatMap((item, index) => (isKeptItem(item) ? [index] : []));
+  const undrawnFor = (slice: readonly ProjectGroupProps[]): UndrawnProject[] => {
+    const { header, row } = shown.metrics;
+    return slice.map((item): UndrawnProject => ({
+      id: itemKey(item),
+      height: columnHeight(item) - 8,
+      header,
+      row,
+      rows: item.expanded ? item.rows : [],
+    }));
   };
   const loose = chats ? (
     <div key="chats" className={`${styles.projectGroup} ${styles.looseChats} relative`} data-flip="project:chats" data-loose-chats={items.length}>
@@ -298,6 +321,70 @@ export function ProjectRun({ items, name, filter, chats }: {
     // single-column voids when switching from list view.
     const orderedIds = [...(chats ? [LOOSE_CHATS] : []), ...items.map(itemKey)];
     projectColumns().recordGrid(layoutName(name, columns, filter ? `${filter}&d=sq` : "d=sq"), columns, orderedIds);
+    if (wideVirtual) {
+      type GridCell = { kind: "loose"; height: number } | { kind: "project"; item: ProjectGroupProps; height: number };
+      const cells: GridCell[] = [
+        ...(chats ? [{ kind: "loose" as const, height: 16 + chats.rows.length * 31 }] : []),
+        ...items.map((item) => ({ kind: "project" as const, item, height: columnHeight(item) - 8 })),
+      ];
+      const { from: fromRow, to: toRow, tops } = computeGridRowWindow(
+        cells.map((cell) => cell.height),
+        columns,
+        wideBounds,
+        8,
+      );
+      const rowCount = Math.ceil(cells.length / columns);
+      const keptRows: number[] = [];
+      for (let r = 0; r < rowCount; r += 1) {
+        const start = r * columns;
+        const end = Math.min(cells.length, start + columns);
+        for (let i = start; i < end; i += 1) {
+          const cell = cells[i];
+          if (cell.kind === "loose" || isKeptItem(cell.item)) {
+            keptRows.push(r);
+            break;
+          }
+        }
+      }
+      return (
+        <div
+          ref={element}
+          className="grid items-stretch gap-[8px]"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+          data-project-columns="grid"
+        >
+          {drawRun(
+            rowCount,
+            { from: fromRow, to: toRow },
+            keptRows,
+            (rowIndex) => {
+              const start = rowIndex * columns;
+              const end = Math.min(cells.length, start + columns);
+              return cells.slice(start, end).map((cell) => (cell.kind === "loose" ? loose : draw(cell.item)));
+            },
+            (startRow, endRow) => {
+              const firstCell = startRow * columns;
+              const lastCell = Math.min(cells.length, endRow * columns);
+              const skippedProjects = cells
+                .slice(firstCell, lastCell)
+                .filter((cell): cell is Extract<GridCell, { kind: "project" }> => cell.kind === "project")
+                .map((cell) => cell.item);
+              const projects = undrawnFor(skippedProjects);
+              return (
+                <div
+                  key={`gbox:${startRow}`}
+                  ref={(box) => standsFor(box, { projects })}
+                  aria-hidden="true"
+                  data-undrawn="projects"
+                  data-count={lastCell - firstCell}
+                  style={{ gridColumn: "1 / -1", height: Math.max(0, tops[endRow] - tops[startRow] - 8) }}
+                />
+              );
+            },
+          )}
+        </div>
+      );
+    }
     return (
       <div
         ref={element}
@@ -319,9 +406,54 @@ export function ProjectRun({ items, name, filter, chats }: {
         ...items.map((item) => ({ id: itemKey(item), height: columnHeight(item) }))]);
     return (
       <div ref={element} className="flex items-start gap-[8px]" data-project-columns="stack">
-        {stacks.map((ids, column) => (
-          <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">{ids.map((id) => id === LOOSE_CHATS ? loose : draw(byId.get(id)!))}</div>
-        ))}
+        {stacks.map((ids, column) => {
+          if (!wideVirtual) {
+            return (
+              <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">
+                {ids.map((id) => (id === LOOSE_CHATS ? loose : draw(byId.get(id)!)))}
+              </div>
+            );
+          }
+          const heights = ids.map((id) =>
+            id === LOOSE_CHATS ? 24 + (chats?.rows.length ?? 0) * 31 : columnHeight(byId.get(id)!));
+          const { from, to, tops } = computeColumnWindow(heights, wideBounds);
+          const keptInColumn = ids.flatMap((id, index) => {
+            if (id === LOOSE_CHATS) return [index];
+            const item = byId.get(id)!;
+            return isKeptItem(item) ? [index] : [];
+          });
+          return (
+            <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">
+              {drawRun(
+                ids.length,
+                { from, to },
+                keptInColumn,
+                (index) => {
+                  const id = ids[index];
+                  return id === LOOSE_CHATS ? loose : draw(byId.get(id)!);
+                },
+                (a, b) => {
+                  const skipped = ids
+                    .slice(a, b)
+                    .filter((id) => id !== LOOSE_CHATS)
+                    .map((id) => byId.get(id)!);
+                  const projects = undrawnFor(skipped);
+                  return (
+                    <div
+                      key={`wbox:${column}:${a}`}
+                      ref={(box) => standsFor(box, { projects })}
+                      aria-hidden="true"
+                      data-undrawn="projects"
+                      data-count={b - a}
+                      className="shrink-0"
+                      style={{ height: Math.max(0, tops[b] - tops[a]) }}
+                    />
+                  );
+                },
+              )}
+            </div>
+          );
+        })}
       </div>
     );
   }

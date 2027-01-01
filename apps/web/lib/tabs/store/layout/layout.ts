@@ -1,7 +1,20 @@
-import { findCenterTabGroup, focusCenterTabGroupMember, groupCenterTabs, mergeCenterTabGroup, moveCenterTab, moveCenterTabGroup, moveCenterTabGroupMember, ungroupCenterTab } from "@/lib/tabs/center-tab-groups";
+import { findCenterTabGroup, focusCenterTabGroupMember, groupCenterTabs, mergeCenterTabGroup, moveCenterTab, moveCenterTabGroup, moveCenterTabGroupMember, ungroupCenterTab, type CenterTabGroup } from "@/lib/tabs/center-tab-groups";
+import { leaves } from "@/lib/tabs/canvas/canvas-layout";
 import type { StoreApi } from "zustand";
-import { commitCenterTabsState, detachesSplitPair, tabsForLayout } from "../core";
+import { commitCenterTabsState, detachesSplitPair, finishCenterTabsCommit, tabsForLayout } from "../core";
 import type { CenterTabsState } from "../types";
+
+function fastFocus(s: CenterTabsState, id: string, group: CenterTabGroup | undefined) {
+  if ((s.splitWebTabId && !findCenterTabGroup(s.groups, s.splitWebTabId)) || (group && !group.visibleIds.includes(id))) return null;
+  let groups = s.groups;
+  if (group) {
+    const pid = group.canvas ? leaves(group.canvas.root).find(p => p.content === id)?.id ?? group.canvas.focusedPaneId : undefined;
+    if (group.focusedId !== id || (group.canvas && group.canvas.focusedPaneId !== pid)) {
+      groups = s.groups.map(g => g.id === group.id ? { ...g, focusedId: id, canvas: g.canvas ? { ...g.canvas, focusedPaneId: pid! } : undefined } : g);
+    }
+  }
+  return finishCenterTabsCommit(s, { tabs: s.tabs, activeId: id, groups, splitWebTabId: s.splitWebTabId, splitRatio: s.splitRatio });
+}
 
 export function layoutActions(set: StoreApi<CenterTabsState>["setState"]): Pick<CenterTabsState, "setActive" | "moveTab" | "moveGroup" | "moveGroupMember" | "groupTab" | "mergeGroup" | "ungroupTab" | "focusGroupMember"> {
   return {
@@ -10,6 +23,8 @@ export function layoutActions(set: StoreApi<CenterTabsState>["setState"]): Pick<
         if (!s.tabs.some((tab) => tab.id === id)) return {};
         const group = findCenterTabGroup(s.groups, id);
         if (s.activeId === id && (!group || group.focusedId === id)) return {};
+        const fast = fastFocus(s, id, group);
+        if (fast) return fast;
         const layout = group
           ? focusCenterTabGroupMember({
             tabIds: s.tabs.map((tab) => tab.id),
@@ -141,6 +156,8 @@ export function layoutActions(set: StoreApi<CenterTabsState>["setState"]): Pick<
       set((s) => {
         const group = s.groups.find((candidate) => candidate.id === groupId);
         if (!group?.memberIds.includes(memberId)) return {};
+        const fast = fastFocus(s, memberId, group);
+        if (fast) return fast;
         const layout = focusCenterTabGroupMember({
           tabIds: s.tabs.map((tab) => tab.id),
           groups: s.groups,

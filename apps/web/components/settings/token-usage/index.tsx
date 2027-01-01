@@ -216,7 +216,7 @@ function CategoryBars({
               <div
                 className={local.barFill}
                 style={{
-                  width: `${(r.total_tokens / max) * 100}%`,
+                  transform: `translateX(-${100 - Math.max(0, Math.min(100, (r.total_tokens / max) * 100))}%)`,
                   background: ci >= 0 ? catColor(ci) : undefined,
                 }}
               />

@@ -302,12 +302,13 @@ export function BookmarkBar({ ownerId, onNavigate }: { ownerId: string; onNaviga
     const updateOverflow = () => {
       const children = Array.from(container.children) as HTMLElement[];
       const gap = Number.parseFloat(getComputedStyle(container).columnGap) || 0;
+      const maxWidth = container.clientWidth + 0.5;
       let used = 0;
       let firstHidden = items.length;
       for (let index = 0; index < children.length; index += 1) {
         const width = children[index].offsetWidth;
         const required = width + (index === 0 ? 0 : gap);
-        if (used + required > container.clientWidth + 0.5) {
+        if (used + required > maxWidth) {
           firstHidden = index;
           break;
         }

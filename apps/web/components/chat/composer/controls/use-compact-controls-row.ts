@@ -3,8 +3,21 @@
 import { useLayoutEffect, type RefObject } from "react";
 
 import { subscribeInterfaceView } from "@/lib/interface-view/store";
+import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const COMPACT_HYSTERESIS = 12;
+
+/** Read the row's border-box inline size directly from a ResizeObserverEntry
+ *  so resize callbacks never force a synchronous layout via `row.clientWidth`
+ *  when an earlier observer in the same turn mutated DOM elsewhere. */
+function observedInlineSize(entries: readonly ResizeObserverEntry[]): number | undefined {
+  const entry = entries[entries.length - 1];
+  if (!entry) return undefined;
+  const borderInline = entry.borderBoxSize?.[0]?.inlineSize;
+  if (typeof borderInline === "number") return Math.round(borderInline);
+  const contentWidth = entry.contentRect?.width;
+  return typeof contentWidth === "number" && contentWidth > 0 ? Math.round(contentWidth) : undefined;
+}
 
 /** Progressive collapse tiers for the composer bottom controls row:
  *  0  full — all labels visible
@@ -107,6 +120,7 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     let fullNeed = 0;
     let tierNeeds: number[] | null = null;
     let stale = true;
+    let dirtyWhileMoving = false;
 
     const writeTier = (target: HTMLElement, next: number) => {
       const tierAttr = next > 0 ? String(next) : undefined;
@@ -161,10 +175,14 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
       return width < available - 1 ? width : 0;
     };
 
-    const apply = () => {
-      const available = row.clientWidth;
+    const apply = (observedWidth?: number) => {
+      const available = observedWidth ?? row.clientWidth;
       if (available <= 0) return;
       if (stale) {
+        if (railsMoving()) {
+          dirtyWhileMoving = true;
+          return;
+        }
         const live = Math.ceil(liveWidth(available));
         if (live > 0) {
           fullNeed = live;
@@ -187,6 +205,12 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
         next = 0;
       } else {
         if (!tierNeeds) {
+          // Never clone the row DOM and run 5 synchronous forced layouts mid-rail
+          // motion; defer measurement until the rail settles.
+          if (railsMoving()) {
+            dirtyWhileMoving = true;
+            return;
+          }
           const measured = measureTiers();
           if (measured.length === 0 || measured[0] <= 0) return;
           tierNeeds = measured;
@@ -209,6 +233,10 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     // a burst of them; a resize alone compares in the observer. A need not
     // yet measured (the row had no width) is measured in a frame.
     const later = () => {
+      if (railsMoving()) {
+        dirtyWhileMoving = true;
+        return;
+      }
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; apply(); });
     };
     const measure = () => {
@@ -220,14 +248,14 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
       window.clearTimeout(settle);
       settle = window.setTimeout(() => { settle = 0; measure(); }, SETTLE_MS);
     };
-    const resized = () => {
+    const resized = (entries: ResizeObserverEntry[]) => {
       if (stale) later();
-      else apply();
+      else apply(observedInlineSize(entries));
     };
 
     const resizeObserver =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resized);
-    resizeObserver?.observe(row);
+    resizeObserver?.observe(row, { box: "border-box" });
 
     // Toggling a tool, switching model or effort changes the labels or a
     // chip's classes. The compact flip itself only touches the row's own
@@ -255,7 +283,13 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     measure();
     // The simple view leaves chips out by style alone.
     const stopFollowingView = subscribeInterfaceView(measure);
+    const offMotion = onRailMotionChange(() => {
+      if (railsMoving() || !dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      later();
+    });
     return () => {
+      offMotion();
       stopFollowingView();
       cancelAnimationFrame(frame);
       window.clearTimeout(settle);

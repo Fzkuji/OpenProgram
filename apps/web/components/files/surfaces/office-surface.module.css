@@ -2,4 +2,6 @@
 .officeLoadingTitle { font-size:var(--fs-sm); color:var(--text-secondary); }
 .officeLoadingDetail { max-width:min(100%, 420px); font-size:var(--fs-xs); overflow-wrap:anywhere; }
 
+.officeOpeningPreview { position:absolute; inset:0; overflow:auto; background:var(--bg-primary); }
+
 .officeRuntimeError { position:absolute; top:0; left:0; right:0; z-index:1; background:var(--bg-primary); }

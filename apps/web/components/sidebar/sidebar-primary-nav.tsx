@@ -8,7 +8,6 @@ import type {
 } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutGroup } from "framer-motion";
 import { RefreshCw } from "lucide-react";
 import { ActivePill, HoverTrack } from "@/components/ui/active-pill";
 import {
@@ -329,33 +328,31 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
   ) : undefined;
 
   return (
-    <LayoutGroup id="sidebar-primary-nav">
-      <div
-        ref={navGroupRef}
-        className={styles.navGroup + " relative isolate flex flex-col gap-px shrink-0 px-[8px] pt-px"}
-      >
-        <HoverTrack
-          containerRef={navGroupRef}
-          itemSelector="a.ui-list-item, div.ui-list-item"
-          isSuppressed={(row) => row.classList.contains(styles.hasPill)}
+    <div
+      ref={navGroupRef}
+      className={styles.navGroup + " relative isolate flex flex-col gap-px shrink-0 px-[8px] pt-px"}
+    >
+      <HoverTrack
+        containerRef={navGroupRef}
+        itemSelector="a.ui-list-item, div.ui-list-item"
+        isSuppressed={(row) => row.classList.contains(styles.hasPill)}
+      />
+      {items.map((item) => (
+        <SidebarNavLink
+          line={line}
+          key={item.id}
+          {...item}
+          onPick={onPick}
+          badge={item.id === "navTasks" && inbox.length ? (inbox.length > 99 ? "99+" : String(inbox.length)) : undefined}
+          action={item.id === "navTasks" ? inboxCount : undefined}
+          trailingButton={item.id === "navAbility" ? refreshAction : undefined}
+          contextMenu={item.id === "navAbility" ? (
+            <ContextMenuItem onSelect={() => doRefresh()} disabled={refreshing}>
+              <MenuRow glyph="refresh" label={t("sidebar.refresh")} />
+            </ContextMenuItem>
+          ) : undefined}
         />
-        {items.map((item) => (
-          <SidebarNavLink
-            line={line}
-            key={item.id}
-            {...item}
-            onPick={onPick}
-            badge={item.id === "navTasks" && inbox.length ? (inbox.length > 99 ? "99+" : String(inbox.length)) : undefined}
-            action={item.id === "navTasks" ? inboxCount : undefined}
-            trailingButton={item.id === "navAbility" ? refreshAction : undefined}
-            contextMenu={item.id === "navAbility" ? (
-              <ContextMenuItem onSelect={() => doRefresh()} disabled={refreshing}>
-                <MenuRow glyph="refresh" label={t("sidebar.refresh")} />
-              </ContextMenuItem>
-            ) : undefined}
-          />
-        ))}
-      </div>
-    </LayoutGroup>
+      ))}
+    </div>
   );
 });

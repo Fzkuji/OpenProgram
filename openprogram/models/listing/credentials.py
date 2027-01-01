@@ -372,11 +372,14 @@ def _layer1_probe(provider_id: str, kind: str, api_key: str, base: str | None,
         # Same Anthropic-style probe, but against the provider's own host
         # (base already resolved by validate_credential). MiniMax & friends
         # expose Anthropic's GET /v1/models, so this proves the key without
-        # an inference call.
+        # an inference call. Local Anthropic-compatible endpoints may omit keys.
+        headers = {"anthropic-version": "2023-06-01"}
+        if api_key:
+            headers["x-api-key"] = api_key
         res = _http_get(base.rstrip("/") + "/v1/models",
-                        headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+                        headers=headers,
                         timeout=timeout, configured_url=base)
-        return _interpret(provider_id, kind, res, via="GET /v1/models")
+        return _interpret(provider_id, kind, res, via="GET /v1/models", require_json=True)
     if kind == "google_query":
         from openprogram.host.security.url_policy import normalize_origin
         if base and normalize_origin(base) != "https://generativelanguage.googleapis.com":
@@ -407,8 +410,12 @@ def _layer2_response(
         try:
             import json
             data = json.loads(text)
-            choices = data.get("choices") if isinstance(data, dict) else None
-            valid = isinstance(choices, list) and bool(choices) and isinstance(choices[0], dict) and isinstance(choices[0].get("message"), dict) and "error" not in data
+            if kind in ("anthropic_native", "anthropic_compat"):
+                content = data.get("content") if isinstance(data, dict) else None
+                valid = isinstance(content, list) and "error" not in data
+            else:
+                choices = data.get("choices") if isinstance(data, dict) else None
+                valid = isinstance(choices, list) and bool(choices) and isinstance(choices[0], dict) and isinstance(choices[0].get("message"), dict) and "error" not in data
         except (TypeError, ValueError):
             valid = False
         if not valid:
@@ -528,13 +535,15 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
                                detail=NO_BASE_URL, zh=NO_BASE_URL_ZH)
             url = base.rstrip("/") + "/v1/messages"
             configured_url = base
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+        }
+        if api_key:
+            headers["x-api-key"] = api_key
         res = _layer2_post(
             url,
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-            },
+            headers=headers,
             json_body={
                 "model": model,
                 "max_tokens": 4,

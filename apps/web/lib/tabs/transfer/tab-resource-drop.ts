@@ -15,17 +15,30 @@ export function resourceDropTabId(subject: TabDragSubject): string | null {
   return pages.length === 1 ? pages[0].id : null;
 }
 
-/** Pointer capture keeps event.target on the tab; hit-test the visible target instead. */
-export function resourceDropTarget(subject: TabDragSubject, x: number, y: number): HTMLElement | null {
+export type CachedResourceDropTarget = { element: HTMLElement; rect: DOMRect };
+
+export function collectResourceDropTargets(subject: TabDragSubject): CachedResourceDropTarget[] | null {
   if (!desktopBridge() || !resourceDropTabId(subject)) return null;
-  // The rendered sidebar owns the scope, including the last focused chat in a
-  // mixed canvas. Re-deriving it from activeId would select the dragged webpage.
-  for (const element of document.querySelectorAll<HTMLElement>('[data-resource-drop-session]')) {
-    if (!element.dataset.resourceDropSession) continue;
-    const r = element.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return element;
+  const out: CachedResourceDropTarget[] = [];
+  for (const el of document.querySelectorAll<HTMLElement>('[data-resource-drop-session]')) {
+    if (!el.dataset.resourceDropSession) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) out.push({ element: el, rect });
+  }
+  return out;
+}
+
+export function hitResourceDropTargets(targets: readonly CachedResourceDropTarget[] | null | undefined, x: number, y: number): HTMLElement | null {
+  if (!targets?.length) return null;
+  for (const { element, rect } of targets) {
+    if (element.isConnected && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return element;
   }
   return null;
+}
+
+/** Pointer capture keeps event.target on the tab; hit-test the visible target instead. */
+export function resourceDropTarget(subject: TabDragSubject, x: number, y: number): HTMLElement | null {
+  return hitResourceDropTargets(collectResourceDropTargets(subject), x, y);
 }
 
 export async function attachWebTabResource(tabId: string, sessionId: string): Promise<void> {

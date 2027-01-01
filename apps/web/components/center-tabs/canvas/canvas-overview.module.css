@@ -131,12 +131,16 @@ button.card:focus-visible .mini {
 }
 .zone {
   position: absolute;
+  top: 0;
+  left: 0;
   box-sizing: border-box;
   border-radius: var(--radius-md);
   background: color-mix(in oklch, var(--accent-blue) 18%, transparent);
   box-shadow: inset 0 0 0 1.5px color-mix(in oklch, var(--accent-blue) 75%, transparent);
   pointer-events: none;
-  transition: left var(--motion-fast) var(--ease-standard), top var(--motion-fast) var(--ease-standard), width var(--motion-fast) var(--ease-standard), height var(--motion-fast) var(--ease-standard);
+  contain: layout style paint;
+  will-change: transform;
+  transition: transform var(--motion-fast) var(--ease-standard), width var(--motion-fast) var(--ease-standard), height var(--motion-fast) var(--ease-standard);
 }
 .caption {
   overflow: hidden;

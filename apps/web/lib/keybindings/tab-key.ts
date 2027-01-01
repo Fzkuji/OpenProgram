@@ -1,12 +1,19 @@
 /** Open over the page: Tab stays inside the open layer. */
 const LAYER = "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']";
+const CLOSED_OR_HIDDEN = "[hidden], [aria-hidden='true'], [inert], [data-state='closed'], [data-rail-hidden]";
 const FIELD = "input, textarea, select, iframe, webview, [contenteditable]:not([contenteditable='false']), [role='textbox']";
 
-const layerOpen = (page: Document): boolean => [...page.querySelectorAll(LAYER)]
-  .some((layer) =>
-    layer.getClientRects().length > 0
-    && !layer.closest("[aria-hidden='true'], [inert], [data-state='closed']")
-  );
+// Check cheap DOM/attribute exclusions BEFORE getClientRects() so closed,
+// hidden, inert, or rail-hidden overlays never force a synchronous layout read
+// on Tab (especially during rapid toggles mid-rail-transition).
+const layerOpen = (page: Document): boolean => {
+  for (const layer of page.querySelectorAll(LAYER)) {
+    if (layer.closest(CLOSED_OR_HIDDEN)) continue;
+    if ((layer as HTMLElement).style?.display === "none") continue;
+    if (layer.getClientRects().length > 0) return true;
+  }
+  return false;
+};
 
 /**
  * Whether a press of Tab alone is free for a shortcut, asked after the focused

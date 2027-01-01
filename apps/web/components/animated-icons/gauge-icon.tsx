@@ -1,7 +1,8 @@
 "use client";
 
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
 import { forwardRef, useImperativeHandle, useState } from "react";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { cn } from "@/lib/utils";
 import type { AnimatedNavIconHandle, AnimatedNavIconProps } from "./_shared";
 
@@ -9,7 +10,7 @@ import type { AnimatedNavIconHandle, AnimatedNavIconProps } from "./_shared";
 export const GaugeIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps & { active?: boolean }>(
   ({ size = 28, active = false, className, onMouseEnter, onMouseLeave, ...props }, ref) => {
     const [hovered, setHovered] = useState(false);
-    const reduced = useReducedMotion();
+    const reduced = usePrefersReducedMotion();
     useImperativeHandle(ref, () => ({
       startAnimation: () => setHovered(true),
       stopAnimation: () => setHovered(false),

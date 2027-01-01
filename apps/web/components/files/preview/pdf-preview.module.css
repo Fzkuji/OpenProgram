@@ -1,7 +1,8 @@
 .reader { container-type: inline-size; color: var(--text-primary); background: var(--bg-primary); font-size: var(--fs-sm); }
 .sidebar li button { min-height: var(--ui-button-h-xs); padding: 3px 7px; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); border: 1px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; font-size: var(--fs-xs); cursor: pointer; text-align: left; width: 100%; }
 .sidebar li button:hover { background: var(--bg-hover); color: var(--text-primary); }
-.viewport { background: var(--pdf-viewport-bg); }
+.viewport { background: var(--pdf-viewport-bg); contain: layout style paint; will-change: scroll-position; }
+.viewport :global(.pdfViewer .page) { contain: layout style; }
 .inverted :global(.pdfViewer .page) { filter: invert(0.88) hue-rotate(180deg); }
 .sidebar { width: 180px; flex: 0 0 180px; overflow: auto; border-right: 1px solid var(--border-light); padding: 8px; background: var(--bg-primary); }
 .sidebar ul { list-style: none; padding-left: 10px; }

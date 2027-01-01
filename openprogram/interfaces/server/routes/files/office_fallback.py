@@ -8,12 +8,28 @@ content.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import hashlib
+import io
+import os
+import threading
+import zipfile
 from pathlib import Path
+from typing import Any
 
 from openprogram.host._platform.language import tr
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_BLOCKS, MAX_ROWS, MAX_COLUMNS, MAX_SHEETS, MAX_SLIDES = 2000, 500, 100, 50, 300
+
+#: Bounded LRU cache for extracted fallback previews (keyed by file stat or bytes digest).
+_PREVIEW_CACHE_MAX = 64
+_preview_cache_lock = threading.Lock()
+_preview_cache: OrderedDict[tuple, dict] = OrderedDict()
+
+_places_lock = threading.Lock()
+_places_module: Any = None
+_PLACES_HELPERS = ("ooxml", "formulas", "recalculate", "markup", "paragraphs", "check", "places")
 
 
 class OfficeFallbackError(Exception):
@@ -106,29 +122,60 @@ def _presentation(deck) -> dict:
 _LOOKS = Path(__file__).resolve().parents[4] / "extensions" / "skills" / "builtin" / "office-files" / "scripts" / "places.py"
 
 
+def _load_places_module() -> Any:
+    """Load the builtin ``office-files/scripts/places.py`` module in-process once without polluting ``sys.modules``."""
+    global _places_module
+    if _places_module is not None:
+        return _places_module
+    with _places_lock:
+        if _places_module is not None:
+            return _places_module
+        import importlib.util
+        import sys
+
+        scripts_dir = _LOOKS.parent
+        saved_modules = {name: sys.modules.get(name) for name in _PLACES_HELPERS}
+        saved_path = list(sys.path)
+        prev_bytecode = sys.dont_write_bytecode
+        try:
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, str(scripts_dir))
+            loaded: dict[str, Any] = {}
+            for name in _PLACES_HELPERS:
+                spec = importlib.util.spec_from_file_location(name, scripts_dir / f"{name}.py")
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"cannot load {name}.py")
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[name] = mod
+                spec.loader.exec_module(mod)
+                loaded[name] = mod
+            _places_module = loaded["places"]
+            return _places_module
+        finally:
+            sys.dont_write_bytecode = prev_bytecode
+            sys.path[:] = saved_path
+            for name, previous in saved_modules.items():
+                if previous is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = previous
+
+
 def _looks(source: str | bytes, suffix: str) -> dict[str, str]:
     """A code of the look of each place, with which the viewer finds the places whose text stayed and whose format changed.
 
-    The ``office-files`` skill numbers the places, and its scripts run by
-    themselves. {} when they cannot say it: the text is compared without it.
+    Loads the ``office-files`` skill's ``places.py`` in-process (avoiding a
+    per-request Python subprocess spawn and temp-file copy). Returns ``{}`` on
+    any parse/IO failure so text comparison degrades gracefully.
     """
-    import json
-    import os
-    import subprocess
-    import sys
-    import tempfile
-
-    from openprogram.host._platform.process_ownership import ProcessTreeOwner
-    from openprogram.host.backend.process import run_command
-
-    with tempfile.TemporaryDirectory(prefix="openprogram-looks-", ignore_cleanup_errors=True) as folder:
-        copy = os.path.join(folder, "in" + suffix)
-        Path(copy).write_bytes(source if isinstance(source, bytes) else Path(source).read_bytes())
-        try:
-            done = run_command([sys.executable, "-B", "-X", "utf8", str(_LOOKS), "looks", copy], tree=ProcessTreeOwner(), shell=False, timeout=60)
-            return json.loads(done.stdout) if not done.returncode else {}
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return {}
+    del suffix  # kept in signature for caller compatibility
+    try:
+        places_mod = _load_places_module()
+        target: Any = io.BytesIO(source) if isinstance(source, bytes) else source
+        result = places_mod.looks(target)
+        return result if isinstance(result, dict) else {}
+    except (OSError, ValueError, KeyError, RuntimeError, SyntaxError, ImportError, zipfile.BadZipFile):
+        return {}
 
 
 def _checked(target: Path | str | bytes, name: str) -> tuple[str | bytes, str]:
@@ -185,6 +232,16 @@ def find_office_place(target: Path | str | bytes, name: str, selection: dict) ->
         raise OfficeFallbackError(str(exc) or type(exc).__name__) from exc
 
 
+def _preview_cache_key(source: str | bytes, name: str, looks: bool) -> tuple | None:
+    if isinstance(source, bytes):
+        return ("bytes", hashlib.sha256(source).hexdigest(), Path(name).suffix.lower(), bool(looks))
+    try:
+        st = os.stat(source)
+    except OSError:
+        return None
+    return ("file", source, st.st_size, st.st_mtime_ns, bool(looks))
+
+
 def extract_office_preview(target: Path | str | bytes, name: str = "", looks: bool = False) -> dict:
     """The content of a file: ``target`` is its path, or its bytes with the file's ``name``.
 
@@ -193,14 +250,28 @@ def extract_office_preview(target: Path | str | bytes, name: str = "", looks: bo
     from openprogram.programs.tools.files import _office
 
     source, name = _checked(target, name)
+    cache_key = _preview_cache_key(source, name, looks)
+    if cache_key is not None:
+        with _preview_cache_lock:
+            cached = _preview_cache.get(cache_key)
+            if cached is not None:
+                _preview_cache.move_to_end(cache_key)
+                return cached
     try:
         with _office.opened(source, name) as reader:
             shown = _document(reader) if isinstance(reader, _office.Document) else (
                 _presentation(reader) if hasattr(reader, "count") else _workbook(reader))
             changeable = _changeable(source, name)
-            return {**shown, "changeable": changeable, **({"looks": _looks(source, Path(name).suffix.lower())} if looks and changeable else {})}
+            result = {**shown, "changeable": changeable, **({"looks": _looks(source, Path(name).suffix.lower())} if looks and changeable else {})}
     except _office.Unreadable as exc:
         raise OfficeFallbackError(str(exc), 413 if exc.code == "too_large" else 422, exc.code) from exc
     except (SyntaxError, *_office.DAMAGED) as exc:
         # SyntaxError is what the XML parser's own error is.
         raise OfficeFallbackError(str(exc) or type(exc).__name__) from exc
+    if cache_key is not None:
+        with _preview_cache_lock:
+            _preview_cache[cache_key] = result
+            _preview_cache.move_to_end(cache_key)
+            while len(_preview_cache) > _PREVIEW_CACHE_MAX:
+                _preview_cache.popitem(last=False)
+    return result

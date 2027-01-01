@@ -20,13 +20,13 @@
 }
 
 /* Shared dual-track WAAPI disclosure primitives (components/ui/disclosure-motion.tsx).
-   Only promote compositor layers while actively animating so resting drawers
-   do not permanently retain GPU surfaces across long transcripts. */
+   Isolate inner layout/paint and promote compositor layers only while actively
+   animating so resting drawers do not retain GPU surfaces across long transcripts. */
 .op-motion-drawer {
   overflow: hidden;
 }
 .op-motion-drawer[data-animating="true"] {
-  will-change: height;
+  contain: layout paint;
 }
 .op-motion-drawer-inner {
   display: flow-root;
@@ -41,11 +41,17 @@
   overflow: hidden;
   white-space: nowrap;
 }
+.op-morph-label[data-animating="true"] {
+  contain: layout style;
+}
 .op-morph-label-inner {
   display: inline-block;
   flex-shrink: 0;
   width: max-content;
   white-space: nowrap;
+}
+.op-morph-label[data-animating="true"] > .op-morph-label-inner {
+  will-change: opacity;
 }
 .op-disclosure-chev {
   transition: transform var(--motion-disclosure-open) var(--ease-disclosure);

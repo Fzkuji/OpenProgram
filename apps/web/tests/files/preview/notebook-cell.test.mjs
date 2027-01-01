@@ -8,6 +8,7 @@ installLoader({ stubs: {
   "@/lib/i18n": STUBS.i18n,
   "@/components/markdown": "import { createElement } from 'react'; export const Markdown = ({ source }) => createElement('p', null, source); export default Markdown;",
   "@/lib/documents/code-highlighter": "export const highlightCodeLines = () => null;",
+  "@/lib/documents/code-highlighter-core": "export const highlightCodeLinesAsync = async () => null;",
 } });
 installDom({ pathname: "/chat" });
 const { createElement } = await import("react");

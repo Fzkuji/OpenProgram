@@ -25,7 +25,9 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { motion, useAnimation, useReducedMotion } from "framer-motion";
+import { motion, useAnimation } from "framer-motion";
+
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 
 import type { AnimatedNavIconHandle } from "@/components/animated-icons/_shared";
 import { cn } from "@/lib/utils";
@@ -121,7 +123,7 @@ export const FillIcon = forwardRef<AnimatedNavIconHandle, FillIconProps>(functio
   const self = useRef<HTMLSpanElement>(null);
   const isControlledRef = useRef(false);
   const pop = useAnimation();
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
 
   useImperativeHandle(ref, () => {
     isControlledRef.current = true;
@@ -138,7 +140,8 @@ export const FillIcon = forwardRef<AnimatedNavIconHandle, FillIconProps>(functio
   }, [pop, reduced]);
 
   // Refit whenever the drawing changes (a favicon replacing its stand-in,
-  // a glyph switching): the observer catches changes made by children.
+  // a glyph switching): the observer catches changes made by children without
+  // tearing down and re-serializing innerHTML on every unrelated parent render.
   useBrowserLayoutEffect(() => {
     const element = self.current;
     if (!element || !crop) return;
@@ -147,7 +150,7 @@ export const FillIcon = forwardRef<AnimatedNavIconHandle, FillIconProps>(functio
     const watcher = new MutationObserver(() => fitDrawing(element, size, crop));
     watcher.observe(element, { childList: true, subtree: true });
     return () => watcher.disconnect();
-  });
+  }, [size, crop]);
 
   return (
     <motion.span

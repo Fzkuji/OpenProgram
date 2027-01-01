@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { canvasGeometry, canvasViewport, type LayoutNode } from "./canvas-layout";
 import { CANVAS_FULLSCREEN_EVENT, canvasCoversWindow } from "./canvas-fullscreen";
-import { createSplitLayoutMeasureScheduler } from "./split-layout";
+import { onRailMotionChange, railsMoving } from "./rail-motion";
+import { createSplitLayoutMeasureScheduler, isSplitLayoutAvailable } from "./split-layout";
 
 /** The centre body's measured size. A rail that slides changes it on every
  *  frame, so it lives here rather than in the shell's state: readers
@@ -40,8 +41,10 @@ export function smallCanvasPanes(root: LayoutNode, width: number, height: number
  *  (the canvas controls hide), so its sizes are skipped, and when full
  *  screen ends the body is measured once, at rest. */
 export function watchCenterBodySize(body: Element): () => void {
+  let pending: { width: number; height: number } | null = null;
   const measureAtRest = createSplitLayoutMeasureScheduler(() => {
     if (canvasCoversWindow()) return;
+    pending = null;
     const box = body.getBoundingClientRect();
     setCenterBodySize(box.width, box.height);
   });
@@ -50,11 +53,29 @@ export function watchCenterBodySize(body: Element): () => void {
     const entry = entries[entries.length - 1];
     if (!entry) return;
     const size = borderBox(entry);
+    // While a rail slides or drags in single-pane mode, skip pixel-by-pixel
+    // Zustand updates as long as the split-availability threshold is not
+    // crossed; flush the final size once motion ends.
+    if (railsMoving() && !body.parentElement?.hasAttribute?.("data-split")) {
+      const current = useCenterBodySize.getState();
+      if (current.width > 0 && isSplitLayoutAvailable(current.width) === isSplitLayoutAvailable(size.width)) {
+        pending = size;
+        return;
+      }
+    }
+    pending = null;
     setCenterBodySize(size.width, size.height);
+  });
+  const offMotion = onRailMotionChange(() => {
+    if (railsMoving() || !pending) return;
+    const next = pending;
+    pending = null;
+    setCenterBodySize(next.width, next.height);
   });
   observer.observe(body, { box: "border-box" });
   window.addEventListener(CANVAS_FULLSCREEN_EVENT, measureAtRest.schedule);
   return () => {
+    offMotion();
     observer.disconnect();
     window.removeEventListener(CANVAS_FULLSCREEN_EVENT, measureAtRest.schedule);
     measureAtRest.cancel();

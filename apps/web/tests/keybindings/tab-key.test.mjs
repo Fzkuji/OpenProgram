@@ -30,6 +30,23 @@ test("Tab is free on the page and in the message input", () => {
   );
 });
 
+test("tabIsFree skips getClientRects() for hidden, closed, inert, display:none, and rail-hidden layers (0 forced layout reads)", () => {
+  const doc = page(`
+    <div role="listbox" hidden></div>
+    <div aria-hidden="true"><div role="menu"></div></div>
+    <div inert><div role="dialog"></div></div>
+    <div role="menu" data-state="closed"></div>
+    <div data-rail-hidden><div role="dialog"></div></div>
+    <div role="dialog" style="display: none"></div>
+  `);
+  let rectReads = 0;
+  for (const el of doc.querySelectorAll("[role='dialog'], [role='menu'], [role='listbox']")) {
+    el.getClientRects = () => { rectReads += 1; return [{}]; };
+  }
+  assert.equal(tabIsFree(doc), true);
+  assert.equal(rectReads, 0, "closed/hidden overlays must never trigger getClientRects() forced layout on Tab");
+});
+
 test("Tab stays Tab in other fields and while a menu or dialog is open", () => {
   assert.equal(tabIsFree(at(page(`<input id="in">`), "in")), false);
   assert.equal(tabIsFree(at(page(`<textarea id="in"></textarea>`), "in")), false);

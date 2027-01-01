@@ -14,7 +14,7 @@
  * dragging; the torn-off window is created at RELEASE.
  */
 import { useLayoutEffect, useRef, useState } from "react";
-import { clearDropPreview, commitCanvasDrop, draggingOverOwnWindow, liveCanvasDropAt, showLiveCanvasDrop, showResourceDrop, setCanvasDragging } from "@/lib/tabs/canvas/canvas-drag";
+import { clearDropPreview, commitCanvasDrop, draggingOverOwnWindow, liveCanvasDropAt, showLiveCanvasDrop, showResourceDrop, setCanvasDragging, snapshotCanvasBox } from "@/lib/tabs/canvas/canvas-drag";
 import { closeOverview, holdOverviewLanding, openOverview, overviewDropAt, overviewOpen } from "@/lib/tabs/canvas/canvas-overview";
 import { captureVisiblePanes, useWindowSnapshots } from "@/lib/tabs/canvas/window-snapshots";
 
@@ -29,8 +29,9 @@ import {
 } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import { buildTransferPayload, desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { dropWebTabResource, resourceDropTabId, resourceDropTarget } from "@/lib/tabs/transfer/tab-resource-drop";
+import { collectResourceDropTargets, dropWebTabResource, hitResourceDropTargets, resourceDropTabId, resourceDropTarget, type CachedResourceDropTarget } from "@/lib/tabs/transfer/tab-resource-drop";
 import { useTranslation } from "@/lib/i18n";
+import { prefersReducedMotion } from "@/lib/reduced-motion";
 import { DRAG_SURFACE_STYLE } from "@/lib/prefs/appearance/visual-effects-config";
 import {
   cancelCoordinator,
@@ -89,8 +90,18 @@ interface PointerDragState {
   /** This drag opened the overview (the tab was dragged over its own
    *  window); coming back to the strip closes it again. */
   openedOverview?: boolean;
+  /** Whether pane snapshots / canvas rect have been sampled for this drag. */
+  capturedPanes: boolean;
+  canvasBoxSampled: boolean;
+  canvasBox: DOMRect | null;
+  resourceTargets: CachedResourceDropTarget[] | null;
+  lastWindowPollAt: number;
+  moveRaf: number;
+  pendingMove: PointerEvent | null;
   teardown(): void;
 }
+
+const WINDOW_POLL_INTERVAL_MS = 64;
 
 /** The strip can clip descendants and create stacking contexts. Outside it,
  * render the same tab appearance in a body-level overlay, with the source
@@ -135,6 +146,7 @@ function buildDragPreview(drag: PointerDragState): HTMLElement {
     position: "fixed", left: `${drag.originLeft}px`, top: `${drag.originTop}px`,
     width: `${drag.width}px`, margin: "0", zIndex: "2147483647", pointerEvents: "none",
     borderRadius: computed.borderRadius, overflow: "hidden", boxSizing: "border-box",
+    contain: "layout style", willChange: "transform",
     // Blur the backdrop while keeping the dragged label and controls opaque.
     ...DRAG_SURFACE_STYLE,
   });
@@ -194,7 +206,7 @@ function closeMiniWindow(drag: PointerDragState): void {
 function updateDragPreview(drag: PointerDragState, outside: boolean) {
   if (!outside) {
     // Back over the strip: fold into a tab, then hand back to the real one.
-    drag.element.removeAttribute("data-drag-out");
+    if (drag.element.hasAttribute("data-drag-out")) drag.element.removeAttribute("data-drag-out");
     if (!drag.preview) return;
     if (drag.previewState !== "closing") closeMiniWindow(drag);
     drag.preview?.style.setProperty("transform", `translate(${drag.lastTx}px, 0px)`);
@@ -211,10 +223,10 @@ function updateDragPreview(drag: PointerDragState, outside: boolean) {
     if (picture) openMiniWindow(drag, picture);
     else drag.previewState = "tab";
   }
-  drag.element.style.visibility = "hidden";
+  if (drag.element.style.visibility !== "hidden") drag.element.style.visibility = "hidden";
   // The tab has left the strip, so its slot closes and the tabs after it
   // slide over (see .tab[data-drag-out]); back in the strip it reopens.
-  drag.element.setAttribute("data-drag-out", "true");
+  if (!drag.element.hasAttribute("data-drag-out")) drag.element.setAttribute("data-drag-out", "true");
   drag.preview.style.transform = `translate(${drag.lastTx}px, ${drag.lastTy ?? 0}px)`;
 }
 
@@ -277,7 +289,6 @@ export function useTabPointerDrag({
   const [detaching, setDetaching] = useState(false);
   /** True while the detach cursor is over ANOTHER OpenProgram window (a merge
    *  target) — that window shows its own "Add tab here" cue. */
-  const [detachOverTarget, setDetachOverTarget] = useState(false);
   const detachHoverPollRef = useRef(false);
 
   const resourceTargetRef = useRef<HTMLElement | null>(null);
@@ -311,7 +322,6 @@ export function useTabPointerDrag({
     setDropMarker(null);
     setDragWidth(0);
     setDetaching(false);
-    setDetachOverTarget(false);
   }
 
   function cancelDrag(announce = false) {
@@ -463,7 +473,19 @@ export function useTabPointerDrag({
       lastIntent: null,
       stripTop: 0,
       stripBottom: 0,
+      capturedPanes: false,
+      canvasBoxSampled: false,
+      canvasBox: null,
+      resourceTargets: null,
+      lastWindowPollAt: 0,
+      moveRaf: 0,
+      pendingMove: null,
       teardown() {
+        if (this.moveRaf) {
+          cancelAnimationFrame(this.moveRaf);
+          this.moveRaf = 0;
+        }
+        this.pendingMove = null;
         removeDragPreview(this);
         element.removeAttribute("data-pointer-pressed");
         setResourceTarget(null);
@@ -528,16 +550,20 @@ export function useTabPointerDrag({
       const stripRect = (stripRef.current ?? drag.element).getBoundingClientRect();
       drag.stripTop = stripRect.top;
       drag.stripBottom = stripRect.bottom;
+      drag.resourceTargets = collectResourceDropTargets(drag.subject);
       drag.element.setAttribute("data-pointer-drag", "true");
       // Registered so a release the page never saw (over the window-drag
       // strip or a native view) still ends this drag on the next move.
       setCanvasDragging(true, { cancel: () => cancelPointerDrag(false), release: onPointerDragUp });
-      // The dragged tab's own pane is pictured too: its small window shows
-      // it. An overview already open (its button, or a pinch) takes the drag.
+      // Defer pane snapshot readbacks until the pointer actually leaves the
+      // strip band, unless the overview is already open and needs the drag.
       const inOverview = overviewOpen();
-      void captureVisiblePanes().then(() => {
-        if (inOverview && pointerDragRef.current === drag && overviewOpen()) openOverview("drag", drag.subject.tabIds);
-      });
+      if (inOverview) {
+        drag.capturedPanes = true;
+        void captureVisiblePanes().then(() => {
+          if (pointerDragRef.current === drag && overviewOpen()) openOverview("drag", drag.subject.tabIds);
+        });
+      }
       try {
         drag.element.setPointerCapture(drag.pointerId);
       } catch {
@@ -546,7 +572,23 @@ export function useTabPointerDrag({
       setDragWidth(unitRect.width);
       setDraggedIds(new Set(drag.subject.tabIds));
       setDragAnnouncement(text("Dragging tab", "正在拖动标签"));
+      applyPointerDragMove(drag, e);
+      return;
     }
+    drag.pendingMove = e;
+    if (!drag.moveRaf) {
+      drag.moveRaf = requestAnimationFrame(() => {
+        drag.moveRaf = 0;
+        const next = pointerDragRef.current === drag ? drag.pendingMove : null;
+        drag.pendingMove = null;
+        if (next) applyPointerDragMove(drag, next);
+      });
+    }
+  }
+
+  function applyPointerDragMove(drag: PointerDragState, e: PointerEvent) {
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
     // Single-tab window: dragging the lone tab moves the WHOLE window (nothing
     // to reorder). Move via main-process IPC using frame-to-frame SCREEN
     // deltas (client coords jump when the window itself moves). This coexists
@@ -556,6 +598,33 @@ export function useTabPointerDrag({
     const hasTransferToken = Boolean(dragCoordinator.current()?.transferToken);
     const isSoloWindow =
       Boolean(bridge?.moveWindowBy) && useCenterTabs.getState().tabs.length === 1;
+    const outsideBand = !isSoloWindow && (e.clientY < drag.stripTop || e.clientY > drag.stripBottom);
+    const overviewVisible = overviewOpen();
+    if (outsideBand && !drag.canvasBoxSampled) {
+      drag.canvasBoxSampled = true;
+      drag.canvasBox = snapshotCanvasBox();
+    }
+    if (outsideBand && !drag.capturedPanes) {
+      drag.capturedPanes = true;
+      void captureVisiblePanes();
+    }
+
+    // Batch hit-test reads (cached rects, zero per-frame layout reads) BEFORE
+    // writing transforms/attributes so no layout read follows a DOM write.
+    const resourceTarget = hitResourceDropTargets(drag.resourceTargets, e.clientX, e.clientY);
+    const shouldOpenOverview =
+      outsideBand
+      && !drag.openedOverview
+      && !overviewVisible
+      && !resourceTarget
+      && draggingOverOwnWindow(e.clientX, e.clientY, drag.subject.tabIds, drag.canvasBox);
+    const canvasDrop = resourceTarget
+      ? null
+      : (overviewVisible ? overviewDropAt(e.clientX, e.clientY) : null)
+        ?? (outsideBand && !shouldOpenOverview
+          ? liveCanvasDropAt(e.clientX, e.clientY, drag.subject.tabIds, drag.canvasBox)
+          : null);
+
     if (isSoloWindow) {
       // The lone tab NEVER moves relative to its strip — the WINDOW moves under
       // it. Move the window every frame, even while hovering another window:
@@ -575,7 +644,6 @@ export function useTabPointerDrag({
       // reorder). Once the cursor leaves the band the tab itself follows the
       // pointer freely in both axes — canvas docking, Resources, new window.
       // A body overlay keeps that same tab visible outside clipping ancestors.
-      const outsideBand = e.clientY < drag.stripTop || e.clientY > drag.stripBottom;
       const tx = outsideBand ? dx : Math.min(Math.max(dx, drag.minTx), drag.maxTx);
       drag.lastTy = outsideBand ? dy : 0;
       drag.lastTx = tx;
@@ -586,7 +654,7 @@ export function useTabPointerDrag({
       if (drag.openedOverview && !outsideBand) {
         drag.openedOverview = false;
         closeOverview();
-      } else if (outsideBand && !overviewOpen() && draggingOverOwnWindow(e.clientX, e.clientY, drag.subject.tabIds)) {
+      } else if (shouldOpenOverview) {
         drag.openedOverview = true;
         openOverview("drag", drag.subject.tabIds);
       }
@@ -594,27 +662,25 @@ export function useTabPointerDrag({
       drag.element.style.transform = `translate(${tx}px, ${drag.lastTy}px)`;
     }
 
-    const resourceTarget = resourceDropTarget(drag.subject, e.clientX, e.clientY);
+    const clearDetach = () => {
+      if (drag.detaching) { drag.detaching = false; setDetaching(false); drag.element.removeAttribute("data-detach-intent"); }
+      drag.overWindow = false;
+      drag.lastIntent = null;
+    };
     setResourceTarget(resourceTarget);
     if (resourceTarget) {
       showResourceDrop(resourceTarget);
-      drag.detaching = false;
-      drag.overWindow = false;
-      drag.lastIntent = null;
-      setDetaching(false);
-      setDetachOverTarget(false);
-      drag.element.removeAttribute("data-detach-intent");
+      clearDetach();
       publishDropMarker(null);
       return;
     }
 
-    const canvasDrop = overviewDropAt(e.clientX, e.clientY) ?? liveCanvasDropAt(e.clientX, e.clientY, drag.subject.tabIds);
     // The live cue moves between halves; the overview draws its own.
     if (canvasDrop && !overviewOpen()) showLiveCanvasDrop(canvasDrop);
     else clearDropPreview();
     if (canvasDrop) {
-      drag.detaching = false; drag.overWindow = false; drag.lastIntent = null;
-      setDetaching(false); publishDropMarker(null);
+      clearDetach();
+      publishDropMarker(null);
       return;
     }
 
@@ -649,43 +715,20 @@ export function useTabPointerDrag({
       // though the cursor is home. Synchronising it with come-home makes
       // "drag out to detach, drag back in to cancel" reliable.
       drag.overWindow = false;
-      setDetachOverTarget(false);
     }
-    if (nextDetaching !== drag.detaching) setDetaching(nextDetaching);
-    drag.detaching = nextDetaching;
-    // Drop-to-place: the dragged tab itself follows the cursor out of the
-    // strip and carries the detach-intent state; there is no separate
-    // floating cue. No window is created mid-drag; it is torn off at release.
-    drag.element.toggleAttribute("data-detach-intent", drag.detaching);
-    // Poll the window under the cursor (same read-only hit test used at
-    // release) for the ENTIRE drag once a transfer token exists — NOT only
-    // while detaching. main drives each destination window's hover cue from
-    // this poll and clears it on a null return, so the highlight is adaptive:
-    // it follows the cursor off a window (→ null → hover-leave) and back on,
-    // never latching.
-    // One in-flight call at a time; no second loop. Gated on the raw token
-    // (NOT detachCapable) so a SOLO window still polls — it can't detach, but
-    // it must detect another window under the cursor to merge onto it.
-    if (hasTransferToken && !detachHoverPollRef.current) {
+    if (nextDetaching !== drag.detaching) {
+      setDetaching(nextDetaching);
+      drag.detaching = nextDetaching;
+      drag.element.toggleAttribute("data-detach-intent", nextDetaching);
+    }
+    const now = performance.now();
+    if (hasTransferToken && !detachHoverPollRef.current && (!drag.lastWindowPollAt || now - drag.lastWindowPollAt >= WINDOW_POLL_INTERVAL_MS)) {
       if (bridge?.tabTransfer.windowAtCursor) {
+        drag.lastWindowPollAt = now;
         detachHoverPollRef.current = true;
-        void bridge.tabTransfer
-          .windowAtCursor()
-          .then((id) => {
-            if (pointerDragRef.current !== drag || resourceTargetRef.current) return;
-            const over = id !== null;
-            setDetachOverTarget(over);
-            // Cursor over ANOTHER OpenProgram window ⇒ this is a merge, even
-            // when its top strip sits at the same Y as our own strip band (so
-            // the geometric below/above test never fired). Record it on the
-            // drag so release delivers instead of committing an in-strip
-            // reorder — "drag onto another window → merge".
-            drag.overWindow = over;
-          })
-          .catch(() => {})
-          .finally(() => {
-            detachHoverPollRef.current = false;
-          });
+        void bridge.tabTransfer.windowAtCursor().then((id) => {
+          if (pointerDragRef.current === drag && !resourceTargetRef.current) drag.overWindow = id !== null;
+        }).catch(() => {}).finally(() => { detachHoverPollRef.current = false; });
       }
     }
     if (drag.detaching) {
@@ -693,7 +736,6 @@ export function useTabPointerDrag({
       publishDropMarker(null);
       return;
     }
-    if (detachOverTarget) setDetachOverTarget(false);
 
     // In-strip dragging is PURE REORDER. A neighbour yields as soon as the
     // dragged tab covers HALF of it — measured as overlap ÷ neighbour
@@ -774,6 +816,15 @@ export function useTabPointerDrag({
   function onPointerDragUp(e: PointerEvent) {
     const drag = pointerDragRef.current;
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (drag.started && drag.pendingMove) {
+      const pending = drag.pendingMove;
+      drag.pendingMove = null;
+      if (drag.moveRaf) {
+        cancelAnimationFrame(drag.moveRaf);
+        drag.moveRaf = 0;
+      }
+      applyPointerDragMove(drag, pending);
+    }
     const resourceTarget = drag.started ? resourceDropTarget(drag.subject, e.clientX, e.clientY) : null;
     pointerDragRef.current = null;
     drag.teardown();
@@ -903,9 +954,7 @@ export function useTabPointerDrag({
       }
       restorePointerDragElement(drag.element, false);
       const element = drag.element;
-      const reducedMotion =
-        typeof window.matchMedia === "function"
-        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reducedMotion = prefersReducedMotion();
       requestAnimationFrame(() => {
         const settle = beforeRect.left - element.getBoundingClientRect().left;
         if (settle && !reducedMotion) {
@@ -937,7 +986,6 @@ export function useTabPointerDrag({
     dropMarker,
     dragWidth,
     detaching,
-    detachOverTarget,
     onTabPointerDown,
     setDraggedIds,
     setDropMarker,

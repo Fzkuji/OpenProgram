@@ -120,6 +120,13 @@ class _Desktop:
     def closed(self) -> bool:
         return self._closed
 
+    @property
+    def connected(self) -> bool:
+        with self._lock:
+            return not self._closed and (
+                bool(self._waiting) or time.monotonic() - self._left_at <= BETWEEN_SECONDS
+            )
+
     def close(self) -> None:
         """The Worker stops: the waiting request ends at once."""
         with self._lock:
@@ -157,13 +164,40 @@ def desktop_switch(on: bool) -> None:
 # ── what is told ─────────────────────────────────────────────────────
 
 
-def tell(kind: str, key: str, body: str, *, title: str = "", session_id: str = "", urgent: bool = False) -> None:
+def tell(
+    kind: str,
+    key: str,
+    body: str,
+    *,
+    title: str = "",
+    session_id: str = "",
+    urgent: bool = False,
+    allow_script_fallback: bool = True,
+    allow_phones: bool = True,
+) -> None:
     """Tell the owner once per ``key``, in the background.
 
     ``kind`` is ``attention``, ``replies``, ``failures``, ``report`` or ``reminder``. ``title`` is the
     conversation's when left out. ``body`` may be a :class:`Both`. ``urgent``: also while they are looking.
+    When ``allow_script_fallback`` is false, macOS delivery never falls back to ``osascript`` / Script Editor.
+    When ``allow_phones`` is false, delivery stays on this computer instead of diverting to Web Push.
     """
-    _start(key, lambda: _deliver(kind, key, title, body, session_id, urgent))
+    if allow_script_fallback and allow_phones:
+        _start(key, lambda: _deliver(kind, key, title, body, session_id, urgent))
+    else:
+        _start(
+            key,
+            lambda: _deliver(
+                kind,
+                key,
+                title,
+                body,
+                session_id,
+                urgent,
+                allow_script_fallback=allow_script_fallback,
+                allow_phones=allow_phones,
+            ),
+        )
 
 
 def _start(key: str, work: Any) -> None:
@@ -277,14 +311,24 @@ def _shown(text: str, limit: int) -> dict[str, str]:
     return {"en": one(str(text)), "zh": one(chinese_of(text) or str(text))}
 
 
-def _deliver(kind: str, key: str, title: str, body: str, session_id: str, urgent: bool) -> None:
+def _deliver(
+    kind: str,
+    key: str,
+    title: str,
+    body: str,
+    session_id: str,
+    urgent: bool,
+    *,
+    allow_script_fallback: bool = True,
+    allow_phones: bool = True,
+) -> None:
     from openprogram.interfaces.server import web_push
 
     if not urgent and _on_screen(session_id):
         return
     title = title or _conversation_title(session_id) or "OpenProgram"
     titles, bodies = _shown(title, _TITLE_CHARS), _shown(body, _BODY_CHARS)
-    phones = web_push.takes(kind)
+    phones = allow_phones and web_push.takes(kind)
     notice = {"title": titles, "body": bodies, "session_id": session_id, "urgent": urgent}
     answer = desktop.ask({**notice, "phones": phones})
     if answer == "shown" or phones and web_push.send(
@@ -296,16 +340,28 @@ def _deliver(kind: str, key: str, title: str, body: str, session_id: str, urgent
         from openprogram.state.user import language
 
         reader = language.of_user()
-        _system_notify(titles[reader], bodies[reader], session_id)
+        if allow_script_fallback:
+            _system_notify(titles[reader], bodies[reader], session_id)
+        else:
+            _system_notify(titles[reader], bodies[reader], session_id, allow_script_fallback=False)
 
 
-def _system_notify(title: str, body: str, session_id: str) -> None:
+def _system_notify(
+    title: str,
+    body: str,
+    session_id: str,
+    *,
+    allow_script_fallback: bool = True,
+) -> None:
     """The Worker's own notification; none from a Worker that an update or a test starts beside the owner's."""
     if os.environ.get("OPENPROGRAM_TRIAL") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
         return
     from openprogram.runtime.scheduler import reminders
 
-    reminders.system_notify(title, body, session_id)
+    if allow_script_fallback:
+        reminders.system_notify(title, body, session_id)
+    else:
+        reminders.system_notify(title, body, session_id, allow_script_fallback=False)
 
 
 __all__ = ["desktop", "desktop_switch", "on_event", "tell"]

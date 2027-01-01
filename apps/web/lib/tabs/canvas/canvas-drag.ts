@@ -5,7 +5,7 @@ import { captureCanvasTransition } from "./canvas-transition";
 import { captureVisiblePanes } from "./window-snapshots";
 import { findCenterTabGroup } from "../center-tab-groups";
 import { rememberCanvas } from "./canvas-history";
-import { dropWebTabResource, resourceDropTarget } from "../transfer/tab-resource-drop";
+import { collectResourceDropTargets, dropWebTabResource, hitResourceDropTargets, resourceDropTarget, type CachedResourceDropTarget } from "../transfer/tab-resource-drop";
 import { desktopBridge, buildTransferPayload } from "../../desktop/desktop-bridge";
 import { translateText } from "../../i18n";
 import { setCanvasDragFlag } from "./canvas-motion";
@@ -16,7 +16,16 @@ import { DRAG_SURFACE_STYLE } from "../../prefs/appearance/visual-effects-config
  *  it is). */
 export type CanvasDrop = { targetId: string; paneId: string; side: CanvasDockSide; rect: Rect; action: "dock" | "fill"; label: string; before?: string | null };
 let preview: HTMLDivElement | null = null;
+let lastPreviewKey = "";
+let lastPreviewLabel = "";
+let lastResourceTarget: HTMLElement | null = null;
 let dragging = false;
+
+function resetPreviewCache() {
+  lastPreviewKey = "";
+  lastPreviewLabel = "";
+  lastResourceTarget = null;
+}
 
 /** The drag that owns the canvas right now. Every drag (tab, pane, divider)
  *  registers how to cancel itself and, when it can, how to finish. */
@@ -48,11 +57,11 @@ export function setCanvasDragging(value: boolean, by?: CanvasDragOwner) {
     owner = null;
     if (useCanvasOverview.getState().mode === "drag" && !overviewHeld()) closeOverview();
   }
-  if (dragging === value) { if (!value) { preview?.remove(); preview = null; } return; }
+  if (dragging === value) { if (!value) { preview?.remove(); preview = null; resetPreviewCache(); } return; }
   dragging = value;
   document.documentElement.toggleAttribute("data-canvas-dragging", value);
   setCanvasDragFlag(value);
-  if (!value) { preview?.remove(); preview = null; }
+  if (!value) { preview?.remove(); preview = null; resetPreviewCache(); }
 }
 /** Apply a canvas drop. Returns false when it changed nothing. */
 export function commitCanvasDrop(drop: CanvasDrop, sourceIds: string[]): boolean {
@@ -94,22 +103,23 @@ const LIVE_SIDE_LABEL: Record<CanvasDockSide & ("left" | "right" | "top" | "bott
   top: ["Release to split, on top", "松开以分屏，放在上面"],
   bottom: ["Release to split, below", "松开以分屏，放在下面"],
 };
-/** The window on screen under the pointer: the active tab, the tabs it
- *  shares the canvas with, and the canvas box. Null off the canvas. */
-function canvasUnder(x: number, y: number): { targetId: string; members: string[]; box: DOMRect } | null {
-  const root = document.querySelector<HTMLElement>("[data-canvas-root]");
-  const s = useCenterTabs.getState();
-  const targetId = s.activeId;
-  if (!root || !targetId) return null;
-  const box = root.getBoundingClientRect();
-  if (box.width <= 0 || box.height <= 0 || x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
+export function snapshotCanvasBox(): DOMRect | null {
+  const b = document.querySelector<HTMLElement>("[data-canvas-root]")?.getBoundingClientRect();
+  return b && b.width > 0 && b.height > 0 ? b : null;
+}
+
+function canvasUnder(x: number, y: number, cachedBox?: DOMRect | null): { targetId: string; members: string[]; box: DOMRect } | null {
+  const s = useCenterTabs.getState(), targetId = s.activeId;
+  if (!targetId) return null;
+  const box = cachedBox !== undefined ? cachedBox : snapshotCanvasBox();
+  if (!box || box.width <= 0 || box.height <= 0 || x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
   return { targetId, members: findCenterTabGroup(s.groups, targetId)?.memberIds ?? [targetId], box };
 }
 /** The dragged tab is part of the window on screen and the pointer is
  *  over that window: it cannot dock beside itself, so the drag goes to
  *  the overview instead. */
-export function draggingOverOwnWindow(x: number, y: number, sourceIds: string[]): boolean {
-  const hit = sourceIds.length ? canvasUnder(x, y) : null;
+export function draggingOverOwnWindow(x: number, y: number, sourceIds: string[], cachedBox?: DOMRect | null): boolean {
+  const hit = sourceIds.length ? canvasUnder(x, y, cachedBox) : null;
   return Boolean(hit && sourceIds.some(id => hit.members.includes(id)));
 }
 /** A tab dragged out of the strip over the window on screen, with no
@@ -117,9 +127,9 @@ export function draggingOverOwnWindow(x: number, y: number, sourceIds: string[])
  *  pointer (outer quarters left and right, otherwise the top or bottom
  *  half), and the cue shows the half it will take. Null off the canvas,
  *  or when the dragged tab is already part of the window shown. */
-export function liveCanvasDropAt(x: number, y: number, sourceIds: string[]): CanvasDrop | null {
+export function liveCanvasDropAt(x: number, y: number, sourceIds: string[], cachedBox?: DOMRect | null): CanvasDrop | null {
   if (overviewOpen() || !sourceIds.length) return null;
-  const hit = canvasUnder(x, y);
+  const hit = canvasUnder(x, y, cachedBox);
   if (!hit || sourceIds.some(id => hit.members.includes(id))) return null;
   const { targetId, box: b } = hit;
   const px = (x - b.left) / b.width, py = (y - b.top) / b.height;
@@ -135,20 +145,29 @@ export function liveCanvasDropAt(x: number, y: number, sourceIds: string[]): Can
 export function showLiveCanvasDrop(drop: CanvasDrop) {
   showDropPreview(drop.rect, "canvas");
   if (!preview) return;
-  preview.dataset.dropAction = "dock";
+  if (preview.dataset.dropAction !== "dock") preview.dataset.dropAction = "dock";
+  if (lastPreviewLabel === drop.label && preview.firstElementChild?.className === "canvas-drop-label") return;
   const label = preview.querySelector(".canvas-drop-label") ?? document.createElement("span");
   label.className = "canvas-drop-label";
   label.textContent = drop.label;
   if (!label.isConnected) preview.replaceChildren(label);
+  lastPreviewLabel = drop.label;
 }
-export function tabStripDropAt(x: number, y: number): Rect | null {
+function snapshotTabStripRect(): Rect | null {
   const rect = document.querySelector('[role="tablist"]')?.getBoundingClientRect();
-  return rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
-    ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : null;
+  return rect && rect.width > 0 && rect.height > 0
+    ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    : null;
+}
+export function tabStripDropAt(x: number, y: number, cachedRect?: Rect | null): Rect | null {
+  const rect = cachedRect !== undefined ? cachedRect : snapshotTabStripRect();
+  return rect && x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height
+    ? rect : null;
 }
 /** The overview draws its own drop cue; this clears the floating one. */
 export function clearDropPreview() { showDropPreview(null); }
 export function showResourceDrop(target: HTMLElement) {
+  if (lastResourceTarget === target && preview?.isConnected && preview.dataset.dropTarget === "resources") return;
   // An inactive Resources view accepts drops only on its navigation row.
   // An expanded view highlights its panel separately, below that row.
   const sidebar = target.closest(".right-sidebar");
@@ -170,19 +189,24 @@ export function showResourceDrop(target: HTMLElement) {
     preview.dataset.compact = String(rect.height < 80);
     const label = document.createElement("span");
     label.className = "canvas-drop-label";
-    label.textContent = translateText("Release to add to Resources", "松开以添加到资源");
+    const text = translateText("Release to add to Resources", "松开以添加到资源");
+    label.textContent = text;
     preview.replaceChildren(label);
+    lastPreviewLabel = text;
+    lastResourceTarget = target;
   }
 }
 function showDropPreview(rect: Rect | null, target = "canvas") {
-  if (!rect) { preview?.remove(); preview = null; return; }
-  // Styled by .canvas-drop-preview (app/styles/base/canvas-drag.css): soft system
-  // blue with a slight spring as it moves between drop zones.
-  if (!preview) { preview = document.createElement("div"); preview.className = "canvas-drop-preview"; document.body.append(preview); }
-  if (preview.dataset.dropTarget !== target) { preview.replaceChildren(); delete preview.dataset.compact; delete preview.dataset.dropAction; }
-  preview.dataset.dropTarget = target;
+  if (!rect) { preview?.remove(); preview = null; resetPreviewCache(); return; }
   const inset = target === "resources" ? 0 : 4;
-  Object.assign(preview.style, { left: `${rect.left + inset}px`, top: `${rect.top + inset}px`, width: `${Math.max(0, rect.width - inset * 2)}px`, height: `${Math.max(0, rect.height - inset * 2)}px` });
+  const left = rect.left + inset, top = rect.top + inset, width = Math.max(0, rect.width - inset * 2), height = Math.max(0, rect.height - inset * 2);
+  const key = `${target}|${left}|${top}|${width}|${height}`;
+  if (preview?.isConnected && key === lastPreviewKey) return;
+  if (!preview) { preview = document.createElement("div"); preview.className = "canvas-drop-preview"; document.body.append(preview); }
+  if (preview.dataset.dropTarget !== target) { preview.replaceChildren(); delete preview.dataset.compact; delete preview.dataset.dropAction; lastPreviewLabel = ""; lastResourceTarget = null; }
+  preview.dataset.dropTarget = target;
+  Object.assign(preview.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  lastPreviewKey = key;
 }
 /** Drag a pane by its grip. The pane, not the grip's inline style, carries
  *  the dragging state, and every way a drag can end (release, Escape,
@@ -199,6 +223,10 @@ export function startPaneDrag(event: React.PointerEvent<HTMLElement>, tabId: str
   document.querySelectorAll("[data-pane-dragging]").forEach(node => node.removeAttribute("data-pane-dragging"));
   let dragLabel: HTMLElement | null = null;
   let resourceTarget: HTMLElement | null = null;
+  let cachedStripRect: Rect | null | undefined;
+  let cachedResourceTargets: CachedResourceDropTarget[] | null | undefined;
+  let moveRaf = 0;
+  let pendingCoords: { x: number; y: number } | null = null;
   function markResourceTarget(target: HTMLElement | null) {
     if (resourceTarget === target) return;
     resourceTarget?.removeAttribute("data-resource-drop-over");
@@ -214,6 +242,8 @@ export function startPaneDrag(event: React.PointerEvent<HTMLElement>, tabId: str
   const sessionOwner: CanvasDragOwner = { cancel: () => cancel(), release: (e) => void finish(e) };
   function cleanup(drop?: CanvasDrop | null) {
     finished = true;
+    if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+    pendingCoords = null;
     if (drop) holdOverviewLanding(drop, [tabId]);
     markResourceTarget(null);
     dragLabel?.remove(); dragLabel = null;
@@ -230,11 +260,13 @@ export function startPaneDrag(event: React.PointerEvent<HTMLElement>, tabId: str
     if (token) void bridge?.tabTransfer.cancel(token);
   }
   /** Where the drop lands. Never throws: a failed lookup means no drop. */
-  function resolveDrop(x: number, y: number) {
+  function resolveDrop(x: number, y: number, live = false) {
     try {
-      const resource = resourceDropTarget({ kind: "tab", tabIds: [tabId] }, x, y);
+      const resource = live
+        ? resourceDropTarget({ kind: "tab", tabIds: [tabId] }, x, y)
+        : hitResourceDropTargets(cachedResourceTargets, x, y);
       if (resource) return { resource, drop: null, strip: null };
-      const strip = tabStripDropAt(x, y);
+      const strip = tabStripDropAt(x, y, live ? undefined : cachedStripRect);
       return { resource: null, drop: strip ? null : overviewDropAt(x, y), strip };
     } catch (error) {
       console.error("[canvas] drop lookup failed", error);
@@ -247,6 +279,11 @@ export function startPaneDrag(event: React.PointerEvent<HTMLElement>, tabId: str
     if (target.resource) showResourceDrop(target.resource);
     else if (target.strip) showDropPreview(target.strip, "tab-strip");
     else showDropPreview(null);
+  }
+  function applyMove(x: number, y: number) {
+    // Hit-test before mutating styles so zero reads follow a write.
+    show(x, y);
+    if (dragLabel) dragLabel.style.transform = `translate3d(${x - 110}px, ${y - 16}px, 0)`;
   }
   function key(e: KeyboardEvent) {
     if (e.key === "Escape") cancel();
@@ -261,6 +298,8 @@ export function startPaneDrag(event: React.PointerEvent<HTMLElement>, tabId: str
       // Capture only once it is a drag, so a plain press still clicks the
       // window button under it.
       try { grip.setPointerCapture(pointerId); } catch { /* the window listeners still cover the drag */ }
+      cachedStripRect = snapshotTabStripRect();
+      cachedResourceTargets = collectResourceDropTargets({ kind: "tab", tabIds: [tabId] });
       setCanvasDragging(true, sessionOwner);
       // Picture the other panes before the overview covers them.
       void captureVisiblePanes([tabId]).then(() => { if (!finished) openOverview("drag", [tabId]); });
@@ -272,20 +311,32 @@ export function startPaneDrag(event: React.PointerEvent<HTMLElement>, tabId: str
       dragLabel.setAttribute("aria-hidden", "true");
       dragLabel.inert = true;
       Object.assign(dragLabel.style, {
-        display: "flex", position: "fixed", width: "220px", height: "32px",
+        display: "flex", position: "fixed", left: "0px", top: "0px", width: "220px", height: "32px",
         minWidth: "0", maxWidth: "calc(100vw - 16px)", margin: "0", padding: "0 8px",
-        zIndex: "2147483647", opacity: "1",
+        zIndex: "2147483647", opacity: "1", willChange: "transform",
         ...DRAG_SURFACE_STYLE,
         pointerEvents: "none", borderRadius: "8px", transition: "none",
       });
       document.body.append(dragLabel);
+      applyMove(e.clientX, e.clientY);
+      return;
     }
-    if (dragLabel) Object.assign(dragLabel.style, { left: `${e.clientX - 110}px`, top: `${e.clientY - 16}px` });
-    show(e.clientX, e.clientY);
+    pendingCoords = { x: e.clientX, y: e.clientY };
+    if (!moveRaf) {
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        if (finished || !pendingCoords) return;
+        const { x, y } = pendingCoords;
+        pendingCoords = null;
+        applyMove(x, y);
+      });
+    }
   }
   async function finish(e: PointerEvent) {
     if (finished || e.pointerId !== pointerId) return;
-    const target = started ? resolveDrop(e.clientX, e.clientY) : null;
+    if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+    pendingCoords = null;
+    const target = started ? resolveDrop(e.clientX, e.clientY, true) : null;
     const wasStarted = started;
     cleanup(target?.drop);
     try {

@@ -1,8 +1,10 @@
 "use client";
 
 import type { Transition, Variants } from "framer-motion";
-import { motion, useAnimation, useReducedMotion } from "framer-motion";
+import { motion, useAnimation } from "framer-motion";
 import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
+
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 
 import { cn } from "@/lib/utils";
 
@@ -349,7 +351,7 @@ const QUOTE_DOT_VARIANTS: Variants = {
 export const QuoteIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
   ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
     const controls = useAnimation();
-    const reducedMotion = useReducedMotion();
+    const reducedMotion = usePrefersReducedMotion();
     const isControlledRef = useRef(false);
     const startAnimation = useCallback(() => {
       if (!reducedMotion) void controls.start("animate");

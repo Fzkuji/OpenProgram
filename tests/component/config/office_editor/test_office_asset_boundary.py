@@ -408,3 +408,127 @@ def test_disabled_office_editor_leaves_download_only(boundary_app):
         # No isolated Office origin exists: its Host is refused like any other.
         assert client.get("/office-host.html", headers={"host": "host-abc.office.localhost:18100"}).status_code in {400, 403}
         assert client.get("/api/x", headers=auth).json() == {"ok": True}
+
+
+def test_runtime_deferred_verification_verifies_on_first_serve_and_rejects_same_size_tamper(tmp_path: Path):
+    from openprogram.programs.applications.office_editor.assets import OfficeAssetPack
+    from openprogram.programs.applications.office_editor.service import OfficeEditorService
+
+    root = tmp_path / "office-deferred"
+    _pack(root)
+    pack = OfficeAssetPack.from_root(root, verify_contents=False)
+    assert pack.available
+    assert "office-host.html" in pack.verified
+    assert "npm/public-api.js" in pack.verified
+    assert "wasm/x2t/x2t.wasm" not in pack.verified
+
+    service = OfficeEditorService(pack)
+    app = FastAPI()
+    state = OwnerAuthState.from_raw_token(
+        bytes(range(32)),
+        owner_principal_id="owner/install/0123456789abcdef",
+        bind_host="127.0.0.1",
+        port=18100,
+        allowed_origins=(),
+    )
+    wrapped = OwnerAuthMiddleware(app, auth_state=state, office=lambda: service)
+    host_headers = {"host": "host-abc.office.localhost:18100"}
+    with TestClient(wrapped, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        first = client.get("/wasm/x2t/x2t.wasm", headers=host_headers)
+        assert first.status_code == 200
+        assert first.content == (root / "wasm/x2t/x2t.wasm").read_bytes()
+        assert "wasm/x2t/x2t.wasm" in pack.verified
+        assert first.headers["accept-ranges"] == "bytes"
+        etag = first.headers["etag"]
+        revalidated = client.get("/wasm/x2t/x2t.wasm", headers={**host_headers, "if-none-match": etag})
+        assert revalidated.status_code == 304
+
+    # Same-length tampering before first serve must still be caught by SHA-256 and never sent.
+    tampered_root = tmp_path / "office-tampered"
+    _pack(tampered_root)
+    target = tampered_root / "wasm/x2t/x2t.wasm"
+    original = target.read_bytes()
+    st = target.stat()
+    target.write_bytes(b"X" * len(original))
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+    tampered_pack = OfficeAssetPack.from_root(tampered_root, verify_contents=False)
+    assert tampered_pack.available
+    assert "wasm/x2t/x2t.wasm" not in tampered_pack.verified
+    tampered_app = OwnerAuthMiddleware(FastAPI(), auth_state=state, office=lambda: OfficeEditorService(tampered_pack))
+    with TestClient(tampered_app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        denied = client.get("/wasm/x2t/x2t.wasm", headers=host_headers)
+    assert denied.status_code == 503
+    assert b"XXXX" not in denied.content
+    state.close()
+
+
+def test_office_host_ignores_stale_brotli_and_supports_range_head_without_loopback_gzip(tmp_path: Path):
+    from openprogram.interfaces.server import frontend
+    from openprogram.programs.applications.office_editor.assets import OfficeAssetPack
+    from openprogram.programs.applications.office_editor.service import OfficeEditorService
+
+    root = tmp_path / "office-br"
+    _pack(root)
+    stale_html_br = b"stale-unpatched-html-br"
+    stale_wasm_br = b"stale-brotli-payload"
+    (root / "office-host.html.br").write_bytes(stale_html_br)
+    (root / "wasm/x2t/x2t.wasm.br").write_bytes(stale_wasm_br)
+    manifest_path = root / "openprogram-office-assets.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for rel, content in (("office-host.html.br", stale_html_br), ("wasm/x2t/x2t.wasm.br", stale_wasm_br)):
+        manifest["assets"].append({
+            "path": rel,
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        })
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    pack = OfficeAssetPack.from_root(root)
+    service = OfficeEditorService(pack)
+    app = FastAPI()
+    state = OwnerAuthState.from_raw_token(
+        bytes(range(32)),
+        owner_principal_id="owner/install/0123456789abcdef",
+        bind_host="127.0.0.1",
+        port=18100,
+        allowed_origins=(),
+    )
+    app.add_middleware(OwnerAuthMiddleware, auth_state=state, office=lambda: service)
+    frontend.mount_frontend(app)
+    host_headers = {"host": "host-abc.office.localhost:18100"}
+
+    expected_html = (root / "office-host.html").read_bytes()
+    expected_wasm = (root / "wasm/x2t/x2t.wasm").read_bytes()
+    expected_script_hash = base64.b64encode(hashlib.sha256(b"window.officeHost = true").digest()).decode()
+
+    with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        # Stale .br siblings must NEVER be substituted for patched HTML or JS/WASM files.
+        with client.stream("GET", "/office-host.html", headers={**host_headers, "accept-encoding": "gzip, deflate, br"}) as html_resp:
+            html_wire = b"".join(html_resp.iter_raw())
+        assert html_resp.status_code == 200
+        assert "content-encoding" not in html_resp.headers
+        assert html_wire == expected_html
+        assert f"'sha256-{expected_script_hash}'" in html_resp.headers["content-security-policy"]
+
+        with client.stream("GET", "/wasm/x2t/x2t.wasm", headers={**host_headers, "accept-encoding": "gzip, br"}) as wasm_resp:
+            wasm_wire = b"".join(wasm_resp.iter_raw())
+        assert wasm_resp.status_code == 200
+        assert "content-encoding" not in wasm_resp.headers
+        assert wasm_resp.headers["content-type"] == "application/wasm"
+        assert wasm_wire == expected_wasm
+
+        # Byte-range requests serve uncompressed 206 Partial Content.
+        ranged = client.get("/wasm/x2t/x2t.wasm", headers={**host_headers, "accept-encoding": "br", "range": "bytes=0-15"})
+        assert ranged.status_code == 206
+        assert "content-encoding" not in ranged.headers
+        assert ranged.headers["content-range"] == f"bytes 0-15/{len(expected_wasm)}"
+        assert ranged.content == expected_wasm[:16]
+
+        bad_range = client.get("/wasm/x2t/x2t.wasm", headers={**host_headers, "range": "bytes=999999-"})
+        assert bad_range.status_code == 416
+
+        head = client.head("/wasm/x2t/x2t.wasm", headers={**host_headers, "accept-encoding": "identity"})
+        assert head.status_code == 200
+        assert int(head.headers["content-length"]) == len(expected_wasm)
+        assert head.content == b""
+    state.close()
