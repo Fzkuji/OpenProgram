@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import sys
 from dataclasses import dataclass
 from typing import Iterator, Optional
 
@@ -48,12 +49,23 @@ def changed(found: os.stat_result, prev: FileMark) -> bool:
     return found.st_size != prev.size or found.st_mtime_ns != prev.mtime_ns
 
 
+def _live_stat(path: str) -> os.stat_result:
+    """Stat ``path``, opening it on Windows so NTFS open-handle appends are visible."""
+    if sys.platform == "win32":
+        try:
+            with open(path, "rb") as fh:
+                return os.fstat(fh.fileno())
+        except OSError:
+            pass
+    return os.stat(path)
+
+
 def read_new(path: str, prev: Optional[FileMark]) -> Optional[Read]:
     """The lines appended to ``path`` since ``prev``, or None when nothing
     changed or the file cannot be read. ``Read.mark`` is final only once
     ``lines`` has been consumed."""
     try:
-        st = os.stat(path)
+        st = os.stat(path) if path.endswith(".zst") else _live_stat(path)
     except OSError:
         return None
     if prev is not None and not changed(st, prev):

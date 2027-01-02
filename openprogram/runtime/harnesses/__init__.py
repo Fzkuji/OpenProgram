@@ -139,6 +139,8 @@ def _has_explicit_tool_restriction(tools_override: Any) -> bool:
 
 #: The source of a helper the ``agent`` tool started (synchronous or as a Job).
 HELPER_SPAWN_SOURCE = "agent_spawn"
+#: The source of an automated background-job completion notice turn.
+JOB_FOLLOWUP_SOURCE = "job_followup"
 
 
 def _keeps_helper_threads_apart(engine: Any) -> bool:
@@ -155,15 +157,20 @@ def _harness_provider(req: Any) -> Optional[str]:
 
     A turn that does not advance the head (``advance_head=False``) runs beside the
     conversation the person is on: an always-on check-in, a scheduled run, a
-    helper the ``agent`` tool started, or a ``send_message`` delivery to an
-    existing helper/branch (``message_origin="agent_delivery"``). Only a helper or
-    an agent-delivered message reaches a harness, and only where the engine keeps
-    helper threads apart from the caller's branch thread.
+    helper the ``agent`` tool started, an async reply notice to a side/helper
+    branch (``source="job_followup"``), or a ``send_message`` delivery to an
+    existing helper/branch (``message_origin="agent_delivery"``). Only those
+    helper/peer turns reach a harness, and only where the engine keeps helper
+    threads apart from the caller's branch thread.
     """
     if _has_explicit_tool_restriction(_field(req, "tools_override")):
         return None
     beside = _field(req, "advance_head", True) is False
-    if beside and _field(req, "source") != HELPER_SPAWN_SOURCE and _field(req, "message_origin") != "agent_delivery":
+    if (
+        beside
+        and _field(req, "source") not in (HELPER_SPAWN_SOURCE, JOB_FOLLOWUP_SOURCE)
+        and _field(req, "message_origin") != "agent_delivery"
+    ):
         return None
     provider = turn_provider(req)
     if not is_harness_provider(provider):

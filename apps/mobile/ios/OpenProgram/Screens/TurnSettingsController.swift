@@ -103,6 +103,7 @@ private enum TurnSettingsSection: Int32 {
     case model
     case behavior
     case toggles
+    case worktree
     case give
 }
 
@@ -119,6 +120,9 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
     case fastMode(String, Bool)
     case sandbox(String, Bool, Bool)
     case unattended(String, Bool)
+    case worktreeHeader(String)
+    case worktree(String, String)
+    case worktreeFooter(String)
     case share(String)
     case export(String)
 
@@ -130,6 +134,8 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
             return TurnSettingsSection.behavior.rawValue
         case .togglesHeader, .webSearch, .fastMode, .sandbox, .unattended:
             return TurnSettingsSection.toggles.rawValue
+        case .worktreeHeader, .worktree, .worktreeFooter:
+            return TurnSettingsSection.worktree.rawValue
         case .share, .export:
             return TurnSettingsSection.give.rawValue
         }
@@ -149,6 +155,9 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
         case .fastMode: return 22
         case .sandbox: return 23
         case .unattended: return 24
+        case .worktreeHeader: return 25
+        case .worktree: return 26
+        case .worktreeFooter: return 27
         case .share: return 30
         case .export: return 31
         }
@@ -161,7 +170,7 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let args = arguments as! TurnSettingsArguments
         switch self {
-        case let .modelHeader(title), let .behaviorHeader(title), let .togglesHeader(title):
+        case let .modelHeader(title), let .behaviorHeader(title), let .togglesHeader(title), let .worktreeHeader(title):
             return ItemListSectionHeaderItem(presentationData: presentationData, text: title, sectionId: self.section)
         case let .harness(title, value):
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: value, sectionId: self.section, style: .blocks, action: { args.pickHarness() })
@@ -181,6 +190,10 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, enableInteractiveChanges: enabled, enabled: enabled, sectionId: self.section, style: .blocks, updated: { args.toggleSandbox($0) })
         case let .unattended(title, value):
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, sectionId: self.section, style: .blocks, updated: { args.toggleUnattended($0) })
+        case let .worktree(title, value):
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: value, sectionId: self.section, style: .blocks, disclosureStyle: .none, action: nil)
+        case let .worktreeFooter(text):
+            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
         case let .share(title):
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: "", sectionId: self.section, style: .blocks, action: { args.share() })
         case let .export(title):
@@ -189,11 +202,11 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
     }
 }
 
-func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Chat, initial: TurnSettingsState) -> ViewController {
-    return makeTurnSettingsController(context: context, target: .chat(chat), initial: initial)
+func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Chat, initial: TurnSettingsState, modal: Bool = false) -> ViewController {
+    return makeTurnSettingsController(context: context, target: .chat(chat), initial: initial, modal: modal)
 }
 
-func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTarget, initial: TurnSettingsState) -> ViewController {
+func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTarget, initial: TurnSettingsState, modal: Bool = false) -> ViewController {
     let world = target.world
     let queue = TelegramServer.shared.queue
     let zh = TelegramCatalogue.zh
@@ -201,6 +214,7 @@ func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTar
     let stateValue = ValuePromise<TurnSettingsState>(initial, ignoreRepeated: true)
     var pushImpl: ((ViewController) -> Void)?
     var popImpl: (() -> Void)?
+    var dismissImpl: (() -> Void)?
 
     func show(_ state: TurnSettingsState) {
         _ = stateRef.swap(state)
@@ -282,6 +296,7 @@ func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTar
         switch target {
         case let .chat(chat):
             world.readSettings(of: chat, changed: changed)
+            world.readWorktrees(of: chat, changed: changed)
         case let .draft(row, _):
             world.readDefaultSettings {
                 world.catalogue.refreshDraftGlance(for: row)
@@ -413,15 +428,36 @@ func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTar
         entries.append(.sandbox(zh ? "沙盒隔离" : "Sandbox", state.sandboxEnabled, state.sandboxAvailable))
         entries.append(.unattended(zh ? "无人值守" : "Unattended", state.unattended))
 
+        if let worktree = state.worktree {
+            entries.append(.worktreeHeader(zh ? "工作树" : "WORKTREE"))
+            entries.append(.worktree(
+                zh ? "工作树" : "Worktree",
+                worktree.name.isEmpty ? (zh ? "工作目录" : "Checkout") : worktree.name
+            ))
+            let footer: String
+            if worktree.name.isEmpty {
+                footer = zh ? "这个分支直接在 \(worktree.repository) 里工作。" : "This branch works in \(worktree.repository)."
+            } else {
+                footer = worktree.path + "\n" + (zh
+                    ? "\(worktree.repository) 的分支 \(worktree.branch)。合并前工作目录保持不动。"
+                    : "Branch \(worktree.branch) of \(worktree.repository). The checkout is untouched until you merge.")
+            }
+            entries.append(.worktreeFooter(footer))
+        }
+
         if !target.isDraft {
             entries.append(.share(zh ? "用链接分享…" : "Share by Link…"))
             entries.append(.export(zh ? "导出…" : "Export…"))
         }
 
+        let leftNavigationButton = modal ? ItemListNavigationButton(content: .icon(.close), style: .regular, enabled: true, action: {
+            dismissImpl?()
+        }) : nil
+
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
             title: .text(zh ? "对话设置" : "Turn Settings"),
-            leftNavigationButton: nil,
+            leftNavigationButton: leftNavigationButton,
             rightNavigationButton: nil,
             backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back)
         )
@@ -435,6 +471,13 @@ func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTar
     }
 
     let controller = ItemListController(context: context, state: signal)
+    if modal {
+        controller.navigationPresentation = .modal
+        controller.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .portrait)
+    }
+    dismissImpl = { [weak controller] in
+        controller?.dismiss()
+    }
     pushImpl = { [weak controller] next in
         // A second tap before the list is there opens it once.
         if let controller, controller.navigationController?.topViewController === controller {
@@ -442,8 +485,11 @@ func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTar
         }
     }
     popImpl = { [weak controller] in
-        // Not this screen itself, when the person went back meanwhile.
-        if let controller, let navigation = controller.navigationController, navigation.topViewController !== controller {
+        // Not this screen itself, and never after this screen left the stack (e.g. modal dismissed while loading).
+        if let controller,
+           let navigation = controller.navigationController,
+           navigation.viewControllers.contains(where: { $0 === controller }),
+           navigation.topViewController !== controller {
             navigation.popViewController(animated: true)
         }
     }

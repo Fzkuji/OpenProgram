@@ -33,6 +33,7 @@ interactive (``agy`` in a terminal); a run without one says so.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -362,24 +363,146 @@ def denied_lines(denied: Any) -> list[str]:
     return lines
 
 
+def _load_peer_bus() -> Any:
+    import importlib
+    from openprogram.runtime.conversation import peer_agents
+    return getattr(peer_agents, "bus", None) or importlib.import_module(f"{peer_agents.__name__}.bus")
+
+
+def _mint_turn_bus_env(
+    env: dict[str, str],
+    *,
+    session_id: str = "",
+    branch_id: str = "",
+    turn_id: str = "",
+    job_id: str = "",
+) -> str:
+    """Populate ephemeral Unified Bus env vars for a turn subprocess; returns minted token or ''."""
+    sid = str(session_id or "").strip()
+    bid = str(branch_id or "").strip()
+    tid = str(turn_id or "").strip()
+    jid = str(job_id or "").strip()
+    req = None
+    try:
+        from openprogram.runtime.agent.turns.request import get_turn_request
+        req = get_turn_request()
+    except Exception:  # noqa: BLE001
+        req = None
+    if not sid:
+        try:
+            from openprogram.runtime.execution.run_control.binding import get_current_session_id
+            sid = str(get_current_session_id() or "").strip()
+        except Exception:  # noqa: BLE001
+            sid = ""
+    if not sid and req is not None:
+        sid = str(getattr(req, "session_id", "") or "").strip()
+    if not bid and req is not None:
+        bid = str(getattr(req, "branch_id", "") or "").strip()
+    if not tid:
+        try:
+            from openprogram.state.store import _current_turn_id
+            tid = str(_current_turn_id.get() or "").strip()
+        except Exception:  # noqa: BLE001
+            tid = ""
+    if not tid and req is not None:
+        tid = str(getattr(req, "assistant_msg_id", "") or "").strip()
+    if not jid:
+        try:
+            from openprogram.runtime.jobs.runner.shared import _current_job_id
+            jid = str(_current_job_id.get() or "").strip()
+        except Exception:  # noqa: BLE001
+            jid = ""
+    if not jid and req is not None:
+        jid = str(getattr(req, "job_id", "") or "").strip()
+    if not sid:
+        return ""
+    env["OPENPROGRAM_SESSION_ID"] = sid
+    with contextlib.suppress(Exception):
+        from openprogram.models.gateway.address import worker_base_url
+        url = str(worker_base_url() or "").strip()
+        if url:
+            env["OPENPROGRAM_URL"] = url
+    token = ""
+    try:
+        mint_fn = getattr(_load_peer_bus(), "mint_bus_token", None)
+        if callable(mint_fn):
+            token = str(mint_fn(session_id=sid, branch_id=bid, turn_id=tid, job_id=jid) or "").strip()
+    except Exception:  # noqa: BLE001
+        token = ""
+    if token:
+        env["OPENPROGRAM_BUS_TOKEN"] = token
+    return token
+
+
+def _revoke_turn_bus_token(token: str) -> None:
+    if not token:
+        return
+    with contextlib.suppress(Exception):
+        revoke_fn = getattr(_load_peer_bus(), "revoke_bus_token", None)
+        if callable(revoke_fn):
+            revoke_fn(token)
+
+
 class Run:
     """One ``agy -p`` of ``binary``: its output kept until it ends; Stop ends it."""
 
-    def __init__(self, argv: list[str], *, binary: str, cwd: str) -> None:
+    def __init__(
+        self,
+        argv: list[str],
+        *,
+        binary: str,
+        cwd: str,
+        session_id: str = "",
+        branch_id: str = "",
+        turn_id: str = "",
+        job_id: str = "",
+    ) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+        self._bus_lock = threading.Lock()
+        self._bus_token = ""
         env = child_env(binary)  # argv may start with the node.exe behind a batch file
+        self._bus_token = _mint_turn_bus_env(
+            env, session_id=session_id, branch_id=branch_id, turn_id=turn_id, job_id=job_id,
+        )
+        started = False
         try:
             self.proc = subprocess.Popen(
                 launch.start_argv(argv, env), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, **process_tree_popen_kwargs())
+            self.out: list[bytes] = []
+            self.said: deque[str] = deque(maxlen=40)
+            self._threads = [threading.Thread(target=self._read_out, daemon=True, name="agy-out"),
+                             threading.Thread(target=self._read_err, daemon=True, name="agy-err")]
+            for thread in self._threads:
+                thread.start()
+            started = True
         except (OSError, launch.CommandLineError) as exc:
             raise AgyError(**not_started("agy", exc)) from exc
-        self.out: list[bytes] = []
-        self.said: deque[str] = deque(maxlen=40)
-        self._threads = [threading.Thread(target=self._read_out, daemon=True, name="agy-out"),
-                         threading.Thread(target=self._read_err, daemon=True, name="agy-err")]
-        for thread in self._threads:
-            thread.start()
+        finally:
+            if not started:
+                self._revoke_bus_token()
+
+    def _revoke_bus_token(self) -> None:
+        lock = getattr(self, "_bus_lock", None)
+        if lock is None:
+            return
+        with lock:
+            token = self._bus_token
+            self._bus_token = ""
+        if token:
+            _revoke_turn_bus_token(token)
+
+    def __enter__(self) -> "Run":
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        try:
+            self.stop()
+        finally:
+            self._revoke_bus_token()
+
+    def __del__(self) -> None:
+        self._revoke_bus_token()
 
     def _read_out(self) -> None:
         assert self.proc.stdout is not None
@@ -394,13 +517,21 @@ class Run:
                 self.said.append(line)
 
     def poll(self) -> Optional[int]:
-        return self.proc.poll()
+        code = self.proc.poll()
+        if code is not None:
+            self._revoke_bus_token()
+        return code
 
     def wait(self, timeout: float = 10.0) -> Optional[int]:
+        exited = False
         try:
             code = self.proc.wait(timeout=timeout)
+            exited = True
         except subprocess.TimeoutExpired:
             return None
+        finally:
+            if exited:
+                self._revoke_bus_token()
         for thread in self._threads:
             thread.join(timeout=2.0)
         return code
@@ -420,12 +551,15 @@ class Run:
     def stop(self) -> None:
         """End the run: a terminate to its process group, then a kill once it outlasts
         ``STOP_GRACE_SECONDS``."""
-        if self.proc.poll() is not None:
-            return
-        self._signal(signal.SIGTERM)
-        if self.wait(STOP_GRACE_SECONDS) is None:
-            self._signal(signal.SIGKILL if sys.platform != "win32" else signal.SIGTERM)
-            self.wait(STOP_GRACE_SECONDS)
+        try:
+            if self.proc.poll() is not None:
+                return
+            self._signal(signal.SIGTERM)
+            if self.wait(STOP_GRACE_SECONDS) is None:
+                self._signal(signal.SIGKILL if sys.platform != "win32" else signal.SIGTERM)
+                self.wait(STOP_GRACE_SECONDS)
+        finally:
+            self._revoke_bus_token()
 
     def _signal(self, sig: int) -> None:
         try:

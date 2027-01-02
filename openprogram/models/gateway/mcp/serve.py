@@ -54,11 +54,15 @@ import importlib
 import inspect
 import json
 import logging
+import os
 import re
 import secrets
+import sys
+import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional, Union
+from urllib.parse import urlsplit
 
 _log = logging.getLogger(__name__)
 
@@ -256,6 +260,21 @@ class Call:
     session: str = ""
     exchange: Optional["_Exchange"] = None
     use: Optional[Use] = None
+    bus_token: str = ""
+    caller_session_id: str = ""
+
+    def __post_init__(self) -> None:
+        hdrs = getattr(self.request, "headers", None) if self.request is not None else None
+        if hdrs is not None:
+            if not self.bus_token:
+                self.bus_token = str(hdrs.get("x-openprogram-bus-token") or "").strip()
+            if not self.caller_session_id:
+                self.caller_session_id = str(hdrs.get("x-openprogram-session-id") or "").strip()
+        elif self.request is None:
+            if not self.bus_token:
+                self.bus_token = str(os.environ.get("OPENPROGRAM_BUS_TOKEN") or "").strip()
+            if not self.caller_session_id:
+                self.caller_session_id = str(os.environ.get("OPENPROGRAM_SESSION_ID") or "").strip()
 
     @property
     def headers(self) -> Any:
@@ -475,6 +494,8 @@ async def serve(request: Any, server: Server, sub: str = ""):
     exchange = _Exchange(not batch and "text/event-stream" in (request.headers.get("accept") or ""))
     agent = _agent_of(request)
     here = local(request)
+    bus_token = str(request.headers.get("x-openprogram-bus-token") or "").strip()
+    caller_sid = str(request.headers.get("x-openprogram-session-id") or "").strip()
 
     async def answer_all() -> list[dict[str, Any]]:
         out = []
@@ -488,7 +509,8 @@ async def serve(request: Any, server: Server, sub: str = ""):
             if ident is None or not isinstance(method, str) or not method:
                 continue
             call = Call(request=request, method=method, params=message.get("params") or {}, id=ident, sub=sub,
-                        agent=agent, local=here, session=session, exchange=exchange)
+                        agent=agent, local=here, session=session, exchange=exchange,
+                        bus_token=bus_token, caller_session_id=caller_sid)
             if method == "tools/call":
                 if not key_allows(request, server.name, call.tool):
                     result, error = None, rpc_error(-32602, f"the gateway key may not use the tool {call.tool} "
@@ -544,5 +566,88 @@ __all__ = [
     "Call", "CantAsk", "DEFAULT_LIMIT", "PATH", "Server", "ToolFailed", "Use", "VERSIONS", "address",
     "ask_client", "calls", "current_use", "dispatch", "failure_of", "find", "initialize", "invalid",
     "key_allows", "local", "not_found", "note_call", "register", "rpc_error", "serve", "server_version",
-    "tool_result", "version",
+    "stdio_main", "tool_result", "version",
 ]
+
+
+def _stdio_forward_headers(auth_key: str, mcp_session_id: str = "") -> dict[str, str]:
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "openprogram-mcp-stdio/1",
+        "Authorization": f"Bearer {auth_key}",
+    }
+    if mcp_session_id:
+        headers["Mcp-Session-Id"] = mcp_session_id
+    bus_token = (os.environ.get("OPENPROGRAM_BUS_TOKEN") or "").strip()
+    if bus_token:
+        headers["X-OpenProgram-Bus-Token"] = bus_token
+    session_id = (os.environ.get("OPENPROGRAM_SESSION_ID") or "").strip()
+    if session_id:
+        headers["X-OpenProgram-Session-Id"] = session_id
+    return headers
+
+
+def stdio_main(argv: Optional[list[str]] = None) -> int:
+    """Stdio JSON-RPC bridge to ``/gateway/mcp/openprogram/<server>`` on local loopback."""
+    from ..agents import local_api
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    server_name = (args[0] if args else "sessions").strip() or "sessions"
+    base = (os.environ.get("OPENPROGRAM_URL") or "").strip()
+    if not base:
+        from ..address import worker_base_url
+        base = worker_base_url()
+    url = address(base, server_name)
+    parsed = urlsplit(url)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        sys.stderr.write(f"Refused non-loopback OpenProgram MCP URL: {url}\n")
+        return 2
+    auth_key = (os.environ.get("OPENPROGRAM_MCP_KEY") or "").strip()
+    if not auth_key:
+        from ..keys import gateway_key
+        auth_key = gateway_key()
+
+    out_lock = threading.Lock()
+
+    def forward_line(raw_line: bytes) -> None:
+        try:
+            msg = json.loads(raw_line)
+        except ValueError:
+            return
+        try:
+            reply_obj = local_api.request(
+                "POST",
+                url,
+                msg,
+                headers=_stdio_forward_headers(auth_key),
+                timeout=1830.0,
+            )
+            payload = b"" if reply_obj is None else json.dumps(reply_obj, ensure_ascii=False).encode("utf-8")
+        except (local_api.NotRunning, local_api.ApiError) as exc:
+            if not isinstance(msg, dict) or msg.get("id") is None:
+                return
+            payload = json.dumps({
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": rpc_error(-32603, f"OpenProgram Worker did not answer ({url}): {exc}"),
+            }).encode("utf-8")
+        if payload.strip():
+            with out_lock:
+                sys.stdout.buffer.write(payload.strip().replace(b"\n", b" ") + b"\n")
+                sys.stdout.buffer.flush()
+
+    first = True
+    for line in sys.stdin.buffer:
+        if not line.strip():
+            continue
+        if first:
+            forward_line(line)
+            first = False
+        else:
+            threading.Thread(target=forward_line, args=(line,), daemon=True).start()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(stdio_main())

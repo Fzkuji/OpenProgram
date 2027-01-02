@@ -48,6 +48,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -105,6 +106,8 @@ DEAR_READ_SECONDS = 0.15
 BG_DEAR_STREAK = 3
 #: Maximum cooldown for a continuously-written expensive background conversation not opened here.
 BG_MAX_REST_SECONDS = 30.0
+#: Maximum cooldown for an actively viewed conversation even when its transcript is long.
+VIEWED_MAX_REST_SECONDS = 2.0
 #: How far apart an app's list is read again when only names and times in it moved: what
 #: is said is in the conversations' own files.
 LIST_SPACING_SECONDS = 5.0
@@ -184,6 +187,45 @@ def _result_key(result: dict[str, Any]) -> list[str]:
     return [result["agent"], result["source_id"]]
 
 
+def _path_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _live_file_state(path: Path) -> Optional[tuple[int, int]]:
+    """Return ``(mtime_ns, size)``, using ``fstat`` on Windows so open-handle appends show immediately."""
+    if sys.platform == "win32":
+        try:
+            with open(path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                return st.st_mtime_ns, st.st_size
+        except OSError:
+            pass
+    return _stat(path)
+
+
+_watching_lock = threading.Lock()
+_watching: frozenset[str] = frozenset()
+
+
+def watching_sessions() -> list[str]:
+    """Session ids currently held open by any local or remote transcript viewer."""
+    with _watching_lock:
+        return sorted(_watching)
+
+
+def set_watching(session_ids: Iterable[str]) -> None:
+    """Update the set of actively viewed sessions (called by ``TranscriptPublisher``)."""
+    global _watching
+    next_set = frozenset(sid for sid in session_ids if sid)
+    with _watching_lock:
+        if next_set == _watching:
+            return
+        _watching = next_set
+    asked = _asked
+    if asked is not None:
+        asked.soon(lambda: None)
+
+
 class Follower:
     """What is known of the apps' conversations between passes. ``steps`` is one pass: it reads,
     and hands out what is to be written; ``wake`` does both here."""
@@ -236,6 +278,7 @@ class Follower:
         self._took: dict[Key, float] = {}
         self._dear_streak: dict[Key, int] = {}
         self._waiting: set[Key] = set()
+        self._watching_keys: set[Key] = set()
         #: Whether the most recent ``_bring`` call crossed ``READ_CHARACTERS`` (hints ``Feed`` to GC).
         self._heavy_pass = False
         self._hot: dict[Path, Optional[tuple[int, int]]] = {}
@@ -285,7 +328,7 @@ class Follower:
         touched_now = time.monotonic()
         for looked, touched in ((self._hot, self._hot_touched_at), (self._held, self._held_touched_at)):
             for path, last in list(looked.items()):
-                now = _stat(path)
+                now = _live_file_state(path)
                 if now != last:
                     looked[path] = now
                     touched[path] = touched_now
@@ -334,7 +377,7 @@ class Follower:
             agent, kind, path = found
             if kind is not Kind.FILE:
                 return None
-            mine = self._by_file.get(agent, {}).get(path)
+            mine = self._by_file.get(agent, {}).get(_path_key(path))
             if not mine:
                 return None
             for key in mine:
@@ -351,7 +394,7 @@ class Follower:
 
     def _remember_hot(self, path: Optional[Path]) -> None:
         if path is not None and path not in self._hot:
-            stat = _stat(path)
+            stat = _live_file_state(path)
             self._hot[path] = stat
             self._hot_touched_at[path] = self._touched_at(stat)
 
@@ -378,18 +421,26 @@ class Follower:
             written = self.writer.write(batch)
 
     def steps(self, everything: bool = False, paths: Optional[Iterable[str]] = None,
-              refresh: Iterable[str] = ()) -> Steps:
+              refresh: Iterable[str] = (), *, watching: Iterable[str] = ()) -> Steps:
         """One pass; at its end the activity now when it moved on, else None.
 
         ``paths`` are the files that changed (``told``, ``hot_changed``): only the
         conversations they concern are looked at. Without them every app is listed;
         ``everything`` also checks every conversation here, changed or not. ``refresh``:
-        the conversations here somebody opened."""
+        the conversations here somebody opened. ``watching``: conversations currently
+        held open by any local or remote viewer (kept at foreground priority)."""
         wanted = set(refresh)
         priority: set[Key] = set()
         if wanted:
             priority.update(source for session_id in wanted for source in self.followed.of(session_id)
                             if source[0] in {*app_sync.APPS, CODEX})
+        watching_keys: set[Key] = set()
+        watching_set = {sid for sid in watching if sid}
+        if watching_set:
+            watching_keys.update(source for session_id in watching_set for source in self.followed.of(session_id)
+                                 if source[0] in {*app_sync.APPS, CODEX})
+        self._watching_keys = watching_keys
+        priority |= watching_keys
         if everything or paths is None:
             yield from self._look({*app_sync.APPS, CODEX}, set(), registered=True, at_once=True,
                                   everything=everything, priority=priority)
@@ -428,8 +479,9 @@ class Follower:
                     self._list_files[path] = stat
                     self._owe(agent, now, spaced=agent not in _IN_DATABASE)
             else:
-                mine = self._by_file.get(agent, {}).get(path)
-                if mine and _stat(path) is None:
+                path_key = _path_key(path)
+                mine = self._by_file.get(agent, {}).get(path_key)
+                if mine and _live_file_state(Path(path)) is None:
                     self._owe(agent, now, spaced=True)      # archived, deleted or moved in its app
                 elif mine:
                     keys |= mine
@@ -443,7 +495,7 @@ class Follower:
                               priority=priority)
         for path in unknown:
             agent = self.files.of(path)[0]
-            if agent in lists and path not in self._by_file.get(agent, {}):
+            if agent in lists and _path_key(path) not in self._by_file.get(agent, {}):
                 self._left_out.add(path)
 
     def _owe(self, agent: str, now: float, *, spaced: bool) -> None:
@@ -467,7 +519,7 @@ class Follower:
         files: dict[str, set[Key]] = {}
         for item in found:
             for path in _files(item):
-                files.setdefault(str(path), set()).add((agent, item.id))
+                files.setdefault(_path_key(path), set()).add((agent, item.id))
         self._by_file[agent] = files
         self._shows[agent], self._read_at[agent] = (frozenset(self._items[agent]), self._archived(agent)), read_at
         self._listed_at[agent] = (time.monotonic(), time.thread_time() - began)
@@ -545,7 +597,7 @@ class Follower:
                 continue
             if key[0] not in lists:
                 item.take_written()
-            if item.updated_at > cutoff or (key[0] == CLAUDE_CODE and item.id in self._busy):
+            if key in self._watching_keys or item.updated_at > cutoff or (key[0] == CLAUDE_CODE and item.id in self._busy):
                 for path in _files(item, shared=True):
                     self._remember_hot(path)
                 doing = self._doing(item)
@@ -667,7 +719,10 @@ class Follower:
             took = costs.get(key, 0.0)
             prev = self._took.get(key, 0.0)
             base = REST * min(took, prev)
-            if key in active or took < DEAR_READ_SECONDS:
+            if key in self._watching_keys:
+                self._dear_streak[key] = 0
+                rest = min(VIEWED_MAX_REST_SECONDS, base)
+            elif key in active or took < DEAR_READ_SECONDS:
                 self._dear_streak[key] = 0
                 rest = base
             else:
@@ -884,7 +939,7 @@ class _Here:
                 if turn != self._turn:
                     return {}
                 feed = self._feed = self._feed or self._make()
-            feed.tell(opened, asked)
+            feed.tell(opened, asked, watching=watching_sessions())
             return feed.next(written)
 
         return asyncio.ensure_future(asyncio.to_thread(answer))
@@ -893,7 +948,7 @@ class _Here:
         feed = self._feed
         if feed is None:
             return False
-        feed.tell(opened, asked)
+        feed.tell(opened, asked, watching=watching_sessions())
         return True
 
     def end(self) -> None:

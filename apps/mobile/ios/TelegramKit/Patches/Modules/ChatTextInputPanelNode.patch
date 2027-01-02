@@ -1,54 +1,259 @@
 The Stop icon only fades and is not scaled, as iOS 26 would leave it at the
 size of a point (ChatTextInputActionButtonsNode.patch). An agent has no Start
 button: its empty page is a new chat, begun with the first message. OpenProgram
-chats (project forums and agent chats, including New Chat tabs) keep the native
-AgentComposerToolbarView chip expanded and delegate its content and menu to
-OpenProgramTurnComposer. Nothing else differs from Telegram's files.
+chats (project forums and agent chats, including New Chat tabs) keep Telegram's
+original narrow single-line composer bar and replace the sticker/emoji accessory
+slot (AccessoryItemIconButton) with Telegram's native Settings gear icon, which
+opens TurnSettingsController as a modal sheet via OpenProgramTurnComposer.
+Nothing else differs from Telegram's files.
 
+--- a/Sources/AccessoryItemIconButton.swift
++++ b/Sources/AccessoryItemIconButton.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import AppBundle
+ import Display
+ import AsyncDisplayKit
+ import TelegramPresentationData
+@@ -12,9 +13,13 @@
+ private let accessoryButtonFont = Font.medium(14.0)
+ 
+ final class AccessoryItemIconButton: HighlightTrackingButton, GlassBackgroundView.ContentView {
++    private static let openProgramSettingsImage: UIImage? = generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Settings"), color: .white)?.withRenderingMode(.alwaysTemplate)
++
+     private var item: ChatTextInputAccessoryItem
+     private var theme: PresentationTheme
+     private var strings: PresentationStrings
++    private var openProgramSettingsEnabled: Bool
++    private var openProgramSettingsLabel: String?
+     private var width: CGFloat
+     private let iconImageView: GlassBackgroundView.ContentImageView
+     private var textView: ImmediateTextView?
+@@ -28,14 +33,16 @@
+     
+     let tintMask = UIView()
+     
+-    init(item: ChatTextInputAccessoryItem, theme: PresentationTheme, strings: PresentationStrings) {
++    init(item: ChatTextInputAccessoryItem, theme: PresentationTheme, strings: PresentationStrings, openProgramSettings: Bool = false, openProgramSettingsLabel: String? = nil) {
+         self.item = item
+         self.theme = theme
+         self.strings = strings
++        self.openProgramSettingsEnabled = openProgramSettings
++        self.openProgramSettingsLabel = openProgramSettingsLabel
+         
+         self.iconImageView = GlassBackgroundView.ContentImageView()
+         
+-        let (image, text, accessibilityLabel, alpha, _) = AccessoryItemIconButton.imageAndInsets(item: item, theme: theme, strings: strings)
++        let (image, text, accessibilityLabel, alpha, _) = AccessoryItemIconButton.imageAndInsets(item: item, theme: theme, strings: strings, openProgramSettings: openProgramSettings, openProgramSettingsLabel: openProgramSettingsLabel)
+         
+         self.width = AccessoryItemIconButton.calculateWidth(item: item, image: image, text: text, strings: strings)
+         
+@@ -51,15 +58,7 @@
+         
+         self.tintMask.addSubview(self.iconImageView.tintMask)
+         
+-        switch item {
+-        case .input, .botInput, .silentPost:
+-            self.iconImageView.isHidden = true
+-            self.iconImageView.tintMask.isHidden = true
+-            self.animationView = ComponentView<Empty>()
+-            self.tintMaskAnimationView = UIImageView()
+-        default:
+-            break
+-        }
++        self.syncIconPresentation(for: item)
+         
+         if let text {
+             if self.textView == nil {
+@@ -116,11 +115,78 @@
+         return result
+     }
+     
++    private static func usesOpenProgramSettingsIcon(item: ChatTextInputAccessoryItem, enabled: Bool) -> Bool {
++        guard enabled else {
++            return false
++        }
++        if case let .input(_, inputMode) = item {
++            switch inputMode {
++            case .stickers, .emoji:
++                return true
++            case .keyboard, .bot:
++                return false
++            }
++        }
++        return false
++    }
++
++    private func syncIconPresentation(for item: ChatTextInputAccessoryItem) {
++        let usesSettingsIcon = AccessoryItemIconButton.usesOpenProgramSettingsIcon(item: item, enabled: self.openProgramSettingsEnabled)
++        if usesSettingsIcon {
++            self.iconImageView.isHidden = false
++            self.iconImageView.tintMask.isHidden = false
++            if let animationView = self.animationView {
++                animationView.view?.removeFromSuperview()
++                self.animationView = nil
++            }
++            if let tintMaskAnimationView = self.tintMaskAnimationView {
++                tintMaskAnimationView.removeFromSuperview()
++                self.tintMaskAnimationView = nil
++            }
++            return
++        }
++        switch item {
++        case .input, .botInput, .silentPost:
++            self.iconImageView.isHidden = true
++            self.iconImageView.tintMask.isHidden = true
++            if self.animationView == nil {
++                self.animationView = ComponentView<Empty>()
++            }
++            if self.tintMaskAnimationView == nil {
++                self.tintMaskAnimationView = UIImageView()
++            }
++        default:
++            self.iconImageView.isHidden = false
++            self.iconImageView.tintMask.isHidden = false
++        }
++    }
++
++    func setOpenProgramSettings(_ enabled: Bool, label: String?) {
++        guard self.openProgramSettingsEnabled != enabled || self.openProgramSettingsLabel != label else {
++            return
++        }
++        self.openProgramSettingsEnabled = enabled
++        self.openProgramSettingsLabel = label
++        self.syncIconPresentation(for: self.item)
++        let (image, _, accessibilityLabel, alpha, _) = AccessoryItemIconButton.imageAndInsets(
++            item: self.item,
++            theme: self.theme,
++            strings: self.strings,
++            openProgramSettings: self.openProgramSettingsEnabled,
++            openProgramSettingsLabel: self.openProgramSettingsLabel
++        )
++        self.iconImageView.image = image
++        self.iconImageView.tintColor = self.theme.chat.inputPanel.inputControlColor.withAlphaComponent(1.0)
++        self.iconImageView.alpha = alpha * self.theme.chat.inputPanel.inputControlColor.alpha
++        self.iconImageView.tintMask.alpha = alpha * self.theme.chat.inputPanel.inputControlColor.alpha
++        self.accessibilityLabel = accessibilityLabel
++    }
++
+     func updateThemeAndStrings(theme: PresentationTheme, strings: PresentationStrings) {
+         self.theme = theme
+         self.strings = strings
+         
+-        let (image, text, accessibilityLabel, alpha, _) = AccessoryItemIconButton.imageAndInsets(item: item, theme: theme, strings: strings)
++        let (image, text, accessibilityLabel, alpha, _) = AccessoryItemIconButton.imageAndInsets(item: item, theme: theme, strings: strings, openProgramSettings: self.openProgramSettingsEnabled, openProgramSettingsLabel: self.openProgramSettingsLabel)
+         
+         self.width = AccessoryItemIconButton.calculateWidth(item: item, image: image, text: text, strings: strings)
+         
+@@ -132,6 +198,7 @@
+         self.iconImageView.image = image
+         self.iconImageView.tintColor = theme.chat.inputPanel.inputControlColor.withAlphaComponent(1.0)
+         self.iconImageView.alpha = alpha * theme.chat.inputPanel.inputControlColor.alpha
++        self.iconImageView.tintMask.alpha = alpha * theme.chat.inputPanel.inputControlColor.alpha
+         
+         self.accessibilityLabel = accessibilityLabel
+     }
+@@ -140,7 +207,10 @@
+         fatalError("init(coder:) has not been implemented")
+     }
+     
+-    private static func imageAndInsets(item: ChatTextInputAccessoryItem, theme: PresentationTheme, strings: PresentationStrings) -> (UIImage?, String?, String, CGFloat, UIEdgeInsets) {
++    private static func imageAndInsets(item: ChatTextInputAccessoryItem, theme: PresentationTheme, strings: PresentationStrings, openProgramSettings: Bool = false, openProgramSettingsLabel: String? = nil) -> (UIImage?, String?, String, CGFloat, UIEdgeInsets) {
++        if AccessoryItemIconButton.usesOpenProgramSettingsIcon(item: item, enabled: openProgramSettings) {
++            return (AccessoryItemIconButton.openProgramSettingsImage, nil, openProgramSettingsLabel ?? "Turn Settings", 1.0, UIEdgeInsets())
++        }
+         switch item {
+             case let .input(isEnabled, inputMode), let .botInput(isEnabled, inputMode):
+                 switch inputMode {
+@@ -191,15 +261,18 @@
+     func updateLayout(item: ChatTextInputAccessoryItem, size: CGSize) {
+         let previousItem = self.item
+         self.item = item
+-        
+-        let (updatedImage, text, accessibilityLabel, _, insets) = AccessoryItemIconButton.imageAndInsets(item: item, theme: self.theme, strings: self.strings)
++        self.syncIconPresentation(for: item)
++        
++        let (updatedImage, text, accessibilityLabel, alpha, insets) = AccessoryItemIconButton.imageAndInsets(item: item, theme: self.theme, strings: self.strings, openProgramSettings: self.openProgramSettingsEnabled, openProgramSettingsLabel: self.openProgramSettingsLabel)
+         
+         // The button is reused across values of one item kind (silent post on/off, keyboard/stickers), so the label
+         // follows the item here as the icon does.
+         self.accessibilityLabel = accessibilityLabel
+-        
+-        if let image = self.iconImageView.image {
+-            self.iconImageView.image = updatedImage
++        self.iconImageView.image = updatedImage
++        self.iconImageView.alpha = alpha * self.theme.chat.inputPanel.inputControlColor.alpha
++        self.iconImageView.tintMask.alpha = alpha * self.theme.chat.inputPanel.inputControlColor.alpha
++        
++        if let image = updatedImage {
+             
+             let bottomInset: CGFloat = 0.0
+             var imageFrame = CGRect(origin: CGPoint(x: floor((size.width - image.size.width) / 2.0), y: floor((size.height - image.size.height) / 2.0) - bottomInset), size: image.size)
 --- a/Sources/ChatTextInputPanelNode.swift
 +++ b/Sources/ChatTextInputPanelNode.swift
-@@ -364,6 +364,9 @@
-     /// The provider catalog: whether a provider's models are searched (a whole catalog, as OpenRouter's) or a short list.
-     private var agentProviders: [EngineAgentProvider]?
-     private let agentSettingsDisposable = MetaDisposable()
-+    private let openProgramTurnDisposable = MetaDisposable()
-+    private var openProgramTurnObserved = false
-+    private var openProgramChipIsMax = false
-     /// The first page of the active provider's models, for the chip's menu.
-     private var agentModels: (provider: String, page: EngineAgentModelsPage?)?
-     private let agentModelsDisposable = MetaDisposable()
-@@ -1251,6 +1254,7 @@
-     deinit {
-         self.statusDisposable.dispose()
-         self.agentSettingsDisposable.dispose()
-+        self.openProgramTurnDisposable.dispose()
-         self.agentModelsDisposable.dispose()
-         self.agentSetModelDisposable.dispose()
-         self.agentSetEffortDisposable.dispose()
-@@ -2025,11 +2029,12 @@
+@@ -609,6 +609,8 @@
+             }
+             
+             if updateAccessoryButtons {
++                let openProgramSettings = self.isOpenProgramTurnSettings(currentState)
++                let openProgramSettingsLabel = openProgramSettings ? OpenProgramTurnComposer.accessibilityLabel?() : nil
+                 var updatedButtons: [(ChatTextInputAccessoryItem, AccessoryItemIconButton)] = []
+                 for item in accessoryItems {
+                     var itemAndButton: (ChatTextInputAccessoryItem, AccessoryItemIconButton)?
+@@ -616,12 +618,13 @@
+                         if self.accessoryItemButtons[i].0.key == item.key {
+                             itemAndButton = self.accessoryItemButtons[i]
+                             itemAndButton?.0 = item
++                            itemAndButton?.1.setOpenProgramSettings(openProgramSettings, label: openProgramSettingsLabel)
+                             self.accessoryItemButtons.remove(at: i)
+                             break
+                         }
+                     }
+                     if itemAndButton == nil {
+-                        let button = AccessoryItemIconButton(item: item, theme: currentState.theme, strings: currentState.strings)
++                        let button = AccessoryItemIconButton(item: item, theme: currentState.theme, strings: currentState.strings, openProgramSettings: openProgramSettings, openProgramSettingsLabel: openProgramSettingsLabel)
+                         button.addTarget(self, action: #selector(self.accessoryItemButtonPressed(_:)), for: .touchUpInside)
+                         itemAndButton = (item, button)
+                     }
+@@ -1655,6 +1658,10 @@
+                     self.updateAccessoryIconOnceHidden(button, attempt: attempt + 1)
+                 }
+                 return
++            }
++            if let interfaceState = self.presentationInterfaceState {
++                let openProgramSettings = self.isOpenProgramTurnSettings(interfaceState)
++                button.setOpenProgramSettings(openProgramSettings, label: openProgramSettings ? OpenProgramTurnComposer.accessibilityLabel?() : nil)
+             }
+             button.updateLayout(item: current.0, size: button.bounds.size)
+         })
+@@ -2854,6 +2861,8 @@
+             updateAccessoryButtons = true
+         }
          
-         let isFirstTime = self.validLayout == nil
-         
-+        let isOpenProgram = self.isOpenProgramComposer(interfaceState)
-         let isAgentLayout = self.resolveIsAgentLayout(interfaceState)
-         self.isAgentLayout = isAgentLayout
-         let isAgentCollapsed = self.resolveIsAgentCollapsed(interfaceState)
-         self.isAgentCollapsed = isAgentCollapsed
--        self.updateAgentSettings(isAgentLayout: isAgentLayout)
-+        self.updateAgentSettings(isAgentLayout: isAgentLayout, isOpenProgram: isOpenProgram)
-         
-         let previousAdditionalSideInsets = self.validLayout?.4
-         self.validLayout = (width, leftInset, rightInset, bottomInset, additionalSideInsets, maxHeight, maxOverlayHeight, metrics, isSecondary, isMediaInputExpanded, deviceMetrics)
-@@ -2643,7 +2648,7 @@
++        let openProgramSettings = self.isOpenProgramTurnSettings(interfaceState)
++        let openProgramSettingsLabel = openProgramSettings ? OpenProgramTurnComposer.accessibilityLabel?() : nil
+         var removeAccessoryButtons: [AccessoryItemIconButton]?
+         if updateAccessoryButtons {
+             var updatedButtons: [(ChatTextInputAccessoryItem, AccessoryItemIconButton)] = []
+@@ -2868,7 +2877,7 @@
                      }
                  }
-                 
--                if isAgentLayout && interfaceState.interfaceState.editMessage == nil {
-+                if isAgentLayout && !isOpenProgram && interfaceState.interfaceState.editMessage == nil {
-                     placeholder = interfaceState.strings.Agent_InputPlaceholder
+                 if itemAndButton == nil {
+-                    let button = AccessoryItemIconButton(item: item, theme: interfaceState.theme, strings: interfaceState.strings)
++                    let button = AccessoryItemIconButton(item: item, theme: interfaceState.theme, strings: interfaceState.strings, openProgramSettings: openProgramSettings, openProgramSettingsLabel: openProgramSettingsLabel)
+                     button.addTarget(self, action: #selector(self.accessoryItemButtonPressed(_:)), for: .touchUpInside)
+                     itemAndButton = (item, button)
                  }
-                 
-@@ -5561,12 +5566,12 @@
+@@ -3879,6 +3888,7 @@
+             if accessoryItemsAlpha == 0.0 && isOnScreen {
+                 self.updateAccessoryIconOnceHidden(button, attempt: 0)
+             } else {
++                button.setOpenProgramSettings(openProgramSettings, label: openProgramSettingsLabel)
+                 button.updateLayout(item: item, size: buttonSize)
+             }
+             let buttonFrame = CGRect(origin: CGPoint(x: nextButtonTopRight.x - buttonSize.width, y: nextButtonTopRight.y + floor((minimalInputHeight - buttonSize.height) / 2.0)), size: buttonSize)
+@@ -5561,12 +5571,12 @@
              alphaTransition.setAlpha(view: self.mediaActionButtons.micButtonTintMaskView, alpha: 0.0)
              alphaTransition.setAlpha(view: self.mediaActionButtons.stopButtonIcon, alpha: 1.0)
              
@@ -63,7 +268,7 @@ OpenProgramTurnComposer. Nothing else differs from Telegram's files.
              ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButton, scale: 1.0)
              ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButtonTintMaskView, scale: 1.0)
              
-@@ -5577,7 +5582,6 @@
+@@ -5577,7 +5587,6 @@
              }
          } else {
              ComponentTransition(alphaTransition).setAlpha(view: self.mediaActionButtons.stopButtonIcon, alpha: 0.0)
@@ -71,15 +276,18 @@ OpenProgramTurnComposer. Nothing else differs from Telegram's files.
              ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButton, scale: 1.0)
              ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButtonTintMaskView, scale: 1.0)
              
-@@ -6754,7 +6758,23 @@
-         return true
+@@ -7271,6 +7280,22 @@
+         self.interfaceInteraction?.stopIncomingStreamingMessage()
      }
      
-+    private func isOpenProgramComposer(_ interfaceState: ChatPresentationInterfaceState) -> Bool {
++    private func isOpenProgramTurnSettings(_ interfaceState: ChatPresentationInterfaceState) -> Bool {
 +        if case .scheduledMessages = interfaceState.subject {
 +            return false
 +        }
 +        if case .customChatContents = interfaceState.subject {
++            return false
++        }
++        if interfaceState.interfaceState.editMessage != nil {
 +            return false
 +        }
 +        guard let peerId = interfaceState.chatLocation.peerId else {
@@ -87,162 +295,28 @@ OpenProgramTurnComposer. Nothing else differs from Telegram's files.
 +        }
 +        return OpenProgramTurnComposer.isEnabled?(peerId, interfaceState.chatLocation.threadId) == true
 +    }
-+    
-     private func resolveIsAgentCollapsed(_ interfaceState: ChatPresentationInterfaceState) -> Bool {
-+        if self.isOpenProgramComposer(interfaceState) {
-+            return false
-+        }
-         guard self.resolveIsAgentLayout(interfaceState) else {
-             return false
-         }
-@@ -6777,6 +6797,9 @@
-     }
-     
-     private func resolveIsAgentLayout(_ interfaceState: ChatPresentationInterfaceState) -> Bool {
-+        if self.isOpenProgramComposer(interfaceState) {
-+            return true
-+        }
-         guard let context = self.context, let user = interfaceState.renderedPeer?.peer as? TelegramUser, user.botInfo != nil else {
-             return false
-         }
-@@ -6789,7 +6812,21 @@
-         return isAgentBotPeer(appConfiguration: context.currentAppConfiguration.with { $0 }, peerId: user.id)
-     }
-     
--    private func updateAgentSettings(isAgentLayout: Bool) {
-+    private func updateAgentSettings(isAgentLayout: Bool, isOpenProgram: Bool) {
-+        if isOpenProgram {
-+            if !self.openProgramTurnObserved {
-+                self.openProgramTurnObserved = true
-+                self.openProgramTurnDisposable.set((OpenProgramTurnComposer.changed.signal()
-+                |> deliverOnMainQueue).startStrict(next: { [weak self] _ in
-+                    self?.requestLayout(transition: .animated(duration: 0.2, curve: .easeInOut))
-+                }))
-+            }
-+            return
-+        }
-+        if self.openProgramTurnObserved {
-+            self.openProgramTurnObserved = false
-+            self.openProgramTurnDisposable.set(nil)
-+        }
-         // The model chip runs on the agent API: while it is parked (`agentApiIsAvailable` false) there is no settings
-         // context and no chip, and the composer keeps its agent layout.
-         guard isAgentLayout, agentApiIsAvailable, let context = self.context else {
-@@ -6932,7 +6969,9 @@
-                 guard let self else {
-                     return
-                 }
--                if self.isAgentKeyMissing {
-+                if let interfaceState = self.presentationInterfaceState, self.isOpenProgramComposer(interfaceState) {
-+                    self.openAgentMenuAfterPreviousCloses(sourceView: chip)
-+                } else if self.isAgentKeyMissing {
-                     self.openAgentConnect()
-                 } else {
-                     self.openAgentMenuAfterPreviousCloses(sourceView: chip)
-@@ -6942,11 +6981,18 @@
-         transition.updateFrame(view: agentToolbarView, frame: toolbarFrame)
-         transition.updateAlpha(layer: agentToolbarView.layer, alpha: alpha)
-         agentToolbarView.isUserInteractionEnabled = alpha > 0.0
--        // Without a provider the chip adds a key; without a model yet (the settings still loading) there is no chip.
--        let isKeyMissing = self.isAgentKeyMissing
--        let modelTitle = isKeyMissing ? interfaceState.strings.Agent_ConnectModel : self.agentModelTitle
--        let effortTitle = !isKeyMissing && self.agentEffortSupported ? AgentComposerEffort(self.agentEffort, strings: interfaceState.strings).title : ""
--        agentToolbarView.update(size: toolbarFrame.size, theme: interfaceState.theme, glassTintColor: glassTintColor, modelTitle: modelTitle ?? "", effortTitle: effortTitle, isMax: !isKeyMissing && self.isAgentEffortMax, isChipHidden: isCollapsed || modelTitle == nil, isAttachmentEnabled: isEnabled, transition: toolbarTransition)
-+        if self.isOpenProgramComposer(interfaceState), let peerId = interfaceState.chatLocation.peerId, let chip = OpenProgramTurnComposer.chip?(peerId, interfaceState.chatLocation.threadId) {
-+            self.openProgramChipIsMax = chip.isMax
-+            agentToolbarView.chip.button.accessibilityLabel = chip.accessibilityLabel
-+            agentToolbarView.update(size: toolbarFrame.size, theme: interfaceState.theme, glassTintColor: glassTintColor, modelTitle: chip.modelTitle, effortTitle: chip.effortTitle, isMax: chip.isMax, isChipHidden: isCollapsed || chip.modelTitle.isEmpty, isAttachmentEnabled: isEnabled, transition: toolbarTransition)
-+        } else {
-+            self.openProgramChipIsMax = false
-+            // Without a provider the chip adds a key; without a model yet (the settings still loading) there is no chip.
-+            let isKeyMissing = self.isAgentKeyMissing
-+            let modelTitle = isKeyMissing ? interfaceState.strings.Agent_ConnectModel : self.agentModelTitle
-+            let effortTitle = !isKeyMissing && self.agentEffortSupported ? AgentComposerEffort(self.agentEffort, strings: interfaceState.strings).title : ""
-+            agentToolbarView.update(size: toolbarFrame.size, theme: interfaceState.theme, glassTintColor: glassTintColor, modelTitle: modelTitle ?? "", effortTitle: effortTitle, isMax: !isKeyMissing && self.isAgentEffortMax, isChipHidden: isCollapsed || modelTitle == nil, isAttachmentEnabled: isEnabled, transition: toolbarTransition)
-+        }
-     }
-     
-     /// Picks a model: the chip is laid out at it before the menu starts closing (the closing morph shrinks back into
-@@ -7023,6 +7069,43 @@
-     }
-     
-     private func openAgentMenu(sourceView: UIView) {
-+        if let interfaceState = self.presentationInterfaceState, self.isOpenProgramComposer(interfaceState), let context = self.context, let peerId = interfaceState.chatLocation.peerId {
-+            let dismissDelay: () -> Double = { [weak self] in
-+                return self?.agentMenuCooldown.dismissDelay ?? 0.0
-+            }
-+            guard let controller = OpenProgramTurnComposer.makeMenu?(context, peerId, interfaceState.chatLocation.threadId, sourceView, dismissDelay, { [weak self] in
-+                self?.requestLayout(transition: .immediate)
-+            }) else {
-+                return
-+            }
-+            let wasTextFocused = self.isFocused
-+            self.agentMenuId += 1
-+            let menuId = self.agentMenuId
-+            self.agentMenuController = controller
-+            if !self.isAgentMenuActive {
-+                self.isAgentMenuActive = true
-+                self.requestLayout(transition: .immediate)
-+            }
-+            self.agentMenuCooldown.markOpened()
-+            let previousWillDismiss = controller.willDismiss
-+            controller.willDismiss = { [weak self] in
-+                previousWillDismiss?()
-+                guard let self else {
-+                    return
-+                }
-+                if wasTextFocused && !self.isFocused {
-+                    self.ensureFocused()
-+                }
-+            }
-+            let previousDismissed = controller.dismissed
-+            controller.dismissed = { [weak self, weak controller] in
-+                previousDismissed?()
-+                self?.restoreAgentGlassStretch(menuId: menuId, controller: controller)
-+                self?.agentMenuStartedFolding(menuId: menuId)
-+            }
-+            self.interfaceInteraction?.presentGlobalOverlayController(controller, nil)
-+            return
-+        }
-         guard let context = self.context, let currentModelId = self.agentModelId else {
-             return
-         }
-@@ -7119,7 +7202,7 @@
-     /// goes.
-     private func agentMenuStartedFolding(menuId: Int) {
-         Queue.mainQueue().after(0.27, { [weak self] in
--            guard let self, self.agentMenuId == menuId, self.isAgentLayout, self.isAgentEffortMax else {
-+            guard let self, self.agentMenuId == menuId, self.isAgentLayout, (self.openProgramChipIsMax || self.isAgentEffortMax) else {
-                 return
-             }
-             self.rippleAroundAgentField()
---- a/Sources/AgentComposerToolbarView.swift
-+++ b/Sources/AgentComposerToolbarView.swift
-@@ -72,12 +72,12 @@
-             self.action?(self)
-         }
- 
--        func update(model: String, effort: String, isMax: Bool, theme: PresentationTheme, height: CGFloat) -> CGSize {
-+        func update(model: String, effort: String, isMax: Bool, theme: PresentationTheme, height: CGFloat, maxWidth: CGFloat = 224.0) -> CGSize {
-             let sideInset: CGFloat = 12.0
-             let isDark = theme.overallDarkAppearance
- 
-             // A long model name ("Llama 3.3 Nemotron Super 49B") is cut short, never the effort after it.
--            let maxTextWidth: CGFloat = 200.0
-+            let maxTextWidth: CGFloat = max(72.0, min(200.0, maxWidth - sideInset * 2.0))
- 
-             // A model without effort shows its name alone.
-             var effortSize = CGSize()
-@@ -217,7 +217,8 @@
-         }
-         self.attachmentIconView.alpha = isAttachmentEnabled ? 1.0 : 0.4
- 
--        let chipSize = self.chip.update(model: modelTitle, effort: effortTitle, isMax: isMax, theme: theme, height: chipHeight)
-+        let availableChipWidth = max(96.0, size.width - 45.3 - 96.0)
-+        let chipSize = self.chip.update(model: modelTitle, effort: effortTitle, isMax: isMax, theme: theme, height: chipHeight, maxWidth: availableChipWidth)
-         let chipFrame = CGRect(origin: CGPoint(x: 45.3, y: floorToScreenPixels((size.height - chipHeight) * 0.5)), size: chipSize)
-         transition.updateFrame(view: self.chip, frame: chipFrame)
-         transition.updateFrame(view: self.chip.button, frame: chipFrame)
++
+     @objc func accessoryItemButtonPressed(_ button: UIView) {
+         for (item, currentButton) in self.accessoryItemButtons {
+             if currentButton === button {
+@@ -7286,7 +7311,16 @@
+                                 })
+                             }
+                         case .stickers, .emoji:
+-                            if isEnabled {
++                            if case .input = item,
++                               let interfaceState = self.presentationInterfaceState,
++                               self.isOpenProgramTurnSettings(interfaceState),
++                               let context = self.context,
++                               let peerId = interfaceState.chatLocation.peerId {
++                                if self.isFocused {
++                                    self.view.window?.endEditing(true)
++                                }
++                                OpenProgramTurnComposer.openSettings?(context, peerId, interfaceState.chatLocation.threadId, self.interfaceInteraction?.getNavigationController())
++                            } else if isEnabled {
+                                 self.interfaceInteraction?.openStickers()
+                             } else {
+                                 self.interfaceInteraction?.displayRestrictedInfo(.stickers, .tooltip)
 --- a/Sources/ChatBotStartButton.swift
 +++ b/Sources/ChatBotStartButton.swift
 @@ -22,7 +22,8 @@

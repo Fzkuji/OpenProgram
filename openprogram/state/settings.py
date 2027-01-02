@@ -1882,6 +1882,19 @@ SETTINGS: list[SettingSpec] = [
                 "仍可用 `openprogram sessions import` 手动导入。",
     ),
     SettingSpec(
+        key="bus.expose_to_harnesses", path=("bus", "expose_to_harnesses"),
+        group="Harnesses", label="Expose session collaboration bus tools to external harnesses", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        label_zh="向外部 Agent 提供跨会话协作工具",
+        help="On by default. Exposes OpenProgram's cross-session collaboration tools (list_agents, "
+             "send_message, read_conversation, agent, close_agent, manage_session) on the per-turn "
+             "conversation MCP server given to external harnesses such as Codex, Claude Code, Gemini CLI, "
+             "DeepSeek Harness, Hermes, and ACP agents. Turn off to limit external harnesses to base project tools.",
+        help_zh="默认开启。通过每轮对话的 MCP 服务器向 Codex、Claude Code、Gemini CLI、DeepSeek Harness、"
+                "Hermes 和 ACP Agent 等外部执行引擎提供跨会话协作工具（list_agents、send_message、"
+                "read_conversation、agent、close_agent、manage_session）。关闭后仅向外部引擎提供基础项目工具。",
+    ),
+    SettingSpec(
         key="security.injection_keywords_escalate", path=("security", "injection_keywords_escalate"),
         group="Security", label="Treat injection-like wording as suspicious", widget="toggle",
         apply=APPLY_LIVE, default=False,
@@ -2698,6 +2711,13 @@ def setting_value(key: str) -> Any:
     if spec.widget == "enum" and spec.choices is not None and value not in spec.choices():
         return default
     return value
+
+
+def get_setting(key: str, default: Any = None) -> Any:
+    """Return one setting's validated value, or ``default`` when ``key`` is unknown."""
+    if key not in _BY_KEY:
+        return default
+    return setting_value(key)
 
 
 def setting_default(key: str) -> Any:

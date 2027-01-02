@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
 import time
 import zlib
@@ -147,6 +148,14 @@ def _view_session(view_key: str) -> str:
     return view_key.split(SUB_AGENT_KEY, 1)[0]
 
 
+def _notify_external_watching(session_ids: frozenset[str]) -> None:
+    """Keep external_import live follower aware of actively viewed sessions without importing it."""
+    follower = sys.modules.get("openprogram.state.store.session.external_import.live")
+    setter = getattr(follower, "set_watching", None) if follower is not None else None
+    if callable(setter):
+        setter(session_ids)
+
+
 class TranscriptPublisher:
     def __init__(self, send: Callable[[Any, str], bool]) -> None:
         self._send = send
@@ -196,6 +205,7 @@ class TranscriptPublisher:
         """Join ``ws`` to a view. Runs on the event loop, before the read captures."""
         key = view or session_id
         closed: str | None = None
+        watching: frozenset[str] | None = None
         with self._lock:
             held = getattr(ws, "_transcript_views", None)
             if held is None:
@@ -204,12 +214,18 @@ class TranscriptPublisher:
             if key not in held:
                 turn_index.pin_view(key)
                 self._holders.setdefault(key, set()).add(ws)
+                was_new = session_id not in self._sessions
                 self._sessions.setdefault(session_id, set()).add(key)
+                if was_new:
+                    watching = frozenset(self._sessions)
             held[key] = session_id
             held.move_to_end(key)
             if len(held) > MAX_SOCKET_VIEWS:
                 closed = next(iter(held))
-                self._release_locked(ws, closed)
+                if self._release_locked(ws, closed):
+                    watching = frozenset(self._sessions)
+        if watching is not None:
+            _notify_external_watching(watching)
         if closed is not None:
             self._send(ws, _dumps({"type": "view_closed", "data": {"session_id": _view_session(closed), "view": closed}}))
 
@@ -261,22 +277,37 @@ class TranscriptPublisher:
                 return
         watched.close()
 
-    def close_view(self, ws: Any, view: str) -> None:
+    def held_session_ids(self) -> frozenset[str]:
         with self._lock:
-            self._release_locked(ws, view)
+            return frozenset(self._sessions)
+
+    def close_view(self, ws: Any, view: str) -> None:
+        watching: frozenset[str] | None = None
+        with self._lock:
+            if self._release_locked(ws, view):
+                watching = frozenset(self._sessions)
+        if watching is not None:
+            _notify_external_watching(watching)
 
     def release(self, ws: Any) -> None:
         """A socket stopped: everything it held is free."""
+        watching: frozenset[str] | None = None
         with self._lock:
+            removed = False
             for view in list(getattr(ws, "_transcript_views", None) or ()):
-                self._release_locked(ws, view)
+                removed = self._release_locked(ws, view) or removed
+            if removed:
+                watching = frozenset(self._sessions)
+        if watching is not None:
+            _notify_external_watching(watching)
 
-    def _release_locked(self, ws: Any, view: str) -> None:
+    def _release_locked(self, ws: Any, view: str) -> bool:
         held = getattr(ws, "_transcript_views", None)
         if not held or view not in held:
-            return
+            return False
         session_id = held.pop(view)
         turn_index.unpin_view(view)
+        session_removed = False
         holders = self._holders.get(view)
         if holders is not None:
             holders.discard(ws)
@@ -291,8 +322,10 @@ class TranscriptPublisher:
                     if not views:
                         del self._sessions[session_id]
                         self._looked.pop(session_id, None)
+                        session_removed = True
                         if (watched := self._watched.pop(session_id, None)) is not None:
                             watched.close()
+        return session_removed
 
     def _view_keys(self, session_id: str) -> list[str]:
         with self._lock:
@@ -325,6 +358,7 @@ class TranscriptPublisher:
             for watched in self._watched.values():
                 watched.close()
             self._watched.clear()
+        _notify_external_watching(frozenset())
 
     def _run(self) -> None:
         while not self._stopping.is_set():
@@ -1026,6 +1060,10 @@ def read_for_holder(db: Any, view_key: str, view: TranscriptView, read: Callable
 def close_view(ws: Any, view: str) -> None:
     if _publisher is not None:
         _publisher.close_view(ws, view)
+
+
+def held_sessions() -> frozenset[str]:
+    return _publisher.held_session_ids() if _publisher is not None else frozenset()
 
 
 def release(ws: Any) -> None:

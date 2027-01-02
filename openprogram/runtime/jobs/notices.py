@@ -903,9 +903,46 @@ def notice_items(jobs: list[Job]) -> list[dict[str, Any]]:
     return items
 
 
-def notice_text(jobs: list[Job]) -> str:
+def _recipient_uses_external_harness(session_id: Optional[str]) -> bool:
+    """Whether ``session_id`` runs on an external harness (without importing ``runtime.conversation``)."""
+    if not session_id:
+        return False
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.harness_link import is_harness_provider
+        from openprogram.state.store.session.branch_config import config_for_branch
+
+        row = default_db().get_session(session_id)
+        if not isinstance(row, dict) or not row:
+            return False
+        cfg = config_for_branch(row, row.get("active_branch_id"))
+        harness = str(cfg.get("harness") or row.get("harness") or "").strip().lower().replace("_", "-")
+        if harness and harness not in {"openprogram", "native", "default"}:
+            return True
+        provider = str(cfg.get("provider_override") or row.get("provider_override") or "").strip()
+        if provider:
+            return bool(provider.endswith("-harness") or is_harness_provider(provider))
+        model = str(cfg.get("model_override") or row.get("model_override") or "").strip()
+        if "/" in model:
+            model_prov = model.partition("/")[0]
+            return bool(model_prov.endswith("-harness") or is_harness_provider(model_prov))
+        if isinstance(row.get("imported_from"), dict):
+            return False
+        source = str(row.get("source") or "").strip().lower().replace("_", "-")
+        return source in {
+            "codex", "claude-code", "antigravity", "cursor",
+            "gemini-cli", "deepseek-harness", "hermes",
+        }
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def notice_text(jobs: list[Job], *, deliver_session: Optional[str] = None) -> str:
     """The automated notice for one or more finished jobs."""
     from openprogram.runtime.jobs.agent_result import render
+    recipient_sid = deliver_session or (deliver_session_of(jobs[0]) if jobs else None)
+    external_recipient = _recipient_uses_external_harness(recipient_sid)
+    from_arg = f', from_session="{recipient_sid}"' if recipient_sid else ""
     many = len(jobs) > 1
     returned = all(_kind(j) == "returned" for j in jobs)
     if returned:
@@ -921,13 +958,22 @@ def notice_text(jobs: list[Job]) -> str:
     else:
         head = ("Background agents you started have finished." if many
                 else "A background agent you started has finished.")
-    lines = [head + " This is an automated notice, not a message from the user."]
+    first = head + " This is an automated notice, not a message from the user."
+    if external_recipient and recipient_sid:
+        first += f" [OpenProgram session_id={recipient_sid}]"
+    lines = [first]
     for job in jobs:
         kind, address = _kind(job), _address(job)
         lines.append("")
         lines.append(_first_line(job))
         if kind == "returned":
-            lines.append("It was not read and waits no longer. When the reason no longer holds, send it again with send_message.")
+            if external_recipient:
+                lines.append(
+                    "It was not read and waits no longer. When the reason no longer holds, "
+                    f"send it again with send_message (or openprogram-sessions MCP send_message(to=\"{address}\"{from_arg}))."
+                )
+            else:
+                lines.append("It was not read and waits no longer. When the reason no longer holds, send it again with send_message.")
             if detail := (job.error or "").removeprefix(not_delivered(agent_name(job), job.reason_code or "")[0]).strip():
                 lines.append(f"Details: {detail}")
             lines.append("The message:")
@@ -938,19 +984,40 @@ def notice_text(jobs: list[Job]) -> str:
         if kind == "idle":
             lines.append("Its latest reply:")
             lines.append(shorten(job.result_text, _REPLY_CHARS + 1, fold_whitespace=False) or "(no text)")
-            lines.append(f"To continue with it, use send_message(to=\"{address}\").")
+            if external_recipient:
+                lines.append(
+                    f"To continue with it, use send_message(to=\"{address}\") "
+                    f"(or openprogram-sessions MCP send_message(to=\"{address}\"{from_arg}))."
+                )
+            else:
+                lines.append(f"To continue with it, use send_message(to=\"{address}\").")
             continue
         task = (job.prompt or job.description or "").strip()
         if task:
             lines.append(f"Task: {task[:500]}")
         if kind == "stalled":
-            lines.append(render(job, stalled=True, body=(
-                "(no reply yet) Wait for it, steer it with send_message, or stop it "
-                f"with close_agent(\"{job.id}\").")))
+            if external_recipient:
+                stalled_hint = (
+                    f"(no reply yet) Wait for it, steer it with send_message(to=\"{address}\", steer=True) "
+                    f"(or openprogram-sessions MCP send_message(to=\"{address}\"{from_arg}, steer=True)), "
+                    f"or stop it with close_agent(\"{job.id}\") / stop_session."
+                )
+            else:
+                stalled_hint = (
+                    "(no reply yet) Wait for it, steer it with send_message, or stop it "
+                    f"with close_agent(\"{job.id}\")."
+                )
+            lines.append(render(job, stalled=True, body=stalled_hint))
             continue
         if stopped_by_user(job) or stopped_by_limit(job):
             # No result is coming; whatever it wrote stays on its branch.
-            lines.append(render(job, body=f"(no reply) Its work so far: read_conversation(\"{job.id}\")."))
+            read_hint = (
+                f"(no reply) Its work so far: read_conversation(\"{job.id}\") "
+                f"(or openprogram-sessions MCP read_session(session=\"{job.parent_session_id}\"))."
+                if external_recipient
+                else f"(no reply) Its work so far: read_conversation(\"{job.id}\")."
+            )
+            lines.append(render(job, body=read_hint))
             continue
         if kind == "report" and not _card_leaves_result_to_notice(job):
             # A card written before results moved into the notice renders
@@ -960,11 +1027,23 @@ def notice_text(jobs: list[Job]) -> str:
             # Its card stays as it was written (the caller's prompt only
             # grows by appending), so the result travels here.
             lines.append(render(job))
-            lines.append(f"Its steps: read_conversation(\"{job.id}\").")
+            if external_recipient:
+                lines.append(
+                    f"Its steps: read_conversation(\"{job.id}\") "
+                    f"(or openprogram-sessions MCP read_session(session=\"{job.parent_session_id}\"))."
+                )
+            else:
+                lines.append(f"Its steps: read_conversation(\"{job.id}\").")
         else:
             lines.append(f"Reply from branch {address}:")
             lines.append(render(job))
-            lines.append(f"To continue with it, use send_message(to=\"{address}\").")
+            if external_recipient:
+                lines.append(
+                    f"To continue with it, use send_message(to=\"{address}\") "
+                    f"(or openprogram-sessions MCP send_message(to=\"{address}\"{from_arg}))."
+                )
+            else:
+                lines.append(f"To continue with it, use send_message(to=\"{address}\").")
     lines.append("")
     lines.append(
         "Carry on with the user's request from here: send it again, reach the agent another way, or tell the user "

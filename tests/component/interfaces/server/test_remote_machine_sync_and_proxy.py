@@ -1025,3 +1025,175 @@ async def test_mark_sessions_read_partitions_remote_machines_without_creating_lo
     finally:
         forward.invalidate_local_cache()
         db.close()
+
+
+@pytest.mark.anyio
+async def test_upstream_drop_emits_transcript_gap_and_close_view_clears_lease(clean_remote_state, monkeypatch):
+    links._store("studio", "sessions", [
+        {"id": "s-a", "title": "A"},
+        {"id": "s-b", "title": "B"},
+    ])
+    monkeypatch.setattr(forward, "_is_local", lambda _sid: False)
+
+    page = _FakeWs()
+    upstream = forward.Upstream(page, "studio")
+    sock = _FakeSocket([])
+    upstream.socket = sock
+
+    # Relay session_loaded for s-a and session_history_page for s-b, then close_view for s-b.
+    await upstream._relay(json.dumps({"type": "session_loaded", "data": {"id": "s-a"}}))
+    await upstream._relay(json.dumps({"type": "session_history_page", "data": {"id": "s-b"}}))
+    assert upstream.held_views == {"s-a", "s-b"}
+    assert upstream.desired_sessions == {"s-a", "s-b"}
+
+    upstream.held_views.discard("s-b")
+    upstream.desired_sessions.discard("s-b")
+    page.sent.clear()
+
+    # Simulate unexpected EOF in _read().
+    await upstream._read()
+    await asyncio.sleep(0)
+    assert [frame for frame in page.sent] == [{"type": "transcript_gap", "data": {"session_id": "s-a", "reset": True}}]
+    assert upstream.socket is None
+    assert upstream.held_views == set()
+
+    # Disposing via release(page) does NOT emit transcript_gap.
+    page.sent.clear()
+    page._remote_upstreams = {"studio": upstream}
+    upstream.socket = _FakeSocket([])
+    await forward.release(page)
+    await asyncio.sleep(0)
+    assert page.sent == []
+    assert upstream not in forward._active_by_machine.get("studio", set())
+
+
+@pytest.mark.anyio
+async def test_on_machine_reconnected_recovers_stale_and_dead_upstreams(clean_remote_state, monkeypatch):
+    import time
+
+    links._store("studio", "sessions", [
+        {"id": "s-stale", "title": "Stale"},
+        {"id": "s-dead", "title": "Dead"},
+    ])
+    monkeypatch.setattr(forward, "_is_local", lambda _sid: False)
+
+    class _ClosableSocket(_FakeSocket):
+        def __init__(self):
+            super().__init__([])
+            self.closed = False
+
+        async def close(self):
+            self.closed = True
+
+    page_stale = _FakeWs()
+    u_stale = forward.Upstream(page_stale, "studio")
+    sock_stale = _ClosableSocket()
+    u_stale.socket = sock_stale
+    u_stale.opened_at = time.monotonic() - 10.0
+    u_stale.desired_sessions.add("s-stale")
+    u_stale.held_views.add("s-stale")
+
+    page_dead = _FakeWs()
+    u_dead = forward.Upstream(page_dead, "studio")
+    u_dead.socket = None
+    u_dead.desired_sessions.add("s-dead")
+
+    try:
+        await forward.on_machine_reconnected("studio")
+        await asyncio.sleep(0)
+        assert sock_stale.closed is True
+        assert u_stale.socket is None
+        assert page_stale.sent == [{"type": "transcript_gap", "data": {"session_id": "s-stale", "reset": True}}]
+        assert page_dead.sent == [{"type": "transcript_gap", "data": {"session_id": "s-dead", "reset": True}}]
+    finally:
+        await u_stale.close(dispose=True)
+        await u_dead.close(dispose=True)
+
+
+@pytest.mark.anyio
+async def test_forward_stamps_history_version_3_and_scopes_shown_forwarding(clean_remote_state, monkeypatch):
+    machines.save_machine({"name": "Studio", "connection": {
+        "kind": "openprogram", "url": "https://studio.example.ts.net", "routes": [],
+        "token": "opd1.0123456789abcdef.secret", "device_id": "0123456789abcdef"}})
+    links._store("studio", "sessions", [
+        {"id": "s-r1", "title": "Remote 1"},
+        {"id": "s-r2", "title": "Remote 2"},
+    ])
+    monkeypatch.setattr(forward, "_is_local", lambda _sid: False)
+
+    sent_over_wire: list[dict] = []
+    closed_ev = asyncio.Event()
+
+    class _WireSocket:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await closed_ev.wait()
+            raise StopAsyncIteration
+
+        async def send(self, text: str):
+            sent_over_wire.append(json.loads(text))
+
+        async def close(self):
+            closed_ev.set()
+
+    wire = _WireSocket()
+
+    async def fake_open_best_socket(_routes, _token, **_kwargs):
+        return "https://studio.example.ts.net", wire
+
+    monkeypatch.setattr(links, "open_best_socket", fake_open_best_socket)
+
+    page = _FakeWs()
+    page._history_protocol = 3
+    page.text_sessions = frozenset({"s-local-only", "s-r1"})
+    try:
+        assert await forward.forward(page, {"action": "load_session", "session_id": "s-r1"}) is True
+        # _open() sent list_sessions with history_version=3 and scoped shown=["s-r1"] (not s-local-only).
+        assert sent_over_wire[0] == {
+            "action": "list_sessions", "local_only": True, "limit": 1,
+            "history_version": 3, "shown": ["s-r1"],
+        }
+        # load_session itself also carries history_version=3 and scoped shown=["s-r1"].
+        assert sent_over_wire[1]["action"] == "load_session"
+        assert sent_over_wire[1]["history_version"] == 3
+        assert sent_over_wire[1]["shown"] == ["s-r1"]
+
+        # Changing page.text_sessions triggers sync_shown with the remote subset only.
+        page.text_sessions = frozenset({"s-local-only", "s-r1", "s-r2"})
+        forward.sync_shown(page, page.text_sessions)
+        await asyncio.sleep(0.01)
+        assert sent_over_wire[-1] == {
+            "action": "list_sessions", "local_only": True, "limit": 1, "shown": ["s-r1", "s-r2"],
+        }
+
+        # Closing view clears desired_sessions.
+        assert await forward.forward(page, {"action": "close_view", "session_id": "s-r1", "view": "s-r1"}) is True
+        assert "s-r1" not in page._remote_upstreams["studio"].desired_sessions
+    finally:
+        await forward.release(page)
+
+
+@pytest.mark.anyio
+async def test_queued_websocket_include_text_of_unblocks_new_session():
+    from openprogram.interfaces.server.ws_delivery import QueuedWebSocket, prepare_frame
+
+    class _DummyRaw:
+        async def send_text(self, _text: str):
+            pass
+
+    ws = QueuedWebSocket(_DummyRaw(), asyncio.get_running_loop())
+    ws.take_text_of(["s-existing"])
+    text_frame = prepare_frame({
+        "type": "chat_response",
+        "data": {"type": "stream_event", "session_id": "s-new", "msg_id": "m1", "event": {"type": "text", "text": "hi"}},
+    })
+    assert ws._withholds(text_frame) is True
+    assert "s-new" in ws._withheld
+
+    ws.include_text_of("s-new")
+    assert ws.text_sessions == frozenset({"s-existing", "s-new"})
+    assert "s-new" not in ws._withheld
+    assert ws._withholds(text_frame) is False
+

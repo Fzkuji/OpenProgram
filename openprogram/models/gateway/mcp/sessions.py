@@ -1,4 +1,4 @@
-"""OpenProgram Sessions: what was said in every session, as an MCP server.
+"""OpenProgram Sessions & Collaboration Bus: sessions and rooms as an MCP server.
 
 After yetone/magpie ``internal/gateway/sessions_mcp.go``
 (``sessionsMCPCall``, ``sessionsMCPTools``, ``sessionsSearch``,
@@ -6,22 +6,15 @@ After yetone/magpie ``internal/gateway/sessions_mcp.go``
 (``SaidText``, ``SessionText``, ``partText``, ``textNear``, ``textChars``)
 (MIT License, Copyright (c) yetone).
 
-Served at ``/gateway/mcp/openprogram/sessions`` (``mcp_serve.py``):
-``search_sessions`` and ``read_session``, so an agent finds what was said
-in any session on this computer, its own or another agent's, and reads it.
-The sessions are OpenProgram's session store (``state/store/session``):
-its own chats and the outside agents' sessions it imports (Claude Code,
-Codex and the others ``external_import`` reads, as Settings imports them).
-A session is named ``<agent>:<id>``: the agent an imported session came
-from, ``openprogram`` for OpenProgram's own. What was said is the user's
-other conversations, so only an agent on this computer reads it.
+Served at ``/gateway/mcp/openprogram/sessions`` (``mcp_serve.py``) and over
+stdio via ``python -m openprogram.models.gateway.mcp.serve sessions``.
 """
 from __future__ import annotations
 
 import asyncio
 import re
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from . import serve as mcp_serve
 from .. import own_mcp_port
@@ -33,18 +26,31 @@ TITLE = "OpenProgram Sessions"
 SEARCH_TOOL = "search_sessions"
 READ_TOOL = "read_session"
 LIST_TOOL = "list_sessions"
+SEND_MESSAGE_TOOL = "send_message"
 SEND_TOOL = "send_to_session"
 CREATE_TOOL = "create_session"
 MANAGE_TOOL = "manage_session"
 STOP_TOOL = "stop_session"
+ROOM_MANAGE_TOOL = "room_manage"
+BOARD_POST_TOOL = "board_post"
+BOARD_READ_TOOL = "board_read"
+WORK_ITEM_TOOL = "work_item"
+ROOM_TOOLS = (
+    ROOM_MANAGE_TOOL,
+    BOARD_POST_TOOL,
+    BOARD_READ_TOOL,
+    WORK_ITEM_TOOL,
+)
 TOOLS = (
     SEARCH_TOOL,
     READ_TOOL,
     LIST_TOOL,
+    SEND_MESSAGE_TOOL,
     SEND_TOOL,
     CREATE_TOOL,
     MANAGE_TOOL,
     STOP_TOOL,
+    *ROOM_TOOLS,
 )
 #: How much of a session a read gives when not told, and the most it gives
 #: (magpie ``TextReadChars``, ``TextReadMost``).
@@ -57,10 +63,82 @@ TOOL_CHARS = 400
 LEAD = 3
 #: The agent OpenProgram's own sessions are named by.
 OWN = "openprogram"
+ROOMS_UNREGISTERED_TEXT = "Rooms service not yet registered"
+
+
+def _send_schema(*, default_wait: bool, require_session_key: bool) -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "to": {
+            "type": "string",
+            "description": (
+                "Target session id, SID:HEAD branch, @role, <room>:@<role>, "
+                "<machine>:<session_id>, agent:id, or exact title"
+            ),
+        },
+        "session": {
+            "type": "string",
+            "description": "Alias for `to` (target session id, agent:id, or exact title)",
+        },
+        "message": {
+            "type": "string",
+            "description": "Message to deliver (may be empty when notify_when_idle=true)",
+        },
+        "from_session": {
+            "type": "string",
+            "default": "",
+            "description": "Caller session id or title for attribution, cycle checks, and reply wakeup",
+        },
+        "bus_token": {
+            "type": "string",
+            "default": "",
+            "description": "Ephemeral turn bus token binding the caller identity",
+        },
+        "wait_for_reply": {
+            "type": "boolean",
+            "default": default_wait,
+            "description": "Block up to timeout_seconds and return the target's reply inline",
+        },
+        "wait": {
+            "type": "boolean",
+            "default": default_wait,
+            "description": "Alias for wait_for_reply",
+        },
+        "notify_when_idle": {
+            "type": "boolean",
+            "default": False,
+            "description": "Receive one wakeup notice with the latest reply when a busy target goes idle",
+        },
+        "steer": {
+            "type": "boolean",
+            "default": False,
+            "description": "Inject mid-turn if busy on a steerable engine instead of queueing in inbox",
+        },
+        "timeout_seconds": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1800,
+            "default": 180.0,
+            "description": "Maximum seconds to wait when wait_for_reply/wait is true",
+        },
+        "cwd": {
+            "type": "string",
+            "default": "",
+            "description": "Caller working directory for external thread auto-binding",
+        },
+        "external_thread_id": {
+            "type": "string",
+            "default": "",
+            "description": "Caller external harness thread id for external thread auto-binding",
+        },
+    }
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if require_session_key:
+        schema["required"] = ["session", "message"]
+    return schema
 
 
 def tools() -> list[dict[str, Any]]:
-    """The tools as ``tools/list`` gives them (magpie ``sessionsMCPTools``)."""
+    """The tools as ``tools/list`` gives them."""
     return [
         {"name": SEARCH_TOOL, "title": "Search sessions",
          "description": "Searches what was said (the user's prompts and the agents' replies) in the sessions on this "
@@ -75,18 +153,22 @@ def tools() -> list[dict[str, Any]]:
              "required": ["query"]},
          "annotations": {"readOnlyHint": True, "openWorldHint": False}},
         {"name": READ_TOOL, "title": "Read session",
-         "description": "Reads a session's conversation as text: the prompts, the replies, and the tools called, "
-                        "shortened. With find, it starts a few messages before where those words were said; from "
-                        "goes on where the last read ended; full gives each message and tool call whole, where a "
-                        f"read otherwise cuts a message at {PART_MAX} characters.",
+         "description": "Reads a session's conversation or execution_id output as text: the prompts, the replies, and "
+                        "the tools called, shortened. With find, it starts a few messages before where those words "
+                        "were said; from goes on where the last read ended; full gives each message and tool call "
+                        f"whole, where a read otherwise cuts a message at {PART_MAX} characters.",
          "inputSchema": {"type": "object", "properties": {
-             "session": {"type": "string", "description": "The session, as " + SEARCH_TOOL + " names it (agent:id)"},
+             "session": {"type": "string", "description": "The session (agent:id, SID, SID:HEAD, or execution_id)"},
+             "target": {"type": "string", "description": "Alias for session"},
+             "head_id": {"type": "string", "description": "Optional branch head message id"},
+             "start_turn": {"type": "integer", "description": "1-based start turn (negative counts from the end)"},
+             "end_turn": {"type": "integer", "description": "1-based end turn (0 means last)"},
+             "no_tools": {"type": "boolean", "default": False, "description": "Omit tool calls when true"},
              "find": {"type": "string", "description": "Start a few messages before where these words were said"},
              "from": {"type": "integer", "minimum": 0, "description": "Start at this message, as a read before says"},
              "max_chars": {"type": "integer", "minimum": 1000, "maximum": READ_MOST, "default": READ_CHARS},
              "full": {"type": "boolean", "default": False,
-                      "description": f"Each message whole, never cut at {PART_MAX} characters"}},
-             "required": ["session"]},
+                      "description": f"Each message whole, never cut at {PART_MAX} characters"}}},
          "annotations": {"readOnlyHint": True, "openWorldHint": False}},
         {"name": LIST_TOOL, "title": "List sessions",
          "description": "Lists active sessions on this computer (OpenProgram native chats plus Codex, Claude Code, "
@@ -94,23 +176,26 @@ def tools() -> list[dict[str, Any]]:
                         "busy/idle state, working directory, and session ids.",
          "inputSchema": {"type": "object", "properties": {
              "agent": {"type": "string", "description": "Filter by harness/agent (openprogram, codex, claude-code, ...)"},
+             "harness": {"type": "string", "description": "Alias for agent harness filter"},
              "status": {"type": "string", "enum": ["busy", "idle"], "description": "Filter by live busy/idle state"},
              "query": {"type": "string", "description": "Substring filter against id, title, or working directory"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
              "include_preview": {"type": "boolean", "default": False},
-             "sync": {"type": "boolean", "default": False, "description": "Sync external harness apps first"}}},
+             "sync": {"type": "boolean", "default": False, "description": "Sync external harness apps first"},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""}}},
          "annotations": {"readOnlyHint": True, "openWorldHint": False}},
+        {"name": SEND_MESSAGE_TOOL, "title": "Send message on the collaboration bus",
+         "description": "Sends a message across the Unified Agent Bus to any OpenProgram or external harness session, "
+                        "branch (SID:HEAD), room role (@role or room:@role), or paired computer (machine:session). "
+                        "Defaults to asynchronous delivery (wait_for_reply=false) with automatic reply wakeup.",
+         "inputSchema": _send_schema(default_wait=False, require_session_key=False),
+         "annotations": {"readOnlyHint": False, "openWorldHint": True}},
         {"name": SEND_TOOL, "title": "Send message to session",
          "description": "Sends a prompt/message to another OpenProgram or external harness session (resuming its real "
-                        "thread) and returns its reply (wait=true) or queues/starts it asynchronously (wait=false).",
-         "inputSchema": {"type": "object", "properties": {
-             "session": {"type": "string", "description": "Target session id, agent:id, or exact title"},
-             "message": {"type": "string", "description": "Message to deliver"},
-             "wait": {"type": "boolean", "default": True, "description": "Wait for the reply before returning"},
-             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
-             "steer": {"type": "boolean", "default": False,
-                       "description": "Inject mid-turn if busy on a steerable engine"}},
-             "required": ["session", "message"]},
+                        "thread) and returns its reply (wait=true) or queues/starts it asynchronously (wait=false). "
+                        "Alias for send_message with wait=true by default.",
+         "inputSchema": _send_schema(default_wait=True, require_session_key=True),
          "annotations": {"readOnlyHint": False, "openWorldHint": True}},
         {"name": CREATE_TOOL, "title": "Create session",
          "description": "Creates a new OpenProgram session bound to any installed harness (openprogram, codex, "
@@ -121,8 +206,14 @@ def tools() -> list[dict[str, Any]]:
              "model": {"type": "string"},
              "working_dir": {"type": "string"},
              "agent_id": {"type": "string"},
+             "permission_mode": {"type": "string"},
              "prompt": {"type": "string", "description": "Optional opening prompt to run immediately"},
-             "wait": {"type": "boolean", "default": True}}},
+             "wait": {"type": "boolean", "default": True},
+             "timeout_seconds": {"type": "number", "minimum": 1, "maximum": 1800, "default": 180.0},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}}},
          "annotations": {"readOnlyHint": False, "openWorldHint": True}},
         {"name": MANAGE_TOOL, "title": "Manage session or harnesses",
          "description": "Inspect installed harnesses ('harnesses'), inspect one session ('inspect'), update a "
@@ -135,9 +226,14 @@ def tools() -> list[dict[str, Any]]:
              "harness": {"type": "string"},
              "model": {"type": "string"},
              "working_dir": {"type": "string"},
+             "agent_id": {"type": "string"},
              "permission_mode": {"type": "string"},
              "archived": {"type": "boolean"},
-             "refresh": {"type": "boolean", "default": False}},
+             "refresh": {"type": "boolean", "default": False},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}},
              "required": ["action"]},
          "annotations": {"readOnlyHint": False, "openWorldHint": False}},
         {"name": STOP_TOOL, "title": "Stop or archive session",
@@ -145,15 +241,88 @@ def tools() -> list[dict[str, Any]]:
          "inputSchema": {"type": "object", "properties": {
              "session": {"type": "string"},
              "archive": {"type": "boolean", "default": False},
-             "reason": {"type": "string"}},
+             "reason": {"type": "string"},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}},
              "required": ["session"]},
          "annotations": {"destructiveHint": True, "openWorldHint": False}},
+        {"name": ROOM_MANAGE_TOOL, "title": "Manage multi-agent collaboration room",
+         "description": "Create, list, inspect, spawn members into, attach existing sessions to, or close a "
+                        "multi-agent collaboration room across OpenProgram and external harnesses.",
+         "inputSchema": {"type": "object", "properties": {
+             "action": {"type": "string", "description": "Room action (create, list, inspect, spawn, attach, detach, close)"},
+             "room": {"type": "string", "description": "Room id or name"},
+             "title": {"type": "string"},
+             "role": {"type": "string", "description": "Member role name (addressed as @role)"},
+             "session": {"type": "string", "description": "Session id to attach or detach"},
+             "harness": {"type": "string"},
+             "model": {"type": "string"},
+             "working_dir": {"type": "string"},
+             "isolation": {"type": "string"},
+             "prompt": {"type": "string"},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}},
+             "required": ["action"]},
+         "annotations": {"readOnlyHint": False, "openWorldHint": False}},
+        {"name": BOARD_POST_TOOL, "title": "Post to shared room message board",
+         "description": "Posts a message to a collaboration room's shared message board and wakes @mentioned role "
+                        "members via the Unified Agent Bus.",
+         "inputSchema": {"type": "object", "properties": {
+             "text": {"type": "string", "description": "Message body (supports @role and @all mentions)"},
+             "message": {"type": "string", "description": "Alias for text"},
+             "room": {"type": "string", "description": "Target room id or name"},
+             "channel": {"type": "string", "default": "main"},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}}},
+         "annotations": {"readOnlyHint": False, "openWorldHint": False}},
+        {"name": BOARD_READ_TOOL, "title": "Read shared room message board",
+         "description": "Reads messages (or roster status) from a collaboration room's shared message board, oldest first.",
+         "inputSchema": {"type": "object", "properties": {
+             "room": {"type": "string", "description": "Room id or name"},
+             "channel": {"type": "string", "default": "main"},
+             "since": {"type": "integer", "minimum": 0, "description": "Return messages strictly after this seq"},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+             "seqs": {"type": "array", "items": {"type": "integer"}},
+             "status": {"type": "boolean", "default": False, "description": "Return room roster status instead of messages"},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}}},
+         "annotations": {"readOnlyHint": True, "openWorldHint": False}},
+        {"name": WORK_ITEM_TOOL, "title": "Manage room work board items",
+         "description": "Create, list, claim, hand off, update, or complete structured work items on a project/room work board.",
+         "inputSchema": {"type": "object", "properties": {
+             "action": {"type": "string", "description": "Work item action (create, list, claim, handoff, complete, update, status)"},
+             "room": {"type": "string"},
+             "item_id": {"type": "string"},
+             "title": {"type": "string"},
+             "description": {"type": "string"},
+             "assignee": {"type": "string"},
+             "to_role": {"type": "string"},
+             "status": {"type": "string"},
+             "depends_on": {"type": "array", "items": {"type": "string"}},
+             "note": {"type": "string"},
+             "from_session": {"type": "string", "default": ""},
+             "bus_token": {"type": "string", "default": ""},
+             "cwd": {"type": "string", "default": ""},
+             "external_thread_id": {"type": "string", "default": ""}},
+             "required": ["action"]},
+         "annotations": {"readOnlyHint": False, "openWorldHint": False}},
     ]
 
 
 def _store():
     from openprogram.state.store.current import current_store
     return current_store()
+
+
+_DEFAULT_STORE = _store
 
 
 def agent_of(row: dict[str, Any]) -> str:
@@ -292,7 +461,7 @@ def _part_text(n: int, part: tuple[str, str, str], whole: bool) -> tuple[str, in
 
 def read(args: dict[str, Any]) -> str:
     """``read_session`` (magpie ``sessionsRead``, ``SessionText``)."""
-    named = str(args.get("session") or "").strip()
+    named = str(args.get("session") or args.get("target") or "").strip()
     agent, sep, sid = named.partition(":")
     if not sep:
         agent, sid = "", named
@@ -341,14 +510,14 @@ def read(args: dict[str, Any]) -> str:
 
 
 INSTRUCTIONS = (
-    "List, search, read, create, configure, stop, and chat with sessions on this computer — across "
-    "OpenProgram's own chats and Codex, Claude Code, Antigravity, Cursor, Gemini CLI, DeepSeek Harness, "
-    "and Hermes."
+    "List, search, read, create, configure, stop, collaborate in rooms, and exchange messages with sessions on "
+    "this computer — across OpenProgram's own chats and Codex, Claude Code, Antigravity, Cursor, Gemini CLI, "
+    "DeepSeek Harness, and Hermes."
 )
 
 
 def _list_fallback(args: dict[str, Any]) -> str:
-    want = str(args.get("agent") or "").strip().lower().replace("_", "-")
+    want = str(args.get("agent") or args.get("harness") or "").strip().lower().replace("_", "-")
     query = str(args.get("query") or "").strip().casefold()
     limit = min(max(flex_count(args.get("limit")) or 20, 1), 100)
     rows = _store().list_sessions(limit=200) or []
@@ -374,6 +543,38 @@ async def _run_sync(fn, *args, **kwargs):
     return await asyncio.to_thread(fn, *args, **kwargs)
 
 
+def _caller_fields(call: mcp_serve.Call, args: dict[str, Any]) -> dict[str, Any]:
+    bus_token = str(args.get("bus_token") or "").strip() or call.bus_token
+    from_session = str(args.get("from_session") or "").strip() or call.caller_session_id
+    return {
+        "bus_token": bus_token,
+        "from_session": from_session,
+        "external_agent": call.agent or "external-agent",
+        "external_thread_id": str(args.get("external_thread_id") or "").strip(),
+        "cwd": str(args.get("cwd") or "").strip(),
+        "local": bool(call.local),
+    }
+
+
+def _resolve_wait_flag(args: dict[str, Any], *, default: bool) -> bool:
+    if "wait_for_reply" in args and args["wait_for_reply"] is not None:
+        return flex_flag(args["wait_for_reply"])
+    if "wait" in args and args["wait"] is not None:
+        return flex_flag(args["wait"])
+    return default
+
+
+def _resolve_timeout(args: dict[str, Any], *, default: float = 180.0) -> float:
+    raw = args.get("timeout_seconds")
+    if raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(1.0, min(val, 1800.0))
+
+
 async def handle(call: mcp_serve.Call) -> mcp_serve.Result:
     """One request (magpie ``sessionsMCPCall``)."""
     if call.method == "initialize":
@@ -389,39 +590,74 @@ async def handle(call: mcp_serve.Call) -> mcp_serve.Result:
         return mcp_serve.tool_result("OpenProgram's sessions MCP server answers the agents on this computer alone",
                                      True), None
     args = call.arguments
+    caller_kw = _caller_fields(call, args)
+
     if call.tool == SEARCH_TOOL:
         return mcp_serve.tool_result(search(args)), None
+
     if call.tool == READ_TOOL:
-        return mcp_serve.tool_result(read(args)), None
+        use_magpie_reader = (
+            _store is not _DEFAULT_STORE
+            or any(k in args for k in ("from", "full"))
+            or not own_mcp_port.has("session_read")
+        )
+        if use_magpie_reader:
+            return mcp_serve.tool_result(read(args)), None
+        try:
+            text = await _run_sync(
+                own_mcp_port.session_read,
+                session=str(args.get("session") or args.get("target") or ""),
+                head_id=str(args.get("head_id") or ""),
+                start_turn=int(args.get("start_turn") or 0),
+                end_turn=int(args.get("end_turn") or 0),
+                no_tools=flex_flag(args.get("no_tools")),
+                find=str(args.get("find") or ""),
+                max_chars=min(max(flex_count(args.get("max_chars")) or READ_CHARS, 1000), READ_MOST),
+                **caller_kw,
+            )
+        except ValueError as exc:
+            raise mcp_serve.ToolFailed(str(exc)) from None
+        return mcp_serve.tool_result(text), None
+
     if call.tool == LIST_TOOL:
         if own_mcp_port.has("sessions_list"):
             text = await _run_sync(
                 own_mcp_port.sessions_list,
-                agent=str(args.get("agent") or ""),
+                agent=str(args.get("agent") or args.get("harness") or ""),
                 status=str(args.get("status") or ""),
                 query=str(args.get("query") or ""),
                 limit=flex_count(args.get("limit")) or 20,
                 include_preview=flex_flag(args.get("include_preview")),
                 sync=flex_flag(args.get("sync")),
+                **caller_kw,
             )
             return mcp_serve.tool_result(text), None
         return mcp_serve.tool_result(_list_fallback(args)), None
-    if call.tool == SEND_TOOL:
+
+    if call.tool in (SEND_MESSAGE_TOOL, SEND_TOOL):
         if not own_mcp_port.has("session_send"):
             raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
+        default_wait = call.tool == SEND_TOOL
+        target = str(args.get("to") or args.get("session") or "").strip()
+        wait_for_reply = _resolve_wait_flag(args, default=default_wait)
         try:
             text = await _run_sync(
                 own_mcp_port.session_send,
-                session=str(args.get("session") or ""),
+                session=target,
+                to=target,
                 message=str(args.get("message") or ""),
                 sender_label=call.agent or "external-agent",
-                wait=bool(args.get("wait", True)),
-                timeout_seconds=flex_count(args.get("timeout_seconds")) or 300,
+                wait=wait_for_reply,
+                wait_for_reply=wait_for_reply,
+                notify_when_idle=flex_flag(args.get("notify_when_idle")),
+                timeout_seconds=_resolve_timeout(args, default=300.0 if default_wait else 180.0),
                 steer=flex_flag(args.get("steer")),
+                **caller_kw,
             )
         except ValueError as exc:
             raise mcp_serve.ToolFailed(str(exc)) from None
         return mcp_serve.tool_result(text), None
+
     if call.tool == CREATE_TOOL:
         if not own_mcp_port.has("session_create"):
             raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
@@ -433,13 +669,17 @@ async def handle(call: mcp_serve.Call) -> mcp_serve.Result:
                 model=str(args.get("model") or ""),
                 working_dir=str(args.get("working_dir") or ""),
                 agent_id=str(args.get("agent_id") or ""),
+                permission_mode=str(args.get("permission_mode") or ""),
                 prompt=str(args.get("prompt") or ""),
                 sender_label=call.agent or "external-agent",
-                wait=bool(args.get("wait", True)),
+                wait=_resolve_wait_flag(args, default=True),
+                timeout_seconds=_resolve_timeout(args, default=180.0),
+                **caller_kw,
             )
         except ValueError as exc:
             raise mcp_serve.ToolFailed(str(exc)) from None
         return mcp_serve.tool_result(text), None
+
     if call.tool == MANAGE_TOOL:
         if not own_mcp_port.has("session_manage"):
             raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
@@ -452,13 +692,16 @@ async def handle(call: mcp_serve.Call) -> mcp_serve.Result:
                 harness=str(args.get("harness") or ""),
                 model=str(args.get("model") or ""),
                 working_dir=str(args.get("working_dir") or ""),
+                agent_id=str(args.get("agent_id") or ""),
                 permission_mode=str(args.get("permission_mode") or ""),
                 archived=args.get("archived") if isinstance(args.get("archived"), bool) else None,
                 refresh=flex_flag(args.get("refresh")),
+                **caller_kw,
             )
         except ValueError as exc:
             raise mcp_serve.ToolFailed(str(exc)) from None
         return mcp_serve.tool_result(text), None
+
     if call.tool == STOP_TOOL:
         if not own_mcp_port.has("session_stop"):
             raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
@@ -468,17 +711,38 @@ async def handle(call: mcp_serve.Call) -> mcp_serve.Result:
                 session=str(args.get("session") or ""),
                 archive=flex_flag(args.get("archive")),
                 reason=str(args.get("reason") or ""),
+                **caller_kw,
             )
         except ValueError as exc:
             raise mcp_serve.ToolFailed(str(exc)) from None
         return mcp_serve.tool_result(text), None
+
+    if call.tool in ROOM_TOOLS:
+        if not own_mcp_port.has(call.tool):
+            return mcp_serve.tool_result(ROOMS_UNREGISTERED_TEXT, False), None
+        port_fn = getattr(own_mcp_port, call.tool)
+        forward_args = {
+            k: v
+            for k, v in args.items()
+            if k not in ("bus_token", "from_session", "external_thread_id", "cwd")
+        }
+        try:
+            text = await _run_sync(port_fn, **forward_args, **caller_kw)
+        except LookupError:
+            return mcp_serve.tool_result(ROOMS_UNREGISTERED_TEXT, False), None
+        except ValueError as exc:
+            raise mcp_serve.ToolFailed(str(exc)) from None
+        return mcp_serve.tool_result(text), None
+
     return mcp_serve.invalid(f"unknown tool {call.tool}")
 
 
 SERVER = mcp_serve.register(mcp_serve.Server(NAME, "OpenProgram's sessions", handle))
 
 __all__ = [
-    "CREATE_TOOL", "LIST_TOOL", "MANAGE_TOOL", "NAME", "READ_TOOL",
-    "SEARCH_TOOL", "SEND_TOOL", "SERVER", "STOP_TOOL", "TOOLS",
+    "BOARD_POST_TOOL", "BOARD_READ_TOOL", "CREATE_TOOL", "LIST_TOOL",
+    "MANAGE_TOOL", "NAME", "READ_TOOL", "ROOMS_UNREGISTERED_TEXT",
+    "ROOM_MANAGE_TOOL", "ROOM_TOOLS", "SEARCH_TOOL", "SEND_MESSAGE_TOOL",
+    "SEND_TOOL", "SERVER", "STOP_TOOL", "TOOLS", "WORK_ITEM_TOOL",
     "agent_of", "handle", "read", "search", "tools",
 ]

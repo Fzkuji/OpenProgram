@@ -33,12 +33,12 @@ DOCS_README_ZH = next((p for p in (DOCS_DIR / "README.zh.md", DOCS_DIR / "README
                       DOCS_DIR / "README.zh.md")
 PYPROJECT = ROOT / "pyproject.toml"
 BUILT_SITE = ROOT / "docs" / "_site"
-SITE_TITLE = "OpenProgram: Self-Programming AI Agent Framework"
-README_HERO = "Agents program anything."
+SITE_TITLE = "OpenProgram: All Your AI Agents in One Window"
+README_HERO = "All your agents in one window."
 SITE_DESCRIPTION = (
-    "Build self-programming AI agents that create and refine their own "
-    "workflows with an open-source runtime for models, tools, memory, "
-    "context, and multi-agent collaboration."
+    "Run Claude Code, Codex, Gemini CLI and your own AI agents side by side "
+    "in one free, open-source desktop app. See at a glance which are running "
+    "and which need you."
 )
 SOCIAL_IMAGE = DOCS_URL + "images/openprogram-social-card.png"
 RELEASE_FEED = "https://github.com/Fzkuji/OpenProgram/releases.atom"
@@ -271,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             "README hero differs from the canonical tagline", failures)
     require(f"<b>{SITE_TITLE}</b>" in docs_readme,
             "docs hero differs from the product title", failures)
-    require("<b>OpenProgram：自编程 AI Agent 框架</b>" in docs_readme_zh,
+    require("<b>OpenProgram：一个窗口管好所有 Agent 对话</b>" in docs_readme_zh,
             "Chinese docs hero differs from the product positioning", failures)
     release_url = "https://github.com/Fzkuji/OpenProgram/releases"
     for name, document in (("README", readme), ("docs README", docs_readme),
@@ -298,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         require(section_id in page.ids, f"missing #{section_id} section", failures)
 
     for phrase in (
+        README_HERO,
         "Agents program anything.",
         "The model decides.",
         "Everything an agent needs, in one place.",

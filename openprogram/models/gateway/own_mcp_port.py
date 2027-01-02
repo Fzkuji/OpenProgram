@@ -21,7 +21,8 @@ _behaviours: dict[str, Callable[..., Any]] = {}
 
 BEHAVIOURS = frozenset({
     "web_search", "web_fetch", "browsers", "browser", "runtime_tools", "call_runtime_tool",
-    "sessions_list", "session_send", "session_create", "session_manage", "session_stop",
+    "sessions_list", "session_read", "session_send", "session_create", "session_manage", "session_stop",
+    "room_manage", "board_post", "board_read", "work_item",
     "conversation_tools", "call_conversation_tool",
 })
 
@@ -101,6 +102,10 @@ def sessions_list(**kwargs: Any) -> str:
     return str(_get("sessions_list")(**kwargs))
 
 
+def session_read(**kwargs: Any) -> str:
+    return str(_get("session_read")(**kwargs))
+
+
 def session_send(**kwargs: Any) -> str:
     return str(_get("session_send")(**kwargs))
 
@@ -117,8 +122,26 @@ def session_stop(**kwargs: Any) -> str:
     return str(_get("session_stop")(**kwargs))
 
 
+def room_manage(**kwargs: Any) -> str:
+    return str(_get("room_manage")(**kwargs))
+
+
+def board_post(**kwargs: Any) -> str:
+    return str(_get("board_post")(**kwargs))
+
+
+def board_read(**kwargs: Any) -> str:
+    return str(_get("board_read")(**kwargs))
+
+
+def work_item(**kwargs: Any) -> str:
+    return str(_get("work_item")(**kwargs))
+
+
 __all__ = [
-    "BEHAVIOURS", "browser", "browsers", "call_runtime_tool", "has", "register",
-    "runtime_tools", "session_create", "session_manage", "session_send",
-    "session_stop", "sessions_list", "web_fetch", "web_search",
+    "BEHAVIOURS", "board_post", "board_read", "browser", "browsers",
+    "call_conversation_tool", "call_runtime_tool", "conversation_tools",
+    "has", "register", "room_manage", "runtime_tools", "session_create",
+    "session_manage", "session_read", "session_send", "session_stop",
+    "sessions_list", "web_fetch", "web_search", "work_item",
 ]

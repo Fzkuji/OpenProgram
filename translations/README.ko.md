@@ -26,7 +26,7 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>에이전트는 무엇이든 프로그래밍합니다.</b> 워크플로, AI가 내장된 앱, 그리고 에이전트 자신까지.<br>에이전트가 Python 프로그램인 오픈소스 에이전트 하네스입니다.</p>
+<p align="center"><b>모든 에이전트를 한 창에서.</b> Claude Code, Codex, Gemini CLI와 직접 만든 에이전트를 나란히 실행하고, 무엇이 실행 중이고 무엇이 나를 기다리는지 한눈에 확인하세요.<br>무료 오픈소스이며 macOS, Windows, Linux를 지원합니다.</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="버전" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
@@ -91,13 +91,15 @@ openprogram web    # 작업 공간 열기 http://localhost:18100
 
 ## 왜 OpenProgram인가
 
+<p align="center"><img src="../docs/images/agents-one-window.webp" alt="모든 에이전트를 한 창에서." width="560"></p>
+
 <table>
+<tr><td><b>다른 에이전트도 함께</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose 등이 같은 채팅에서 답하며, 이 컴퓨터나 SSH 호스트, WSL에서 실행됩니다. 가져오기로 설정과 대화를 옮겨 올 수 있습니다.</td></tr>
+<tr><td><b>하나의 작업 공간</b></td><td>채팅, 파일, 터미널, 내장 브라우저를 나란히. 데스크톱 App, 웹 UI, 터미널 UI, CLI에서 씁니다.</td></tr>
 <tr><td><b>에이전트는 Python 프로그램</b></td><td>분기, 재시도, 검사는 일반 코드이고 <code>self(...)</code>가 모델 호출입니다. 판단은 모델이 하고, 꼭 필요한 단계는 Python이 반드시 실행합니다.</td></tr>
 <tr><td><b>스스로 프로그래밍</b></td><td>에이전트가 자기 클래스에 새 메서드를 씁니다. 다음 턴부터 각 메서드는 호출할 수 있는 도구가 됩니다.</td></tr>
 <tr><td><b>대화 기록이 아닌 그래프</b></td><td>모든 턴, 모델 호출, 함수 호출이 노드가 되어 살펴보고, 분기하고, 다시 실행할 수 있습니다. 하위 에이전트는 자기 브랜치에서 일하고 결과만 돌려줍니다.</td></tr>
 <tr><td><b>검증된 결정</b></td><td>모델은 정해진 선택지에서 고르고, 실행 전에 코드가 그 선택을 검증합니다.</td></tr>
-<tr><td><b>하나의 작업 공간</b></td><td>채팅, 파일, 터미널, 내장 브라우저를 나란히. 데스크톱 App, 웹 UI, 터미널 UI, CLI에서 씁니다.</td></tr>
-<tr><td><b>다른 에이전트도 함께</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose 등이 같은 채팅에서 답하며, 이 컴퓨터나 SSH 호스트, WSL에서 실행됩니다. 가져오기로 설정과 대화를 옮겨 올 수 있습니다.</td></tr>
 <tr><td><b>컴퓨터 조작</b></td><td>데스크톱 앱, 브라우저 페이지, 원격 VM을 백그라운드에서 조작하며 화면을 빼앗지 않습니다.</td></tr>
 <tr><td><b>상시 실행</b></td><td>예약 작업, 재시작 후에도 남는 목표, Telegram, Discord, Slack, WeChat에서의 대화.</td></tr>
 <tr><td><b>어떤 모델이든</b></td><td>300개 이상의 프로바이더와 로컬 모델. 프로바이더마다 여러 키를 두고 한도에 닿으면 자동으로 전환합니다.</td></tr>

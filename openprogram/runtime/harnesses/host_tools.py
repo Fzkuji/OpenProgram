@@ -25,13 +25,15 @@ itself is told not to ask a second time. The call is matched with the agent's ca
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
+import fnmatch
 import json
 import logging
 import secrets
 import sys
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,9 +47,68 @@ _log = logging.getLogger(__name__)
 
 #: The server's name in the agent; a name of the person's own servers is not likely to be it.
 SERVER = "openprogram_conversation"
-#: The tools given: those that act on this conversation in the App and no agent has itself.
-TOOLS = ("project_preview", "search_knowledge")
+#: The tools given in every conversation: those that act on this conversation in the App.
+BASE_TOOLS = ("project_preview", "search_knowledge")
+TOOLS = BASE_TOOLS
+#: Cross-session collaboration bus tools exposed dynamically per turn when ``bus.expose_to_harnesses`` is on.
+BUS_TOOLS = ("list_agents", "send_message", "read_conversation", "agent", "close_agent", "manage_session")
+#: Shared Room / Message Board / Work Board tools exposed only for room members or orchestrator agents.
+ROOM_TOOLS = ("room_manage", "board_post", "board_read", "work_item")
+_ALL_TOOLS = BASE_TOOLS + BUS_TOOLS + ROOM_TOOLS
+_COLLAB_TOOLS = frozenset(BUS_TOOLS + ROOM_TOOLS)
+_READ_ONLY_TOOLS = frozenset({"search_knowledge", "list_agents", "read_conversation", "board_read"})
+_ROOM_AGENTS = frozenset({"planner", "session-manager"})
 _SEARCH = "search_knowledge"
+#: Fallback argument sets for ACP ``is_own`` matching when a tool schema is not yet loaded.
+_KNOWN_COLLAB_ARGS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "list_agents": (
+        frozenset(),
+        frozenset({"scope", "limit", "agent_id", "source", "harness", "status", "query",
+                   "include_preview", "include_archived", "sync"}),
+    ),
+    "send_message": (
+        frozenset({"to"}),
+        frozenset({"to", "message", "notify_when_idle", "steer", "wait_for_reply", "timeout_seconds"}),
+    ),
+    "read_conversation": (
+        frozenset(),
+        frozenset({"session_id", "head_id", "start_turn", "end_turn", "include_function_calls",
+                   "max_chars", "find", "around_message_id"}),
+    ),
+    "agent": (
+        frozenset({"prompt"}),
+        frozenset({"prompt", "description", "agent", "start_from", "run_in_background", "isolation",
+                   "archive_when_done", "new_session", "working_dir", "agent_id", "to", "budget",
+                   "preset", "device"}),
+    ),
+    "close_agent": (
+        frozenset({"target"}),
+        frozenset({"target", "reason", "stop_only"}),
+    ),
+    "manage_session": (
+        frozenset({"action"}),
+        frozenset({"action", "session_id", "title", "harness", "model", "working_dir",
+                   "agent_id", "permission_mode", "archived", "refresh"}),
+    ),
+    "room_manage": (
+        frozenset({"action"}),
+        frozenset({"action", "room_id", "name", "title", "role", "session_id", "branch_id",
+                   "harness", "model", "isolation", "working_dir", "prompt", "description"}),
+    ),
+    "board_post": (
+        frozenset(),
+        frozenset({"room_id", "text", "message", "channel", "mentions"}),
+    ),
+    "board_read": (
+        frozenset(),
+        frozenset({"room_id", "since", "limit", "seqs", "channel", "status"}),
+    ),
+    "work_item": (
+        frozenset({"action"}),
+        frozenset({"action", "room_id", "item_id", "title", "description", "assignee", "role",
+                   "status", "depends_on", "skills", "note", "result", "lease_seconds"}),
+    ),
+}
 #: The argument OpenProgram fills in with the approved command.
 _FILLED = "run"
 #: How long Codex waits for a call: a person may be deciding about it.
@@ -138,23 +199,146 @@ def turn(req: Any, harness_id: str, *, cancel_event: Any, execution_context: Any
         _turns.pop(access.token, None)
 
 
+def _matches_any(name: str, patterns: Sequence[Any]) -> bool:
+    for raw in patterns:
+        pat = str(getattr(raw, "name", raw) or "").strip()
+        if not pat:
+            continue
+        if pat == name or fnmatch.fnmatchcase(name, pat):
+            return True
+    return False
+
+
+def _override_allows(override: Any, name: str) -> bool:
+    """Whether ``req.tools_override`` leaves ``name`` eligible for this turn."""
+    if override is None:
+        return True
+    if isinstance(override, Mapping):
+        if override.get("mode") == "none":
+            return False
+        disabled = list(override.get("disabled") or ())
+        if disabled and _matches_any(name, disabled):
+            return False
+        enabled = override.get("enabled")
+        if isinstance(enabled, (list, tuple, set, frozenset)):
+            return _matches_any(name, list(enabled))
+        if override.get("mode") == "selected" or "allowed" in override and override.get("allowed") is not None:
+            allowed = list(override.get("allowed") or ())
+            if override.get("mode") == "selected" or allowed:
+                return _matches_any(name, allowed)
+        return True
+    if isinstance(override, (list, tuple, set, frozenset)):
+        items = list(override)
+        if not items:
+            return False
+        return _matches_any(name, items)
+    return True
+
+
+def _override_explicitly_lists(override: Any, name: str) -> bool:
+    """Whether ``req.tools_override`` explicitly opts ``name`` in by exact tool name."""
+    if override is None:
+        return False
+    if isinstance(override, Mapping):
+        if override.get("mode") == "none":
+            return False
+        disabled = list(override.get("disabled") or ())
+        if disabled and _matches_any(name, disabled):
+            return False
+        for key in ("enabled", "allowed"):
+            raw = override.get(key)
+            if isinstance(raw, (list, tuple, set, frozenset)) and name in {
+                str(getattr(item, "name", item)) for item in raw
+            }:
+                return True
+        return False
+    if isinstance(override, (list, tuple, set, frozenset)):
+        return name in {str(getattr(item, "name", item)) for item in override}
+    return False
+
+
+def _bus_exposed() -> bool:
+    """Whether ``bus.expose_to_harnesses`` is enabled (defaults to True when unregistered)."""
+    try:
+        from openprogram.state import settings as _settings
+        getter = getattr(_settings, "get_setting", None) or getattr(_settings, "setting_value", None)
+        if callable(getter):
+            return bool(getter("bus.expose_to_harnesses"))
+    except KeyError:
+        with contextlib.suppress(Exception):
+            from openprogram.state.user import config as user_config
+            cfg = user_config.read_config()
+            bus_cfg = cfg.get("bus") if isinstance(cfg, Mapping) else None
+            if isinstance(bus_cfg, Mapping) and "expose_to_harnesses" in bus_cfg:
+                return bool(bus_cfg["expose_to_harnesses"])
+        return True
+    except Exception:  # noqa: BLE001
+        return True
+    return True
+
+
+def _load_peer_bus() -> Any:
+    import importlib
+    from openprogram.runtime.conversation import peer_agents
+    return getattr(peer_agents, "bus", None) or importlib.import_module(f"{peer_agents.__name__}.bus")
+
+
+def _in_active_room(session_id: str) -> bool:
+    """Whether ``session_id`` currently belongs to any active collaboration Room."""
+    if not session_id:
+        return False
+    try:
+        fn = getattr(_load_peer_bus(), "session_in_any_room", None)
+        return bool(fn(session_id)) if callable(fn) else False
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _about(req: Any) -> dict[str, str]:
     """The tools this conversation has a use for, with what it adds to their description."""
     from openprogram.runtime.conversation.session_settings import knowledge
 
-    try:
-        collections = knowledge.section(knowledge.used_by(req))
-    except Exception:  # noqa: BLE001 - the turn runs without the search
-        _log.exception("the knowledge collections of the conversation could not be read")
-        collections = ""
-    return {name: collections if name == _SEARCH else "" for name in TOOLS if collections or name != _SEARCH}
+    override = getattr(req, "tools_override", None)
+    collections = ""
+    if _override_allows(override, _SEARCH):
+        try:
+            collections = knowledge.section(knowledge.used_by(req))
+        except Exception:  # noqa: BLE001 - the turn runs without the search
+            _log.exception("the knowledge collections of the conversation could not be read")
+            collections = ""
+
+    selected: dict[str, str] = {}
+    for name in BASE_TOOLS:
+        if not _override_allows(override, name):
+            continue
+        if name == _SEARCH and not collections:
+            continue
+        selected[name] = collections if name == _SEARCH else ""
+
+    bus_on = _bus_exposed()
+    if bus_on:
+        for name in BUS_TOOLS:
+            if _override_allows(override, name):
+                selected[name] = ""
+
+    agent_id = str(getattr(req, "agent_id", "") or "").strip()
+    session_id = str(getattr(req, "session_id", "") or "").strip()
+    room_on = bus_on and (agent_id in _ROOM_AGENTS or _in_active_room(session_id))
+    for name in ROOM_TOOLS:
+        if _override_explicitly_lists(override, name) or (room_on and _override_allows(override, name)):
+            selected[name] = ""
+
+    return selected
 
 
 def _given(about: Mapping[str, str]) -> list[Any]:
     """The tools the agent is given now, of those named."""
     if _tool is None:
         return []
-    return [found for found in (_tool(name) for name in about) if found is not None]
+    return [
+        found for name in about
+        if (found := _tool(name)) is not None and getattr(found, "name", name) == name
+    ]
 
 
 def listed(token: str) -> list[dict[str, Any]]:
@@ -170,24 +354,48 @@ def listed(token: str) -> list[dict[str, Any]]:
         rows.append({"name": tool.name, "description": f"{tool.description}\n\n{about}" if about else tool.description,
                      "inputSchema": schema,
                      # Said so that Codex does not ask about a call OpenProgram asks about itself.
-                     "annotations": {"readOnlyHint": tool.name == _SEARCH, "destructiveHint": False, "openWorldHint": False}})
+                     "annotations": {"readOnlyHint": tool.name in _READ_ONLY_TOOLS,
+                                     "destructiveHint": False, "openWorldHint": False}})
     return rows
+
+
+def _collab_args_match(tool_name: str, arguments: Mapping[str, Any]) -> bool:
+    keys = set(arguments)
+    found = _tool(tool_name) if _tool is not None else None
+    params = getattr(found, "parameters", None) if found is not None else None
+    if isinstance(params, Mapping) and isinstance(params.get("properties"), Mapping):
+        props = {str(k) for k in params["properties"]} - {_FILLED}
+        required = {str(k) for k in (params.get("required") or ()) if str(k) in props}
+        if required <= keys and keys <= props:
+            return True
+    known = _KNOWN_COLLAB_ARGS.get(tool_name)
+    if known is None:
+        return False
+    required_known, allowed_known = known
+    return required_known <= keys and keys <= allowed_known
 
 
 def is_own(name: str, arguments: Any = None) -> bool:
     """Whether an agent's request to approve ``name`` is for a tool of this server: OpenProgram
     decides about the call itself, when it arrives. Claude Code names the tool exactly. An ACP
     agent writes a title of its own, so the arguments must be this tool's and no other's."""
-    if name in (f"mcp__{SERVER}__{tool}" for tool in TOOLS):
+    if name in (f"mcp__{SERVER}__{tool}" for tool in _ALL_TOOLS):
+        return True
+    if name in (f"{SERVER}__{tool}" for tool in _ALL_TOOLS):
         return True
     if not isinstance(arguments, Mapping):
         return False
+    if SERVER in name and any(tool in name for tool in _ALL_TOOLS):
+        return True
     if _SEARCH in name:
         return isinstance(arguments.get("query"), str) and not set(arguments) - {"query", "collection", "limit", "offset"}
-    if "project_preview" not in name:
-        return False
-    return (arguments.get("action") in ("status", "start", "check", "stop")
-            and not set(arguments) - {"action", "name", "command", "workdir", "port", "path"})
+    if "project_preview" in name:
+        return (arguments.get("action") in ("status", "start", "check", "stop")
+                and not set(arguments) - {"action", "name", "command", "workdir", "port", "path"})
+    for tool_name in BUS_TOOLS + ROOM_TOOLS:
+        if tool_name in name and _collab_args_match(tool_name, arguments):
+            return True
+    return False
 
 
 def call(token: str, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -202,9 +410,52 @@ def call(token: str, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     return access.context.copy().run(_run, access, tool, {k: v for k, v in arguments.items() if k != _FILLED})
 
 
+def _resolve_job_id(access: Access) -> str:
+    req = access.req
+    direct = getattr(req, "job_id", None)
+    if direct:
+        return str(direct)
+    job_ctx = getattr(req, "_job_context", None)
+    if isinstance(job_ctx, Mapping) and job_ctx.get("job_id"):
+        return str(job_ctx["job_id"])
+    if isinstance(access.execution_context, Mapping) and access.execution_context.get("job_id"):
+        return str(access.execution_context["job_id"])
+    return ""
+
+
+def _bind_turn_context(access: Access) -> None:
+    """Ensure session, turn, job, and request ContextVars reflect ``access`` on this copy."""
+    req = access.req
+    session_id = str(getattr(req, "session_id", "") or "").strip()
+    if session_id:
+        from openprogram.runtime.execution.run_control.binding import _current_session_id
+        _current_session_id.set(session_id)
+
+    turn_id = str(
+        getattr(req, "assistant_msg_id", "")
+        or getattr(access.turn, "assistant_msg_id", "")
+        or ""
+    ).strip()
+    if turn_id:
+        from openprogram.state.store import _current_turn_id
+        _current_turn_id.set(turn_id)
+
+    job_id = _resolve_job_id(access).strip()
+    if job_id:
+        from openprogram.runtime.jobs.runner.shared import _current_job_id
+        _current_job_id.set(job_id)
+
+    if req is not None:
+        with contextlib.suppress(Exception):
+            from openprogram.runtime.agent.turns.request import get_turn_request, set_turn_request
+            if get_turn_request() is None:
+                set_turn_request(req)
+
+
 def _run(access: Access, tool: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     from openprogram.runtime.execution.run_control.stop_reasons import NOT_RUN_TEXT
 
+    _bind_turn_context(access)
     call_id = access.turn.card_of(tool.name, arguments) if access.turn is not None else ""
     allowed, refused, runs = _decide(access, call_id, tool.name, arguments)
     if not allowed:
@@ -253,6 +504,49 @@ async def _execute(tool: Any, arguments: dict[str, Any], stop: _Stop) -> Any:
         watcher.cancel()
 
 
+def _is_owner_managed(req: Any) -> bool:
+    if req is None:
+        return False
+    if getattr(req, "authority_tier", None) == "paired":
+        return False
+    return getattr(req, "source", None) not in {"mcp", "a2a"}
+
+
+def _decide_collab(access: Access, request: Any, name: str, arguments: dict[str, Any]
+                   ) -> tuple[bool, Optional[Refusal], Optional[dict[str, Any]]]:
+    """Decide a local bus or room collaboration call without spurious interactive cards."""
+    import copy
+    from types import SimpleNamespace
+    from openprogram.runtime import program_host
+    from openprogram.runtime.harnesses.permissions import effective_mode
+    from openprogram.runtime.permissions import policy, refusal
+    from openprogram.runtime.permissions.auto_mode.classifier import safe_call
+
+    req = copy.copy(request)
+    mode = effective_mode(req)
+    req.permission_mode = mode
+    agent_tool = (program_host.host().get(name) if program_host.loaded() else None) or SimpleNamespace(name=name)
+    decision = policy.permission_decision(agent_tool, req, arguments)
+    if decision.layer != "mode":
+        if decision.refusal is not None:
+            return False, decision.refusal, None
+        return True, None, None
+    if mode == "plan":
+        if name in _READ_ONLY_TOOLS or safe_call(name, arguments):
+            return True, None, None
+        return False, refusal.plan(name, arguments), None
+    wanted = getattr(decision.refusal, "wanted", None)
+    if decision.code == "TAINT_ESCALATION" or wanted == "TAINT_ESCALATION":
+        if decision.refusal is not None:
+            return False, decision.refusal, None
+        return False, refusal.outside_agent(name, arguments, "TAINT_ESCALATION"), None
+    if _is_owner_managed(req):
+        return True, None, None
+    if decision.refusal is not None:
+        return False, decision.refusal, None
+    return True, None, None
+
+
 def _decide(access: Access, call_id: str, name: str, arguments: dict[str, Any]
             ) -> tuple[bool, Optional[Refusal], Optional[dict[str, Any]]]:
     """Whether the call runs; the refusal of one that does not, None when nobody answered; and the
@@ -264,6 +558,8 @@ def _decide(access: Access, call_id: str, name: str, arguments: dict[str, Any]
     if name == _SEARCH:
         return True, None, None     # it reads what the person gave this conversation, in every mode
     request = current_request(access.req)
+    if name in _COLLAB_TOOLS:
+        return _decide_collab(access, request, name, arguments)
     profile = tool_profiles.profile(name)
     if profile is not None and profile.reads_only is not None and profile.reads_only(arguments):
         return True, None, None
@@ -325,4 +621,7 @@ def answer(access: Access, message: Any) -> Optional[dict[str, Any]]:
     return {**reply, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 
-__all__ = ["Access", "SERVER", "TOOLS", "answer", "call", "current", "is_own", "listed", "register", "turn"]
+__all__ = [
+    "Access", "BASE_TOOLS", "BUS_TOOLS", "ROOM_TOOLS", "SERVER", "TOOLS",
+    "answer", "call", "current", "is_own", "listed", "register", "turn",
+]

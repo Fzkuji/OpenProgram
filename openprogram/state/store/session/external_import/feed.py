@@ -45,6 +45,7 @@ class Feed:
         self._cond = threading.Condition()
         self._moved: set[str] = set()
         self._opened: set[str] = set()
+        self._watching: set[str] = set()
         #: The number of the last full pass asked for, and of the last one that is through.
         self._asked = 0
         self._through = 0
@@ -64,7 +65,8 @@ class Feed:
         self._last_full = self._last_pass = float("-inf")
         self._look_at = 0.0
 
-    def tell(self, opened: Iterable[str] = (), asked: int = 0) -> None:
+    def tell(self, opened: Iterable[str] = (), asked: int = 0,
+             watching: Optional[Iterable[str]] = None) -> None:
         """Look at the conversations ``opened`` here, or at everything (pass number ``asked``), next."""
         with self._cond:
             opened_list = list(opened)
@@ -72,6 +74,14 @@ class Feed:
                 self._opened.update(opened_list)
                 # Ensure a newly opened conversation does not wait for a tapered 5s hot poll.
                 self._look_at = 0.0
+            if watching is not None:
+                new_watching = {sid for sid in watching if sid}
+                if new_watching != self._watching:
+                    added = new_watching - self._watching
+                    self._watching = new_watching
+                    if added:
+                        self._opened.update(added)
+                        self._look_at = 0.0
             self._asked = max(self._asked, asked)
             self._cond.notify_all()
 
@@ -176,10 +186,11 @@ class Feed:
         with self._cond:
             paths, self._moved = self._moved, set()
             opened, self._opened = self._opened, set()
+            watching = set(self._watching)
         if self.follower.looks:
             paths |= self.follower.hot_changed()
         self._last_pass = now
-        return self.follower.steps(self._full, paths, opened)
+        return self.follower.steps(self._full, paths, opened, watching=watching)
 
     def _over(self, activity: Optional[dict[str, dict]]) -> dict[str, Any]:
         """What there is to say at the end of a pass."""
@@ -240,19 +251,21 @@ def _this_process() -> Feed:
         return _feed
 
 
-def follow_next(written: Optional[dict[str, Any]], turns: list, opened: list[str], asked: int, *,
+def follow_next(written: Optional[dict[str, Any]], turns: list, opened: list[str], asked: int,
+                watching: Optional[list[str]] = None, *,
                 starting: Optional[Callable[[Any], bool]] = None) -> dict[str, Any]:
     """The ``follow.next`` job. ``turns``: the engine turns of the Worker (``engine_turns.counts``)."""
     feed = _this_process()
     engine_turns.take(turns)
-    feed.tell(opened, asked)
+    feed.tell(opened, asked, watching=watching)
     return feed.next(written, starting)
 
 
-def follow_tell(turns: list, opened: list[str], asked: int) -> None:
+def follow_tell(turns: list, opened: list[str], asked: int,
+                watching: Optional[list[str]] = None) -> None:
     """What the Worker has to say while ``follow_next`` waits or reads."""
     engine_turns.take(turns)
-    _this_process().tell(opened, asked)
+    _this_process().tell(opened, asked, watching=watching)
 
 
 __all__ = ["Feed", "follow_next", "follow_tell"]

@@ -1,20 +1,66 @@
 /** Text frames waiting for the next paint, placed by offset into every view
  *  holding their row. A frame that shows one was lost asks for one read. */
 import { applyBlockCitations, applyTextFrame, type TextFrame, type ViewRows } from "@/lib/chat/transcript/model/apply-transcript-update";
+import { useSessionHistory } from "@/lib/chat/history/session-history";
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 
-let queued: TextFrame[] = [];
+export type QueuedTextFrame = TextFrame & { sessionId?: string };
+
+let queued: QueuedTextFrame[] = [];
 // A minimized window can stop painting between two frames. Keep the same
 // fallback as the socket drain, and bound work even if timers are throttled.
 const FLUSH_MS = 32;
 const MAX_BATCH = 256;
+const ORPHAN_GRACE_MS = 1200;
+const ORPHAN_COOLDOWN_MS = 5000;
 type Scheduled = { timer: ReturnType<typeof setTimeout>; frame?: number };
 let scheduled: Scheduled | undefined;
 let onGap: (view: string) => void = () => {};
+const orphanTimers = new Map<string, { rowId: string; timer: ReturnType<typeof setTimeout> }>();
+const lastOrphanRepairAt = new Map<string, number>();
 
 /** Who repairs a view that lost a frame. */
 export function onTextFrameGap(handler: (view: string) => void): void {
   onGap = handler;
+}
+
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  (timer as { unref?: () => void }).unref?.();
+}
+
+function clearOrphanTimer(sessionId: string, rowId?: string): void {
+  const entry = orphanTimers.get(sessionId);
+  if (!entry) return;
+  if (rowId !== undefined && entry.rowId !== rowId) return;
+  clearTimeout(entry.timer);
+  orphanTimers.delete(sessionId);
+}
+
+/** Cancel pending orphan-row repairs (e.g. on socket disconnect or test reset). */
+export function clearPendingTextRepairs(): void {
+  for (const entry of orphanTimers.values()) clearTimeout(entry.timer);
+  orphanTimers.clear();
+  lastOrphanRepairAt.clear();
+}
+
+function scheduleOrphanRepair(sessionId: string, rowId: string): void {
+  const page = useSessionHistory.getState().pages[sessionId];
+  if (!page || page.after) return;
+  const existing = orphanTimers.get(sessionId);
+  if (existing?.rowId === rowId) return;
+  if (existing) clearOrphanTimer(sessionId);
+  const timer = setTimeout(() => {
+    orphanTimers.delete(sessionId);
+    const currentPage = useSessionHistory.getState().pages[sessionId];
+    if (!currentPage || currentPage.after) return;
+    if (useSessionStore.getState().rowsByView[sessionId]?.[rowId]) return;
+    const now = Date.now();
+    if (now - (lastOrphanRepairAt.get(sessionId) ?? 0) < ORPHAN_COOLDOWN_MS) return;
+    lastOrphanRepairAt.set(sessionId, now);
+    onGap(sessionId);
+  }, ORPHAN_GRACE_MS);
+  unrefTimer(timer);
+  orphanTimers.set(sessionId, { rowId, timer });
 }
 
 function viewsHolding(rowId: string): string[] {
@@ -73,16 +119,23 @@ export function flushTextFrames(): void {
   const { rowsByView } = useSessionStore.getState();
   const views = Object.keys(rowsByView);
   let gaps: Map<string, ChatMsg[]> | undefined;
-  const place = (rowId: string, frames: readonly TextFrame[]) => {
+  const place = (rowId: string, frames: readonly QueuedTextFrame[]) => {
+    let heldCount = 0;
     for (const view of views) {
       const row = rowsByView[view][rowId];
       if (!row) continue;
+      heldCount += 1;
+      clearOrphanTimer(view, rowId);
       const gap = placeFrames(view, row, frames);
       if (gap) {
         const held = (gaps ??= new Map()).get(view);
         if (held) held.push(gap);
         else gaps.set(view, [gap]);
       }
+    }
+    if (heldCount === 0) {
+      const sessionId = frames.find((frame) => frame.sessionId)?.sessionId;
+      if (sessionId) scheduleOrphanRepair(sessionId, rowId);
     }
   };
 
@@ -91,7 +144,7 @@ export function flushTextFrames(): void {
   if (batch.length === 1 || batch.every((frame) => frame.rowId === first)) {
     place(first, batch);
   } else {
-    const byRow = new Map<string, TextFrame[]>();
+    const byRow = new Map<string, QueuedTextFrame[]>();
     for (const frame of batch) {
       const frames = byRow.get(frame.rowId);
       if (frames) frames.push(frame);
@@ -106,7 +159,7 @@ export function flushTextFrames(): void {
   }
 }
 
-export function queueTextFrame(frame: TextFrame): void {
+export function queueTextFrame(frame: QueuedTextFrame): void {
   queued.push(frame);
   if (queued.length >= MAX_BATCH) { flushTextFrames(); return; }
   if (scheduled) return;

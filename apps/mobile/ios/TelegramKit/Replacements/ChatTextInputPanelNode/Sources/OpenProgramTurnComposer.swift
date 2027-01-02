@@ -1,43 +1,23 @@
 import AccountContext
-import ContextUI
+import Display
 import Foundation
-import SwiftSignalKit
 import TelegramCore
-import UIKit
 
-/// What `ChatTextInputPanelNode` asks the app to render and control OpenProgram's
-/// inline model, harness, thinking effort, and permission chip in the chat composer.
+/// What `ChatTextInputPanelNode` asks the app to replace the narrow composer's
+/// sticker/emoji accessory slot with a native Settings button opening `TurnSettingsController`.
 public enum OpenProgramTurnComposer {
-    public struct ChipState: Equatable {
-        public let modelTitle: String
-        public let effortTitle: String
-        public let isMax: Bool
-        public let accessibilityLabel: String
-
-        public init(modelTitle: String, effortTitle: String, isMax: Bool, accessibilityLabel: String) {
-            self.modelTitle = modelTitle
-            self.effortTitle = effortTitle
-            self.isMax = isMax
-            self.accessibilityLabel = accessibilityLabel
-        }
-    }
-
-    /// Emits whenever any chat's or new-chat draft's turn settings change.
-    public static let changed = ValuePipe<Void>()
-
-    /// Whether this conversation (existing topic or New Chat tab) shows OpenProgram's composer controls.
+    /// Whether this conversation (existing topic or New Chat tab) shows the Turn Settings
+    /// button in the narrow composer bar.
     public static var isEnabled: ((EnginePeer.Id, Int64?) -> Bool)?
 
-    /// Current chip presentation for `(peerId, threadId)`, read synchronously from `TelegramGlance`.
-    public static var chip: ((EnginePeer.Id, Int64?) -> ChipState?)?
+    /// Localized VoiceOver label for the composer Turn Settings button.
+    public static var accessibilityLabel: (() -> String)?
 
-    /// Creates the Liquid Glass context menu anchored to `sourceView` for `(peerId, threadId)`.
-    public static var makeMenu: ((
+    /// Opens the full Turn Settings modal sheet for `(peerId, threadId)`.
+    public static var openSettings: ((
         _ context: AccountContext,
         _ peerId: EnginePeer.Id,
         _ threadId: Int64?,
-        _ sourceView: UIView,
-        _ dismissDelay: @escaping () -> Double,
-        _ requestImmediateLayout: @escaping () -> Void
-    ) -> ContextController?)?
+        _ navigationController: NavigationController?
+    ) -> Void)?
 }

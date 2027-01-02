@@ -26,6 +26,12 @@ export function runFrameStillCurrent(sessionId: string, runSeq: unknown): boolea
   return typeof runSeq !== "number" || lastRunSeq.get(sessionId) === runSeq;
 }
 
+/** Forget one session's `run_seq` cursor after a remote Worker restarted so
+ *  its fresh sequence numbers are accepted without dropping run frames. */
+export function resetRunSeqForSession(sessionId: string): void {
+  lastRunSeq.delete(sessionId);
+}
+
 export function resetRunSeqForTests(): void {
   lastRunSeq.clear();
 }

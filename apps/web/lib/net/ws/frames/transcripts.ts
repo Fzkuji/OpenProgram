@@ -1,5 +1,5 @@
 import { acceptRunFrame, runFrameStillCurrent } from "@/lib/chat/decisions/run-seq";
-import { staleHistoryRead } from "@/lib/chat/history/session-history";
+import { staleHistoryRead, useSessionHistory } from "@/lib/chat/history/session-history";
 import { observeAdmission } from "@/lib/chat/send/chat-admission";
 import { reconcileAfterSessionLoad } from "@/lib/chat/send/send-queue";
 import { emitRunDagUpdate } from "@/lib/execution/run-dag-events";
@@ -8,6 +8,7 @@ import { acceptSessionLoad, requestSessionLoad } from "@/lib/runtime-bridge/sess
 import {
   applyTranscriptUpdate,
   handleViewClosed,
+  lastTranscriptUpdateTime,
   repairSessionViews,
 } from "@/lib/runtime-bridge/session/transcript-updates";
 import { asOneWrite, useSessionStore } from "@/lib/session-store";
@@ -17,8 +18,11 @@ import { readOpenQuestions } from "./questions";
 
 let externalRefresh: { id: string; connection: FrameConnection; timer: ReturnType<typeof setTimeout> } | undefined;
 
+const EXTERNAL_UPDATE_SKIP_MS = 1500;
+
 /** Read the conversation again soon: several changes in a row are one read,
- *  and a running turn is left alone until it ends. */
+ *  a running native turn is left alone until it ends, and a view that just
+ *  received a numbered `transcript_update` skips the redundant reload. */
 function refreshExternalTranscript(id: string, connection: FrameConnection): void {
   if (externalRefresh?.connection === connection && externalRefresh.id === id) return;
   clearTimeout(externalRefresh?.timer);
@@ -30,6 +34,8 @@ function refreshExternalTranscript(id: string, connection: FrameConnection): voi
       externalRefresh = { id, connection, timer: setTimeout(refresh, 500) };
       return;
     }
+    if (useSessionHistory.getState().pages[id]
+      && Date.now() - lastTranscriptUpdateTime(id) < EXTERNAL_UPDATE_SKIP_MS) return;
     requestSessionLoad({ action: "load_session", session_id: id, external_refresh: true }, true);
   };
   externalRefresh = { id, connection, timer: setTimeout(refresh, 100) };
@@ -65,7 +71,7 @@ export const transcriptFrames: FrameHandlers = {
     if (typeof d.session_id === "string") emitRunDagUpdate(d.session_id);
   },
   transcript_gap: ({ data: d }) => {
-    if (typeof d?.session_id === "string") repairSessionViews(d.session_id);
+    if (typeof d?.session_id === "string") repairSessionViews(d.session_id, { reset: d.reset === true });
   },
   view_closed: ({ data: d }) => {
     if (typeof d?.view === "string") handleViewClosed(d.view);

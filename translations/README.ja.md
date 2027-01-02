@@ -26,7 +26,7 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>エージェントは、何でもプログラムできる。</b> ワークフロー、AI を内蔵したアプリ、そしてエージェント自身。<br>エージェントが Python プログラムであるオープンソースのエージェントハーネスです。</p>
+<p align="center"><b>すべてのエージェントを、ひとつのウィンドウで。</b> Claude Code、Codex、Gemini CLI と自作のエージェントを並べて動かし、どれが実行中で、どれがあなたを待っているかをひと目で確認できます。<br>無料のオープンソースで、macOS、Windows、Linux に対応しています。</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="バージョン" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
@@ -91,13 +91,15 @@ Web サイトに接続できない場合：`curl -fsSL https://raw.githubusercon
 
 ## OpenProgram を選ぶ理由
 
+<p align="center"><img src="../docs/images/agents-one-window.webp" alt="すべてのエージェントを、ひとつのウィンドウで。" width="560"></p>
+
 <table>
+<tr><td><b>ほかのエージェントも</b></td><td>Claude Code、Codex、Gemini CLI、OpenCode、Goose などが同じチャットで応答します。このコンピューター、SSH 先、WSL のいずれでも動きます。インポートで設定と会話を引き継げます。</td></tr>
+<tr><td><b>ひとつのワークスペース</b></td><td>チャット、ファイル、ターミナル、内蔵ブラウザーを並べて表示。デスクトップ App、Web UI、TUI、CLI で使えます。</td></tr>
 <tr><td><b>エージェントは Python プログラム</b></td><td>分岐、リトライ、チェックは普通のコードで、<code>self(...)</code> がモデル呼び出しです。判断はモデルが行い、必要な手順は Python が確実に実行します。</td></tr>
 <tr><td><b>自分で自分をプログラミング</b></td><td>エージェントが自分のクラスに新しいメソッドを書き、次のターンからそれぞれが呼び出せるツールになります。</td></tr>
 <tr><td><b>会話履歴ではなくグラフ</b></td><td>ターン、モデル呼び出し、関数呼び出しはすべてノードとなり、確認、分岐、再実行ができます。サブエージェントは自分のブランチで動き、結果だけを返します。</td></tr>
 <tr><td><b>検証付きの判断</b></td><td>モデルは決められた選択肢から選び、実行前にコードがその選択を検証します。</td></tr>
-<tr><td><b>ひとつのワークスペース</b></td><td>チャット、ファイル、ターミナル、内蔵ブラウザーを並べて表示。デスクトップ App、Web UI、TUI、CLI で使えます。</td></tr>
-<tr><td><b>ほかのエージェントも</b></td><td>Claude Code、Codex、Gemini CLI、OpenCode、Goose などが同じチャットで応答します。このコンピューター、SSH 先、WSL のいずれでも動きます。インポートで設定と会話を引き継げます。</td></tr>
 <tr><td><b>コンピューターを操作</b></td><td>デスクトップアプリ、ブラウザーのページ、リモート VM をバックグラウンドで操作し、画面を占有しません。</td></tr>
 <tr><td><b>常駐</b></td><td>スケジュールタスク、再起動後も続くゴール、Telegram、Discord、Slack、WeChat からのチャット。</td></tr>
 <tr><td><b>どのモデルでも</b></td><td>300 以上のプロバイダーとローカルモデル。プロバイダーごとに複数のキーを持ち、上限に達すると自動で切り替えます。</td></tr>

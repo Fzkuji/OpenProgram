@@ -201,12 +201,12 @@ def render_page(
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="OpenProgram: Self-Programming AI Agent Framework">
+<meta property="og:image:alt" content="OpenProgram: All Your AI Agents in One Window">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{safe_title} · OpenProgram Docs">
 <meta name="twitter:description" content="{social_description}">
 <meta name="twitter:image" content="{social_image}">
-<meta name="twitter:image:alt" content="OpenProgram: Self-Programming AI Agent Framework">
+<meta name="twitter:image:alt" content="OpenProgram: All Your AI Agents in One Window">
 <link rel="icon" href="{site_root}favicon.ico" sizes="any">
 <link rel="icon" type="image/svg+xml" href="{base}assets/mark.svg">
 <link rel="stylesheet" href="{base}assets/site.css?v={ASSET_VER}">

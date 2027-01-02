@@ -49,7 +49,7 @@ SHARED_SETTINGS = (
 )
 #: Of the computer they are set on: its network, disk, screen, sandbox, programs and what it allows others.
 OWN_SETTINGS = (
-    "backup.", "computer_use.", "execution.", "harnesses.", "interface.", "mcp_server.", "memory.backend", "own_computers.",
+    "backup.", "bus.", "computer_use.", "execution.", "harnesses.", "interface.", "mcp_server.", "memory.backend", "own_computers.",
     "record_replay.", "sandbox.", "security.", "shell.", "skills.install_scan_policy", "storage.", "telemetry.", "ui.", "update.", "usage.",
     "voice.", "web.",
 )

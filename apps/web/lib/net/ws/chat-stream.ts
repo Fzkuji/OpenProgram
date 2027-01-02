@@ -53,7 +53,9 @@ import {
   type ToolPreparingEvent,
 } from "../../chat/tool-preparing.ts";
 import { noteToolProgress } from "../../chat/tool-progress.ts";
-import { appendCredentialNotice, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
+import { appendCredentialNotice, clearPendingTextRepairs, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
+import { useSessionHistory } from "@/lib/chat/history/session-history";
+import { isSettled } from "@/lib/chat/transcript/model/row-status";
 import { forgetJobDoing, noteJobEvent, useJobDoing } from "../../chat/transcript/job-doing.ts";
 import { normalizeCitations } from "../../chat/transcript/web-sources.ts";
 import { diskFullRefusal } from "../../settings/disk-full.ts";
@@ -165,10 +167,37 @@ interface WsEnvelope {
 
 const sessionByMsgId = new Map<string, string>();
 
+const TERMINAL_REPAIR_GRACE_MS = 1500;
+const terminalRepairTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleTerminalRepair(sid: string, rowId: string): void {
+  const existing = terminalRepairTimers.get(sid);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    terminalRepairTimers.delete(sid);
+    const page = useSessionHistory.getState().pages[sid];
+    if (!page || page.after) return;
+    const row = selectRow(sid, rowId)(useSessionStore.getState());
+    if (row && isSettled(row.status)) return;
+    void import("@/lib/runtime-bridge/session/transcript-updates").then(({ repairSessionViews }) => {
+      const currentPage = useSessionHistory.getState().pages[sid];
+      if (!currentPage || currentPage.after) return;
+      const currentRow = selectRow(sid, rowId)(useSessionStore.getState());
+      if (currentRow && isSettled(currentRow.status)) return;
+      repairSessionViews(sid);
+    });
+  }, TERMINAL_REPAIR_GRACE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  terminalRepairTimers.set(sid, timer);
+}
+
 /** Connection teardown forgets which session each turn belongs to. */
 export function clearSessionByMsgId(): void {
   sessionByMsgId.clear();
   clearAllToolPreparing();
+  clearPendingTextRepairs();
+  for (const timer of terminalRepairTimers.values()) clearTimeout(timer);
+  terminalRepairTimers.clear();
   useJobDoing.setState({}, true);
 }
 
@@ -430,6 +459,7 @@ function applyStreamFrame(sid: string, d: ChatResponseData, event: StreamEvent):
   if (d.row_id && d.item_id) {
     if ((event.type === "text" || event.type === "thinking") && typeof d.offset === "number" && typeof d.item_index === "number") {
       queueTextFrame({
+        sessionId: sid,
         rowId: d.row_id, itemId: d.item_id, itemIndex: d.item_index, offset: d.offset, type: event.type, text: event.text ?? "",
         ...(event.type === "text" && event.separator ? { separator: event.separator } : {}),
         ...(d.task ? { task: d.task } : {}),
@@ -485,6 +515,7 @@ function endTurn(sid: string, d: ChatResponseData, answersSend: boolean): void {
     }
   }
   if (d.type === "error" && !answersSend) releaseTurnAfterError(sid, d.msg_id as string, rowId);
+  if (rowId && !(answersSend && hasPendingUserText(sid))) scheduleTerminalRepair(sid, rowId);
 }
 
 /** A reply that failed is the end of its turn on the user's screen: the

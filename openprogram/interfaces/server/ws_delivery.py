@@ -685,6 +685,13 @@ class QueuedWebSocket:
             self._withheld.discard(session_id)
             self._collapse_to_gap(session_id)
 
+    def include_text_of(self, session_id: str) -> None:
+        """Add one conversation to the text subscription without dropping existing ones."""
+        if not session_id or self._text_sessions is None or session_id in self._text_sessions:
+            return
+        object.__setattr__(self, "_text_sessions", self._text_sessions | {session_id})
+        self._withheld.discard(session_id)
+
     def _withholds(self, prepared: PreparedFrame) -> bool:
         """Whether this is text of a conversation the client does not show; notes which."""
         if self._text_sessions is None or prepared.kind != "append" or prepared.key[1] not in {"text", "thinking"}:

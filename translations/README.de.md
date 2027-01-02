@@ -26,7 +26,7 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>Agenten programmieren alles.</b> Workflows, Apps mit eingebauter KI und die Agenten selbst.<br>Ein Open-Source-Agent-Harness, in dem Agenten Python-Programme sind.</p>
+<p align="center"><b>Alle deine Agenten in einem Fenster.</b> Claude Code, Codex, Gemini CLI und deine eigenen Agenten laufen nebeneinander, und du siehst auf einen Blick, welche arbeiten und welche auf dich warten.<br>Kostenlos und Open Source, für macOS, Windows und Linux.</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="Version" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
@@ -91,13 +91,15 @@ Weitere Optionen: [alle Downloads](https://openprogram.io/docs/install/download.
 
 ## Warum OpenProgram
 
+<p align="center"><img src="../docs/images/agents-one-window.webp" alt="Alle deine Agenten in einem Fenster." width="560"></p>
+
 <table>
+<tr><td><b>Auch deine anderen Agenten</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose und weitere antworten in denselben Chats, auf diesem Computer, über SSH oder in WSL. Der Import übernimmt ihre Einrichtung und Unterhaltungen.</td></tr>
+<tr><td><b>Ein Arbeitsbereich</b></td><td>Chats, Dateien, Terminals und ein integrierter Browser nebeneinander, in der Desktop-App, der Weboberfläche, einer Terminal-Oberfläche oder der CLI.</td></tr>
 <tr><td><b>Agenten sind Python-Programme</b></td><td>Verzweigungen, Wiederholungen und Prüfungen sind gewöhnlicher Code; <code>self(...)</code> ist ein Modellaufruf. Das Modell entscheidet, und Python sorgt dafür, dass die nötigen Schritte ausgeführt werden.</td></tr>
 <tr><td><b>Sie programmieren sich selbst</b></td><td>Ein Agent schreibt neue Methoden in seine eigene Klasse. Ab dem nächsten Zug ist jede davon ein Werkzeug, das er aufrufen kann.</td></tr>
 <tr><td><b>Ein Graph statt eines Verlaufs</b></td><td>Jeder Zug, Modellaufruf und Funktionsaufruf ist ein Knoten, den du ansehen, verzweigen und erneut abspielen kannst. Sub-Agenten arbeiten auf einem eigenen Zweig und liefern nur ihr Ergebnis.</td></tr>
 <tr><td><b>Geprüfte Entscheidungen</b></td><td>Das Modell wählt aus einem festen Menü, und Code prüft die Wahl, bevor etwas ausgeführt wird.</td></tr>
-<tr><td><b>Ein Arbeitsbereich</b></td><td>Chats, Dateien, Terminals und ein integrierter Browser nebeneinander, in der Desktop-App, der Weboberfläche, einer Terminal-Oberfläche oder der CLI.</td></tr>
-<tr><td><b>Auch deine anderen Agenten</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose und weitere antworten in denselben Chats, auf diesem Computer, über SSH oder in WSL. Der Import übernimmt ihre Einrichtung und Unterhaltungen.</td></tr>
 <tr><td><b>Bedient deinen Computer</b></td><td>Steuert Desktop-Apps, Browserseiten und entfernte VMs im Hintergrund, ohne deinen Bildschirm zu übernehmen.</td></tr>
 <tr><td><b>Dauerhaft aktiv</b></td><td>Geplante Aufgaben, Ziele, die Neustarts überstehen, und Chat über Telegram, Discord, Slack und WeChat.</td></tr>
 <tr><td><b>Jedes Modell</b></td><td>Über 300 Anbieter und lokale Modelle; mehrere Schlüssel je Anbieter, automatisch gewechselt bei einem Limit.</td></tr>

@@ -36,7 +36,7 @@ struct TelegramWorktree: Equatable {
 extension TelegramWorld {
     /// Reads where the chat's turns run: as it comes on the screen, and when the
     /// computer says that a worktree of it changed.
-    func readWorktrees(of chat: Chat) {
+    func readWorktrees(of chat: Chat, changed: (() -> Void)? = nil) {
         guard !self.isDemo, !chat.local else {
             return
         }
@@ -46,6 +46,7 @@ extension TelegramWorld {
             if let chat, let data = data as? [String: Any] {
                 chat.worktrees = data
                 self.showWorktree(of: chat)
+                changed?()
             }
         }
     }

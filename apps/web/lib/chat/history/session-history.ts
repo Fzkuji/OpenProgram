@@ -33,6 +33,22 @@ export function beginHistoryConnection(): void {
   connection += 1;
 }
 
+/** Mark one session's revision sequence as reset (e.g. a remote Worker
+ *  restarted while the local socket stayed open) so a lower revision is
+ *  accepted and the next `load_session` requests incremental `since` resume. */
+export function resetSessionHistoryConnection(id: string): void {
+  useSessionHistory.setState(s => {
+    const current = s.pages[id];
+    if (!current || current.revisionConnection === -1) return s;
+    return { pages: { ...s.pages, [id]: { ...current, revisionConnection: -1 } } };
+  });
+}
+
+/** True when `id` was reset and awaits a fresh read to establish a new revision sequence. */
+export function isHistoryConnectionReset(id: string): boolean {
+  return useSessionHistory.getState().pages[id]?.revisionConnection === -1;
+}
+
 /** Where a view stands that an earlier connection kept current: the read that
  *  brings it back asks for what changed since. Undefined when the view was
  *  read on this connection, or its newest turns are not held. */

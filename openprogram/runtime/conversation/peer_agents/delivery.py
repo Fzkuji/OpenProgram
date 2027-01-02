@@ -1,6 +1,8 @@
 """Message assembly and delivery paths for send_message: the
 sender-receipt header and the busy-target inbox path."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 
 _log = logging.getLogger(__name__)
@@ -248,25 +250,58 @@ def target_uses_harness(session_id: str, target_tip: str | None = None) -> bool:
         return False
 
 
-def external_harness_header(sender_session_id: str, name: str = "") -> str:
+_delivery_recipient_session_id: ContextVar[str] = ContextVar(
+    "peer_agents_delivery_recipient_session_id", default="",
+)
+
+
+@contextmanager
+def bind_recipient_session(session_id: str):
+    """Bind the destination ``session_id`` during delivery so headers carry exact recipient metadata."""
+    token = _delivery_recipient_session_id.set(str(session_id or "").strip())
+    try:
+        yield
+    finally:
+        _delivery_recipient_session_id.reset(token)
+
+
+def _external_bus_metadata(sender_sid: str, recipient_sid: str) -> str:
+    if recipient_sid:
+        return f"[OpenProgram session_id={recipient_sid} caller_session_id={sender_sid}]"
+    return f"[OpenProgram caller_session_id={sender_sid}]"
+
+
+def external_harness_header(
+    sender_session_id: str,
+    name: str = "",
+    recipient_session_id: str = "",
+) -> str:
     """Clean cross-harness envelope sent to external harnesses (no internal tool jargon)."""
     full_sid = str(sender_session_id or "").strip()
+    recipient_sid = str(recipient_session_id or _delivery_recipient_session_id.get() or "").strip()
     clean_name = " ".join(str(name or "").replace('"', "'").split())
     who = f'"{clean_name}" ({full_sid})' if clean_name else full_sid
+    meta = _external_bus_metadata(full_sid, recipient_sid)
     return (
         f"[From OpenProgram session {who} — reply normally; your response "
-        "will be returned automatically.]\n\n"
+        f"will be returned automatically.] {meta}\n\n"
     )
 
 
-def external_harness_steer_header(sender_session_id: str, name: str = "") -> str:
+def external_harness_steer_header(
+    sender_session_id: str,
+    name: str = "",
+    recipient_session_id: str = "",
+) -> str:
     """Cross-harness envelope for mid-turn steers onto an active foreground turn."""
     full_sid = str(sender_session_id or "").strip()
+    recipient_sid = str(recipient_session_id or _delivery_recipient_session_id.get() or "").strip()
     clean_name = " ".join(str(name or "").replace('"', "'").split())
     who = f'"{clean_name}" ({full_sid})' if clean_name else full_sid
+    meta = _external_bus_metadata(full_sid, recipient_sid)
     return (
         f"[From OpenProgram session {who} — mid-turn update injected into "
-        "your active turn; fold this into your current work.]\n\n"
+        f"your active turn; fold this into your current work.] {meta}\n\n"
     )
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import os
 import sys
 import time
 import urllib.error
@@ -550,9 +551,10 @@ def _cmd_session_send(args, parser) -> int:
     if any(getattr(args, key, None) for key in ("model", "effort", "permission_mode")):
         return emit_error(tr("Use --standalone for model, effort or permission overrides.",
                              "要指定模型、思考强度或权限，请加 --standalone。"), as_json=as_json)
+    effective_from = from_session or (os.environ.get("OPENPROGRAM_SESSION_ID") or "").strip() or None
     resp = _session_http(
         endpoint, "POST", "/api/sessions/cross/send",
-        {"to": target, "message": prompt_text, "from_session": from_session,
+        {"to": target, "message": prompt_text, "from_session": effective_from,
          "wait": wait_reply, "steer": steer, "timeout": timeout},
         target=target, timeout=float(timeout + 30) if wait_reply else 30.0,
     )
@@ -1168,3 +1170,149 @@ def _cmd_session_branches(args, parser) -> int:
 
     parser.print_commands()
     return 2
+
+
+def _fetch_bus_mcp_targets(endpoint, home: Path | None) -> tuple[str, list[dict[str, Any]]]:
+    from openprogram.models.gateway.address import worker_base_url
+    from openprogram.models.gateway.agents import bus_wiring
+
+    if endpoint is not None and home is None:
+        code, payload = _worker_http(endpoint, "GET", "/api/harnesses/bus-mcp")
+        if code == 200 and isinstance(payload, dict) and isinstance(payload.get("targets"), list):
+            return str(payload.get("base_url") or endpoint.base_url), list(payload["targets"])
+    base = endpoint.base_url if endpoint is not None else worker_base_url(stable=True)
+    return base, bus_wiring.list_bus_mcp_targets(base, home=home)
+
+
+def _set_bus_mcp_target(
+    endpoint,
+    agent_id: str,
+    *,
+    enabled: bool,
+    base_url: str,
+    home: Path | None,
+) -> dict[str, Any]:
+    from openprogram.models.gateway.agents import bus_wiring
+
+    target_id = bus_wiring.normalize_target_id(agent_id)
+    if endpoint is not None and home is None:
+        code, payload = _worker_http(
+            endpoint,
+            "PUT",
+            f"/api/harnesses/{target_id}/bus-mcp",
+            {"enabled": bool(enabled), "base_url": base_url},
+        )
+        if code == 200 and isinstance(payload, dict) and payload.get("agent_id"):
+            return payload
+        if code in (400, 404, 409) and isinstance(payload, dict) and payload.get("error"):
+            raise RuntimeError(str(payload["error"]))
+    if enabled:
+        return bus_wiring.install_bus_mcp(target_id, base_url, home=home)
+    return bus_wiring.uninstall_bus_mcp(target_id, home=home, base_url=base_url)
+
+
+@session_receipts.report_errors
+def _cmd_sessions_mcp(args, parser) -> int:
+    from openprogram.models.gateway.agents import bus_wiring
+    from openprogram.models.gateway.edit import ConfigUnreadable
+
+    as_json = bool(getattr(args, "json", False))
+    action = str(getattr(args, "mcp_action", "status") or "status").strip().lower()
+    raw_agent = getattr(args, "mcp_agent_id", None)
+    apply_all = bool(getattr(args, "mcp_all", False))
+    home_override = (os.environ.get("OPENPROGRAM_BUS_MCP_HOME") or "").strip()
+    home = Path(home_override).expanduser() if home_override else None
+    endpoint = None if home is not None else _try_worker_endpoint()
+
+    if action == "status":
+        base_url, rows = _fetch_bus_mcp_targets(endpoint, home)
+        if raw_agent:
+            try:
+                wanted = bus_wiring.normalize_target_id(str(raw_agent))
+            except ValueError as exc:
+                return emit_error(str(exc), as_json=as_json, code=2)
+            rows = [r for r in rows if r.get("agent_id") == wanted]
+        if as_json:
+            emit_json({"base_url": base_url, "server": bus_wiring.SERVER_NAME, "targets": rows})
+            return 0
+        table_rows = [
+            [
+                str(r.get("agent_id") or ""),
+                str(r.get("label") or ""),
+                tr("yes", "是") if r.get("installed") else tr("no", "否"),
+                tr("enabled", "已启用") if r.get("enabled") else tr("disabled", "未启用"),
+                str(r.get("error") or r.get("config_path") or ""),
+            ]
+            for r in rows
+        ]
+        print(format_table(
+            ["agent_id", tr("client", "客户端"), tr("installed", "已安装"), tr("status", "状态"), tr("config", "配置文件")],
+            table_rows,
+        ))
+        return 0
+
+    if action not in ("enable", "disable"):
+        parser.error(tr(f"Unknown action {action!r}", f"未知操作 {action!r}"))
+        return 2
+
+    if bool(raw_agent) == apply_all:
+        return emit_error(
+            tr(f"Specify either an agent_id or --all for `openprogram sessions mcp {action}`.",
+               f"请为 `openprogram sessions mcp {action}` 指定单个 agent_id 或 --all。"),
+            as_json=as_json,
+            code=2,
+        )
+
+    enable_flag = action == "enable"
+    base_url, current_rows = _fetch_bus_mcp_targets(endpoint, home)
+    if apply_all:
+        if enable_flag:
+            selected_ids = [str(r["agent_id"]) for r in current_rows if r.get("installed")]
+        else:
+            selected_ids = [
+                str(r["agent_id"])
+                for r in current_rows
+                if r.get("enabled") or Path(str(r.get("config_path") or "")).is_file()
+            ]
+    else:
+        try:
+            selected_ids = [bus_wiring.normalize_target_id(str(raw_agent))]
+        except ValueError as exc:
+            return emit_error(str(exc), as_json=as_json, code=2)
+
+    updated_rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for tid in selected_ids:
+        try:
+            row = _set_bus_mcp_target(
+                endpoint, tid, enabled=enable_flag, base_url=base_url, home=home,
+            )
+            updated_rows.append(row)
+        except (ConfigUnreadable, RuntimeError, ValueError) as exc:
+            errors.append(f"{tid}: {exc}")
+
+    if errors and not updated_rows:
+        return emit_error("; ".join(errors), as_json=as_json)
+
+    if as_json:
+        payload: dict[str, Any] = {
+            "action": action,
+            "base_url": base_url,
+            "server": bus_wiring.SERVER_NAME,
+            "targets": updated_rows,
+        }
+        if errors:
+            payload["errors"] = errors
+        emit_json(payload)
+        return 1 if errors else 0
+
+    if not updated_rows:
+        print(tr("No matching client configurations to update.", "没有需要更新的客户端配置。"))
+        return 0
+
+    verb_word = tr("Enabled", "已启用") if enable_flag else tr("Disabled", "已停用")
+    for row in updated_rows:
+        print(f"{verb_word} {bus_wiring.SERVER_NAME} -> {row['agent_id']} ({row['config_path']})")
+    for err in errors:
+        print(tr("[error] ", "[错误] ") + err, file=sys.stderr)
+    return 1 if errors else 0

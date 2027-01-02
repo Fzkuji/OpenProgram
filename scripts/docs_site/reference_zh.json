@@ -1712,5 +1712,10 @@
   "Set or override the provider API base URL": "设置或覆盖服务商的 API Base URL",
   "Clear a saved base URL override and return to the default": "清除已保存的 Base URL 覆盖并恢复默认值",
   "Mark model as supporting image input": "标记该模型支持图像输入",
-  "Mark model as supporting thinking / reasoning chains": "标记该模型支持思考/推理链"
+  "Mark model as supporting thinking / reasoning chains": "标记该模型支持思考/推理链",
+  "Inspect, enable, or disable standalone openprogram-sessions MCP wiring for external agents": "查看、启用或停用面向外部 Agent 的独立 openprogram-sessions MCP 接入配置",
+  "Action to perform: status (default), enable, or disable": "要执行的操作：status（默认）、enable 或 disable",
+  "External agent id (claude_code, codex, antigravity, cursor, gemini_cli, claude_desktop)": "外部 Agent ID（claude_code、codex、antigravity、cursor、gemini_cli、claude_desktop）",
+  "Apply enable or disable across all targets": "对所有目标批量执行启用或停用",
+  "On by default. Exposes OpenProgram's cross-session collaboration tools (list_agents, send_message, read_conversation, agent, close_agent, manage_session) on the per-turn conversation MCP server given to external harnesses such as Codex, Claude Code, Gemini CLI, DeepSeek Harness, Hermes, and ACP agents. Turn off to limit external harnesses to base project tools.": "默认开启。通过每轮对话的 MCP 服务器向 Codex、Claude Code、Gemini CLI、DeepSeek Harness、Hermes 和 ACP Agent 等外部执行引擎提供跨对话协作工具（list_agents、send_message、read_conversation、agent、close_agent、manage_session）。关闭后仅向外部引擎提供基础项目工具。"
 }

@@ -26,7 +26,7 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>Les agents programment tout.</b> Des workflows, des applications avec l’IA intégrée, et les agents eux-mêmes.<br>Un harness d’agents open source où les agents sont des programmes Python.</p>
+<p align="center"><b>Tous vos agents dans une seule fenêtre.</b> Faites tourner Claude Code, Codex, Gemini CLI et vos propres agents côte à côte, et voyez d’un coup d’œil lesquels travaillent et lesquels vous attendent.<br>Gratuit et open source, pour macOS, Windows et Linux.</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="Version" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
@@ -91,13 +91,15 @@ Plus d’options : [tous les téléchargements](https://openprogram.io/docs/inst
 
 ## Pourquoi OpenProgram
 
+<p align="center"><img src="../docs/images/agents-one-window.webp" alt="Tous vos agents dans une seule fenêtre." width="560"></p>
+
 <table>
+<tr><td><b>Vos autres agents aussi</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose et d’autres répondent dans les mêmes conversations, sur cet ordinateur, par SSH ou dans WSL. L’importation reprend leur configuration et leurs conversations.</td></tr>
+<tr><td><b>Un seul espace de travail</b></td><td>Chats, fichiers, terminaux et un navigateur intégré côte à côte, dans l’App de bureau, l’interface web, une interface terminal ou la CLI.</td></tr>
 <tr><td><b>Les agents sont des programmes Python</b></td><td>Les branches, les nouvelles tentatives et les vérifications sont du code ordinaire ; <code>self(...)</code> est un appel au modèle. Le modèle décide, et Python garantit que les étapes nécessaires s’exécutent.</td></tr>
 <tr><td><b>Ils se programment eux-mêmes</b></td><td>Un agent écrit de nouvelles méthodes dans sa propre classe. Au tour suivant, chacune est un outil qu’il peut appeler.</td></tr>
 <tr><td><b>Un graphe, pas une transcription</b></td><td>Chaque tour, appel au modèle et appel de fonction est un nœud que vous pouvez inspecter, ramifier et rejouer. Les sous-agents travaillent sur leur propre branche et ne renvoient que le résultat.</td></tr>
 <tr><td><b>Des décisions vérifiées</b></td><td>Le modèle choisit dans un menu fixe, et le code valide ce choix avant toute exécution.</td></tr>
-<tr><td><b>Un seul espace de travail</b></td><td>Chats, fichiers, terminaux et un navigateur intégré côte à côte, dans l’App de bureau, l’interface web, une interface terminal ou la CLI.</td></tr>
-<tr><td><b>Vos autres agents aussi</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose et d’autres répondent dans les mêmes conversations, sur cet ordinateur, par SSH ou dans WSL. L’importation reprend leur configuration et leurs conversations.</td></tr>
 <tr><td><b>Utilise votre ordinateur</b></td><td>Pilote les applications de bureau, les pages du navigateur et les VM distantes en arrière-plan, sans prendre le contrôle de votre écran.</td></tr>
 <tr><td><b>Toujours actif</b></td><td>Tâches planifiées, objectifs qui survivent aux redémarrages, et chat depuis Telegram, Discord, Slack et WeChat.</td></tr>
 <tr><td><b>N’importe quel modèle</b></td><td>Plus de 300 fournisseurs et des modèles locaux ; plusieurs clés par fournisseur, avec bascule automatique quand une limite est atteinte.</td></tr>

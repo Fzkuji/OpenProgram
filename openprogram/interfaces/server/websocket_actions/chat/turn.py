@@ -1127,6 +1127,9 @@ async def _send_chat_ack(ws, req: _ChatRequest, turn: _AdmittedTurn,
         if audio_entries
         else None
     )
+    include = getattr(ws, "include_text_of", None)
+    if callable(include) and turn.session_id:
+        include(turn.session_id)
     first_read, end_parking = await _join_and_read(ws, turn.session_id)
     try:
         status_version = await run_for_conversation(turn.session_id, lambda: turn.admission.status_version)

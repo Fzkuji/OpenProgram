@@ -33,7 +33,6 @@ enum OpenProgramHooksSetup {
             guard AppLanguage.use(code) else {
                 return
             }
-            OpenProgramTurnComposer.changed.putNext(Void())
             let server = TelegramServer.shared
             server.queue.async { server.catalogue.languageChanged() }
         })
@@ -227,12 +226,6 @@ enum OpenProgramHooksSetup {
             Self.openTurnSettings(context: context, on: navigationController, peerId: peerId, threadId: threadId)
         }
 
-        TelegramGlance.onSettingsChanged = {
-            DispatchQueue.main.async {
-                OpenProgramTurnComposer.changed.putNext(Void())
-            }
-        }
-
         OpenProgramTurnComposer.isEnabled = { peerId, threadId in
             guard !TelegramGlance.computers.isEmpty else {
                 return false
@@ -245,7 +238,7 @@ enum OpenProgramHooksSetup {
                 if TelegramAgentSnapshots.snapshot(userId: userId) != nil {
                     return true
                 }
-                if let topic = Self.resolveTopic(threadId),
+                if let topic = Self.topic(threadId),
                    TelegramGlance.settings(in: TelegramIdentity.account, topic: topic) != nil {
                     return true
                 }
@@ -255,19 +248,12 @@ enum OpenProgramHooksSetup {
             }
         }
 
-        OpenProgramTurnComposer.chip = { peerId, threadId in
-            return TurnComposerMenu.chipState(settings: Self.glanceSettings(peerId: peerId, threadId: threadId), zh: Self.isChinese)
+        OpenProgramTurnComposer.accessibilityLabel = {
+            return Self.isChinese ? "对话设置" : "Turn Settings"
         }
 
-        OpenProgramTurnComposer.makeMenu = { context, peerId, threadId, sourceView, dismissDelay, requestImmediateLayout in
-            return TurnComposerMenu.makeController(
-                context: context,
-                peerId: peerId,
-                threadId: threadId,
-                sourceView: sourceView,
-                dismissDelay: dismissDelay,
-                requestImmediateLayout: requestImmediateLayout
-            )
+        OpenProgramTurnComposer.openSettings = { context, peerId, threadId, navigationController in
+            Self.openTurnSettings(context: context, on: navigationController, peerId: peerId, threadId: threadId, modal: true)
         }
 
         OpenProgramPeerHooks.openChatChanges = { context, navigationController, peerId, threadId in
@@ -608,45 +594,47 @@ enum OpenProgramHooksSetup {
         }
     }
 
-    static func openTurnSettings(context: AccountContext, on navigationController: NavigationController? = nil, peerId: EnginePeer.Id, threadId: Int64?) {
+    private static var openingTurnSettingsModal = false
+    private static weak var presentedTurnSettingsModal: ViewController?
+
+    static func openTurnSettings(
+        context: AccountContext,
+        on navigationController: NavigationController? = nil,
+        peerId: EnginePeer.Id,
+        threadId: Int64?,
+        modal: Bool = false
+    ) {
+        if modal {
+            if Self.openingTurnSettingsModal {
+                return
+            }
+            if let existing = Self.presentedTurnSettingsModal,
+               let nav = existing.navigationController as? NavigationController,
+               nav.viewControllers.contains(where: { $0 === existing }) {
+                return
+            }
+            Self.openingTurnSettingsModal = true
+        }
         Self.ask({ catalogue -> (target: TurnSettingsTarget, initial: TurnSettingsState)? in
-            if let chat = Self.resolveChat(peerId: peerId, threadId: threadId) {
+            if let chat = Self.chat(peerId: peerId, threadId: threadId) {
                 return (.chat(chat), TurnSettingsState(chat))
             }
-            if let row = Self.resolveRow(of: peerId), let draft = catalogue.draftState(for: row) {
+            if let row = Self.row(of: peerId), let draft = catalogue.draftState(for: row) {
                 let agentName = draft.world.agent(draft.agentId)?.name ?? (draft.agentId.isEmpty ? "OpenProgram" : draft.agentId)
                 return (.draft(row: row, world: draft.world), TurnSettingsState(settings: draft.settings, agentId: draft.agentId, agentName: agentName))
             }
             return nil
         }) { resolved in
+            if modal {
+                Self.openingTurnSettingsModal = false
+            }
             guard let resolved, let nav = navigationController ?? currentNavigationController() else { return }
-            nav.pushViewController(makeTurnSettingsController(context: context, target: resolved.target, initial: resolved.initial))
+            let controller = makeTurnSettingsController(context: context, target: resolved.target, initial: resolved.initial, modal: modal)
+            if modal {
+                Self.presentedTurnSettingsModal = controller
+            }
+            nav.pushViewController(controller)
         }
-    }
-
-    static func glanceSettings(peerId: EnginePeer.Id, threadId: Int64?) -> TelegramGlance.Settings? {
-        if let topic = Self.resolveTopic(threadId) {
-            let space = peerId.namespace == Namespaces.Peer.CloudChannel
-                ? peerId.id._internalGetInt64Value()
-                : TelegramIdentity.account
-            return TelegramGlance.settings(in: space, topic: topic)
-        }
-        if let row = Self.resolveRow(of: peerId) {
-            return TelegramGlance.draftSettings(for: row.key)
-        }
-        return nil
-    }
-
-    static func resolveTopic(_ threadId: Int64?) -> Int32? {
-        return Self.topic(threadId)
-    }
-
-    static func resolveChat(peerId: EnginePeer.Id, threadId: Int64?) -> TelegramWorld.Chat? {
-        return Self.chat(peerId: peerId, threadId: threadId)
-    }
-
-    static func resolveRow(of peerId: EnginePeer.Id) -> TelegramCatalogue.Row? {
-        return Self.row(of: peerId)
     }
 
     private static func topic(_ threadId: Int64?) -> Int32? {

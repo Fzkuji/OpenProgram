@@ -285,21 +285,39 @@ def test_devices_screen_offers_device_rename() -> None:
     assert "OpenProgramDeviceHooks.rename =" in setup
 
 
-def test_composer_exposes_turn_settings_chip() -> None:
-    """The chat composer shows a native model/harness chip and menu via OpenProgramTurnComposer."""
+def test_composer_exposes_turn_settings_button() -> None:
+    """The narrow chat composer replaces the sticker/emoji accessory slot with a
+    native Settings button that opens TurnSettingsController as a modal sheet."""
     panel = _patch("ChatTextInputPanelNode")
+    assert "+++ b/Sources/AccessoryItemIconButton.swift" in panel
+    assert "Chat/Context Menu/Settings" in panel
     assert "OpenProgramTurnComposer.isEnabled?" in panel
-    assert "OpenProgramTurnComposer.chip?" in panel
-    assert "OpenProgramTurnComposer.makeMenu?" in panel
-    assert "OpenProgramTurnComposer.changed" in panel
+    assert "OpenProgramTurnComposer.accessibilityLabel?" in panel
+    assert "OpenProgramTurnComposer.openSettings?" in panel
+    # Keep Telegram's narrow single-line composer bar: never force the 2-row agent toolbar layout.
+    assert "AgentComposerToolbarView" not in panel
+    assert "resolveIsAgentLayout" not in panel
+    assert "resolveIsAgentCollapsed" not in panel
     assert "OpenProgramComputers" not in panel
     composer_hook = IOS / "TelegramKit/Replacements/ChatTextInputPanelNode/Sources/OpenProgramTurnComposer.swift"
     assert composer_hook.is_file()
+    hook_source = composer_hook.read_text(encoding="utf-8")
+    assert "public static var isEnabled:" in hook_source
+    assert "public static var accessibilityLabel:" in hook_source
+    assert "public static var openSettings:" in hook_source
+    assert not (IOS / "OpenProgram/Screens/TurnComposerMenu.swift").exists()
     setup = (IOS / "OpenProgram/Screens/OpenProgramHooksSetup.swift").read_text(encoding="utf-8")
     assert "OpenProgramTurnComposer.isEnabled =" in setup
-    assert "OpenProgramTurnComposer.chip =" in setup
-    assert "OpenProgramTurnComposer.makeMenu =" in setup
+    assert "OpenProgramTurnComposer.accessibilityLabel =" in setup
+    assert "OpenProgramTurnComposer.openSettings =" in setup
     assert "EngineMessage.newTopicThreadId" in setup
+    assert "nav.viewControllers.contains(where: { $0 === existing })" in setup
+    turn_settings = (IOS / "OpenProgram/Screens/TurnSettingsController.swift").read_text(encoding="utf-8")
+    assert "controller.navigationPresentation = .modal" in turn_settings
+    assert "ItemListNavigationButton(content: .icon(.close)" in turn_settings
+    assert "navigation.viewControllers.contains(where: { $0 === controller })" in turn_settings
+    assert "world.readWorktrees(of: chat, changed:" in turn_settings
+    assert "worktree" in turn_settings
 
 
 

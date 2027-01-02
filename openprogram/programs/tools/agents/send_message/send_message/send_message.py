@@ -281,6 +281,9 @@ def _is_own_running_foreground_branch(sid: str, branch_from: str) -> bool:
         return False
 
 
+_REFUSED_TAG = "[send_message refused]"
+
+
 def _send_message_impl(
     message: str,
     to: str = "",
@@ -291,7 +294,13 @@ def _send_message_impl(
     timeout_seconds: int = 300,
 ) -> str:
     """Implementation body, pulled out of the @function binding so tests
-    can drive it with their own ContextVars."""
+    can drive it with their own ContextVars. Routes through ``peer_agents.bus``."""
+    from openprogram.runtime.conversation.peer_agents.bus import (
+        CallerContext,
+        bus_send,
+        resolve_caller,
+    )
+
     sid, aid, parent_agent = _resolve_parent()
     if not sid or not aid:
         return (
@@ -299,107 +308,34 @@ def _send_message_impl(
             "from inside an assistant turn (the dispatcher sets the session "
             "+ turn ContextVars on entry)."
         )
-    from openprogram.runtime.permissions import refusal
-    from openprogram.runtime.permissions.authority import authority_from_message
-    caller_authority = authority_from_message(sid, aid)
+    caller = resolve_caller(local=True)
+    if caller.session_id != sid or caller.turn_id != aid:
+        from openprogram.runtime.permissions.authority import authority_from_message
 
-    # Chain budget: the older message budget when someone set it, and the
-    # hop limit taken over from handoff (wider for orchestrator Agents).
-    messages = current_chain_messages()
-    generations = current_chain_generations()
-    limit = max_messages()
-    if limit and messages >= limit:
-        raise refusal.agent_budget("send_message", "messages", limit,
-                                   "finish the work here instead of delegating further")
-    if not hops_left(agent_id=parent_agent):
-        raise refusal.agent_budget("send_message", "hops", max_hops(agent_id=parent_agent),
-                                   "finish the work here and answer with what you have")
-
-    chosen_agent = (agent_id or "").strip() or parent_agent or "main"
-    kind, _, _ = _parse_to(to)
-    if kind == "spawn_syntax":
-        return (
-            f"[send_message error] to={to!r} is not a valid target — "
-            "send_message only talks to EXISTING agents. To create a "
-            "new agent, use the `agent` tool."
+        caller = CallerContext(
+            session_id=sid,
+            turn_id=aid,
+            agent_id=parent_agent or "main",
+            chain_messages=current_chain_messages(),
+            chain_generations=current_chain_generations(),
+            chain_ancestors=tuple(current_chain_ancestors()),
+            authority=authority_from_message(sid, aid),
+            local=True,
+            source="contextvar",
         )
-    if not (to or "").strip():
-        return (
-            "[send_message error] `to` is required — an agent's name, a "
-            "conversation's title or id, or a SID:HEAD address (see list_agents)."
-        )
-
-    # Resolution normalizes stale heads onto the branch tip BEFORE the
-    # self-target guard below, so an old head of the sender's own chain
-    # still trips the loop check.
-    status, payload = _resolve_target(to.strip(), sid)
-    if status != "ok":
-        return f"[send_message error] {payload}"
-    run_session, branch_from = payload  # type: ignore[misc]
-    if run_session == sid and (branch_from == aid or _is_own_running_foreground_branch(sid, branch_from)):
-        return (
-            "[send_message refused] target is your own current turn — "
-            "that's a direct loop. Pick a different agent, or use the "
-            "`agent` tool to start a new one."
-        )
-    if _closes_branch_or_session_cycle(run_session, branch_from):
-        # A→B→A (cross-session or same-session branch hop): the caller is
-        # already waiting on this chain, and its answer reaches it on its own.
-        return (
-            f"[send_message refused] {to!r} is already waiting on this chain of "
-            "messages; your final reply goes back to it on its own. Answer "
-            "there instead of sending it a new message."
-        )
-    if run_session != sid and not (agent_id or "").strip():
-        # Another conversation answers as its own Agent, as a handoff did.
-        with contextlib.suppress(Exception):
-            from openprogram.runtime.context.session_database import default_db
-            from openprogram.runtime.conversation.peer_agents.addressing import _session_meta
-            chosen_agent = (_session_meta(default_db(), run_session) or {}).get("agent_id") or chosen_agent
-
-    # A watch, not a message: one notice when the target goes idle.
-    if notify_when_idle and not (message or "").strip():
-        return _watch(sid, aid, parent_agent or chosen_agent, run_session, branch_from,
-                      messages, generations, caller_authority)
-    if not (message or "").strip():
-        return (
-            "[send_message error] `message` is required — provide text to send, "
-            "or pass notify_when_idle=true with an empty message to watch until idle."
-        )
-
-    if not claim_send(sid, agent_id=parent_agent):
-        raise refusal.agent_budget("send_message", "sends this hour", max_sends_per_hour(agent_id=parent_agent),
-                                   "wait, or finish the work here")
-    from openprogram.runtime.conversation.peer_agents.dispatch import deliver
-    # Who waits on the message from here on: this chain's waiters, this branch
-    # anchor (for same-session branch cycle detection), and across sessions, sid.
-    ancestors = [*current_chain_ancestors()]
-    branch_anc = f"{sid}:{aid}"
-    if branch_anc not in ancestors:
-        ancestors.append(branch_anc)
-    if run_session != sid and sid not in ancestors:
-        ancestors.append(sid)
-    out = deliver(
-        message=message, sid=sid, aid=aid, parent_agent=parent_agent,
-        chosen_agent=chosen_agent, run_session=run_session, target_tip=branch_from,
-        caller_authority=caller_authority, messages=messages, generations=generations,
-        ancestors=ancestors, steer=bool(steer),
+    out = bus_send(
+        message=message,
+        to=to,
+        caller=caller,
+        agent_id=agent_id,
+        notify_when_idle=notify_when_idle,
+        steer=steer,
+        wait_for_reply=wait_for_reply,
+        timeout_seconds=timeout_seconds,
+        require_parent_turn=True,
     )
-    if out.startswith("[send_message error]") or out.startswith("[send_message] duplicate"):
-        release_send(sid)
+    if out.startswith(_REFUSED_TAG):
         return out
-    if wait_for_reply and (
-        out.startswith("[delivered]")
-        or out.startswith("[queued]")
-        or out.startswith("[steering]")
-    ):
-        exec_id = _extract_execution_id(out)
-        if exec_id:
-            return _await_inline_reply(
-                exec_id, run_session, branch_from,
-                sender_session_id=sid,
-                timeout_seconds=timeout_seconds, initial_output=out,
-            )
     return out
 
 

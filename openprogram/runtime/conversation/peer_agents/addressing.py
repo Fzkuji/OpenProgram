@@ -1,10 +1,82 @@
 """Target addressing for send_message: parse the ``to`` argument and
 resolve branch names into ``(session_id, head_id)`` targets."""
 from __future__ import annotations
+import contextlib
 import logging
 import re
 
 _log = logging.getLogger(__name__)
+
+
+_ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_ROOM_OR_MACHINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def parse_role_target(target: str) -> tuple[str, str] | None:
+    """Parse ``@role`` -> ``("", "role")`` or ``<room>:@<role>`` -> ``("<room>", "role")``."""
+    raw = (target or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("@"):
+        role = raw[1:]
+        if _ROLE_NAME_RE.fullmatch(role):
+            return "", role
+        return None
+    if ":@" not in raw:
+        return None
+    room, _, role = raw.partition(":@")
+    if (
+        room
+        and room.lower() != "new"
+        and _ROOM_OR_MACHINE_RE.fullmatch(room)
+        and _ROLE_NAME_RE.fullmatch(role)
+    ):
+        return room, role
+    return None
+
+
+def _is_configured_remote_machine(prefix: str) -> bool:
+    try:
+        from openprogram.host.machines import LOCAL_ID, get_machine
+        machine = get_machine(prefix)
+        return machine is not None and machine.id != LOCAL_ID
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def parse_machine_target(target: str) -> tuple[str, str] | None:
+    """Parse ``<machine_id>:<target>`` when ``prefix`` names a remote machine rather than a local ref."""
+    raw = (target or "").strip()
+    if not raw or ":" not in raw or raw.startswith("@"):
+        return None
+    if raw == "new" or raw.startswith("new:"):
+        return None
+    if parse_role_target(raw) is not None:
+        return None
+    prefix, _, rest = raw.partition(":")
+    if not prefix or not rest or rest.startswith("@"):
+        return None
+    if not _ROOM_OR_MACHINE_RE.fullmatch(prefix):
+        return None
+    if any(ch.isspace() for ch in rest):
+        return None
+    lowered = prefix.casefold()
+    if lowered in {"local", "openprogram", "native"} or lowered in HARNESS_SESSION_SOURCES:
+        return None
+    if prefix.startswith(("local_", "exec_", "j_")) or literal_target(prefix) is not None:
+        return None
+    with contextlib.suppress(Exception):  # bare parsing works without an initialized store
+        from openprogram.runtime.context.session_database import default_db
+        if _session_meta(default_db(), prefix) is not None:
+            return None
+    remote_head = rest.partition(":")[0]
+    if (
+        remote_head.startswith("local_")
+        or literal_target(remote_head) == "session"
+        or _is_configured_remote_machine(prefix)
+    ):
+        return prefix, rest
+    return None
 
 
 def literal_target(value: str) -> str | None:

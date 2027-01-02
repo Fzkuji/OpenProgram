@@ -1072,6 +1072,9 @@ def _dispatch_sessions_command(args) -> None:
         elif verb == "import":
             _cmd("_cmd_sessions_import")(args.paths, args.import_from, args.since,
                                          args.list_only, args.dry_run)
+        elif verb == "mcp":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_sessions_mcp
+            sys.exit(_cmd_sessions_mcp(args, args._cmd_parser))
         elif verb == "aliases":
             from openprogram.runtime.agent_registry import session_aliases as _a
             rows = _a.list_all()

@@ -111,9 +111,9 @@ class AppFiles:
         # makes another than the one the app's folder is known by.
         self._rules: list[tuple[str, str, str, Rule]] = []
         for folder, agent, rule in rules:
-            given = str(folder)
-            for prefix in dict.fromkeys((given, os.path.realpath(folder))):
-                self._rules.append((prefix + os.sep, given, agent, rule))
+            given = os.path.normpath(str(folder))
+            for prefix in dict.fromkeys((given, os.path.normpath(os.path.realpath(folder)))):
+                self._rules.append((os.path.normcase(prefix) + os.sep, given, agent, rule))
         # A folder inside another (a Hermes profile in Hermes's own) is asked first.
         self._rules.sort(key=lambda entry: len(entry[0]), reverse=True)
         #: The databases an app holds open while it runs. macOS tells of a write to a file
@@ -125,11 +125,15 @@ class AppFiles:
     def of(self, path: str) -> Optional[tuple[str, Kind, str]]:
         """(the app, what the file is, its path under the folder as the app's is known),
         None for a file that says nothing of any conversation."""
-        for prefix, given, agent, rule in self._rules:
-            if path.startswith(prefix):
-                kind = rule(tuple(path[len(prefix):].split(os.sep)))
+        norm = os.path.normpath(path)
+        norm_cmp = os.path.normcase(norm)
+        for prefix_cmp, given, agent, rule in self._rules:
+            if norm_cmp.startswith(prefix_cmp):
+                rel = norm[len(prefix_cmp):]
+                rel_cmp = norm_cmp[len(prefix_cmp):]
+                kind = rule(tuple(rel_cmp.split(os.sep)))
                 if kind is not None:
-                    return agent, kind, os.path.join(given, path[len(prefix):])
+                    return agent, kind, os.path.join(given, rel)
         return None
 
 

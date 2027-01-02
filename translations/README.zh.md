@@ -26,7 +26,7 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>Agent 可以编写任何程序。</b> 工作流、内置 AI 的应用，以及 Agent 自己。<br>开源 Agent Harness，Agent 本身就是 Python 程序。</p>
+<p align="center"><b>一个窗口，管好你所有的 Agent 对话。</b> Claude Code、Codex、Gemini CLI 和你自己的 Agent 放在一起，哪个在跑、哪个在等你，一眼就能看到。<br>免费开源，支持 macOS、Windows 和 Linux。</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="版本" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
@@ -91,13 +91,15 @@ openprogram web    # 打开工作区，地址 http://localhost:18100
 
 ## 为什么选 OpenProgram
 
+<p align="center"><img src="../docs/images/agents-one-window.webp" alt="一个窗口，管好你所有的 Agent 对话。" width="560"></p>
+
 <table>
+<tr><td><b>也能用你的其他 Agent</b></td><td>Claude Code、Codex、Gemini CLI、OpenCode、Goose 等在同样的聊天里回答，可以在这台电脑、SSH 主机或 WSL 里运行。导入会带来它们的配置和对话。</td></tr>
+<tr><td><b>一个工作区</b></td><td>聊天、文件、终端和内置浏览器并排摆开，可在桌面 App、网页界面、终端界面或 CLI 中使用。</td></tr>
 <tr><td><b>Agent 就是 Python 程序</b></td><td>分支、重试和检查都是普通代码；<code>self(...)</code> 是一次模型调用。模型负责判断，Python 保证必须的步骤一定执行。</td></tr>
 <tr><td><b>自己给自己编程</b></td><td>Agent 往自己的类里写新方法，下一轮起每个方法都是能调用的工具。</td></tr>
 <tr><td><b>是图，不是聊天记录</b></td><td>每轮对话、模型调用和函数调用都是节点，可以查看、分支和重放。子 Agent 在自己的分支上工作，只交回结果。</td></tr>
 <tr><td><b>受检查的决策</b></td><td>模型从固定选项里选，代码先验证再执行。</td></tr>
-<tr><td><b>一个工作区</b></td><td>聊天、文件、终端和内置浏览器并排摆开，可在桌面 App、网页界面、终端界面或 CLI 中使用。</td></tr>
-<tr><td><b>也能用你的其他 Agent</b></td><td>Claude Code、Codex、Gemini CLI、OpenCode、Goose 等在同样的聊天里回答，可以在这台电脑、SSH 主机或 WSL 里运行。导入会带来它们的配置和对话。</td></tr>
 <tr><td><b>操作你的电脑</b></td><td>在后台操作桌面应用、浏览器页面和远程虚拟机，不占用你的屏幕。</td></tr>
 <tr><td><b>常驻运行</b></td><td>定时任务、重启后继续的目标，以及在 Telegram、Discord、Slack 和微信里对话。</td></tr>
 <tr><td><b>任意模型</b></td><td>300 多个服务商和本地模型；每个服务商可放多个密钥，到限额时自动切换。</td></tr>

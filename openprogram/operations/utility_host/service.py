@@ -677,9 +677,9 @@ class _Follow:
 
     @staticmethod
     def _said(opened: list[str], asked: int) -> dict[str, Any]:
-        from openprogram.state.store.session.external_import import engine_turns
+        from openprogram.state.store.session.external_import import engine_turns, live
 
-        return {"turns": engine_turns.counts(), "opened": opened, "asked": asked}
+        return {"turns": engine_turns.counts(), "opened": opened, "asked": asked, "watching": live.watching_sessions()}
 
     def next(self, written: dict[str, Any] | None, opened: list[str], asked: int) -> asyncio.Future:
         if self._stopping:

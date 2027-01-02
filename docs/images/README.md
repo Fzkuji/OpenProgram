@@ -99,6 +99,12 @@ fonts, shows the same shapes. Motion uses SMIL with one loop per figure; a viewe
 without SMIL shows every element at once. Figure text is English only, so both
 READMEs use the same files.
 
+## Sidebar Clip
+
+- `docs/images/agents-one-window.webp` is the README clip of the sidebar being
+  dragged wider; `agents-one-window.png` is its still at three columns. Both come
+  from the built web UI with made-up conversations.
+
 ## Social Card
 
 - `docs/images/openprogram-social-card.svg` is the source; `openprogram-social-card.png`

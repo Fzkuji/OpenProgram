@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openprogram"
 version = "1.18.1"
-description = "OpenProgram: Self-Programming AI Agent Framework"
+description = "OpenProgram: All Your AI Agents in One Window"
 readme = "README.md"
 requires-python = ">=3.12"
 license = {text = "AGPL-3.0-or-later"}

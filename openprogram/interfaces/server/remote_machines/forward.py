@@ -26,7 +26,7 @@ import json
 import logging
 import threading
 import time
-from typing import Any
+from typing import Any, Iterable
 
 from openprogram.interfaces.server import client_language
 from openprogram.interfaces.server.remote_machines import links
@@ -148,6 +148,33 @@ def _claim_execution_refs(frame: dict, machine_id: str) -> None:
             links.claim_command(cid, machine_id)
 
 
+#: Active ``Upstream`` instances by canonical machine id so machine reconnects can recover views.
+_active_by_machine: dict[str, set["Upstream"]] = {}
+
+
+def _view_session_id(view: str) -> str:
+    return view.split("\x00", 1)[0]
+
+
+def _register_upstream(upstream: "Upstream") -> None:
+    mid = links.current_id(upstream.machine_id)
+    _active_by_machine.setdefault(mid, set()).add(upstream)
+
+
+def _unregister_upstream(upstream: "Upstream") -> None:
+    for mid in list(_active_by_machine):
+        group = _active_by_machine.get(mid)
+        if group is not None and upstream in group:
+            group.discard(upstream)
+            if not group:
+                _active_by_machine.pop(mid, None)
+
+
+def _swallow_task_error(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
 #: What became of a command written to another computer. ``LOST``: its
 #: connection ended during the write, so the command may have arrived.
 SENT, NOT_SENT, LOST = "sent", "not_sent", "lost"
@@ -162,6 +189,60 @@ class Upstream:
         self.socket = None
         self.reader: asyncio.Task | None = None
         self.opening = asyncio.Lock()
+        self.desired_sessions: set[str] = set()
+        self.held_views: set[str] = set()
+        self.opened_at: float = 0.0
+        self._last_shown: tuple[str, ...] | None = None
+        self._closed_by_page: bool = False
+        self._shown_task: asyncio.Task | None = None
+        _register_upstream(self)
+
+    def _scoped_shown(self, extra_session_id: str | None = None) -> tuple[str, ...] | None:
+        text_sessions = getattr(self.page, "text_sessions", None)
+        if text_sessions is None:
+            return None
+        current = links.current_id(self.machine_id)
+        return tuple(sorted(
+            sid for sid in text_sessions
+            if isinstance(sid, str) and sid and (
+                links.owner_of(sid) == current or (extra_session_id and sid == extra_session_id)
+            )
+        ))
+
+    def _notify_gap(self, session_ids: Iterable[str], *, reset: bool = True) -> None:
+        if self._closed_by_page or getattr(self.page, "_closing", False):
+            return
+        enqueue = getattr(self.page, "enqueue_text_threadsafe", None)
+        for sid in sorted({s for s in session_ids if isinstance(s, str) and s}):
+            data: dict[str, Any] = {"session_id": sid}
+            if reset:
+                data["reset"] = True
+            payload = json.dumps({"type": "transcript_gap", "data": data})
+            if callable(enqueue):
+                enqueue(payload)
+                continue
+            try:
+                task = asyncio.create_task(self.page.send_text(payload))
+                task.add_done_callback(_swallow_task_error)
+            except RuntimeError:
+                _log.debug("cannot schedule transcript_gap for %s without running loop", sid)
+
+    def _track_relayed_view(self, frame: dict, session_id: str) -> None:
+        kind = frame.get("type")
+        data = frame.get("data")
+        if kind in ("session_loaded", "session_history_page") and session_id:
+            self.held_views.add(session_id)
+            self.desired_sessions.add(session_id)
+        elif kind == "chat_ack" and session_id:
+            self.desired_sessions.add(session_id)
+            if isinstance(data, dict) and data.get("first_read") is not None:
+                self.held_views.add(session_id)
+        elif kind == "sub_agent_transcript" and session_id:
+            self.desired_sessions.add(session_id)
+            if isinstance(data, dict) and isinstance(data.get("view"), str) and data["view"]:
+                self.held_views.add(data["view"])
+        elif kind == "view_closed" and isinstance(data, dict) and isinstance(data.get("view"), str):
+            self.held_views.discard(data["view"])
 
     async def send(self, text: str) -> str:
         async with self.opening:
@@ -174,7 +255,7 @@ class Upstream:
         except Exception:
             # Another command may have opened the next connection since.
             if self.socket is socket:
-                await self.close()
+                await self.close(notify_page=True, held_only=True)
             return LOST
 
     async def _open(self) -> bool:
@@ -190,14 +271,21 @@ class Upstream:
         except Exception:
             return False
         protocol = getattr(self.page, "_history_protocol", 0)
-        if protocol:
-            # The shortest action that carries it; its reply, a list, is dropped by ``_relay``.
+        scoped = self._scoped_shown()
+        if protocol or scoped is not None:
+            # The shortest action that carries them; its reply, a list, is dropped by ``_relay``.
+            init_cmd: dict[str, Any] = {"action": "list_sessions", "local_only": True, "limit": 1}
+            if protocol:
+                init_cmd["history_version"] = protocol
+            if scoped is not None:
+                init_cmd["shown"] = list(scoped)
             try:
-                await socket.send(json.dumps({
-                    "action": "list_sessions", "local_only": True, "limit": 1, "history_version": protocol}))
+                await socket.send(json.dumps(init_cmd))
             except Exception:
                 await links._close_quietly(socket)
                 return False
+        self._last_shown = scoped
+        self.opened_at = time.monotonic()
         self.socket = socket
         self.reader = asyncio.create_task(self._read(), name=f"remote-forward-{self.machine_id}")
         return True
@@ -212,6 +300,15 @@ class Upstream:
         finally:
             if self.socket is socket:
                 self.socket = None
+                self._last_shown = None
+                lost = set(self.desired_sessions) | {_view_session_id(v) for v in self.held_views}
+                self.held_views.clear()
+                if not self._closed_by_page and lost:
+                    _log.warning(
+                        "forwarded connection to %s ended; notifying %d session(s) to recover",
+                        self.machine_id, len(lost),
+                    )
+                    self._notify_gap(lost)
 
     async def _relay(self, text: Any) -> None:
         if not isinstance(text, str):
@@ -236,14 +333,22 @@ class Upstream:
             elif owner != links.current_id(self.machine_id):
                 return
         _claim_execution_refs(frame, self.machine_id)
+        self._track_relayed_view(frame, session_id)
         try:
             await self.page.send_text(text)
         except Exception:
             await self.close()
 
-    async def close(self) -> None:
+    async def close(self, *, notify_page: bool = False, held_only: bool = False, dispose: bool = False) -> None:
+        if dispose:
+            self._closed_by_page = True
+            _unregister_upstream(self)
+        shown_task, self._shown_task = self._shown_task, None
+        if shown_task is not None and shown_task is not asyncio.current_task():
+            shown_task.cancel()
         socket, self.socket = self.socket, None
         reader, self.reader = self.reader, None
+        self._last_shown = None
         if socket is not None:
             try:
                 await socket.close()
@@ -252,6 +357,17 @@ class Upstream:
                 _log.debug("remote machine socket did not close cleanly", exc_info=True)
         if reader is not None and reader is not asyncio.current_task():
             reader.cancel()
+        if dispose:
+            self.desired_sessions.clear()
+            self.held_views.clear()
+        elif notify_page and not self._closed_by_page:
+            if held_only:
+                lost = {_view_session_id(v) for v in self.held_views}
+            else:
+                lost = set(self.desired_sessions) | {_view_session_id(v) for v in self.held_views}
+            self.held_views.clear()
+            if lost:
+                self._notify_gap(lost)
 
 
 _LOCAL_CACHE_TTL_S = 5.0
@@ -393,12 +509,31 @@ async def forward(page: Any, cmd: dict) -> bool:
     upstream = upstreams.get(machine_id)
     if upstream is None:
         upstream = upstreams[machine_id] = Upstream(page, machine_id)
+    action = str(cmd.get("action") or "")
+    if action in ("load_session", "load_sub_agent_transcript", "chat") and isinstance(session_id, str) and session_id:
+        upstream.desired_sessions.add(session_id)
+    elif action == "close_view":
+        view = cmd.get("view") or session_id
+        if isinstance(view, str) and view:
+            upstream.held_views.discard(view)
+        if isinstance(session_id, str) and view == session_id:
+            upstream.desired_sessions.discard(session_id)
+    if action in ("load_session", "chat") and getattr(page, "_history_protocol", 0) == 3 and "history_version" not in sent:
+        sent["history_version"] = 3
     language = client_language.of_socket(page)
-    if language and not str(cmd.get("action")).startswith("execution."):
+    if language and not action.startswith("execution."):
         # An execution command of an earlier version takes no field it does not know.
         sent["language"] = language
+    sent_shown: tuple[str, ...] | None = None
+    if not action.startswith("execution."):
+        scoped = upstream._scoped_shown(extra_session_id=session_id if isinstance(session_id, str) else None)
+        if scoped is not None and (upstream.socket is None or scoped != upstream._last_shown):
+            sent["shown"] = list(scoped)
+            sent_shown = scoped
     outcome = await upstream.send(json.dumps(sent))
     if outcome == SENT:
+        if sent_shown is not None:
+            upstream._last_shown = sent_shown
         return True
     from openprogram.interfaces.server import server as _s
     await _s._send_operation_error(
@@ -406,12 +541,65 @@ async def forward(page: Any, cmd: dict) -> bool:
     return True
 
 
+def sync_shown(page: Any, shown: Iterable[str]) -> None:
+    """Propagate a page's updated ``shown`` subscription to each open remote ``Upstream``."""
+    del shown  # ``_scoped_shown`` reads ``page.text_sessions`` directly.
+    upstreams = getattr(page, "_remote_upstreams", None)
+    if not upstreams:
+        return
+    for upstream in list(upstreams.values()):
+        if upstream._closed_by_page or upstream.socket is None:
+            continue
+        scoped = upstream._scoped_shown()
+        if scoped is None or scoped == upstream._last_shown:
+            continue
+        upstream._last_shown = scoped
+        payload = json.dumps({"action": "list_sessions", "local_only": True, "limit": 1, "shown": list(scoped)})
+        prev = upstream._shown_task
+        if prev is not None and not prev.done():
+            prev.cancel()
+
+        async def _send_shown(u: Upstream = upstream, text: str = payload) -> None:
+            try:
+                sock = u.socket
+                if sock is not None and not u._closed_by_page:
+                    await sock.send(text)
+            except Exception:
+                _log.debug("failed to sync shown list to %s", u.machine_id, exc_info=True)
+
+        try:
+            task = asyncio.create_task(_send_shown(), name=f"remote-shown-{upstream.machine_id}")
+            task.add_done_callback(_swallow_task_error)
+            upstream._shown_task = task
+        except RuntimeError:
+            _log.debug("cannot schedule remote shown sync for %s without running loop", upstream.machine_id)
+
+
+async def on_machine_reconnected(machine_id: str) -> None:
+    """Recover remote views on pages that were connected before ``machine_id`` reconnected."""
+    mid = links.current_id(machine_id)
+    upstreams = list(_active_by_machine.get(mid, ()))
+    if not upstreams:
+        return
+    now = time.monotonic()
+    for upstream in upstreams:
+        if upstream._closed_by_page:
+            continue
+        if upstream.socket is not None and upstream.opened_at < now:
+            await upstream.close(notify_page=True)
+        elif upstream.socket is None and upstream.desired_sessions:
+            upstream._notify_gap(upstream.desired_sessions)
+
+
 async def release(page: Any) -> None:
     """The page went away: close its connections to other machines."""
     upstreams = getattr(page, "_remote_upstreams", None) or {}
     for upstream in list(upstreams.values()):
-        await upstream.close()
+        await upstream.close(dispose=True)
     upstreams.clear()
 
 
-__all__ = ["ANSWERED_HERE", "WORKER_FRAMES", "Upstream", "forward", "refusal", "release", "stays_here", "target"]
+__all__ = [
+    "ANSWERED_HERE", "WORKER_FRAMES", "Upstream", "forward", "on_machine_reconnected",
+    "refusal", "release", "stays_here", "sync_shown", "target",
+]

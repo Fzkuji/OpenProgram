@@ -118,7 +118,7 @@
 </table>
 
 <h2 id="live">跟着 App 的写入实时同步</h2>
-<p>打开会话时请求核对来源，无需等扫描完成才显示已有记录。核对只比较来源文件的戳，变了才重读记录；原样打开的会话不产生任何读取，确实变了的立即读，不等休息期。</p>
+<p>打开会话时请求核对来源，无需等扫描完成才显示已有记录。核对只比较来源文件的戳，变了才重读记录；原样打开的会话不产生任何读取，确实变了的立即读，不等休息期。任何本地或远端视图正在打开的会话会持续保持前台优先级（<code translate="no">watching</code>），休息时间上限为 <code translate="no">VIEWED_MAX_REST_SECONDS</code>（2 秒），并保持活跃文件轮询。</p>
 <p>每次唤醒最多写入 12 个有变动的来源，优先处理当前选中和活跃的会话；没有变动的最多 200 个只做核对，不占前者的名额。记录变化后按会话发送 <code translate="no">external_transcript_changed</code> 通知。</p>
 <p>Codex 回滚后继续，或改写已导入的历史时，新历史是一条分支，从仍然相同的最后一轮开始。只有跟随导入分支末尾的选择才切换。</p>
 <figure>
@@ -151,7 +151,8 @@
 <tr><th scope="row">在一个进程里读，在另一个进程里写</th><td><a href="../operations/worker-processes.html#utility-host">辅助主机</a>的 <code translate="no">follow</code> 进程负责监视、列出和读取。Worker 向它索取下一批，每批文字最多约 1 MiB，判断和写入，再回答哪些对话需要整份读取、每个对话花了多少，然后索取下一批。同一时间只有一批在途。这里打开了哪个对话、哪些引擎轮次在运行，Worker 会立即告诉它，因为这些计数只在 Worker 里。</td></tr>
 <tr><th scope="row">两个进程都可以随时结束</th><td>读了但没写的会重新读：新进程从一次全量对账开始。写入的内容和来源的位置在同一个事务里，所以不缺，也不会写两遍。</td></tr>
 <tr><th scope="row">工具请求一次对账，最多等 5 秒</th><td><code translate="no">list_agents</code> 带 <code translate="no">sync</code>，以及 <code translate="no">manage_session</code> 的 <code translate="no">sync</code>，让正在运行的同步查看所有 App，然后按这里已有的内容回答，没做完就说明没做完。没有跟随同步的地方（例如命令行进程）由它们自己同步。</td></tr>
-<tr><th scope="row">唤醒一次的开销只随变动的多少，不随总量</th><td>每个变动的路径要么是某个对话的文件，要么是某个 App 的对话列表来源，要么是 Claude Code 的注册表，要么是同步不读的东西（<code translate="no">external_import/app_files.py</code>）；最后一种不唤醒。这样排除了子 agent 自己的对话文件、各 App 的日志，以及同步自己每次读 Codex 数据库时 SQLite 重写的 <code translate="no">-shm</code> 文件，否则它会不停地唤醒自己。只看路径指到的对话和正在回答的对话。App 的列表变了，或出现不认识的文件时，才重新列出这个 App 的对话。</td></tr>
+<tr><th scope="row">唤醒一次的开销只随变动的多少，不随总量</th><td>每个变动的路径要么是某个对话的文件，要么是某个 App 的对话列表来源，要么是 Claude Code 的注册表，要么是同步不读的东西（<code translate="no">external_import/app_files.py</code>）；最后一种不唤醒。路径匹配使用 <code translate="no">os.path.normcase</code> 与 <code translate="no">os.path.normpath</code>，避免 Windows 盘符与大小写差异导致漏掉文件通知。这样排除了子 agent 自己的对话文件、各 App 的日志，以及同步自己每次读 Codex 数据库时 SQLite 重写的 <code translate="no">-shm</code> 文件，否则它会不停地唤醒自己。只看路径指到的对话和正在回答的对话。App 的列表变了，或出现不认识的文件时，才重新列出这个 App 的对话。</td></tr>
+<tr><th scope="row">Windows 打开句柄检测</th><td>在 Windows 上，活跃文件检查与 <code translate="no">state/store/appended_lines.py</code> 通过打开文件句柄调用 <code translate="no">os.fstat</code>，即使 NTFS 目录元数据滞后，也能立即发现 Codex 或其他应用对已打开文件的追加写入。</td></tr>
 <tr><th scope="row">长回合只花新增部分的开销</th><td>一个回合可以跑几个小时，含几千次调用。每个块只清理一次、转成 JSON 一次、写入一次，和回复里已有多少无关。跟随一个 1,500 次调用的回复，每次两个，处理器时间不到 1 秒，留下的文件不到 5 MB，日志每次调用增加 13 KB（<code translate="no">tests/component/store/session/test_import_costs.py</code>）。</td></tr>
 <tr><th scope="row">开销大的做得少</th><td>两次唤醒至少隔一秒。一个 App 的列表，或连续两次读取都慢的对话，要等读取耗时的十倍才再读，所以再长的对话占用也不到一个核的十分之一。对话内容不在列表来源里的 App，列表最多每 5 秒读一次。一轮开始或结束时仍然立即写入。</td></tr>
 <tr><th scope="row">每个对话按自己的开销等待</th><td>CPU 时间按每个对话单独计量，不按整批平均：和十一个没变的对话同批时，开销大的那个原本只会等它耗时的十二分之一。全量对账不缩短一秒以上的等待，等待结束后再读这个对话。</td></tr>

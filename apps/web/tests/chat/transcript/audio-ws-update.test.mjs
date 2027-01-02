@@ -22,7 +22,7 @@ installLoader({
     "@/lib/chat/send/send-queue": "export const admitSendBranch = () => {}; export const observeBusyRefusal = () => {}; export const requeueRejected = () => {};",
     "./unacked-sends":
       "export const conflictsWithPendingAck = () => false; export const frameNamesPendingSend = () => Boolean(globalThis.__ackOurs); export const rejectUnadmittedSend = () => {};",
-    "./text-frames.ts": "export const appendCredentialNotice = () => {}; export const patchHeldRow = () => {}; export const placeCitations = () => {}; export const queueTextFrame = () => {};",
+    "./text-frames.ts": "export const appendCredentialNotice = () => {}; export const clearPendingTextRepairs = () => {}; export const patchHeldRow = () => {}; export const placeCitations = () => {}; export const queueTextFrame = () => {};",
   },
 });
 

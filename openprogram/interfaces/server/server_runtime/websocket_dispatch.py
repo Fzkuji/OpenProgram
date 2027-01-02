@@ -745,11 +745,17 @@ def _note_shown(ws, cmd: dict) -> None:
     """``shown``, on any command: the conversations this window shows, which are those it takes text of.
 
     It is about this connection alone, so it does not travel on with a
-    command for another computer.
+    command for another computer; any open forwarded connections receive the
+    subset belonging to their machine.
     """
     shown = cmd.pop("shown", None)
     if isinstance(shown, list):
-        ws.take_text_of(session_id for session_id in shown if isinstance(session_id, str))
+        shown_ids = [session_id for session_id in shown if isinstance(session_id, str)]
+        ws.take_text_of(shown_ids)
+        if getattr(ws, "_remote_upstreams", None):
+            from openprogram.interfaces.server.remote_machines.forward import sync_shown
+
+            sync_shown(ws, shown_ids)
 
 
 #: Searches that a newer query of the same field ends.

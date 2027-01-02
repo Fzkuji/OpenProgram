@@ -13,7 +13,15 @@ import {
 import { isSubAgentChatKey } from "@/lib/chat/transcript/sub-agent-keys";
 import { reloadSubAgentTranscript, subAgentCursor, advanceSubAgentCursor, forgetSubAgentCursor, subAgentViews } from "@/lib/chat/transcript/sub-agent-transcripts";
 import type { TranscriptChange } from "@/lib/chat/transcript/model/wire-types.generated";
-import { noteBehind, staleHistoryRead, useSessionHistory, updateSessionHistory } from "@/lib/chat/history/session-history";
+import {
+  isHistoryConnectionReset,
+  noteBehind,
+  resetSessionHistoryConnection,
+  staleHistoryRead,
+  useSessionHistory,
+  updateSessionHistory,
+} from "@/lib/chat/history/session-history";
+import { resetRunSeqForSession } from "@/lib/chat/decisions/run-seq";
 import { flushTextFrames, onTextFrameGap } from "@/lib/net/ws/text-frames";
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
 import { selectedSendBranch, settleDelivered } from "@/lib/chat/send/send-queue";
@@ -29,6 +37,13 @@ interface UpdateFrame {
   revision: number;
   stamp: string;
   changes: TranscriptChange[];
+}
+
+const lastTranscriptUpdateAt = new Map<string, number>();
+
+/** Epoch ms when the last numbered `transcript_update` was applied for `sessionId` (0 if none). */
+export function lastTranscriptUpdateTime(sessionId: string): number {
+  return lastTranscriptUpdateAt.get(sessionId) ?? 0;
 }
 
 function readAtAnchor(view: string): void {
@@ -112,6 +127,12 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
   const isSubAgent = isSubAgentChatKey(view);
   const page = isSubAgent ? undefined : useSessionHistory.getState().pages[view];
   const cursor = isSubAgent ? subAgentCursor(view) : page?.revision;
+  if (!isSubAgent && isHistoryConnectionReset(view)) {
+    noteBehind(view);
+    if (page?.after) readAtAnchor(view);
+    else readLatest(view);
+    return;
+  }
   // A frame for a view with no window names nothing this client can place.
   if (cursor === undefined || frame.revision <= cursor) return;
   const stale = frame.changes.find((change) => change.kind === "window_stale");
@@ -132,6 +153,7 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
     { holdsTurn: viewHoldsTurn(historyWindow, rows), atLatest, windowListsTurn: historyWindow ? (turnId) => historyWindow.knowsTurn(turnId) : undefined },
   );
   store.writeView(view, result);
+  lastTranscriptUpdateAt.set(frame.session_id, Date.now());
   reconcilePreparingChanges(frame.session_id, frame.changes);
   if (isSubAgent) advanceSubAgentCursor(view, frame.revision);
   else if (page) {
@@ -150,16 +172,31 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
   for (const effect of result.effects) runEffect(view, effect);
 }
 
-/** The socket lost updates for this session: every view of it reads once. */
-export function repairSessionViews(sessionId: string): void {
+/** The socket lost updates for this session: every view of it reads once.
+ *  When `options.reset` is set (a remote Worker dropped or restarted), reset
+ *  that session's revision and `run_seq` cursors and read latest with `since`. */
+export function repairSessionViews(sessionId: string, options?: { reset?: boolean }): void {
   clearToolPreparingForSession(sessionId);
-  if (useSessionHistory.getState().pages[sessionId]) { noteBehind(sessionId); readAtAnchor(sessionId); }
+  lastTranscriptUpdateAt.delete(sessionId);
+  if (options?.reset) {
+    resetSessionHistoryConnection(sessionId);
+    resetRunSeqForSession(sessionId);
+  }
+  const page = useSessionHistory.getState().pages[sessionId];
+  if (page) {
+    noteBehind(sessionId);
+    if (options?.reset && !page.after) readLatest(sessionId);
+    else readAtAnchor(sessionId);
+  } else if (isViewShown(sessionId) && useSessionStore.getState().transcriptReadStatus[sessionId] === "error") {
+    readLatest(sessionId);
+  }
   for (const view of subAgentViews(sessionId)) readAtAnchor(view);
 }
 
 /** The server stopped keeping this view for the socket. */
 export function handleViewClosed(view: string): void {
   if (isSubAgentChatKey(view)) { forgetSubAgentCursor(view); return; }
+  lastTranscriptUpdateAt.delete(view);
   dropHistoryWindow(view);
   if (isViewShown(view)) requestSessionLoad({ action: "load_session", session_id: view }, true);
 }

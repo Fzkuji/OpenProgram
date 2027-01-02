@@ -1310,6 +1310,17 @@ def _add_sessions_command(sub):
         help="List what would be imported, and what already was, without importing")
     p_ss_imp.add_argument("--dry-run", action="store_true", dest="dry_run",
         help="Show only what this import would create or append to, and import nothing")
+
+    p_ss_mcp = sessions_sub.add_parser("mcp",
+        help="Inspect, enable, or disable standalone openprogram-sessions MCP wiring for external agents")
+    p_ss_mcp.add_argument("mcp_action", nargs="?", choices=("status", "enable", "disable"), default="status",
+        metavar="action",
+        help="Action to perform: status (default), enable, or disable")
+    p_ss_mcp.add_argument("mcp_agent_id", nargs="?", default=None, metavar="agent_id",
+        help="External agent id (claude_code, codex, antigravity, cursor, gemini_cli, claude_desktop)")
+    p_ss_mcp.add_argument("--all", dest="mcp_all", action="store_true",
+        help="Apply enable or disable across all targets")
+    p_ss_mcp.add_argument("--json", action="store_true", help="Emit JSON")
     return p_sessions, p_ss_branches
 
 
