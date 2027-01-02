@@ -38,6 +38,7 @@ SERVICES: tuple[Service, ...] = (
     Service("kagi", "kagi", ("KAGI_API_KEY",)),
     Service("firecrawl", "firecrawl", ("FIRECRAWL_API_KEY",)),
     Service("google-pse", "google-pse", ("GOOGLE_PSE_API_KEY",)),
+    Service("keenable", "keenable", ("KEENABLE_API_KEY",)),
     Service("fal", "fal", ("FAL_KEY",)),
     Service("elevenlabs", "elevenlabs", ("ELEVENLABS_API_KEY",)),
     Service("playht", "playht", ("PLAYHT_API_KEY",)),

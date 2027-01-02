@@ -16,6 +16,7 @@ from .firecrawl import FirecrawlProvider
 from .google import GoogleProvider
 from .jina import JinaProvider
 from .kagi import KagiProvider
+from .keenable import KeenableProvider
 from .minimax import MiniMaxProvider
 from .moonshot import MoonshotProvider
 from .ollama import OllamaProvider
@@ -58,6 +59,7 @@ def _register_builtins() -> None:
     registry.register(MiniMaxProvider())
     registry.register(MoonshotProvider())
     registry.register(OllamaProvider())
+    registry.register(KeenableProvider())
     registry.register(JinaProvider())
     registry.register(ArxivProvider())
     registry.register(DuckDuckGoProvider())
@@ -75,6 +77,7 @@ __all__ = [
     "GoogleProvider",
     "JinaProvider",
     "KagiProvider",
+    "KeenableProvider",
     "MiniMaxProvider",
     "MoonshotProvider",
     "OllamaProvider",
