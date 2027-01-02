@@ -17,6 +17,14 @@ class TeamMember:
     role: str
     skills: tuple[str, ...] = ()
     max_concurrent: int = 1
+    session_id: str = ""
+    branch_id: str = ""
+    machine_id: str = ""
+    harness: str = ""
+    model: str = ""
+    workdir: str = ""
+    last_read_seq: int = 0
+    status: str = "active"
 
 
 @dataclass(frozen=True)
@@ -27,6 +35,7 @@ class TeamMessage:
     body: str
     kind: str = "note"
     created_at: float = field(default_factory=time.time)
+    item_id: str | None = None
 
 
 class TeamCoordinator:
@@ -47,15 +56,27 @@ class TeamCoordinator:
         self._next_seq = 1
         self._hydrate_from_board(max_messages=max(1, int(max_messages)))
 
+    @staticmethod
+    def _row_to_member(row: dict[str, Any]) -> TeamMember:
+        return TeamMember(
+            member_id=row["member_id"],
+            role=row["role"],
+            skills=tuple(row.get("skills") or ()),
+            max_concurrent=int(row.get("max_concurrent") or 1),
+            session_id=str(row.get("session_id") or ""),
+            branch_id=str(row.get("branch_id") or ""),
+            machine_id=str(row.get("machine_id") or ""),
+            harness=str(row.get("harness") or ""),
+            model=str(row.get("model") or ""),
+            workdir=str(row.get("workdir") or ""),
+            last_read_seq=int(row.get("last_read_seq") or 0),
+            status=str(row.get("status") or "active"),
+        )
+
     def _hydrate_from_board(self, *, max_messages: int) -> None:
         self._members.clear()
         for row in self.board.list_team_members(self.team_id):
-            m = TeamMember(
-                member_id=row["member_id"],
-                role=row["role"],
-                skills=tuple(row["skills"]),
-                max_concurrent=row["max_concurrent"],
-            )
+            m = self._row_to_member(row)
             self._members[m.member_id] = m
         msgs = self.board.list_recent_team_messages(self.team_id, limit=max_messages)
         for m in msgs:
@@ -66,27 +87,30 @@ class TeamCoordinator:
                 body=m["body"],
                 kind=m["kind"],
                 created_at=m["created_at"],
+                item_id=m.get("item_id"),
             )
             self._messages.append(tm)
             if tm.seq >= self._next_seq:
                 self._next_seq = tm.seq + 1
 
     def register_member(self, member: TeamMember) -> None:
-        normalized = TeamMember(
-            member_id=member.member_id,
-            role=member.role,
-            skills=tuple(sorted(set(member.skills))),
-            max_concurrent=max(1, int(member.max_concurrent)),
-        )
         with self._lock:
-            self._members[normalized.member_id] = normalized
-            self.board.upsert_team_member(
+            saved = self.board.upsert_team_member(
                 self.team_id,
-                member_id=normalized.member_id,
-                role=normalized.role,
-                skills=normalized.skills,
-                max_concurrent=normalized.max_concurrent,
+                member_id=member.member_id,
+                role=member.role,
+                skills=tuple(sorted(set(member.skills))),
+                max_concurrent=max(1, int(member.max_concurrent)),
+                session_id=member.session_id,
+                branch_id=member.branch_id,
+                machine_id=member.machine_id,
+                harness=member.harness,
+                model=member.model,
+                workdir=member.workdir,
+                last_read_seq=member.last_read_seq if member.last_read_seq > 0 else None,
+                status=member.status,
             )
+            self._members[member.member_id] = self._row_to_member(saved)
 
     def remove_member(self, member_id: str) -> bool:
         with self._lock:
@@ -172,6 +196,7 @@ class TeamCoordinator:
         *,
         recipient_id: str | None = None,
         kind: str = "note",
+        item_id: str | None = None,
     ) -> TeamMessage:
         with self._lock:
             stored = self.board.append_team_message(
@@ -180,6 +205,7 @@ class TeamCoordinator:
                 recipient_id=recipient_id,
                 body=body,
                 kind=kind,
+                item_id=item_id,
             )
             msg = TeamMessage(
                 seq=stored["seq"],
@@ -188,6 +214,7 @@ class TeamCoordinator:
                 body=stored["body"],
                 kind=stored["kind"],
                 created_at=stored["created_at"],
+                item_id=stored.get("item_id"),
             )
             if msg.seq >= self._next_seq:
                 self._next_seq = msg.seq + 1
@@ -215,20 +242,17 @@ class TeamCoordinator:
                     body=r["body"],
                     kind=r["kind"],
                     created_at=r["created_at"],
+                    item_id=r.get("item_id"),
                 )
                 for r in rows
             ]
 
     def team_status(self) -> dict[str, Any]:
         with self._lock:
-            for row in self.board.list_team_members(self.team_id):
-                m = TeamMember(
-                    member_id=row["member_id"],
-                    role=row["role"],
-                    skills=tuple(row["skills"]),
-                    max_concurrent=row["max_concurrent"],
-                )
-                self._members[m.member_id] = m
+            self._members = {
+                row["member_id"]: self._row_to_member(row)
+                for row in self.board.list_team_members(self.team_id)
+            }
             summary = self.board.summary()
             active = self.board.list_items(status="claimed") + self.board.list_items(status="in_progress")
             per_member = {
@@ -246,6 +270,14 @@ class TeamCoordinator:
                     mid: {
                         "role": m.role,
                         "skills": list(m.skills),
+                        "session_id": m.session_id,
+                        "branch_id": m.branch_id,
+                        "machine_id": m.machine_id,
+                        "harness": m.harness,
+                        "model": m.model,
+                        "workdir": m.workdir,
+                        "last_read_seq": m.last_read_seq,
+                        "status": m.status,
                         "active_items": per_member.get(mid, []),
                     }
                     for mid, m in self._members.items()

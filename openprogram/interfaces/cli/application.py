@@ -928,6 +928,26 @@ def _dispatch_catalog_command(args) -> None:
         return
 
 
+def _dispatch_rooms_command(args) -> None:
+    """Run the rooms command and its verbs."""
+    if args.command == "rooms":
+        from openprogram.interfaces.cli.commands.conversations import rooms as _rooms_cli
+
+        verb = getattr(args, "rooms_verb", None)
+        if verb == "list":
+            sys.exit(_rooms_cli.cmd_rooms_list(args))
+        if verb == "create":
+            sys.exit(_rooms_cli.cmd_rooms_create(args))
+        if verb == "status":
+            sys.exit(_rooms_cli.cmd_rooms_status(args))
+        if verb == "post":
+            sys.exit(_rooms_cli.cmd_rooms_post(args))
+        if verb == "read":
+            sys.exit(_rooms_cli.cmd_rooms_read(args))
+        _need_subcommand(args._cmd_parser)
+        return
+
+
 def _dispatch_sessions_command(args) -> None:
     """Run the sessions command and its verbs."""
     if args.command == "sessions":
@@ -1675,6 +1695,7 @@ _COMMAND_DISPATCH = {
     "chat-link": _dispatch_catalog_command,
     "knowledge": _dispatch_catalog_command,
     "routines": _dispatch_catalog_command,
+    "rooms": _dispatch_rooms_command,
     "sessions": _dispatch_sessions_command,
     "execution": _dispatch_execution_command,
     "jobs": _dispatch_execution_command,

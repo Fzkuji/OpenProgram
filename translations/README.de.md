@@ -97,7 +97,7 @@ Weitere Optionen: [alle Downloads](https://openprogram.io/docs/install/download.
 <tr><td><b>Auch deine anderen Agenten</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose und weitere antworten in denselben Chats, auf diesem Computer, über SSH oder in WSL. Der Import übernimmt ihre Einrichtung und Unterhaltungen.</td></tr>
 <tr><td><b>Ein Arbeitsbereich</b></td><td>Chats, Dateien, Terminals und ein integrierter Browser nebeneinander, in der Desktop-App, der Weboberfläche, einer Terminal-Oberfläche oder der CLI.</td></tr>
 <tr><td><b>Agenten sind Python-Programme</b></td><td>Verzweigungen, Wiederholungen und Prüfungen sind gewöhnlicher Code; <code>self(...)</code> ist ein Modellaufruf. Das Modell entscheidet, und Python sorgt dafür, dass die nötigen Schritte ausgeführt werden.</td></tr>
-<tr><td><b>Sie programmieren sich selbst</b></td><td>Ein Agent schreibt neue Methoden in seine eigene Klasse. Ab dem nächsten Zug ist jede davon ein Werkzeug, das er aufrufen kann.</td></tr>
+<tr><td><b>Sie schreiben ihre eigenen Werkzeuge</b></td><td>Ein Agent schreibt ein kleines Python-Programm mit Tests. Sobald die Prüfung besteht, kann jeder Chat es aufrufen.</td></tr>
 <tr><td><b>Ein Graph statt eines Verlaufs</b></td><td>Jeder Zug, Modellaufruf und Funktionsaufruf ist ein Knoten, den du ansehen, verzweigen und erneut abspielen kannst. Sub-Agenten arbeiten auf einem eigenen Zweig und liefern nur ihr Ergebnis.</td></tr>
 <tr><td><b>Geprüfte Entscheidungen</b></td><td>Das Modell wählt aus einem festen Menü, und Code prüft die Wahl, bevor etwas ausgeführt wird.</td></tr>
 <tr><td><b>Bedient deinen Computer</b></td><td>Steuert Desktop-Apps, Browserseiten und entfernte VMs im Hintergrund, ohne deinen Bildschirm zu übernehmen.</td></tr>

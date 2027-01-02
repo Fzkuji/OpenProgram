@@ -1,0 +1,50 @@
+<title>Your first Program</title>
+<meta name="description" content="Let the Agent do a monthly job once, turn it into a small Python program with tests, and run that next month without a model.">
+<h1>Your first Program</h1>
+<p>A Program is a small Python package with tests. Do a job once in a chat, ask for a Program, and next month run the Program. About five minutes.</p>
+
+<h2 id="files">1. Get the sample files</h2>
+<p>Download <a href="https://openprogram.io/invoices.zip">invoices.zip</a> and unpack it in your home folder. <code translate="no">~/invoices/may</code> and <code translate="no">~/invoices/june</code> each hold 12 CSV files from suppliers, with three different sets of column names. The data is made up.</p>
+
+<h2 id="once">2. Let the Agent do May</h2>
+<p>Paste into a new chat:</p>
+<pre translate="no"><code>Merge the files in ~/invoices/may: the total per supplier, and any invoice number that appears twice. Just show me the result.</code></pre>
+<p>The right answer has six suppliers, 65,929.26 for Acme Paper, and two repeated invoices: A-6827 and F-6859.</p>
+
+<h2 id="program">3. Make it a Program</h2>
+<p>In the same chat:</p>
+<pre translate="no"><code>I do this every month. Make it a Program called monthly_invoices that takes `folder` and returns {"totals": {supplier: number}, "duplicates": [invoice numbers]}. Include tests.</code></pre>
+<p>Say what it takes and what it returns: that decides most of what the Agent writes. It writes <code translate="no">~/.openprogram/programs/monthly_invoices/</code>, runs the tests and commits it. If a test fails, nothing is committed and the last checked version stays in use. Open <code translate="no">workflow.py</code> and read it: it is ordinary Python.</p>
+
+<h2 id="again">4. Run June</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Any chat</th><td>“Run monthly_invoices on ~/invoices/june.” The model calls the Program and shows its result.</td></tr>
+<tr><th scope="row">Terminal</th><td><code translate="no">openprogram programs run monthly_invoices -a folder="$HOME/invoices/june"</code>. Needs the <a href="../install/install.html">terminal install</a>; the App alone does not add this command.</td></tr>
+</tbody>
+</table>
+<p>June has two repeated invoices as well: E-1205 and F-3245.</p>
+
+<h2 id="measured">How often it works</h2>
+<p>Three jobs, ten clean attempts each, with GPT-6.3-Astra on 2 January 2027. Every one of the 30 Programs had tests and gave the right answer on files it had not seen. Times are medians.</p>
+<table>
+<thead><tr><th scope="col">Job</th><th scope="col">Agent does it</th><th scope="col">Writing the Program</th><th scope="col">Running the Program</th><th scope="col">Right on new files</th></tr></thead>
+<tbody>
+<tr><th scope="row">Merge 12 supplier files</th><td>42 s</td><td>70 s</td><td>0.8 s</td><td>10 of 10</td></tr>
+<tr><th scope="row">Match orders to payments</th><td>22 s</td><td>68 s</td><td>0.8 s</td><td>10 of 10</td></tr>
+<tr><th scope="row">Summarize 20 training logs</th><td>19 s</td><td>71 s</td><td>0.8 s</td><td>10 of 10</td></tr>
+</tbody>
+</table>
+<p class="note">The new files had the same layout as the first ones. One model, small files and clear rules: harder jobs will do worse. Tests show that the code does what the Agent understood, so check the first result yourself.</p>
+
+<h2 id="when-not">When not to</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Instead</th></tr></thead>
+<tbody>
+<tr><th scope="row">You need it once</th><td>Stop after step 2.</td></tr>
+<tr><th scope="row">Every step needs judgement</th><td>Keep it a chat, or write a Program that calls the model at those steps: <a href="../capabilities/workflows/authoring.html">Authoring</a>.</td></tr>
+<tr><th scope="row">A script you already have works</th><td>Keep the script.</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="../capabilities/workflows/README.html">Workflows</a> · <a href="../capabilities/installing-programs.html">Installing programs</a> · <a href="daily-use.html">Daily use</a></p>

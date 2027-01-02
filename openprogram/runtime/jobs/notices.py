@@ -81,11 +81,23 @@ _seeded = False
 OUTSIDE_SENDER = ("cli", "headless")
 
 
+def is_outside_sender(session_id: Optional[str], msg_id: Optional[str] = None) -> bool:
+    """Whether ``(session_id, msg_id)`` names an external/synthetic sender rather than a conversation here."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return True
+    if (sid, msg_id) == OUTSIDE_SENDER or sid == OUTSIDE_SENDER[0]:
+        return True
+    return sid.startswith("bus:")
+
+
 def deliver_session_of(job: Job) -> str:
     return job.caller_session_id or job.parent_session_id
 
 
 def _path(session_id: str):
+    if is_outside_sender(session_id):
+        return None
     from openprogram.runtime.context.session_database import default_db
     sessions = default_db()
     if not sessions._session_dir(session_id).exists():  # noqa: SLF001 — same as inbox
@@ -357,9 +369,11 @@ def queue(job: Job) -> bool:
 def qualifies(job: Job) -> bool:
     """Whether ``job``'s end is told to its sender by a notice (``queue``)."""
     from openprogram.runtime.jobs.handoff import waiter_gone
-    # A command line and a paired computer (``/api/sessions/cross/send``) ask for the end themselves: no
-    # conversation here sent it, and a notice would start a turn in one that nobody opened.
-    if job.source == "mcp_bridge" or (job.caller_session_id, job.caller_msg_id) == OUTSIDE_SENDER:
+    # A command line, an unbound bus/room wakeup (``bus:...``), and a paired computer
+    # (``/api/sessions/cross/send``, ``/api/bus/deliver``) have no caller conversation here,
+    # and a notice would start an unprompted turn in a phantom conversation nobody opened.
+    target_sender = deliver_session_of(job)
+    if job.source == "mcp_bridge" or is_outside_sender(target_sender, job.caller_msg_id):
         return False
     if job.wait and not waiter_gone(job):
         return False

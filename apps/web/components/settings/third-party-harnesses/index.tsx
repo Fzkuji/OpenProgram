@@ -7,7 +7,7 @@
 // move to OpenProgram's trash and back from here (sessions.tsx,
 // POST /api/usage/harnesses/delete, /restore, /purge).
 
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Blocks } from "lucide-react";
 
 import { SettingsPage } from "../settings-ui";
@@ -58,6 +58,7 @@ type Report = {
 };
 
 const DAYS = 30;
+const BusMcpSection = lazy(() => import("./bus-mcp-section"));
 /** Re-read while the page is open: the Worker reads only what was appended. */
 const REREAD_MS = 10_000;
 /** How long the Undo of a move to the trash stays up. */
@@ -109,7 +110,7 @@ export function ThirdPartyHarnessesSection() {
         </ToggleGroup>
       }
     >
-      {section === "clients" ? <><HarnessModels /><AcpAgents /><RestoreOnQuit /></> : <HarnessHistory />}
+      {section === "clients" ? <><HarnessModels /><Suspense fallback={null}><BusMcpSection /></Suspense><AcpAgents /><RestoreOnQuit /></> : <HarnessHistory />}
     </SettingsPage>
   );
 }

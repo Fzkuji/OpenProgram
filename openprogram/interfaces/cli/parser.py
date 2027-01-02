@@ -211,6 +211,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    agents          manage agents (model, skills, tools per persona)\n"
             "    projects        manage workspace projects and per-project settings\n"
             "    sessions        manage chat sessions\n"
+            "    rooms           multi-agent collaboration rooms and message boards\n"
             "    chat-link       print a link that prepares a new conversation\n"
             "    goals           manage autonomous session goals and budgets\n"
             "    compare         one message to several models, replies side by side\n"
@@ -1033,6 +1034,51 @@ def _add_import_command(sub):
         help="Take an import back, by the id --history shows (default: the last one)")
     p_import.add_argument("-y", "--yes", action="store_true", help="Import without asking")
     p_import.add_argument("--json", action="store_true", help="Print JSON")
+
+
+def _add_rooms_command(sub):
+    """Add the ``rooms`` collaboration room group."""
+    p_rooms = sub.add_parser(
+        "rooms",
+        help="Manage multi-agent collaboration rooms and shared message boards",
+    )
+    rooms_sub = p_rooms.add_subparsers(dest="rooms_verb", metavar="verb")
+
+    p_rm_list = rooms_sub.add_parser("list", help="List multi-agent collaboration rooms")
+    p_rm_list.add_argument("--project", dest="project_id", default="", help="Filter by project id")
+    p_rm_list.add_argument("--session", dest="session_id", default="", help="Filter by member session id")
+    p_rm_list.add_argument("--all", dest="include_closed", action="store_true", help="Include closed rooms")
+    p_rm_list.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rm_create = rooms_sub.add_parser("create", help="Create a new multi-agent collaboration room")
+    p_rm_create.add_argument("name", help="Display name for the room")
+    p_rm_create.add_argument("--goal", default="", help="Optional shared objective for the room")
+    p_rm_create.add_argument("--project", dest="project_id", default="", help="Bind the room to this project id")
+    p_rm_create.add_argument("--role", default="", help="Role name for the initial lead session")
+    p_rm_create.add_argument("--session", dest="session_id", default="", help="Bind an existing lead session id")
+    p_rm_create.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rm_status = rooms_sub.add_parser("status", help="Show room roster, recent board messages, and work items")
+    p_rm_status.add_argument("room_id", help="Room id or name to inspect")
+    p_rm_status.add_argument("--limit", type=int, default=50, help="Maximum recent board messages to include")
+    p_rm_status.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rm_post = rooms_sub.add_parser("post", help="Post a message to a room board and wake mentioned roles")
+    p_rm_post.add_argument("room_id", help="Target room id or name")
+    p_rm_post.add_argument("text", help="Message body (supports @role and @all mentions)")
+    p_rm_post.add_argument("--role", dest="sender_role", default="", help="Sender role name")
+    p_rm_post.add_argument("--kind", default="note", help="Message kind (default: note)")
+    p_rm_post.add_argument("--item", dest="item_id", default="", help="Associated work item id")
+    p_rm_post.add_argument("--session", dest="session_id", default="", help="Sender session id")
+    p_rm_post.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rm_read = rooms_sub.add_parser("read", help="Read messages from a room's shared message board")
+    p_rm_read.add_argument("room_id", help="Target room id or name")
+    p_rm_read.add_argument("--since", type=int, default=None, help="Read messages with seq greater than this value")
+    p_rm_read.add_argument("--limit", type=int, default=30, help="Maximum messages to return (default: 30)")
+    p_rm_read.add_argument("--mentions-only", action="store_true", help="Only show messages mentioning the caller")
+    p_rm_read.add_argument("--session", dest="session_id", default="", help="Caller session id for unread tracking")
+    p_rm_read.add_argument("--json", action="store_true", help="Emit JSON")
 
 
 def _add_sessions_command(sub):
@@ -2260,6 +2306,7 @@ _SUBCOMMAND_GROUPS: tuple[tuple[frozenset[str], object], ...] = (
     (frozenset({"redaction"}), _add_redaction_command),
     (frozenset({"gitlab", "language"}), _add_gitlab_command),
     (frozenset({"features"}), _add_features_command),
+    (frozenset({"rooms"}), _add_rooms_command),
     (frozenset({"sessions"}), _add_sessions_command),
     (frozenset({"execution", "jobs"}), _add_execution_and_jobs_commands),
     (frozenset({"subagent"}), _add_subagent_command),

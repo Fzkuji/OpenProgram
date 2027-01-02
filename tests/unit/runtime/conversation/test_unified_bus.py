@@ -637,3 +637,162 @@ def test_bus_read_find_and_around_message_id_jump_window_and_unmatched_notice(is
     no_msg = bus.bus_read(target=sid, around_message_id="m_999")
     assert f"[read_conversation] message 'm_999' was not found on the active branch of session {sid} (12 turns)." in no_msg
 
+
+def test_unbound_bus_send_and_room_wakeup_never_create_phantom_caller_session_or_notice(
+    isolated_bus_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Unbound bus_send and rooms.board_post @role wakeups never materialise bus:... phantom dirs or notice turns."""
+    from openprogram.runtime.conversation.peer_agents import dispatch as dispatch_mod
+    from openprogram.runtime.conversation.peer_agents import rooms
+    from openprogram.runtime.jobs import notices
+    from openprogram.runtime.jobs import store as jobs_store
+    from openprogram.runtime.jobs.types import Job, JobStatus, mint_job_id
+
+    db = isolated_bus_env
+    coder_sid = "local_coder_phantom_guard"
+    peer_sid = "local_peer_phantom_guard"
+    db.create_session(coder_sid, "main", title="Coder Target", source="web")
+    db.append_message(coder_sid, {"id": "u_c1", "role": "user", "content": "ready", "timestamp": 1.0, "predecessor": None})
+    db.create_session(peer_sid, "main", title="Real Peer Sender", source="web")
+    db.append_message(peer_sid, {"id": "u_p1", "role": "user", "content": "start", "timestamp": 1.0, "predecessor": None})
+
+    handed_jobs: list[Job] = []
+
+    def _recording_hand_over(job: Job, **_kwargs: Any) -> str:
+        jobs_store.save_job(job.parent_session_id, job)
+        jobs_store.update_job_status(job.parent_session_id, job.id, JobStatus.RUNNING)
+        handed_jobs.append(job)
+        return "running"
+
+    monkeypatch.setattr(dispatch_mod, "hand_over", _recording_hand_over)
+
+    # 1. Unbound bus_send (static MCP / paired device caller with session_id == "")
+    unbound_caller = bus.CallerContext(
+        session_id="",
+        agent_id="main",
+        harness="openprogram",
+        authority={"authority_tier": "owner", "speaker_kind": "runtime", "speaker_id": "bus/owner_http"},
+        local=True,
+        source="owner_http",
+    )
+    out_unbound = bus.bus_send(
+        unbound_caller,
+        to=coder_sid,
+        message="Unbound ping",
+        wait_for_reply=False,
+    )
+    assert out_unbound.startswith("[delivered]"), out_unbound
+    assert len(handed_jobs) == 1
+    unbound_job = handed_jobs[0]
+    assert unbound_job.caller_session_id == "bus:openprogram"
+    assert not db._session_dir(unbound_job.caller_session_id).exists()  # noqa: SLF001
+
+    completed_unbound = jobs_store.update_job_status(
+        unbound_job.parent_session_id,
+        unbound_job.id,
+        JobStatus.COMPLETED,
+        result_text="done unbound",
+    )
+    assert completed_unbound is not None
+    assert notices.is_outside_sender(completed_unbound.caller_session_id, completed_unbound.caller_msg_id) is True
+    assert notices.qualifies(completed_unbound) is False
+    assert notices.queue(completed_unbound) is False
+    assert notices.watch(
+        sender_session_id=completed_unbound.caller_session_id,
+        target_session_id=coder_sid,
+        target_head_id="u_c1",
+        label="",
+        agent_id="main",
+        chain_messages=0,
+        chain_generations=0,
+        authority={},
+    ) is False
+    assert not db._session_dir(completed_unbound.caller_session_id).exists()  # noqa: SLF001
+
+    # 2. Room board_post @coder wakeup (sets caller.session_id == "", harness == "room-<rid>")
+    created_room = rooms.room_manage(
+        action="create",
+        caller=unbound_caller,
+        name="Phantom Guard Room",
+    )
+    rid = str(created_room.get("room_id") or created_room["room"]["room_id"])
+    rooms.room_manage(
+        action="attach",
+        caller=unbound_caller,
+        room=rid,
+        role="coder",
+        session_id=coder_sid,
+    )
+    post_res = rooms.board_post(
+        room=rid,
+        text="@coder run check",
+        caller=unbound_caller,
+        sender_role="owner",
+    )
+    assert len(post_res["delivered"]) == 1
+    assert len(handed_jobs) == 2
+    room_job = handed_jobs[1]
+    assert room_job.caller_session_id == f"bus:room-{rid}"
+    assert not db._session_dir(room_job.caller_session_id).exists()  # noqa: SLF001
+
+    completed_room_job = jobs_store.update_job_status(
+        room_job.parent_session_id,
+        room_job.id,
+        JobStatus.COMPLETED,
+        result_text="done room wakeup",
+    )
+    assert completed_room_job is not None
+    assert notices.qualifies(completed_room_job) is False
+    assert notices.queue(completed_room_job) is False
+    assert not db._session_dir(room_job.caller_session_id).exists()  # noqa: SLF001
+
+    # 3. CLI OUTSIDE_SENDER ("cli", "headless") also never materialises a "cli" dir on mirror
+    cli_job = Job(
+        id=mint_job_id(),
+        parent_session_id=coder_sid,
+        agent_id="main",
+        caller_session_id=notices.OUTSIDE_SENDER[0],
+        caller_msg_id=notices.OUTSIDE_SENDER[1],
+        origin_turn_id=notices.OUTSIDE_SENDER[1],
+        relation="linked",
+        prompt="cli send",
+        status=JobStatus.PENDING,
+    )
+    jobs_store.save_job(coder_sid, cli_job)
+    jobs_store.update_job_status(coder_sid, cli_job.id, JobStatus.RUNNING)
+    done_cli = jobs_store.update_job_status(coder_sid, cli_job.id, JobStatus.COMPLETED, result_text="ok")
+    assert done_cli is not None
+    assert notices.qualifies(done_cli) is False
+    assert not db._session_dir("cli").exists()  # noqa: SLF001
+
+    # 4. Real same-session background sub-agents and real cross-session sends STILL qualify and mirror
+    sub_job = Job(
+        id=mint_job_id(),
+        parent_session_id=coder_sid,
+        agent_id="main",
+        caller_session_id=None,
+        prompt="same-session subagent",
+        wait=False,
+        status=JobStatus.COMPLETED,
+    )
+    assert notices.qualifies(sub_job) is True
+
+    real_peer_caller = bus.CallerContext(
+        session_id=peer_sid,
+        turn_id="u_p1",
+        agent_id="main",
+        harness="openprogram",
+        authority={"authority_tier": "owner", "speaker_kind": "runtime", "speaker_id": "bus/peer"},
+        local=True,
+        source="contextvar",
+    )
+    out_peer = bus.bus_send(real_peer_caller, to=coder_sid, message="Real peer ping", wait_for_reply=False)
+    assert out_peer.startswith("[delivered]"), out_peer
+    peer_job = handed_jobs[2]
+    done_peer = jobs_store.update_job_status(coder_sid, peer_job.id, JobStatus.COMPLETED, result_text="peer reply")
+    assert done_peer is not None
+    assert notices.qualifies(done_peer) is True
+    assert jobs_store.load_job(peer_sid, peer_job.id) is not None
+
+

@@ -451,7 +451,6 @@ TAKES_THE_OWNER = {
     f"{S}/routes/chat.py": "default of a run started inside the process",
     f"{S}/routes/chat_branches.py": "default of a fork started inside the process",
     f"{S}/routes/execution/scheduler.py": "a task runs as the owner; only the owner's tier makes one",
-    f"{S}/routes/gateway_mcp.py": "local agents with the gateway key",
     f"{S}/routes/anthropic_compatible.py": "local agents with the gateway key",
     f"{S}/routes/openai_compatible.py": "local agents with the gateway key",
 }

@@ -111,12 +111,13 @@ test("activity never overlaps polls for the same resource and aborts on unmount"
       assert.equal(host.querySelector('button[aria-label="Refresh activity"]'), null);
     });
     // Executions, programs, the conversation's own work (always-on, open
-    // work, scheduled tasks), the agents' roster and the chart's runs:
-    // one read each.
-    assert.equal(requests.length, 5);
+    // work, scheduled tasks), the agents' roster, the chart's runs, and
+    // Multi-Agent Rooms: one read each.
+    assert.equal(requests.length, 6);
     assert.ok(requests.some(request => request.url.includes("/activity/runs")));
     assert.ok(requests.some(request => request.url.endsWith("/api/session/session-one/activity/roster")));
     assert.ok(requests.some(request => request.url.endsWith("/api/sessions/session-one/work")));
+    assert.ok(requests.some(request => request.url.includes("/api/rooms?")));
     assert.equal(new Set(requests.map(request => request.url)).size, requests.length);
   });
   assert.ok(requests.every(request => request.signal.aborted));

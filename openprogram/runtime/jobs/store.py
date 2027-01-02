@@ -110,10 +110,18 @@ RUNS_TOPIC = "runs"
 
 def _runs_changed(session_id: str, job: Optional[Job] = None) -> None:
     from openprogram.host._platform import changes
-    sessions = {session_id}
+    from openprogram.runtime.jobs.notices import is_outside_sender
+
+    sessions: set[str] = set()
+    if session_id and not is_outside_sender(session_id):
+        sessions.add(session_id)
     if job is not None:
-        sessions.update(sid for sid in (job.parent_session_id, job.caller_session_id) if sid)
-    changes.signal(RUNS_TOPIC, *sorted(sessions))
+        if job.parent_session_id and not is_outside_sender(job.parent_session_id):
+            sessions.add(job.parent_session_id)
+        if job.caller_session_id and not is_outside_sender(job.caller_session_id, job.caller_msg_id):
+            sessions.add(job.caller_session_id)
+    if sessions:
+        changes.signal(RUNS_TOPIC, *sorted(sessions))
 
 
 MAX_TERMINAL_JOBS_PER_SESSION = 500
@@ -194,10 +202,13 @@ def save_job(
 
 def mirror_linked_job_to_caller(job: Job) -> None:
     """Durably mirror cross-session linked status at its origin turn."""
+    from openprogram.runtime.jobs.notices import is_outside_sender
+
     caller_session_id = job.caller_session_id
     if (
         job.relation != "linked"
         or not caller_session_id
+        or is_outside_sender(caller_session_id, job.caller_msg_id)
         or caller_session_id == job.parent_session_id
         or not job.origin_turn_id
     ):

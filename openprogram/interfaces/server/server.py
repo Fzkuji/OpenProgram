@@ -1360,6 +1360,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_projects.register(app)
     from openprogram.interfaces.server.routes import project_board as _routes_project_board
     _routes_project_board.register(app)
+    from openprogram.interfaces.server.routes import rooms as _routes_rooms
+    _routes_rooms.register(app)
     from openprogram.interfaces.server.routes import project_folder as _routes_project_folder
     _routes_project_folder.register(app)
 

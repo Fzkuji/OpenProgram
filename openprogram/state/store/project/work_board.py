@@ -78,6 +78,32 @@ _WORK_BOARD_MIGRATIONS = (
             "CREATE TABLE IF NOT EXISTS board_settings (name TEXT PRIMARY KEY, value_json TEXT NOT NULL);"
         ),
     ),
+    SchemaMigration(
+        version=3,
+        description="multi-agent room roster metadata, session index, and collaboration_rooms table",
+        sql_sqlite=(
+            "ALTER TABLE team_members ADD COLUMN session_id TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE team_members ADD COLUMN branch_id TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE team_members ADD COLUMN machine_id TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE team_members ADD COLUMN harness TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE team_members ADD COLUMN model TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE team_members ADD COLUMN workdir TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE team_members ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0;"
+            "ALTER TABLE team_members ADD COLUMN status TEXT NOT NULL DEFAULT 'active';"
+            "CREATE INDEX IF NOT EXISTS idx_team_members_session ON team_members (session_id);"
+            "CREATE INDEX IF NOT EXISTS idx_team_members_team_role ON team_members (team_id, role);"
+            "CREATE TABLE IF NOT EXISTS collaboration_rooms ("
+            "room_id TEXT PRIMARY KEY, "
+            "name TEXT NOT NULL, "
+            "goal TEXT NOT NULL DEFAULT '', "
+            "project_id TEXT NOT NULL DEFAULT 'default', "
+            "lead_session_id TEXT NOT NULL DEFAULT '', "
+            "status TEXT NOT NULL DEFAULT 'active', "
+            "created_at REAL NOT NULL, "
+            "updated_at REAL NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS idx_collaboration_rooms_status ON collaboration_rooms (status, updated_at DESC);"
+        ),
+    ),
 )
 
 #: The items in the order the board shows and starts them.
@@ -730,6 +756,27 @@ class ProjectWorkBoard:
             ready = len(self.list_ready_items(limit=10_000))
             return WorkBoardSummary(total=total, ready=ready, by_status=counts)
 
+    def _row_to_team_member(self, r: Any) -> dict[str, Any]:
+        try:
+            skills = tuple(str(s) for s in json.loads(r["skills_json"] or "[]"))
+        except (TypeError, ValueError):
+            skills = ()
+        return {
+            "member_id": str(r["member_id"]),
+            "role": str(r["role"]),
+            "skills": skills,
+            "max_concurrent": max(1, int(r["max_concurrent"])),
+            "session_id": str(r["session_id"] or ""),
+            "branch_id": str(r["branch_id"] or ""),
+            "machine_id": str(r["machine_id"] or ""),
+            "harness": str(r["harness"] or ""),
+            "model": str(r["model"] or ""),
+            "workdir": str(r["workdir"] or ""),
+            "last_read_seq": max(0, int(r["last_read_seq"] or 0)),
+            "status": str(r["status"] or "active"),
+            "updated_at": float(r["updated_at"] or 0.0),
+        }
+
     def upsert_team_member(
         self,
         team_id: str,
@@ -738,18 +785,41 @@ class ProjectWorkBoard:
         role: str,
         skills: Collection[str] = (),
         max_concurrent: int = 1,
-    ) -> None:
+        session_id: str = "",
+        branch_id: str = "",
+        machine_id: str = "",
+        harness: str = "",
+        model: str = "",
+        workdir: str = "",
+        last_read_seq: int | None = None,
+        status: str = "active",
+    ) -> dict[str, Any]:
         now = time.time()
         skills_list = sorted({str(s) for s in skills if s})
+        init_read = max(0, int(last_read_seq)) if last_read_seq is not None else 0
+        upd_read = max(0, int(last_read_seq)) if last_read_seq is not None else None
+        norm_status = (status or "active").strip() or "active"
         with self._lock:
             self._store.execute(
                 """
-                INSERT INTO team_members (team_id, member_id, role, skills_json, max_concurrent, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO team_members (
+                    team_id, member_id, role, skills_json, max_concurrent,
+                    session_id, branch_id, machine_id, harness, model, workdir,
+                    last_read_seq, status, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(team_id, member_id) DO UPDATE SET
                     role = excluded.role,
                     skills_json = excluded.skills_json,
                     max_concurrent = excluded.max_concurrent,
+                    session_id = excluded.session_id,
+                    branch_id = excluded.branch_id,
+                    machine_id = excluded.machine_id,
+                    harness = excluded.harness,
+                    model = excluded.model,
+                    workdir = excluded.workdir,
+                    last_read_seq = COALESCE(?, team_members.last_read_seq),
+                    status = excluded.status,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -758,9 +828,58 @@ class ProjectWorkBoard:
                     role,
                     json.dumps(skills_list),
                     max(1, int(max_concurrent)),
+                    str(session_id or ""),
+                    str(branch_id or ""),
+                    str(machine_id or ""),
+                    str(harness or ""),
+                    str(model or ""),
+                    str(workdir or ""),
+                    init_read,
+                    norm_status,
                     now,
+                    upd_read,
                 ),
             )
+            row = self._store.fetchone(
+                "SELECT * FROM team_members WHERE team_id = ? AND member_id = ?",
+                (team_id, member_id),
+            )
+            assert row is not None
+            return self._row_to_team_member(row)
+
+    def get_team_member(self, team_id: str, member_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT * FROM team_members WHERE team_id = ? AND member_id = ?",
+                (team_id, member_id),
+            )
+            return self._row_to_team_member(row) if row is not None else None
+
+    def update_member_read_seq(self, team_id: str, member_id: str, seq: int) -> int:
+        target = max(0, int(seq))
+        with self._lock:
+            self._store.execute(
+                """
+                UPDATE team_members
+                SET last_read_seq = CASE WHEN last_read_seq < ? THEN ? ELSE last_read_seq END,
+                    updated_at = ?
+                WHERE team_id = ? AND member_id = ?
+                """,
+                (target, target, time.time(), team_id, member_id),
+            )
+            row = self._store.fetchone(
+                "SELECT last_read_seq FROM team_members WHERE team_id = ? AND member_id = ?",
+                (team_id, member_id),
+            )
+            return max(0, int(row["last_read_seq"])) if row is not None else target
+
+    def set_team_member_status(self, team_id: str, member_id: str, status: str) -> bool:
+        with self._lock:
+            cur = self._store.execute(
+                "UPDATE team_members SET status = ?, updated_at = ? WHERE team_id = ? AND member_id = ?",
+                ((status or "inactive").strip() or "inactive", time.time(), team_id, member_id),
+            )
+            return cur.rowcount > 0
 
     def delete_team_member(self, team_id: str, member_id: str) -> bool:
         with self._lock:
@@ -770,25 +889,125 @@ class ProjectWorkBoard:
             )
             return cur.rowcount > 0
 
-    def list_team_members(self, team_id: str) -> list[dict[str, Any]]:
+    def list_team_members(self, team_id: str, *, include_inactive: bool = True) -> list[dict[str, Any]]:
+        with self._lock:
+            if include_inactive:
+                rows = self._store.fetchall(
+                    "SELECT * FROM team_members WHERE team_id = ? ORDER BY member_id ASC",
+                    (team_id,),
+                )
+            else:
+                rows = self._store.fetchall(
+                    "SELECT * FROM team_members WHERE team_id = ? AND status = 'active' ORDER BY member_id ASC",
+                    (team_id,),
+                )
+            return [self._row_to_team_member(r) for r in rows]
+
+    def list_active_member_sessions(self) -> list[tuple[str, str, str]]:
+        """Return ``(team_id, role, session_id)`` rows for active local/remote room members."""
         with self._lock:
             rows = self._store.fetchall(
-                "SELECT member_id, role, skills_json, max_concurrent FROM team_members WHERE team_id = ? ORDER BY member_id ASC",
-                (team_id,),
+                """
+                SELECT tm.team_id, tm.role, tm.session_id
+                FROM team_members tm
+                LEFT JOIN collaboration_rooms cr ON cr.room_id = tm.team_id
+                WHERE tm.status = 'active'
+                  AND tm.session_id != ''
+                  AND (cr.status IS NULL OR cr.status = 'active')
+                """
             )
-            out: list[dict[str, Any]] = []
-            for r in rows:
-                try:
-                    skills = tuple(str(s) for s in json.loads(r["skills_json"] or "[]"))
-                except (TypeError, ValueError):
-                    skills = ()
-                out.append({
-                    "member_id": str(r["member_id"]),
-                    "role": str(r["role"]),
-                    "skills": skills,
-                    "max_concurrent": max(1, int(r["max_concurrent"])),
-                })
-            return out
+            return [(str(r["team_id"]), str(r["role"]), str(r["session_id"])) for r in rows]
+
+    def _row_to_room(self, r: Any) -> dict[str, Any]:
+        return {
+            "room_id": str(r["room_id"]),
+            "name": str(r["name"]),
+            "goal": str(r["goal"] or ""),
+            "project_id": str(r["project_id"] or "default"),
+            "lead_session_id": str(r["lead_session_id"] or ""),
+            "status": str(r["status"] or "active"),
+            "created_at": float(r["created_at"]),
+            "updated_at": float(r["updated_at"]),
+        }
+
+    def upsert_room(
+        self,
+        room_id: str,
+        *,
+        name: str,
+        goal: str = "",
+        project_id: str = "default",
+        lead_session_id: str = "",
+        status: str = "active",
+    ) -> dict[str, Any]:
+        rid = str(room_id or "").strip()
+        if not rid:
+            raise ValueError("room_id must be non-empty")
+        clean_name = (name or rid).strip() or rid
+        pid = validate_project_id(project_id)
+        norm_status = (status or "active").strip() or "active"
+        now = time.time()
+        with self._lock:
+            self._store.execute(
+                """
+                INSERT INTO collaboration_rooms (
+                    room_id, name, goal, project_id, lead_session_id, status, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(room_id) DO UPDATE SET
+                    name = excluded.name,
+                    goal = excluded.goal,
+                    project_id = excluded.project_id,
+                    lead_session_id = CASE
+                        WHEN excluded.lead_session_id != '' THEN excluded.lead_session_id
+                        ELSE collaboration_rooms.lead_session_id
+                    END,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (rid, clean_name, str(goal or ""), pid, str(lead_session_id or ""), norm_status, now, now),
+            )
+            row = self._store.fetchone("SELECT * FROM collaboration_rooms WHERE room_id = ?", (rid,))
+            assert row is not None
+            return self._row_to_room(row)
+
+    def get_room_record(self, room_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT * FROM collaboration_rooms WHERE room_id = ?",
+                (str(room_id or "").strip(),),
+            )
+            return self._row_to_room(row) if row is not None else None
+
+    def list_room_records(self, *, include_closed: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            if include_closed:
+                rows = self._store.fetchall(
+                    "SELECT * FROM collaboration_rooms ORDER BY updated_at DESC, created_at DESC"
+                )
+            else:
+                rows = self._store.fetchall(
+                    "SELECT * FROM collaboration_rooms WHERE status != 'closed' ORDER BY updated_at DESC, created_at DESC"
+                )
+            return [self._row_to_room(r) for r in rows]
+
+    def set_room_status(self, room_id: str, status: str) -> dict[str, Any] | None:
+        rid = str(room_id or "").strip()
+        norm_status = (status or "closed").strip() or "closed"
+        with self._lock:
+            self._store.execute(
+                "UPDATE collaboration_rooms SET status = ?, updated_at = ? WHERE room_id = ?",
+                (norm_status, time.time(), rid),
+            )
+            return self.get_room_record(rid)
+
+    def touch_room(self, room_id: str, *, now: float | None = None) -> None:
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            self._store.execute(
+                "UPDATE collaboration_rooms SET updated_at = ? WHERE room_id = ?",
+                (ts, str(room_id or "").strip()),
+            )
 
     def append_team_message(
         self,
@@ -905,9 +1124,73 @@ class ProjectWorkBoard:
             )
             return int(row["n"] if row is not None else 0)
 
+    def count_team_messages_after(self, team_id: str, after_seq: int) -> int:
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT COUNT(*) AS n FROM team_messages WHERE team_id = ? AND seq > ?",
+                (team_id, max(0, int(after_seq))),
+            )
+            return int(row["n"] if row is not None else 0)
+
+    def last_team_message_seq(self, team_id: str) -> int:
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT COALESCE(MAX(seq), 0) AS m FROM team_messages WHERE team_id = ?",
+                (team_id,),
+            )
+            return int(row["m"] if row is not None else 0)
+
+    def list_team_messages_by_seqs(self, team_id: str, seqs: Collection[int]) -> list[dict[str, Any]]:
+        clean = sorted({int(s) for s in seqs if int(s) > 0})
+        if not clean:
+            return []
+        marks = ", ".join("?" for _ in clean)
+        with self._lock:
+            rows = self._store.fetchall(
+                f"""
+                SELECT seq, sender_id, recipient_id, body, kind, item_id, created_at
+                FROM team_messages
+                WHERE team_id = ? AND seq IN ({marks})
+                ORDER BY seq ASC
+                """,
+                (team_id, *clean),
+            )
+            return [
+                {
+                    "seq": int(r["seq"]),
+                    "sender_id": str(r["sender_id"]),
+                    "recipient_id": r["recipient_id"],
+                    "body": str(r["body"]),
+                    "kind": str(r["kind"]),
+                    "item_id": r["item_id"],
+                    "created_at": float(r["created_at"]),
+                }
+                for r in rows
+            ]
+
 
 _BOARDS_LOCK = threading.Lock()
 _PROJECT_BOARDS: dict[tuple[str, str], ProjectWorkBoard] = {}
+
+
+def existing_work_board_projects(*, state_dir: Path | str | None = None) -> list[str]:
+    """List project ids whose ``work_board.sqlite`` already exists on disk (creates nothing)."""
+    from openprogram.state.paths import get_state_dir
+
+    resolved_state = Path(state_dir if state_dir is not None else get_state_dir()).resolve()
+    projects_root = resolved_state / "projects"
+    if not projects_root.is_dir():
+        return []
+    found: list[str] = []
+    for entry in sorted(projects_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        if (entry / "work_board.sqlite").is_file():
+            try:
+                found.append(validate_project_id(entry.name))
+            except ValueError:
+                continue
+    return found
 
 
 def work_board_file(project_id: str, *, state_dir: Path | str | None = None) -> Path:
@@ -963,6 +1246,7 @@ __all__ = [
     "WorkItem",
     "WorkItemEvent",
     "close_work_boards",
+    "existing_work_board_projects",
     "validate_project_id",
     "work_board_file",
     "work_board_for_project",

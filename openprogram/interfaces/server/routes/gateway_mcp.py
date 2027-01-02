@@ -234,9 +234,11 @@ def _format_bus_output(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        if "text" in value and isinstance(value["text"], str):
+        if value.get("error"):
+            raise ValueError(str(value["error"]))
+        if "text" in value and isinstance(value["text"], str) and len(value) == 1:
             return value["text"]
-        if "output" in value and isinstance(value["output"], str):
+        if "output" in value and isinstance(value["output"], str) and len(value) == 1:
             return value["output"]
         return json.dumps(value, ensure_ascii=False)
     return str(value)
@@ -270,6 +272,7 @@ def _invoke_bus(fn: Any, caller: Any, **candidates: Any) -> str:
         return _format_bus_output(fn(caller, **kw_args))
 
     remaining_params = list(params)
+    caller_bound = False
     if remaining_params:
         first = remaining_params[0]
         if first.name in ("caller", "ctx", "context", "caller_ctx"):
@@ -278,17 +281,28 @@ def _invoke_bus(fn: Any, caller: Any, **candidates: Any) -> str:
             else:
                 pos_args.append(caller)
             remaining_params = remaining_params[1:]
+            caller_bound = True
 
     accepted = {p.name for p in remaining_params if p.kind in (
         inspect.Parameter.POSITIONAL_OR_KEYWORD,
         inspect.Parameter.KEYWORD_ONLY,
     )}
+    if not caller_bound:
+        for cand_name in ("caller", "caller_ctx"):
+            if cand_name in accepted:
+                kw_args[cand_name] = caller
+                break
     alias_groups: tuple[tuple[str, ...], ...] = (
         ("to", "target", "session", "session_id"),
         ("harness", "agent"),
         ("wait_for_reply", "wait"),
         ("working_dir", "cwd"),
         ("include_function_calls", "include_tools"),
+        ("name", "title"),
+        ("brief", "prompt"),
+        ("text", "message"),
+        ("owner_role", "assignee"),
+        ("result", "note"),
     )
     for key, val in candidates.items():
         if has_var_kw or key in accepted:
@@ -901,6 +915,31 @@ def _session_stop(
     return out
 
 
+def _normalize_room_tool_kwargs(tool_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    out = dict(kwargs)
+    if tool_name == "room_manage":
+        raw_action = str(out.get("action") or "").strip().lower()
+        out["action"] = {"inspect": "status", "detach": "remove"}.get(raw_action, raw_action)
+        if not out.get("name") and out.get("title"):
+            out["name"] = out.pop("title")
+        if not out.get("session_id") and out.get("session"):
+            out["session_id"] = _normalize_session_ref(str(out.pop("session")))
+        if not out.get("brief") and out.get("prompt"):
+            out["brief"] = out.pop("prompt")
+    elif tool_name == "board_post":
+        if not out.get("text") and out.get("message"):
+            out["text"] = out.pop("message")
+        out.pop("channel", None)
+    elif tool_name == "board_read":
+        out.pop("channel", None)
+    elif tool_name == "work_item":
+        if not out.get("owner_role") and out.get("assignee"):
+            out["owner_role"] = out.pop("assignee")
+        if not out.get("result") and out.get("note"):
+            out["result"] = out.pop("note")
+    return out
+
+
 def _dispatch_room_tool(
     tool_name: str,
     *,
@@ -914,20 +953,29 @@ def _dispatch_room_tool(
 ) -> str:
     """Delegate Room/Board/Work MCP tools to ``peer_agents.rooms`` or ``peer_agents.bus`` when loaded."""
     rooms_mod = _load_peer_submodule("rooms")
+    if rooms_mod is not None:
+        ensure = getattr(rooms_mod, "ensure_resolver_registered", None)
+        if callable(ensure):
+            ensure()
     handler = getattr(rooms_mod, tool_name, None) if rooms_mod is not None else None
     bus_mod = _load_bus()
     if handler is None and bus_mod is not None:
         handler = getattr(bus_mod, tool_name, None)
     if handler is None:
         raise LookupError("Rooms service not yet registered")
-    if bus_mod is not None and hasattr(bus_mod, "resolve_caller"):
-        caller = _resolve_bus_caller(
-            bus_mod, bus_token=bus_token, from_session=from_session,
-            external_agent=external_agent, external_thread_id=external_thread_id,
-            cwd=cwd, local=local,
-        )
-        return _check_bus_error(_invoke_bus(handler, caller, **kwargs))
-    return _check_bus_error(_format_bus_output(handler(**kwargs)))
+    norm_kwargs = _normalize_room_tool_kwargs(tool_name, kwargs)
+    try:
+        if bus_mod is not None and hasattr(bus_mod, "resolve_caller"):
+            caller = _resolve_bus_caller(
+                bus_mod, bus_token=bus_token, from_session=from_session,
+                external_agent=external_agent, external_thread_id=external_thread_id,
+                cwd=cwd, local=local,
+            )
+            return _check_bus_error(_invoke_bus(handler, caller, **norm_kwargs))
+        return _check_bus_error(_format_bus_output(handler(**norm_kwargs)))
+    except (KeyError, PermissionError) as exc:
+        msg = exc.args[0] if (isinstance(exc, KeyError) and exc.args) else exc
+        raise ValueError(str(msg) or type(exc).__name__) from None
 
 
 def _room_manage(**kwargs: Any) -> str:

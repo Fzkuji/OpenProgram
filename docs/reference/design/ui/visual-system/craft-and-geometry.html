@@ -1,0 +1,120 @@
+<title>UI craft and geometry</title>
+<meta name="description" content="Unified OpenProgram rules for corner geometry, optical padding, spacing rhythm, layout alignment, motion discipline, and automated taste enforcement.">
+<h1>UI craft and geometry</h1>
+
+<p>OpenProgram is a desktop workspace built on one restrained rounded-rectangle visual language. This page defines the geometric laws, optical rules, spacing order, motion gates, and automated checks that keep every surface coherent across light and dark themes.</p>
+
+<h2 id="polish-order">Layered polish order</h2>
+<p>Visual defects compound from layout outward. When designing or refining any view, fix layers in strict order so spacing and geometry settle before color, typography, and motion.</p>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 116" role="img" aria-label="Five-stage UI craft order: 1. Space and grid, 2. Geometry and optical balance, 3. Surfaces and color, 4. Type and icons, 5. Motion and automated guards.">
+  <defs><marker id="cg-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="4" y="14" width="118" height="72" rx="8"/>
+  <rect class="tile" x="142" y="14" width="118" height="72" rx="8"/>
+  <rect class="tile" x="280" y="14" width="118" height="72" rx="8"/>
+  <rect class="tile" x="418" y="14" width="118" height="72" rx="8"/>
+  <rect class="tile" x="556" y="14" width="120" height="72" rx="8"/>
+  <text class="t-big mid" x="63" y="44">1. Space</text>
+  <text class="t-soft mid" x="63" y="66">4px grid &amp; edges</text>
+  <text class="t-big mid" x="201" y="44">2. Geometry</text>
+  <text class="t-soft mid" x="201" y="66">Radii &amp; optics</text>
+  <text class="t-big mid" x="339" y="44">3. Surfaces</text>
+  <text class="t-soft mid" x="339" y="66">Depth &amp; restraint</text>
+  <text class="t-big mid" x="477" y="44">4. Type</text>
+  <text class="t-soft mid" x="477" y="66">Hierarchy &amp; icons</text>
+  <text class="t-big mid" x="616" y="44">5. Motion</text>
+  <text class="t-soft mid" x="616" y="66">Gates &amp; guards</text>
+  <line class="ln" x1="122" y1="50" x2="138" y2="50" marker-end="url(#cg-a)"/>
+  <line class="ln" x1="260" y1="50" x2="276" y2="50" marker-end="url(#cg-a)"/>
+  <line class="ln" x1="398" y1="50" x2="414" y2="50" marker-end="url(#cg-a)"/>
+  <line class="ln" x1="536" y1="50" x2="552" y2="50" marker-end="url(#cg-a)"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>1. Space</strong><small>4px grid, proximity, shared vertical edges</small></li>
+  <li><strong>2. Geometry</strong><small>Concentric nesting, optical padding, subgrid</small></li>
+  <li><strong>3. Surfaces</strong><small>Elevation, contrast, one primary action</small></li>
+  <li><strong>4. Type and icons</strong><small>Weight jumps, tabular figures, one icon stroke</small></li>
+  <li class="flow-end"><strong>5. Motion and guards</strong><small>Frequency gates, ease-out, automated checks</small></li>
+</ol>
+</figure>
+
+<h2 id="geometry-vocabulary">Geometric vocabulary and corner hierarchy</h2>
+<p>Every interactive control and container belongs to one rounded-rectangle family. Corner radii scale strictly with surface role and area so an inner control never reads rounder than its enclosing surface.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">Rounded-rectangle identity</th><td>Buttons, inputs, selects, list rows, menus, popovers, cards, dialogs, and status tags use rounded rectangles. Capsule ends (<code translate="no">rounded-full</code>) are reserved strictly for non-rectangular roles: avatars, status dots, and thin progress tracks.</td></tr>
+<tr><th scope="row">Control proportion</th><td>Standard desktop controls (24px–32px tall) keep corner radii around 20%–25% of control height so short buttons stay crisp instead of inflating into half-capsules.</td></tr>
+<tr><th scope="row">Shared control anchor</th><td>Buttons, inputs, selects, menu rows, and sidebar list rows share one control radius tier rather than mixing incompatible corners across sibling surfaces.</td></tr>
+<tr><th scope="row">No radius inversion</th><td>An outer container's corner radius must stay strictly larger than any inner rounded item nested inside it. A card and its nested row never wear the same radius.</td></tr>
+<tr><th scope="row">Narrow-container cap</th><td>Any container that collapses or stays narrow (such as a 46px collapsed rail or single-row toolbar) caps its outer radius at roughly 30% of its shortest dimension so it never turns into a capsule.</td></tr>
+<tr><th scope="row">Label vs. button shape</th><td>Status tags and keyboard hints use <code translate="no">--radius-xs</code> (4px) so they read at a glance as non-interactive labels rather than clickable buttons or capsules.</td></tr>
+</tbody>
+</table>
+
+<h2 id="nesting-boundary">Outer nesting: concentric vs. alignment boundary</h2>
+<p>Concentric geometry and grid alignment solve different spatial ranges. Applying one rule past its boundary breaks the other, so every container follows an explicit threshold.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Context</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tight inset (inset &le; control radius)</th><td>Menus (<code translate="no">p-1</code>), choice grooves (3px inset), sidebar cards, and compact popovers sit directly against their inner corners. Derive the outer corner concentrically: <em>R_outer = R_inner + padding + border</em>. Express nested offsets with CSS variables and <code translate="no">calc()</code> so spacing changes stay in sync.</td></tr>
+<tr><th scope="row">Border thickness deduction</th><td>CSS <code translate="no">border-radius</code> measures the outer edge of a border. When a framed container carries a 1px border, include that 1px in the inset or prefer borderless shadow separation (<code translate="no">--composer-shadow</code> / <code translate="no">--popover-shadow</code>) so arc centers do not drift by 1px.</td></tr>
+<tr><th scope="row">Generous inset (inset &ge; 2&times; control radius)</th><td>Modal dialogs (<code translate="no">Dialog</code>, <code translate="no">AlertDialog</code>) and wide page sections prioritize one shared vertical alignment line for headings, body text, and footer action buttons (such as 16px on both body and footer). Never crush footer padding just to force corner concentricity, and never inflate desktop dialogs into mobile-sized bubbles.</td></tr>
+<tr><th scope="row">Negative clamping</th><td>Whenever a container's padding approaches or exceeds its outer radius, clamp the inner corner to at least 0px via <code translate="no">max()</code> and <code translate="no">calc()</code> so CSS never drops the declaration.</td></tr>
+</tbody>
+</table>
+
+<h2 id="optical-balance">Inner optical balance and resilient layout</h2>
+<p>Mechanical equality often looks visually crooked next to curved corners, variable text lengths, or translucent backdrops. Three rules keep interior geometry optically centered.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Technique</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Optical icon-text padding</th><td>In any rounded button, chip, or tag combining a leading icon with text, equal horizontal padding leaves the icon off-center and crowds the text side. Size the icon side to <em>(height &minus; icon) / 2</em> so the icon centers on the corner arc, and pad the text side by <em>base + 0.21 &times; radius</em> to compensate for the area clipped by the corner curve (1 &minus; &pi;/4). Drive both from CSS variables so every control size self-centers.</td></tr>
+<tr><th scope="row">Multi-card row alignment</th><td>Side-by-side cards (provider grids, agent cards, plan cards) align titles, descriptions, metadata, and footer actions across the row with CSS <code translate="no">subgrid</code> rows instead of fixed heights or aggressive <code translate="no">line-clamp</code> truncation. The tallest item expands the shared row track cleanly across languages and zoomed text.</td></tr>
+<tr><th scope="row">Translucent text vibrancy</th><td>When rendering translucent text over colored or gradient surfaces, avoid flat low-opacity grey. Use <code translate="no">mix-blend-mode</code> with <code translate="no">plus-lighter</code> and light ink on dark backdrops, and <code translate="no">multiply</code> with dark ink on light backdrops, keeping strokes legible without outlines or glow.</td></tr>
+</tbody>
+</table>
+
+<h2 id="spacing-and-surfaces">Spacing rhythm, surfaces, and visual restraint</h2>
+<p>Clear hierarchy comes from consistent spacing steps and quiet surfaces rather than wrapping every element in equal-weight boxes.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Area</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">4px spacing scale</th><td>All gaps and padding stay on the shared scale: 4px, 6px, 8px, 12px, 16px, 20px, 24px, 32px (<code translate="no">apps/web/app/styles/design/shape.css</code>). Arbitrary one-off distances (such as 19px, 27px, or 34px) are defects.</td></tr>
+<tr><th scope="row">Law of proximity</th><td>Maintain strict monotonic spacing: inner micro-gap (4px–6px) &lt; sibling control gap (6px–8px) &lt; container inset (8px–16px) &lt; section gap (20px–32px). Related controls stay closer to each other than to their outer edge.</td></tr>
+<tr><th scope="row">Resting vs. overlay depth</th><td>Resting shell cards and controls use <code translate="no">--composer-shadow</code> and deepen on hover. Opened overlays (<code translate="no">Popover</code>, <code translate="no">DropdownMenu</code>, <code translate="no">ContextMenu</code>, <code translate="no">Select</code>, <code translate="no">CommandDialog</code>, <code translate="no">Dialog</code>, <code translate="no">AlertDialog</code>) open immediately at <code translate="no">--popover-shadow</code> (<code translate="no">--composer-shadow-focus</code> in light themes) with no shadow jump on hover (<a href="surface-system.html">Surface system</a>).</td></tr>
+<tr><th scope="row">Action hierarchy</th><td>Keep at most one <code translate="no">default</code> primary action per local area. Demote secondary actions to <code translate="no">elevated</code> or <code translate="no">ghost</code>, omit redundant shortcuts already reachable inside an adjacent menu, and keep row counts as plain muted text rather than loud badges.</td></tr>
+<tr><th scope="row">Semantic status contrast</th><td>Status indicators pair a soft tinted fill with AA-contrast darker ink (&ge; 4.5:1) and always include text alongside color. Use <code translate="no">font-variant-numeric: tabular-nums</code> whenever numbers align vertically or update live.</td></tr>
+<tr><th scope="row">Size-specific type tracking</th><td>Tighten <code translate="no">letter-spacing</code> slightly on large headings and display numbers (around &minus;0.02em), keep body copy near zero, and reserve bold weights for headings and primary figures (500 for clickable labels, 400 for body prose, 600 for titles and KPI numbers).</td></tr>
+</tbody>
+</table>
+
+<h2 id="motion-discipline">Motion gates and physical feel</h2>
+<p>Motion exists to communicate spatial origin, state change, or tactile feedback—never decoration on high-frequency workflows.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">Frequency gate</th><td>Actions triggered hundreds of times a day via keyboard shortcuts (such as toggling the command palette or switching focus) skip entrance animation so response stays instantaneous. Occasional surfaces (modals, popovers, toasts) animate briskly.</td></tr>
+<tr><th scope="row">Easing and duration</th><td>Keep UI transitions under 300ms (120ms–240ms via <code translate="no">--motion-fast</code>, <code translate="no">--motion-medium</code>, <code translate="no">--motion-slow</code>). Use strong ease-out curves for entrances and exits, never <code translate="no">ease-in</code>. Name explicit properties—never <code translate="no">transition: all</code>.</td></tr>
+<tr><th scope="row">Scale and origin</th><td>Popovers, menus, and tooltips anchor <code translate="no">transform-origin</code> to their trigger and enter from <code translate="no">scale(0.95)</code> + <code translate="no">opacity: 0</code>, never <code translate="no">scale(0)</code>. Exits reverse along the entrance path.</td></tr>
+<tr><th scope="row">Pointer and accessibility gates</th><td>Animate compositor-friendly <code translate="no">transform</code> and <code translate="no">opacity</code> (plus <code translate="no">MotionDrawer</code> WAAPI disclosures). Gate hover-only affordances behind <code translate="no">@media (hover: hover) and (pointer: fine)</code> and honor <code translate="no">prefers-reduced-motion: reduce</code> with instant or short opacity cross-fades.</td></tr>
+</tbody>
+</table>
+
+<h2 id="enforcement">Taste persistence and automated guards</h2>
+<p>Prose rules decay across sessions unless paired with mechanical checks. Every concrete invariant above lives in two places: a concise rule with its rationale in the visual-system docs, and an automated check in <code translate="no">apps/web/scripts/ui/</code> or <code translate="no">apps/web/tests/ui/</code> that fails <code translate="no">npm run check</code> or <code translate="no">scripts.testing.gate</code> on regression.</p>
+<ul>
+<li>Before modifying any UI surface, inspect <a href="surface-system.html">Surface system</a>, <a href="design-tokens.html">Design tokens</a>, and <a href="component-methodology.html">Component methodology</a>.</li>
+<li>Verify layout, spacing, corner concentricity, and light/dark contrast against live 2&times; screenshots before shipping.</li>
+</ul>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
+<tbody>
+<tr><th scope="row">Implemented</th><td>Unified <code translate="no">--popover-shadow</code> elevation across <code translate="no">Popover</code>, <code translate="no">DropdownMenu</code>, <code translate="no">ContextMenu</code>, <code translate="no">Select</code>, <code translate="no">CommandDialog</code>, <code translate="no">Dialog</code>, and <code translate="no">AlertDialog</code> with zero hover jump; rounded-rectangle sidebar footer without redundant Settings button; concentric <code translate="no">MENU_PANEL</code> (<code translate="no">8 + 4 = 12px</code>), choice grooves (<code translate="no">8 + 3 = 11px</code>), and update popover (<code translate="no">8 + 8 = 16px</code>); 4px spacing base unit and token guards in <code translate="no">apps/web/scripts/ui/</code>.</td></tr>
+<tr><th scope="row">Planned next</th><td>Align sidebar list rows and shell card corners to eliminate 10px-in-10px inversion; replace the update popover's <code translate="no">rounded-full</code> status tag with <code translate="no">rounded-xs</code> (4px); align default <code translate="no">POPOVER_SURFACE</code> inset with its corner radius; add CSS variable optical icon-text padding to <code translate="no">Button</code> and chips; adopt CSS <code translate="no">subgrid</code> on multi-column card grids; audit high-frequency keyboard overlays (such as <code translate="no">CommandDialog</code>) for zero-latency open; add automated radius-inversion and capsule-whitelist tests.</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="surface-system.html">Surface system</a> &middot; <a href="design-tokens.html">Design tokens</a> &middot; <a href="component-methodology.html">Component methodology</a></p>

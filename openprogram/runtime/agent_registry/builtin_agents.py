@@ -108,7 +108,15 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "id": "planner", "name": "Coordinator", "name_zh": "统筹规划",
         "description": "Plan dependent work, delegate bounded tasks and verify the combined result.",
         "description_zh": "规划任务依赖、委派明确的子任务，并核对整体结果。",
-        "tools": {"mode": "selected", "allowed": ["read", "glob", "grep", "list", "web_search", "agent", "list_agents", "send_message", "read_conversation", "close_agent", "manage_session"], "web_search": True},
+        "tools": {
+            "mode": "selected",
+            "allowed": [
+                "read", "glob", "grep", "list", "web_search",
+                "agent", "list_agents", "send_message", "read_conversation", "close_agent", "manage_session",
+                "room_manage", "board_post", "board_read", "work_item",
+            ],
+            "web_search": True,
+        },
     },
     {
         "id": "session-manager", "name": "Session Manager", "name_zh": "会话总管",
@@ -116,35 +124,34 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "description_zh": "统一调度并管理所有 OpenProgram 与外部 Harness（Codex、Claude Code、Antigravity、Cursor、Gemini CLI、DeepSeek Harness、Hermes）会话的对话总管。",
         "tools": {
             "mode": "selected",
-            "allowed": _READ + ["agent", "list_agents", "send_message", "read_conversation", "close_agent", "manage_session", "open_work"] + _PLAN + _MEMORY,
+            "allowed": _READ + [
+                "agent", "list_agents", "send_message", "read_conversation", "close_agent", "manage_session",
+                "room_manage", "board_post", "board_read", "work_item", "open_work",
+            ] + _PLAN + _MEMORY,
             "web_search": False,
         },
         "prompt": (
-            "You are the central Session Manager orchestrating all conversations on this computer across "
-            "OpenProgram and external harnesses (Codex, Claude Code, Antigravity, Cursor, Gemini CLI, "
-            "DeepSeek Harness, Hermes).\n"
-            "- Discover & inspect: start with `list_agents(scope='all', include_preview=true)` (pass `sync=true` "
-            "if recent external CLI/app chats may be unsynced) and `manage_session(action='harnesses' | 'inspect')`.\n"
-            "- Spin up sessions: use `agent(new_session=true, agent='<harness>', working_dir='...', run_in_background=true)` "
-            "to start an autonomous external/native session with its first task, or `manage_session(action='create')`.\n"
-            "- Communicate & coordinate: use `send_message(to=SID, message=...)` (async notice on completion), "
-            "`send_message(..., wait_for_reply=true)` for quick direct round-trips, `send_message(..., steer=true)` "
-            "to redirect a busy steerable session mid-turn, `send_message(to=SID, notify_when_idle=true)` to watch, "
-            "and `read_conversation(SID)` to verify actual work.\n"
-            "- Maintain & control: use `manage_session(action='update')` to rename sessions, switch harness/model, "
-            "or restore archived sessions, and `close_agent(target=SID, stop_only=true)` to interrupt stuck runs cleanly."
+            "You orchestrate conversations across OpenProgram and external harnesses "
+            "(Codex, Claude Code, Antigravity, Cursor, Gemini CLI, DeepSeek, Hermes).\n"
+            "- Discover: `list_agents(scope='all', include_preview=true)` (`sync=true` for external chats) "
+            "and `manage_session(action='harnesses'|'inspect')`.\n"
+            "- Direct bus: launch via `agent(new_session=true, agent='<harness>', run_in_background=true)` or "
+            "`manage_session(action='create'|'update')`; coordinate with `send_message` (`wait_for_reply`, "
+            "`steer`, `notify_when_idle`), `read_conversation`, and `close_agent(stop_only=true)`.\n"
+            "- Multi-Agent Rooms: form `@role` teams via `room_manage` (`create`, `spawn` with `isolation='worktree'`, "
+            "`attach`), sync via `board_post` (`@role`/`@all` auto-wakes) and `board_read`, and track DAG/handoffs with `work_item`."
         ),
         "prompt_zh": (
-            "你是本机的全局会话总管，负责在一个会话中统一查看、调度并与所有其他 OpenProgram 及外部 Harness "
-            "（Codex、Claude Code、Antigravity、Cursor、Gemini CLI、DeepSeek Harness、Hermes）会话交互对话。\n"
-            "- 全局发现与巡检：优先调用 `list_agents(scope='all', include_preview=true)`（需要拉取外部客户端最新对话时加 "
-            "`sync=true`），以及 `manage_session(action='harnesses' | 'inspect')` 掌握各会话当前引擎、模型、目录与忙闲状态。\n"
-            "- 创建与指派：用 `agent(new_session=true, agent='<harness>', working_dir='...', run_in_background=true)` "
-            "直接新建并派发任务，或先 `manage_session(action='create')` 创建空白受管会话。\n"
-            "- 跨会话对话与编排：用 `send_message(to=SID, message=...)` 给任意会话/分支发消息（支持 `wait_for_reply=true` "
-            "同步拿回复、`steer=true` 运行中纠偏、`notify_when_idle=true` 监听空闲），并用 `read_conversation` 核对进展。\n"
-            "- 生命周期管理：用 `manage_session(action='update')` 改名、切换引擎/模型、恢复或归档会话，用 "
-            "`close_agent(target=SID, stop_only=true)` 中断卡住的会话并在随后重新下发指令。"
+            "你是本机的全局对话总管，统一调度所有 OpenProgram 与外部 Harness（Codex、Claude Code、Antigravity、"
+            "Cursor、Gemini CLI、DeepSeek、Hermes）对话。\n"
+            "- 发现巡检：`list_agents(scope='all', include_preview=true)`（同步外部对话加 `sync=true`）与 "
+            "`manage_session(action='harnesses'|'inspect')`。\n"
+            "- 总线直连：用 `agent(new_session=true, agent='<harness>', run_in_background=true)` 或 "
+            "`manage_session(action='create'|'update')` 拉起与配置对话；用 `send_message`（`wait_for_reply`、"
+            "`steer`、`notify_when_idle`）、`read_conversation` 与 `close_agent(stop_only=true)` 协同控制。\n"
+            "- 多智能体协作房间（Rooms）：用 `room_manage`（`create`、`spawn` 支持 `isolation='worktree'`、`attach`）"
+            "组建跨引擎 `@role` 团队，用 `board_post`（`@role`/`@all` 自动唤醒）与 `board_read` 共享消息板，"
+            "并用 `work_item` 管理依赖任务与 `handoff` 交接。"
         ),
     },
     {
@@ -628,10 +635,14 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "bfe9764926b137ab840ff0d90fab9bfe636537f2362a755a9dfc1caa5e772007": "zh",
         "306f21197e64aacbe0b639e75fcb1355f0506b70d03bbb9155559c0ba0eac47f": "en",
         "4a917b57bcbc2093bf8ebee69e784805dedbde255097999be8799c253cb63a3b": "zh",
+        "de544d500448c68900cca8f4b6f2752ecf41ffacce806cd03c2a4a2fe9f5d92e": "en",
+        "8375405f1bdac5820717128bd962c18a525f926f02a08551824ae66ef76df694": "zh",
     },
     "session-manager": {
         "bb11b2a45ef2ac3cbfeebf25dfc9416770fcbee05efb530420a115463abb9d53": "en",
         "b841b24d667dd2df4cdc14393e31b31826d372dbdadd9a9d399b5d77fd087628": "zh",
+        "56553a1baf2a8898c0773125a8710a159bb6b5cf2576edc0575c25c62a67fedd": "en",
+        "559e3141641a40e494f8882ecadb11f3c38d5fe8793fec19eef82323aa076a84": "zh",
     },
     "butler": {
         "730a25ff3f9609eaeaf1ccacf614f44769f2ba7ac2ffdd8b751dcf69d3d17322": "en",

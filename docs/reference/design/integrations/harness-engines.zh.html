@@ -303,20 +303,22 @@
 </tbody>
 </table>
 
-<h2 id="host-tools">第三方智能体中的 OpenProgram 工具</h2>
-<p>智能体用自己的工具处理文件、命令和网页。作用于 App 中当前对话的工具 <code translate="no">project_preview</code>，以及对话使用<a href="../../../capabilities/knowledge.zh.html">知识库</a>时的 <code translate="no">search_knowledge</code>，以 MCP 服务器 <code translate="no">openprogram_conversation</code> 提供给它（<code translate="no">runtime/harnesses/host_tools.py</code>）。</p>
-<p>Agent 调用这些工具时不说明是自己的哪个调用。<code translate="no">HarnessTurn.card_of</code> 找到工具和参数相同的未结束卡片，因此拒绝、等待和停止对这张卡片的处理与其他卡片相同。</p>
+<h2 id="host-tools">第三方 Agent 中的 OpenProgram 工具</h2>
+<p>Agent 用自己的工具处理文件、命令和网页。OpenProgram 通过两套互补的 MCP 接入面提供跨对话协作工具，使每个引擎都能在不改动模型服务商或登录状态的前提下接入<a href="../runtime/collaboration/agent-collaboration.zh.html#unified-bus">统一 Agent 总线</a>与多 Agent 协作空间：</p>
+<p>1. <strong>每轮动态挂载的 <code translate="no">openprogram_conversation</code> MCP</strong>（<code translate="no">runtime/harnesses/host_tools.py</code>）：包含 <code translate="no">project_preview</code> 及对话使用<a href="../../../capabilities/knowledge.zh.html">知识库</a>时的 <code translate="no">search_knowledge</code>。当 <code translate="no">bus.expose_to_harnesses</code> 开启时，动态暴露 <code translate="no">list_agents</code>、<code translate="no">send_message</code>、<code translate="no">read_conversation</code>、<code translate="no">agent</code>、<code translate="no">close_agent</code> 和 <code translate="no">manage_session</code>，并在活跃协作空间内挂载 <code translate="no">room_manage</code>、<code translate="no">board_post</code>、<code translate="no">board_read</code> 和 <code translate="no">work_item</code>。<code translate="no">_run()</code> 自动绑定 <code translate="no">_current_session_id</code>、<code translate="no">_current_turn_id</code> 与 <code translate="no">_current_job_id</code>。</p>
+<p>2. <strong>独立的 <code translate="no">openprogram-sessions</code> MCP</strong>（<code translate="no">models/gateway/agents/bus_wiring.py</code>、<code translate="no">GET/PUT /api/harnesses/.../bus-mcp</code>、“设置 → 第三方客户端 → 统一 Agent 总线（MCP）”）：无损地仅将 <code translate="no">openprogram-sessions</code> 写入 <code translate="no">~/.claude.json</code>、<code translate="no">~/.codex/config.toml</code>、<code translate="no">~/.gemini/antigravity/mcp_config.json</code>、<code translate="no">~/.cursor/mcp.json</code>、<code translate="no">~/.gemini/settings.json</code> 与 <code translate="no">claude_desktop_config.json</code>，支持从外部终端和桌面客户端直接发起跨对话通信。</p>
+<p>Agent 调用每轮工具时不说明是自己的哪个调用。<code translate="no">HarnessTurn.card_of</code> 找到工具和参数相同的未结束卡片，因此拒绝、等待和停止对这张卡片的处理与其他卡片相同。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Harness</th><th scope="col">如何得到工具</th></tr></thead>
 <tbody>
-<tr><th scope="row">Codex</th><td>启动参数中给出 Worker 的 MCP 地址，密钥放在环境变量中</td></tr>
-<tr><th scope="row">Claude Code</th><td>引擎通过 Claude Code 自己的 stdio 应答的服务器（<code translate="no">mcp_message</code>）</td></tr>
-<tr><th scope="row">DeepSeek Harness、Gemini CLI、Hermes 和 ACP 智能体</th><td>在 <code translate="no">session/new</code> 和 <code translate="no">session/load</code> 中给出 stdio 服务器 <code translate="no">tools_relay.py</code>，它把每条消息转给 <code translate="no">127.0.0.1</code> 上的 Worker；它不使用代理，也不跟随重定向，因此密钥不会发往别处。<code translate="no">pi-acp</code> 接受这个服务器，但不交给 Pi</td></tr>
-<tr><th scope="row">Cursor、Antigravity</th><td>没有：两者只从自己的配置文件读取 MCP 服务器，而一轮对话不改动这些文件</td></tr>
-<tr><th scope="row">另一台机器上的智能体</th><td>没有：页面和 App 都在这台电脑上</td></tr>
+<tr><th scope="row">Codex</th><td>启动参数给出每轮 <code translate="no">openprogram_conversation</code> MCP 地址，密钥放在环境变量中；外部 Codex 桌面版或终端可选启用 <code translate="no">~/.codex/config.toml</code> 中的独立 <code translate="no">openprogram-sessions</code></td></tr>
+<tr><th scope="row">Claude Code</th><td>引擎通过 Claude Code 自己的 stdio 应答每轮服务器（<code translate="no">mcp_message</code>）；外部终端与桌面版可选启用 <code translate="no">~/.claude.json</code> 与 <code translate="no">claude_desktop_config.json</code> 中的独立 <code translate="no">openprogram-sessions</code></td></tr>
+<tr><th scope="row">DeepSeek Harness、Gemini CLI、Hermes 和 ACP Agent</th><td>在 <code translate="no">session/new</code> 和 <code translate="no">session/load</code> 中给出 stdio 服务器 <code translate="no">tools_relay.py</code>，把每条消息转给 <code translate="no">127.0.0.1</code> 上的 Worker（无代理、不跟随重定向）；Gemini CLI 还支持在 <code translate="no">~/.gemini/settings.json</code> 中写入独立 <code translate="no">openprogram-sessions</code>（<code translate="no">httpUrl</code>）。<code translate="no">pi-acp</code> 接受这个服务器，但不交给 Pi</td></tr>
+<tr><th scope="row">Cursor、Antigravity</th><td>从各自配置文件读取独立 <code translate="no">openprogram-sessions</code>（经 <code translate="no">bus_wiring.py</code> 写入 <code translate="no">~/.cursor/mcp.json</code> 与 <code translate="no">~/.gemini/antigravity/mcp_config.json</code>）。无头 <code translate="no">agy</code> 与 <code translate="no">cursor-agent</code> 轮次启动前在子进程 <code translate="no">env</code> 中签发临时 <code translate="no">OPENPROGRAM_BUS_TOKEN</code>（<code translate="no">OPENPROGRAM_SESSION_ID</code>、<code translate="no">OPENPROGRAM_URL</code>），退出时于 <code translate="no">finally:</code> 吊销；外部客户端启动的轮次按 <code translate="no">(agent, thread_id)</code> 或 <code translate="no">(agent, cwd)</code> 自动绑定对话身份</td></tr>
+<tr><th scope="row">配对电脑上的 Agent</th><td>本地 <code translate="no">openprogram_conversation</code> 运行在所在设备上；跨设备消息与协作空间唤醒经 <code translate="no">peer_agents/remote_port.py</code>（<code translate="no">&lt;machine_id&gt;:&lt;session_id&gt;</code>）转发</td></tr>
 </tbody>
 </table>
-<p>密钥在一轮开始时生成，这一轮结束后即被拒绝。预览要运行的命令由对话的权限模式和 <code translate="no">bash</code> 的规则决定，询问时使用与智能体自己的请求相同的卡片。智能体自己对这个工具的询问会立即得到回答，所以用户只被询问一次。</p>
+<p>每轮密钥与 <code translate="no">OPENPROGRAM_BUS_TOKEN</code> 在一轮开始时生成，结束即吊销。异步 <code translate="no">source="job_followup"</code> 完成通知与协作空间看板通知在满足 <code translate="no">_keeps_helper_threads_apart</code> 的独立外部助手线程上自动续跑。预览要运行的命令由对话的权限模式和 <code translate="no">bash</code> 规则决定，询问时复用与 Agent 自身请求相同的卡片。</p>
 
 <h2 id="acp">其他 ACP 智能体</h2>
 <p>一个引擎（<code translate="no">runtime/harnesses/acp/</code>）运行其他所有在 stdio 上提供 <a href="https://agentclientprotocol.com">Agent Client Protocol</a> 服务的智能体。每个智能体只有一条登记，即启动它的服务的命令；其余都从智能体发来的内容读取。登录、调用模型、运行工具和保存会话都由智能体自己完成。</p>

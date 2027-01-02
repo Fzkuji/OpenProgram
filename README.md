@@ -97,7 +97,7 @@ More options: [all downloads](https://openprogram.io/docs/install/download.html)
 <tr><td><b>Your other agents, too</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose and others answer in the same chats, on this computer, over SSH or in WSL. Import brings over their setup and conversations.</td></tr>
 <tr><td><b>One workspace</b></td><td>Chats, files, terminals and a built-in browser side by side, in the desktop App, the web UI, a terminal UI or the CLI.</td></tr>
 <tr><td><b>Agents are Python programs</b></td><td>Branches, retries and checks are ordinary code; <code>self(...)</code> is a model call. The model decides, and Python makes sure the required steps run.</td></tr>
-<tr><td><b>They program themselves</b></td><td>An agent writes new methods into its own class. The next turn, each one is a tool it can call.</td></tr>
+<tr><td><b>They write their own tools</b></td><td>An agent writes a small Python program with tests. Once the check passes, any chat can call it.</td></tr>
 <tr><td><b>A graph, not a transcript</b></td><td>Every turn, model call and function call is a node you can inspect, branch and replay. Sub-agents work on their own branch and hand back only the result.</td></tr>
 <tr><td><b>Checked decisions</b></td><td>The model picks from a fixed menu, and code validates the pick before anything runs.</td></tr>
 <tr><td><b>Operates your computer</b></td><td>Drives desktop apps, browser pages and remote VMs in the background, without taking over your screen.</td></tr>

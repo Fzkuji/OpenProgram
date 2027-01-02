@@ -1,0 +1,50 @@
+<title>第一个 Program</title>
+<meta name="description" content="让 Agent 把每月的活做一遍，变成带测试的 Python 小程序，下个月不用模型直接运行。">
+<h1>第一个 Program</h1>
+<p>Program 是带测试的 Python 小程序包。先在对话里做一遍，再让 Agent 写成 Program，下个月直接运行。大约五分钟。</p>
+
+<h2 id="files">1. 下载样例文件</h2>
+<p>下载 <a href="https://openprogram.io/invoices.zip">invoices.zip</a>，解压到用户主目录。<code translate="no">~/invoices/may</code> 和 <code translate="no">~/invoices/june</code> 里各有 12 个供应商 CSV 文件，列名有三种写法。数据是虚构的。</p>
+
+<h2 id="once">2. 让 Agent 做五月的</h2>
+<p>粘贴到新对话：</p>
+<pre translate="no"><code>合并 ~/invoices/may 里的文件：每个供应商的总额，以及出现两次的发票号。直接把结果给我看。</code></pre>
+<p>正确结果有六个供应商，Acme Paper 是 65,929.26，重复的发票有两张：A-6827 和 F-6859。</p>
+
+<h2 id="program">3. 写成 Program</h2>
+<p>在同一个对话里：</p>
+<pre translate="no"><code>这件事我每个月都要做。把它写成一个叫 monthly_invoices 的 Program，参数是 `folder`，返回 {"totals": {供应商: 数字}, "duplicates": [发票号]}，要带测试。</code></pre>
+<p>写明参数和返回什么，这决定了 Agent 怎么写。它会写出 <code translate="no">~/.openprogram/programs/monthly_invoices/</code>，运行测试并提交。测试没通过就不提交，继续使用上一个检查过的版本。打开 <code translate="no">workflow.py</code> 看看，就是普通的 Python。</p>
+
+<h2 id="again">4. 运行六月的</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">在哪里</th><th scope="col">怎么做</th></tr></thead>
+<tbody>
+<tr><th scope="row">任意对话</th><td>“用 monthly_invoices 处理 ~/invoices/june。”模型调用这个 Program 并显示结果。</td></tr>
+<tr><th scope="row">终端</th><td><code translate="no">openprogram programs run monthly_invoices -a folder="$HOME/invoices/june"</code>。需要<a href="../install/install.zh.html">终端安装</a>，只装 App 没有这个命令。</td></tr>
+</tbody>
+</table>
+<p>六月也有两张重复的发票：E-1205 和 F-3245。</p>
+
+<h2 id="measured">成功率</h2>
+<p>三件活，各从头试十次，模型是 GPT-6.3-Astra，时间是 2027 年 1 月 2 日。30 个 Program 都带测试，处理没见过的文件时结果都正确。时间取中位数。</p>
+<table>
+<thead><tr><th scope="col">活</th><th scope="col">Agent 做一遍</th><th scope="col">写成 Program</th><th scope="col">运行 Program</th><th scope="col">新文件结果正确</th></tr></thead>
+<tbody>
+<tr><th scope="row">合并 12 个供应商文件</th><td>42 秒</td><td>70 秒</td><td>0.8 秒</td><td>10 次中 10 次</td></tr>
+<tr><th scope="row">核对订单和付款</th><td>22 秒</td><td>68 秒</td><td>0.8 秒</td><td>10 次中 10 次</td></tr>
+<tr><th scope="row">汇总 20 份训练日志</th><td>19 秒</td><td>71 秒</td><td>0.8 秒</td><td>10 次中 10 次</td></tr>
+</tbody>
+</table>
+<p class="note">新文件的格式和第一次的相同。只测了一个模型，文件小、规则清楚，更难的活成功率会低一些。测试只说明代码符合 Agent 的理解，第一次的结果请自己核对。</p>
+
+<h2 id="when-not">什么时候不用</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">怎么做</th></tr></thead>
+<tbody>
+<tr><th scope="row">只做一次</th><td>做完第 2 步就够了。</td></tr>
+<tr><th scope="row">每一步都要判断</th><td>继续用对话，或者写一个在这些步骤调用模型的 Program：<a href="../capabilities/workflows/authoring.zh.html">编写</a>。</td></tr>
+<tr><th scope="row">已有脚本能用</th><td>继续用那个脚本。</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="../capabilities/workflows/README.zh.html">工作流</a> · <a href="../capabilities/installing-programs.zh.html">安装 Program</a> · <a href="daily-use.zh.html">日常使用</a></p>

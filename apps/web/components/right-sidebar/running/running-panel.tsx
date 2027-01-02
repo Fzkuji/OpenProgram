@@ -22,7 +22,7 @@
  * Every other row opens one page (activity-page.tsx). Each overview section
  * folds to its header, like the sidebar's, and stays folded in this browser.
  */
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
@@ -78,6 +78,7 @@ import { nextWakeOf, duration, when, programTone, programLive, programTitle, com
 type View = { kind: "main" | "call" | "program" | "work" | "routine" | "task"; id: string };
 
 const PAGE = 20;
+const RoomsSection = lazy(() => import("./rooms-section"));
 
 /** What a level-1 row opens. */
 function pageFor(view: View): ActivityPageTarget {
@@ -317,6 +318,7 @@ const RunningPanelView = memo(function RunningPanelView({
   // shows each one with its choices; Activity says what is asked and goes there.
   const allDecisions = useGatedStore(active, useSessionStore, s => s.pendingDecisions);
   const selectedBranchId = useGatedStore(active, useSessionStore, s => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
+  const selectedProjectId = useGatedStore(active, useSessionStore, s => (sessionId ? s.conversations[sessionId]?.project_id ?? null : null));
   const [programsShown, setProgramsShown] = useState(PAGE);
   const reducedMotion = usePrefersReducedMotion();
   const drawerMs = reducedMotion ? 0 : DRAWER_MS;
@@ -387,6 +389,19 @@ const RunningPanelView = memo(function RunningPanelView({
     leaveSlide();
   }, [resetSignal, leaveSlide]);
   useEffect(() => { setActionError(null); }, [page]);
+  const toggleRoomsCollapse = useCallback(() => toggleActivitySection("rooms"), []);
+  const handleOpenRoomMember = useCallback(
+    (destSessionId: string, branchHead?: string | null, split?: boolean) => {
+      void (async () => {
+        const { openSessionAtBranch } = await import("@/lib/runtime-bridge/session/conversations");
+        await openSessionAtBranch(destSessionId, branchHead, {
+          currentSessionId: sessionId,
+          split,
+        });
+      })();
+    },
+    [sessionId],
+  );
   // What was read draws, and a new read replaces it in place without a word;
   // a read that fails leaves it there and is tried again behind it.
 
@@ -680,6 +695,19 @@ const RunningPanelView = memo(function RunningPanelView({
       {outgoing.length > 0 && section("sent", text("Sent messages", "发出的消息"), outgoing.map(send => <RosterRow key={`out:${send.job_id}`} outgoing name={send.to} indent={0} text={text}
         status={send.status === "waiting" ? "waiting" : send.status === "relaying" ? "relaying" : rosterStatus("run", { agent_status: send.status, queued: false, usage: null })}
         onOpen={(e) => void openConversationHead(send.to_session, send.to_head, Boolean(e?.metaKey || e?.ctrlKey))} />))}
+      {active && overviewShown ? (
+        <Suspense fallback={null}>
+          <RoomsSection
+            active={active && overviewShown}
+            sessionId={sessionId}
+            projectId={selectedProjectId}
+            collapsed={listView.collapsed.includes("rooms")}
+            onToggleCollapse={toggleRoomsCollapse}
+            onOpenMember={handleOpenRoomMember}
+            sectionHeaderClassName={styles.sectionHeader}
+          />
+        </Suspense>
+      ) : null}
       <MotionDrawer open={work.length > 0} slidePx={0} scaleFrom={1} openMs={drawerMs} closeMs={drawerMs} fadeOutMs={drawerFadeMs}>
         {section("programs", text("Programs and commands", "程序和命令"), <>
           <ProgramDrawerRows items={work.slice(0, programsShown)} reducedMotion={reducedMotion} renderRow={programRow} />

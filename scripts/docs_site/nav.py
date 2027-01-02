@@ -260,7 +260,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
     "start": [
         ("Overview", "概览", ["README.html", "start/features.html"]),
         ("First steps", "第一步", [
-            "start/GETTING_STARTED.html", "start/daily-use.html", "start/faq.html"]),
+            "start/GETTING_STARTED.html", "start/first-program.html", "start/daily-use.html", "start/faq.html"]),
     ],
     "install": [
         ("Install", "安装", ["install/install.html", "install/download.html"]),
@@ -543,6 +543,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/ui/invariants.html",
             "reference/design/ui/visual-system/design-tokens.html",
             "reference/design/ui/visual-system/surface-system.html",
+            "reference/design/ui/visual-system/craft-and-geometry.html",
             "reference/design/ui/visual-system/component-methodology.html",
             "reference/design/ui/state-layer.html",
             "reference/design/ui/share-by-link.html",
@@ -550,8 +551,6 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/ui/phone-app.html",
             "reference/design/ui/visual-system/theme-system.html",
             "reference/design/ui/desktop/window-state.html",
-            "reference/design/ui/workspace/center-canvas-layout.html",
-            "reference/design/ui/workspace/session-tab-identity.html",
             "reference/design/ui/desktop/window-lifecycle.html",
             "reference/design/ui/desktop/installable-app-architecture.html",
             "reference/design/ui/visual-system/web-styles.html",
@@ -630,6 +629,8 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/ui/voice-system.html",
         ]),
         ('UI · Workspace and sidebar', '界面 · 工作区与侧栏', [
+            "reference/design/ui/workspace/center-canvas-layout.html",
+            "reference/design/ui/workspace/session-tab-identity.html",
             "reference/design/ui/workspace/integrated-terminal.html",
             "reference/design/ui/workspace/pane-recording.html",
             "reference/design/ui/workspace/review-pane.html",
