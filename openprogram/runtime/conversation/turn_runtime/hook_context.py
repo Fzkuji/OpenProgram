@@ -73,6 +73,16 @@ def _note(name: str, text: str) -> str:
     return f'<hook-context event="{name}">\n{text}\n</hook-context>' if text else ""
 
 
+def ready(session_id: str) -> None:
+    """Have the hooks of the conversation's project as its file and the person's trust are now."""
+    from openprogram.runtime.events import install_hooks_of_conversation
+
+    try:
+        install_hooks_of_conversation(session_id)
+    except Exception:  # noqa: BLE001 - the turn goes on with the hooks that are installed
+        _log.warning("the project hooks were not read again", exc_info=True)
+
+
 def ask_about_message(req: Any, cancel_event: Any = None) -> str:
     """Ask the ``turn.before`` hooks; why the message is refused, ``""`` when it goes on."""
     req._hook_context = ""
@@ -113,4 +123,4 @@ def beside(req: Any, items: list, view: Optional[dict], *, cancel_event: Any = N
     return items, {turn_context.SESSION_HOOKS_ASKED: source}
 
 
-__all__ = ["ask_about_message", "beside", "refuse"]
+__all__ = ["ask_about_message", "beside", "ready", "refuse"]

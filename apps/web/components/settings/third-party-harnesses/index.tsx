@@ -128,8 +128,19 @@ function HarnessHistory() {
   const shownAgent = agent === TRASH ? "" : agent;
 
   useEffect(() => {
-    const timer = window.setInterval(() => void refreshSettings(HARNESSES_URL), REREAD_MS);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refreshSettings(HARNESSES_URL);
+    };
+    const timer = window.setInterval(poll, REREAD_MS);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void refreshSettings(HARNESSES_URL);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   const order = useMemo(() => (data?.agents ?? []).map((a) => a.agent), [data]);

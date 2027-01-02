@@ -124,11 +124,17 @@ enum FolderTrustAlert {
     private static func words(_ review: [String: Any], state: String) -> String {
         let by = review["by"] as? String
         if by == "setting" {
-            return zh ? "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和 Agent 在你信任之后才使用。" : "New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them."
+            if Self.count(review, "declined") > 0 {
+                return zh ? "未开启新文件夹的查看，其中的文件都会使用；按你的选择，不使用这个项目的 hook。" : "New folders are not reviewed and their files are used, except this project's hooks, as you chose."
+            }
+            if Self.count(review, "agreed") > 0 {
+                return zh ? "未开启新文件夹的查看，其中的文件都会使用；按你的同意使用这个项目的 hook，hook 有改动时会再次询问。" : "New folders are not reviewed and their files are used, this project's hooks as you agreed. A change to the hooks asks again."
+            }
+            return zh ? "未开启新文件夹的查看，所有文件夹中的文件都会使用。" : "New folders are not reviewed; the files of every folder are used."
         }
         if state == "all" {
             if by == "update" {
-                return zh ? "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和 Agent 在你信任之后才使用。" : "This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them."
+                return zh ? "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令、Agent 和 OpenProgram 的 hook 在你信任之后才使用。" : "This folder was in use before files were reviewed; its files are used. Skills, commands, agents and OpenProgram's hooks are used once you trust them."
             }
             return zh ? "使用所有文件，包括以后新增的。" : "Every file is used, later ones too."
         }
@@ -153,7 +159,7 @@ enum FolderTrustAlert {
         case "plugins":
             return zh ? "要加载的插件" : "Plugins to load"
         case "settings":
-            return zh ? "外部 Agent 的设置，可能包含 hook 和权限" : "Settings of an outside agent; can hold hooks and permissions"
+            return zh ? "设置，可能包含 hook 和权限" : "Settings; can hold hooks and permissions"
         case "servers":
             return zh ? "要启动的 MCP 服务器" : "MCP servers to start"
         case "skill":

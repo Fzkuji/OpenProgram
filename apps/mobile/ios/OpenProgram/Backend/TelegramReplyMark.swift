@@ -40,6 +40,12 @@ extension TelegramRich {
                     hasher.combine(TelegramToolResult.shown(block))
                     hasher.combine(TelegramToolResult.shown(block, .input))
                     hasher.combine(TelegramToolResult.isPartial(block))
+                    hasher.combine(block["agent"] as? [String: String])
+                    for said in block["conversation"] as? [[String: Any]] ?? [] {
+                        self.combine(said["prompt"], into: &hasher)
+                        self.combine(said["text"], into: &hasher)
+                        hasher.combine(self.steps(said["blocks"] as? [[String: Any]] ?? [], running: said["running"] as? Bool == true, thinkingOverrides: [:]))
+                    }
                 }
             case "failure":
                 self.combine(block["detail"], into: &hasher)

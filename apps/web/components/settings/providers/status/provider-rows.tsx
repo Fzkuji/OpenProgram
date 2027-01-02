@@ -44,13 +44,17 @@ export function ProviderRows({
       <tr key={p.id} data-provider={p.id} data-way={way ? "" : undefined} data-health={p.health.state} className={cx(dim && styles.dimRow)} onClick={open}>
         <td>
           {way ? (
-            <Button variant="link" size="sm" title={wayTitle(p, text)} className="max-w-full justify-start pr-0 pl-[30px] text-fs-base font-medium text-text-bright" onClick={(e) => { e.stopPropagation(); open(); }}>
-              <span className="min-w-0 truncate">{wayShort(p, text)}</span>
-            </Button>
+            <HoverTip label={wayTitle(p, text)}>
+              <Button variant="link" size="sm" className="max-w-full justify-start pr-0 pl-[30px] text-fs-base font-medium text-text-bright" onClick={(e) => { e.stopPropagation(); open(); }}>
+                <span className="min-w-0 truncate">{wayShort(p, text)}</span>
+              </Button>
+            </HoverTip>
           ) : (
-            <Button variant="link" size="sm" title={p.label} className="max-w-full justify-start gap-[10px] px-0 text-fs-base font-medium text-text-bright" onClick={(e) => { e.stopPropagation(); open(); }}>
-              <ProviderIcon id={p.id} size={20} /><span className="min-w-0 truncate">{p.label}</span>
-            </Button>
+            <HoverTip label={p.label}>
+              <Button variant="link" size="sm" className="max-w-full justify-start gap-[10px] px-0 text-fs-base font-medium text-text-bright" onClick={(e) => { e.stopPropagation(); open(); }}>
+                <ProviderIcon id={p.id} size={20} /><span className="min-w-0 truncate">{p.label}</span>
+              </Button>
+            </HoverTip>
           )}
         </td>
         <td>

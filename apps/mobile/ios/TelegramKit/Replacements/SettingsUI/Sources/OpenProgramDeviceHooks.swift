@@ -20,4 +20,8 @@ public enum OpenProgramDeviceHooks {
     public static var hasSettings: ((Int64) -> Bool)?
     /// Opens a computer's OpenProgram settings.
     public static var openSettings: ((AccountContext, NavigationController, Int64) -> Void)?
+    /// Whether this phone or a paired/linked computer can be renamed from Devices.
+    public static var canRename: ((Int64) -> Bool)?
+    /// Prompts to rename the device (`0` for this phone, else computer hash) and returns the new display title.
+    public static var rename: ((AccountContext, ViewController, Int64, @escaping (String) -> Void) -> Void)?
 }

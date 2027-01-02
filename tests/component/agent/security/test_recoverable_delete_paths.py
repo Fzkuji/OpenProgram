@@ -284,7 +284,7 @@ def test_a_scheduled_command_deletes_into_its_tasks_trash(state, capsys):
     _tree(work)
     spec = {"cwd": str(work), "session_id": ""}
     with worker._task_trash({"id": "7", "title": "nightly"}, spec, "run-1"):
-        args, shell, env, _ = worker._task_invocation(spec, "rm a.txt && find . -name 't*' -delete")
+        args, shell, env, _ = worker._task_invocation(spec, "rm a.txt && find . -name 't*' -delete", "7")
     done = subprocess.run(args, shell=shell, env=env, cwd=str(work), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 

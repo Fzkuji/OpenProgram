@@ -27,7 +27,7 @@
  * refused read) is final and the row simply shows no items.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { getSocket } from "@/lib/net/ws/socket";
@@ -37,6 +37,7 @@ import type { CommitDetail, CommitMeta } from "./types";
 import { groupCommits, wsSend } from "./utils";
 import { detailReplyOutcome, retryDelay } from "./retry";
 import { activateOnKey } from "@/lib/utils";
+import { useRailPanelActivity } from "../use-deferred-rail-active";
 
 /** The last list read of each conversation, and every commit's items. */
 const keptCommits = new Map<string, CommitMeta[]>();
@@ -46,19 +47,25 @@ const COMMIT_FRAME_HEAD = /^\{\s*"type"\s*:\s*"context_commit/;
 /** Commits the server answered it has no items for; not asked again. */
 const refusedDetails = new Set<string>();
 
-export function ContextCommitTimeline() {
+export const ContextCommitTimeline = memo(function ContextCommitTimeline({
+  active,
+}: {
+  active?: boolean;
+} = {}) {
   const { text } = useTranslation();
-  const sessionId = useSessionStore((s) => s.currentSessionId);
+  const dockVisible = useSessionStore((s) =>
+    active !== undefined ? false : s.rightDock.open && s.rightDock.view === "context",
+  );
+  const isContextVisible = active !== undefined ? active : dockVisible;
+  const { live, keepRendered } = useRailPanelActivity(isContextVisible);
+  const sessionId = useSessionStore((s) => (isContextVisible || keepRendered ? s.currentSessionId : null));
   // Subscribe so this component re-runs the auto-refresh effect both
   // when the active turn completes (runningTask falls from set → null)
-  // and when the user reveals the Context tab. List should never go
-  // stale relative to the chat; refresh is now event-driven, not the
-  // "click Refresh manually" behavior the user complained about.
+  // and when the user reveals the Context tab, while staying completely
+  // idle whenever Context is hidden.
   const runningTask = useSessionStore((s) =>
-    sessionId ? s.runningTasks[sessionId] : null,
+    keepRendered && sessionId ? s.runningTasks[sessionId] : null,
   );
-  const rightDockView = useSessionStore((s) => s.rightDock.view);
-  const rightDockOpen = useSessionStore((s) => s.rightDock.open);
   const [commits, setCommits] = useState<CommitMeta[]>(() => (sessionId && keptCommits.get(sessionId)) || []);
   // Whose list has been read: until then an empty list says nothing.
   const [readSession, setReadSession] = useState<string | null>(() => sessionId && keptCommits.has(sessionId) ? sessionId : null);
@@ -93,10 +100,9 @@ export function ContextCommitTimeline() {
   const refreshRef = useRef(refresh);
   useEffect(() => { refreshRef.current = refresh; }, [refresh]);
 
-  // Listen to ws messages on the current socket. The listener reads
-  // sessionIdRef so it survives sessionId churn; it moves to the new socket
-  // when the connection's state changes (a reconnect swaps the socket).
-  const wsStatus = useSessionStore((s) => s.wsStatus);
+  // Listen to ws messages on the current socket only while the Context view
+  // is active/fading so inactive tabs never inspect every WS frame in the app.
+  const wsStatus = useSessionStore((s) => (keepRendered ? s.wsStatus : "closed"));
   const listRetry = useRef(0);
   const listFailures = useRef(0);
   useEffect(() => () => window.clearTimeout(listRetry.current), []);
@@ -146,16 +152,18 @@ export function ContextCommitTimeline() {
     }
   }, []);
   useEffect(() => {
+    if (!keepRendered) return;
     const sock = getSocket();
     if (!sock) return;
     sock.addEventListener("message", onMsg);
     return () => sock.removeEventListener("message", onMsg);
-  }, [onMsg, wsStatus]);
+  }, [onMsg, wsStatus, keepRendered]);
 
   // An open row whose items have not come back asks again, waiting 1 s and
   // doubling up to 30 s, until the items or the server's final answer arrive.
   const expandedAnswered = expanded ? Boolean(details[expanded]) || refused.has(expanded) : true;
   useEffect(() => {
+    if (!live) return;
     if (!expanded || expandedAnswered) return;
     const id = expanded;
     let failures = 0;
@@ -168,18 +176,17 @@ export function ContextCommitTimeline() {
     };
     askLater();
     return () => window.clearTimeout(timer);
-  }, [expanded, expandedAnswered, sessionId]);
+  }, [expanded, expandedAnswered, sessionId, live]);
 
   // Auto-refresh. Fires on any of:
   //   - session change (currentSessionId)
   //   - turn finishes  (runningTask falls from set → null)
-  //   - user reveals Context tab (rightDockOpen + view === "context")
+  //   - user reveals Context tab (after rail-open motion settles)
   //   - the socket opens (mount can race socket-open; a reconnect)
   // Only the dock-visibility branch is short-circuited when the tab is
   // hidden — there's no point hitting the server if the user can't see
   // the result. The other branches still arm so opening the tab later
   // shows up-to-date data.
-  const isContextVisible = rightDockOpen && rightDockView === "context";
   // runningTask is the dependency, but we read its presence as a bool —
   // null means "no turn running" which is what we care about; the
   // ref-equality on the same object would skip the refresh otherwise.
@@ -187,11 +194,11 @@ export function ContextCommitTimeline() {
   const socketOpen = wsStatus === "open";
   useEffect(() => {
     if (!sessionId) return;
-    if (!isContextVisible) return;
+    if (!live) return;
     if (!turnIdle) return;
     const sock = getSocket();
     if (socketOpen && sock && sock.readyState === WebSocket.OPEN) refresh();
-  }, [refresh, sessionId, isContextVisible, turnIdle, socketOpen]);
+  }, [refresh, sessionId, live, turnIdle, socketOpen]);
 
   function toggleRow(id: string) {
     if (expanded === id) {
@@ -257,7 +264,7 @@ export function ContextCommitTimeline() {
           {phase === "loading" ? "…" : phase === "done" ? text("Done!", "已完成") : text("Refresh", "刷新")}
         </span>
       </div>
-      <div style={{ flex: 1, overflowY: "auto" }}>
+      <div style={{ flex: 1, overflowY: "auto", contain: "layout style" }}>
         {!sessionId && (
           <div style={{ padding: 14, color: "var(--text-muted)" }}>
             {text("No active session.", "当前没有活动对话。")}
@@ -280,4 +287,4 @@ export function ContextCommitTimeline() {
       </div>
     </div>
   );
-}
+});

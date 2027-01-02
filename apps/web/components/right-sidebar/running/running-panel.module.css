@@ -3,18 +3,21 @@
    what it slides over, with a hairline on the edge that leads; use-page-slide.ts
    writes where it is. */
 .page { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; min-height: 0; background: var(--color-sidebar); box-shadow: -1px 0 0 var(--border); }
+.scroll { contain: layout style; }
 /* The view host already leaves 12px under the nav; the first label adds
    4px so it sits 16px below the nav like every other section label. */
 .scroll > :first-child > .sectionHeader { padding-top: 4px; }
 
 /* A row: bare glyph, name over a status line, a chevron. No frame at rest;
    hover lifts it into the raised card the file cards use. */
-.row { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; min-height: var(--ui-button-h); padding: 7px 8px; border: 0; border-radius: var(--ui-list-radius); justify-content: flex-start; font: inherit; font-weight: 400; line-height: 1.4; color: inherit; text-align: left; cursor: pointer; transition: box-shadow var(--motion-medium), background-color var(--motion-medium); }
+.row { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; min-height: var(--ui-button-h); padding: 7px 8px; border: 0; border-radius: var(--ui-list-radius); justify-content: flex-start; font: inherit; font-weight: 400; line-height: 1.4; color: inherit; text-align: left; cursor: pointer; transition: background-color var(--motion-medium); }
 .panel .row { position: relative; z-index: 1; }
+.row::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--composer-shadow-focus); opacity: 0; pointer-events: none; transition: opacity var(--motion-medium); }
 /* The panel is the input surface itself, so the lifted card is tinted a
    step toward the text colour to show its edge. */
-.row:hover { background: var(--row-raised-bg); box-shadow: var(--composer-shadow-focus); color: inherit; }
-.row:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
+.row:hover { background: var(--row-raised-bg); color: inherit; }
+.row:hover::after { opacity: 1; }
+.row:focus-visible { outline: 1.5px solid var(--focus-ring); outline-offset: -1.5px; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--text-bright); }
 /* A program's command under its title. */
 .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-2xs); line-height: 1.45; }
@@ -59,9 +62,11 @@
 .disclosure svg { width: 14px; height: 14px; }
 .row:hover .disclosure, .row:focus-visible .disclosure { color: var(--text-primary); }
 /* A helper: avatar, name, status badge, cost at the right edge. */
-.agentRow { display: flex; align-items: center; gap: 8px; width: 100%; height: auto; min-height: var(--ui-button-h); padding: 5px 8px 5px calc(8px + var(--indent, 0px)); border: 0; border-radius: var(--ui-list-radius); justify-content: flex-start; font: inherit; font-weight: 400; line-height: 1.4; color: inherit; text-align: left; cursor: pointer; transition: box-shadow var(--motion-medium), background-color var(--motion-medium); }
+.agentRow { display: flex; align-items: center; gap: 8px; width: 100%; height: auto; min-height: var(--ui-button-h); padding: 5px 8px 5px calc(8px + var(--indent, 0px)); border: 0; border-radius: var(--ui-list-radius); justify-content: flex-start; font: inherit; font-weight: 400; line-height: 1.4; color: inherit; text-align: left; cursor: pointer; transition: background-color var(--motion-medium); }
 .panel .agentRow { position: relative; z-index: 1; }
-.agentRow:hover { background: var(--row-raised-bg); box-shadow: var(--composer-shadow-focus); color: inherit; }
+.agentRow::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--composer-shadow-focus); opacity: 0; pointer-events: none; transition: opacity var(--motion-medium); }
+.agentRow:hover { background: var(--row-raised-bg); color: inherit; }
+.agentRow:hover::after { opacity: 1; }
 /* Buttons draw no focus ring (base/focus.css); a row reached with the
    keyboard takes the hover fill, so Left and Right show where they act. */
 .agentRow:focus-visible, .row[aria-expanded]:focus-visible { background: var(--row-raised-bg); }

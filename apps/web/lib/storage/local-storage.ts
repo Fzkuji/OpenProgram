@@ -26,13 +26,15 @@ export function writeLocal(key: string, value: string): boolean {
   }
 }
 
-export function removeLocal(key: string): void {
+/** Remove `key`; false when the store is missing, throws, or leaves the key behind. */
+export function removeLocal(key: string): boolean {
   const target = store();
-  if (!target) return;
+  if (!target) return false;
   try {
     if (target.getItem(key) !== null) target.removeItem(key);
+    return target.getItem(key) === null;
   } catch {
-    /* nothing stored that could be removed */
+    return false;
   }
 }
 
@@ -51,5 +53,5 @@ export function readLocal(key: string): string | null {
 export const localStorageAdapter = {
   getItem: readLocal,
   setItem: (key: string, value: string): void => { writeLocal(key, value); },
-  removeItem: removeLocal,
+  removeItem: (key: string): void => { removeLocal(key); },
 };

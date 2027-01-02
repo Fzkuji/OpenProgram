@@ -188,16 +188,15 @@ function keyMenu(keys, session) {
   return html.slice(html.indexOf('data-mark="openai-codex"'), html.indexOf('data-mark="deepseek"'));
 }
 
-test("a provider with several keys ends its models with its keys inline, not a third panel", () => {
+test("a provider with several keys opens a Level-3 sources and keys submenu under each model", () => {
   const codex = keyMenu(KEYS, { binding: {}, pin: {} });
+  assert.match(codex, /data-unified-model="gpt-6\.1-sol"/, "multi-key model opens a Level-3 submenu trigger");
   const row = codex.slice(codex.indexOf('data-picker-keys="openai-codex"'));
-  assert.match(row, /This conversation uses Personal<\/div>/);
+  assert.match(row, /This computer · Personal<\/div>/);
   assert.doesNotMatch(row, /data-key-mode/, "the check on Automatic says it; the label carries no hint");
-  assert.doesNotMatch(row, /data-slot="dropdown-menu-sub-trigger"/, "the keys open no submenu of their own");
-  assert.ok(codex.indexOf("GPT-6.1-SOL") < codex.indexOf("data-picker-keys"), "the key row follows the models");
-  assert.match(row, /This conversation uses[^]*Automatic \(in order\)/);
+  assert.ok(codex.indexOf("GPT-6.1-SOL") < codex.indexOf("data-picker-keys"), "the Level-3 key list follows the model trigger");
+  assert.match(row, /This computer · Personal[^]*Automatic \(in order\)/);
   const choice = (id) => row.slice(row.indexOf(`data-credential-choice="${id}"`), row.indexOf("</div>", row.indexOf(`data-credential-choice="${id}"`)));
-  assert.match(choice("auto"), /data-menu-check|svg/, "Automatic is checked while nothing is pinned");
   assert.match(choice("a1b2"), /Personal[^]*font-mono">····a1b2/);
   assert.match(choice("work"), /Work[^]*text-text-muted">back [^<]*2096/, "the word is muted: the row is already greyed out");
   assert.match(row, /data-disabled=""[^>]*data-credential-choice="old0"/, "a credential that cannot answer cannot be picked");
@@ -207,11 +206,55 @@ test("a provider with several keys ends its models with its keys inline, not a t
   assert.match(row, /<a href="\/settings\/providers\/openai-codex"[^>]*data-picker-manage-keys[^]*Manage keys…/);
 });
 
-test("a pinned conversation names its key and says it is pinned; one key has no row", () => {
+test("a pinned conversation names its key in Level 3; one key has no Level-3 key list", () => {
   const pinned = keyMenu(KEYS, { binding: { "openai-codex": "a1b2" }, pin: { "openai-codex": "work" } });
-  assert.match(pinned, /This conversation uses Work<\/div>/);
+  assert.match(pinned, /This computer · Work<\/div>/);
   const single = keyMenu({ ...KEYS, credentials: KEYS.credentials.slice(0, 1) }, { binding: {}, pin: {} });
   assert.doesNotMatch(single, /data-picker-keys/);
+  assert.doesNotMatch(single, /data-unified-model="gpt-6\.1-sol"/);
+});
+
+test("local and remote OpenProgram models unify under canonical providers with Level-3 remote keys", () => {
+  const mixedModels = [
+    { id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic", providerLabel: "Anthropic", enabled: true, capabilities: ["reasoning"], context: 200000 },
+    {
+      id: "anthropic/claude-opus-4-6", name: "Claude Opus 4.6", provider: "mac-studio", providerLabel: "Mac Studio", enabled: true, capabilities: ["reasoning"], context: 200000,
+      remoteOpenProgram: true, remoteMachine: "Mac Studio", remoteProvider: "anthropic", remoteProviderLabel: "Anthropic", remoteModelId: "claude-opus-4-6",
+      remoteLocal: false, remoteTransport: "lan", remoteCredentialStrategy: "in_order",
+      remoteCredentials: [
+        { id: "st-work", label: "Studio Team", key_tail: "sk-...a1b2", usable: true },
+        { id: "st-bak", label: "Studio Backup", key_tail: "sk-...c3d4", usable: true },
+      ],
+    },
+    {
+      id: "ollama/qwen4:35b", name: "Qwen4 35B", provider: "mac-studio", providerLabel: "Mac Studio", enabled: true, capabilities: ["tools"], context: 32768,
+      remoteOpenProgram: true, remoteMachine: "Mac Studio", remoteProvider: "ollama", remoteProviderLabel: "Ollama", remoteModelId: "qwen4:35b",
+      remoteLocal: true, remoteTransport: "lan", remoteCredentials: [],
+    },
+  ];
+  globalThis.__queries = {
+    [JSON.stringify(S.PICKER_QUERY_KEY)]: { models: mixedModels, providers: {} },
+    [JSON.stringify(S.PICKER_LIMITS_QUERY_KEY)]: { providers: [] },
+    [JSON.stringify(["provider-credentials", "anthropic"])]: {
+      provider: "anthropic", strategy: "in_order", strategies: ["in_order"], active: "k1",
+      auth: { methods: [], env_vars: [], check: null, keys_url: null, billing_url: null },
+      credentials: [cred("k1", "Work Key")],
+    },
+    [JSON.stringify(["session-credentials", "s1"])]: { binding: {}, pin: { "mac-studio/anthropic": "st-work" } },
+  };
+  const html = renderToStaticMarkup(h(AgentSelector, { currentProvider: "mac-studio", currentModel: "anthropic/claude-opus-4-6", onClose() {} }));
+  // Canonical Level-1 providers: Anthropic and Ollama, NEVER a fake "mac-studio" provider row.
+  assert.doesNotMatch(html, /data-mark="mac-studio"/);
+  assert.match(html, /data-mark="anthropic"/);
+  assert.match(html, /data-mark="ollama"/);
+  // Multi-source Anthropic Opus opens Level 3 with both local and Mac Studio's multi-key list.
+  assert.match(html, /data-unified-model="claude-opus-4-6"/);
+  assert.match(html, /data-remote-credential-choice="mac-studio:auto"/);
+  assert.match(html, /data-remote-credential-choice="mac-studio:st-work"[^]*Studio Team[^]*sk-\.\.\.a1b2/);
+  assert.match(html, /data-remote-credential-choice="mac-studio:st-bak"[^]*Studio Backup[^]*sk-\.\.\.c3d4/);
+  // Single-source remote GPU model Qwen4 35B is 1-click at Level 2 with Mac Studio tag and NO Level-3 trigger.
+  assert.doesNotMatch(html, /data-unified-model="qwen4:35b"/);
+  assert.match(html, /Qwen4 35B[^]*menu-tag[^]*Mac Studio/);
 });
 
 test("Manage keys changes the route on a plain click and leaves a modified one to the browser", async () => {

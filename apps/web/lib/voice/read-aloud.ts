@@ -22,7 +22,7 @@ import { VOICE_STATUS_URL } from "@/lib/settings/settings-urls";
 import { dictating, onDictating } from "./microphone-use";
 import { player as voicePlayer, useReadAloud } from "./on-demand";
 import { speakableText, speechLanguage, splitForSpeech } from "./speakable-text";
-import { readerFailureText } from "./speech-service";
+import { readerFailureText, unapprovedServices, type VoiceStatus } from "./speech-service";
 import { systemVoiceFor } from "./system-voice";
 
 /** Longer texts of a system voice stop by themselves in Chromium. */
@@ -166,7 +166,15 @@ async function read(id: string, text: TextSource): Promise<void> {
   }
   if (dictating()) pauseReading("dictation");
   try {
-    if (await engineChosen()) await playEngine(text, mine);
+    const status = await cachedFetch<VoiceStatus>(VOICE_STATUS_URL).catch(() => null);
+    const engine = status?.speech?.provider ?? "none";
+    const unapproved = unapprovedServices(status, engine);
+    if (unapproved.length) {
+      const allowed = await (await import("./cloud-consent")).askForCloud(unapproved, translateText);
+      if (mine !== reading) return;
+      if (!allowed) return stopReading();
+    }
+    if (engine !== "none") await playEngine(text, mine);
     else await speakSystem(text, mine);
   } catch (error) {
     if (mine !== reading) return;
@@ -177,15 +185,6 @@ async function read(id: string, text: TextSource): Promise<void> {
     });
   }
   if (mine === reading) stopReading();
-}
-
-async function engineChosen(): Promise<boolean> {
-  try {
-    const status = await cachedFetch<{ speech?: { provider?: string } }>(VOICE_STATUS_URL);
-    return (status.speech?.provider ?? "none") !== "none";
-  } catch {
-    return false;
-  }
 }
 
 /** Whether the browser has a system voice; its list can arrive late. */

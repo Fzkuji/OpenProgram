@@ -336,7 +336,7 @@ _SETUP: dict[str, tuple[str, str, str, str]] = {
     "codex": ("npm install -g @openai/codex", "https://developers.openai.com/codex/cli", "codex login", ""),
     "gemini-cli": ("npm install -g @google/gemini-cli", "https://github.com/google-gemini/gemini-cli", "gemini", ""),
     "hermes": ("", "https://github.com/NousResearch/hermes-agent", "hermes setup", ""),
-    "grok": ("", "https://x.ai/cli", "", ""),
+    "grok": ("curl -fsSL https://x.ai/cli/unified/install.sh | bash", "https://x.ai/cli", "grok login", ""),
     "opencode": ("curl -fsSL https://opencode.ai/install | bash", "https://opencode.ai", "", ""),
     "pi": ("npm install -g pi-acp", "https://github.com/svkozak/pi-acp", "", ""),
     "goose": ("", "https://goose-docs.ai", "", ""),
@@ -345,7 +345,8 @@ _SETUP: dict[str, tuple[str, str, str, str]] = {
     "cursor": ("", "", "cursor-agent login", ""),
 }
 #: The command for Windows where the one above needs a POSIX shell; "" where the agent's page says how.
-_WINDOWS_INSTALL = {"claude-code": "irm https://claude.ai/install.ps1 | iex", "opencode": "", "antigravity": ""}
+_WINDOWS_INSTALL = {"claude-code": "irm https://claude.ai/install.ps1 | iex", "opencode": "",
+                    "antigravity": "", "grok": "irm https://x.ai/cli/unified/install.ps1 | iex"}
 
 
 def setup_here(harness_id: str) -> Optional[dict[str, str]]:

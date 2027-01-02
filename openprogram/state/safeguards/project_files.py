@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from openprogram.state.files.text_encoding import text_sha256
-from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
+from openprogram.state.safeguards.extension_supply_chain import PinsUnreadable, get_extension_supply_chain_store
 
 
 @dataclass(frozen=True)
@@ -97,11 +97,14 @@ def refusal(kind: str, name: str, path: str, sha256: str) -> str | None:
     if folder_trust.scripts_changed(path):
         return (f"a script that the {what} names changed since it was trusted; "
                 f"the person can read it and trust the {kind.replace('-', ' ')} again {_how_to_trust(kind, path)}")
-    if _pinned(kind, path, sha256):
-        return None
-    if (main := _in_main_checkout(path)) is not None and _pinned(kind, main, sha256):
-        return None
-    pin = get_extension_supply_chain_store().get_pin(kind, pin_key(path))
+    try:
+        if _pinned(kind, path, sha256):
+            return None
+        if (main := _in_main_checkout(path)) is not None and _pinned(kind, main, sha256):
+            return None
+        pin = get_extension_supply_chain_store().get_pin(kind, pin_key(path))
+    except PinsUnreadable as exc:
+        return f"{what} is not used: {exc}"
     if (pin is None or pin.sha256 == sha256) and not folder_trust.changed(path):
         return (f"{what} comes with the project and is not trusted yet; "
                 f"the person can read it and trust it {_how_to_trust(kind, path)}")

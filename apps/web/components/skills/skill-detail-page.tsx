@@ -344,7 +344,7 @@ export function SkillDetailPage({ name, projectId = "", source = "" }: { name: s
 
           {untrusted && (
             <div role="note" className="mb-4 rounded-xl border border-border bg-bg-secondary px-3 py-2 text-fs-sm text-text-primary">
-              {detail.source === "project"
+              {detail.problem ? detail.problem : detail.source === "project"
                 ? text(
                     "This skill comes with the project's folder. No conversation is offered it until you trust the text below. If the text changes later, you are asked again.",
                     "这个技能来自项目文件夹。在你信任下面的内容之前，不会提供给任何对话。以后内容有改动时，需要你重新信任。",

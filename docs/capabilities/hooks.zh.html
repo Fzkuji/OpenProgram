@@ -8,14 +8,18 @@
 <tbody>
 <tr><th scope="row">Web UI 和桌面版</th><td><strong>设置</strong> › <strong>Hook</strong>：添加、编辑、停用、删除</td></tr>
 <tr><th scope="row">任意对话，包括终端对话</th><td><code translate="no">/hooks</code> 列出全部；<code translate="no">/hooks off 2</code>、<code translate="no">/hooks on 2</code>、<code translate="no">/hooks remove 2</code>、<code translate="no">/hooks test PreToolUse bash</code></td></tr>
-<tr><th scope="row">文件</th><td><code translate="no">~/.openprogram/config.json</code> 中的 <code translate="no">hooks</code>（<code translate="no">openprogram config set hooks '{…}'</code> 写入它），或已显式信任项目内的项目级 <code translate="no">&lt;project&gt;/.openprogram/hooks.json</code></td></tr>
+<tr><th scope="row">文件</th><td><code translate="no">~/.openprogram/config.json</code> 中的 <code translate="no">hooks</code>（<code translate="no">openprogram config set hooks '{…}'</code> 写入它），或用于单个项目的 <code translate="no">&lt;project&gt;/.openprogram/hooks.json</code>，<a href="#project">在你信任之后</a>使用</td></tr>
 <tr><th scope="row">来自其他应用</th><td><a href="../reference/session-import.zh.html#setup">导入</a> Claude Code、Codex 和 Cursor 的 hook</td></tr>
 </tbody>
 </table>
-<p class="note">更改在几秒内生效，用于 OpenProgram 回答的每个对话。由 Claude Code 或 Codex 运行的对话使用该程序自己的 hook。</p>
+<p class="note">在设置或 <code translate="no">config.json</code> 中的更改在几秒内生效，用于 OpenProgram 回答的每个对话。由 Claude Code 或 Codex 运行的对话使用该程序自己的 hook。</p>
 <pre translate="no" tabindex="0"><code>{"hooks": {
   "tool.before": [{"matcher": "Bash", "if": "Bash(git push *)", "command": "~/hooks/check-push.sh"}],
   "tool.finished": [{"matcher": "Edit|Write", "command": "npx prettier --check .", "timeout": 30}]}}</code></pre>
+
+<h2 id="project">项目的 hook</h2>
+<p><code translate="no">&lt;project&gt;/.openprogram/hooks.json</code> 的写法相同，只用于该项目仓库中的对话。这个文件可能随克隆的仓库而来，因此即使没有开启<a href="folder-trust.zh.html">文件夹审查</a>，它也等待你的信任：消息框上方会出现提示，<code translate="no">/trust</code> 或 <code translate="no">openprogram projects trust</code> 显示它和它引用的脚本，并询问你是否使用。</p>
+<p>信任和改动从下一条消息起生效。文件或它引用的脚本有改动时会再次等待信任，除非你选择了始终信任此文件夹。这些命令得不到环境变量中的凭据，<code translate="no">headers</code> 也不读取环境变量。</p>
 
 <h2 id="events">事件</h2>
 <table class="stack">
@@ -51,11 +55,11 @@
 <tr><th scope="row"><code translate="no">"type": "http"</code></th><td>把事件发送到 <code translate="no">url</code>；<code translate="no">headers</code> 可以引用环境变量，如 <code translate="no">"Bearer $TOKEN"</code></td></tr>
 <tr><th scope="row"><code translate="no">"type": "prompt"</code></th><td>由上次使用的模型按 <code translate="no">prompt</code> 中的规则判断；<code translate="no">$ARGUMENTS</code> 代表事件。只能用于会读取回答的事件；设置页不会为其他事件保存它</td></tr>
 <tr><th scope="row"><code translate="no">"type": "agent"</code></th><td>以受限的只读核验子 Agent（无写入、shell 或委派工具）按 <code translate="no">prompt</code> 检查，支持 <code translate="no">max_turns</code>（1–10，默认 5）、<code translate="no">timeout</code>（默认 60 秒）和 <code translate="no">model</code>，返回结构化 JSON（<code translate="no">ok</code>、<code translate="no">decision</code>、<code translate="no">reason</code>）</td></tr>
-<tr><th scope="row"><code translate="no">matcher</code></th><td>适用的工具：<code translate="no">Edit|Write</code>，或正则表达式。Claude Code 的名称和 OpenProgram 的名称都匹配。在 <code translate="no">session.context</code> 上匹配来源（<code translate="no">startup</code>、<code translate="no">resume</code>、<code translate="no">compact</code>），在 <code translate="no">notification.emit</code> 上匹配类别（<code translate="no">permission_prompt</code>、<code translate="no">agent_needs_input</code>）</td></tr>
-<tr><th scope="row"><code translate="no">if</code></th><td>一条 Claude Code 写法的权限规则，用于工具事件：<code translate="no">Bash(git *)</code>、<code translate="no">Edit(src/**)</code></td></tr>
+<tr><th scope="row"><code translate="no">matcher</code></th><td>适用的工具：<code translate="no">Edit|Write</code>，或正则表达式。Claude Code 的名称和 OpenProgram 的名称都匹配。在 <code translate="no">session.context</code> 上匹配来源（<code translate="no">startup</code>、<code translate="no">resume</code>、<code translate="no">compact</code>），在 <code translate="no">notification.emit</code> 上匹配类别（<code translate="no">permission_prompt</code>、<code translate="no">agent_needs_input</code>），在 <code translate="no">file.changed</code> 上匹配文件名或路径</td></tr>
+<tr><th scope="row"><code translate="no">if</code></th><td>一条 Claude Code 写法的权限规则，用于 <code translate="no">tool.*</code> 事件和 <code translate="no">permission.request</code>：<code translate="no">Bash(git *)</code>、<code translate="no">Edit(src/**)</code></td></tr>
 <tr><th scope="row"><code translate="no">timeout</code></th><td>秒数，不写时为 60，最多 300</td></tr>
 <tr><th scope="row"><code translate="no">async</code></th><td><code translate="no">true</code>：在后台运行，不作决定</td></tr>
-<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>：hook 无法运行、出错、超时，或模型没有给出可用的判断时拒绝。否则操作照常进行。对 <code translate="no">turn.stop</code> 无效，因为在那里拒绝会开始新的回复</td></tr>
+<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>：hook 无法运行、出错、超时，或模型没有给出可用的判断时拒绝。否则操作照常进行。对 <code translate="no">turn.stop</code> 无效，因为在那里拒绝会开始新的回复；对 <code translate="no">session.context</code> 也无效，因为在那里没有可以拒绝的操作</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code>：保留但不运行</td></tr>
 </tbody>
 </table>

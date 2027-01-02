@@ -8,7 +8,7 @@ import type { Place } from "@/lib/files/file-place";
 import type { DocumentRequests } from "../preview/place-request";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { useAppRouter } from "@/lib/nav/use-app-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import * as officeEditor from "@/lib/documents/office-editor";
 import type { IncompleteReadError as IncompleteReadFailure, OfficeEditorInstance } from "@/lib/documents/office-editor";
@@ -90,7 +90,7 @@ function registerHiddenOfficeEntry(entry: Omit<HiddenOfficeEntry, "hiddenAt" | "
 }
 
 type OfficeSurfaceProps = {
-  controller: DocumentController; bytes: Blob; path: string; readOnly: boolean; mode: "preview" | "edit";
+  controller: DocumentController; bytes?: Blob; path: string; readOnly: boolean; mode: "preview" | "edit";
   /** `bytes` are an earlier version, not what the path holds now. */
   earlier?: boolean;
   /** Whether the enclosing file pane is currently visible. Hidden clean tabs beyond
@@ -120,7 +120,16 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
   const [installRequested, setInstallRequested] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [phase, setPhase] = useState<"resources" | "install" | "document">("resources");
+  const hasBytes = Boolean(bytes);
+  const snapshot = controller?.getState?.()?.snapshot;
+  const versionToken = snapshot?.revision || snapshot?.diskVersion || "";
+  const canInstantReclaim = !earlier && attempt === 0 && hasBytes
+    && Boolean(officeEditor.hasParkedOfficeEditor?.(controller?.identity, versionToken, readOnly));
+  const [phase, setPhase] = useState<"resources" | "install" | "document">(() =>
+    !earlier && attempt === 0 && !canInstantReclaim && officeEditor.peekCachedOfficeHostAvailability?.()?.available
+      ? "document"
+      : "resources",
+  );
   // How far the download is: the Features page's job for the Office row, which this install is.
   const [progressState, setProgressState] = useState<{ key: string; value: number } | null>(null);
   const [hibernated, setHibernated] = useState(false);
@@ -182,21 +191,30 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
   useEffect(() => () => {
     if (surfaceId.current) removeHiddenOfficeEntry(surfaceId.current);
   }, []);
+  // Evacuate a clean live ONLYOFFICE iframe into the warm close-and-reopen pool
+  // before React detaches `host` from the DOM (removing an iframe from the
+  // document immediately unloads its browsing context).
+  useLayoutEffect(() => () => {
+    const instance = editor.current;
+    if (!instance || hibernatingRef.current) return;
+    editor.current = null;
+    void instance.destroy();
+  }, [controller, path, readOnly, attempt, installRequested, earlier, hibernated, hasBytes]);
   useEffect(() => {
     if (hibernated) return;
+    if (!hasBytes) {
+      if (!officeEditor.peekCachedOfficeHostAvailability?.()?.available) {
+        officeEditor.prefetchOfficeHost?.();
+      }
+      return;
+    }
     let active = true;
     const abort = new AbortController();
-    setError(null);
-    setOpened(false);
-    setNeedsInstall(false);
-    setDisabled(false);
-    setLoading(true);
-    setPhase("resources");
-    setConfirmedReadonly(true);
     const session = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
     const { bytes: openingBytes, mode: openingMode } = editorOpening();
-    const snapshot = controller?.getState?.()?.snapshot;
-    const versionToken = snapshot?.revision || snapshot?.diskVersion || "";
+    if (!openingBytes) return;
+    const openingSnapshot = controller?.getState?.()?.snapshot;
+    const openingVersionToken = openingSnapshot?.revision || openingSnapshot?.diskVersion || "";
     const handleEditorError = (failure: Error) => {
       if (!active) return;
       if (failure instanceof IncompleteReadError) {
@@ -209,60 +227,93 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
       setError(failure.message);
     };
     const handleReadonlyChange = (value: boolean) => { if (active) setConfirmedReadonly(value); };
+    const cleanupEditor = () => {
+      active = false;
+      abort.abort();
+      announce(null);
+      const instance = editor.current;
+      editor.current = null;
+      if (!instance) return;
+      if (hibernatingRef.current && instance.destroyNow) {
+        void instance.destroyNow();
+        return;
+      }
+      void instance.destroy();
+    };
+    // Re-claim a live parked iframe synchronously before starting any async work
+    // so warm close-and-reopen never flashes `<OfficeContent>` or triggers a
+    // redundant `/api/documents/office-preview` fetch.
+    const reclaimed = !earlier && attempt === 0 && host.current
+      ? officeEditor.tryReclaimParkedOfficeEditor?.({
+        container: host.current,
+        controller,
+        readonly: readOnly,
+        earlier,
+        allowWarmPark: true,
+        revision: openingVersionToken,
+        isVisible: () => paneVisibleRef.current,
+        deferFidelityCheck: true,
+        onReadonlyChange: handleReadonlyChange,
+        onError: handleEditorError,
+      }) ?? null
+      : null;
+    if (reclaimed) {
+      editor.current = reclaimed;
+      setError(null);
+      setNeedsInstall(false);
+      setDisabled(false);
+      setPhase("document");
+      setOpened(true);
+      reclaimed.setReadonly(readOnly || currentMode.current === "preview");
+      setLoading(false);
+      announce(async () => await reclaimed.readSelection?.(editorKind(path)) ?? null);
+      return cleanupEditor;
+    }
+    setError(null);
+    setOpened(false);
+    setNeedsInstall(false);
+    setDisabled(false);
+    setLoading(true);
+    const cachedReady = !earlier && attempt === 0 && Boolean(officeEditor.peekCachedOfficeHostAvailability?.()?.available);
+    setPhase(cachedReady ? "document" : "resources");
+    setConfirmedReadonly(true);
     void (async () => {
       try {
-        let available: Awaited<ReturnType<typeof officeHostAvailability>> | null = null;
-        let instance: OfficeEditorInstance | null = !earlier && attempt === 0 && host.current
-          ? officeEditor.tryReclaimParkedOfficeEditor?.({
-            container: host.current,
-            controller,
-            readonly: readOnly,
-            earlier,
-            allowWarmPark: true,
-            revision: versionToken,
-            isVisible: () => paneVisibleRef.current,
-            deferFidelityCheck: true,
-            onReadonlyChange: handleReadonlyChange,
-            onError: handleEditorError,
-          }) ?? null
-          : null;
-        if (!instance) {
-          available = await officeHostAvailability(session, fetch, abort.signal);
-          if (!active) return;
-          if (available.reason === OFFICE_EDITOR_DISABLED) { setDisabled(true); setLoading(false); return; }
-          if (!available.available && available.installable) {
-            if (!installRequested) { setNeedsInstall(true); setLoading(false); return; }
-            setPhase("install");
-            const result = await fetch("/api/documents/office-install", { method: "POST", signal: abort.signal });
-            if (!result.ok) {
-              const failure = await result.json().catch(() => ({})) as { code?: string; version?: string | null; updateTo?: string | null };
-              // Cancelled on the Features page: offer the install again.
-              if (failure.code === "office_install_cancelled") { if (active) setInstallRequested(false); return; }
-              // No release this version reads carries the Office files: a retry cannot help, an update can.
-              if (failure.code === "office_release_missing") throw new Error(failure.updateTo
-                ? message(`OpenProgram ${failure.version} cannot download Office support: releases before ${failure.updateTo} do not include it. Update OpenProgram to ${failure.updateTo} or newer, then install again.`,
-                  `OpenProgram ${failure.version} 无法下载 Office 支持：${failure.updateTo} 之前的版本不包含它。请把 OpenProgram 更新到 ${failure.updateTo} 或更高版本后再安装。`)
-                : message("No OpenProgram release offers the Office files this version needs. Update OpenProgram to the newest version, then install again.",
-                  "没有任何 OpenProgram 版本提供此版本所需的 Office 文件。请把 OpenProgram 更新到最新版本后再安装。"));
-              throw new Error(message("Installation failed. Check your connection and available disk space, then retry.", "安装失败，请检查网络和可用磁盘空间后重试。"));
-            }
-            available = await officeHostAvailability(session, fetch, abort.signal);
-            if (!available.available) throw new Error(message("Office installation is unavailable.", "Office 安装尚不可用。"));
+        let available = await officeHostAvailability(session, fetch, abort.signal);
+        if (!active) return;
+        if (available.reason === OFFICE_EDITOR_DISABLED) { setDisabled(true); setLoading(false); return; }
+        if (!available.available && available.installable) {
+          if (!installRequested) { setNeedsInstall(true); setLoading(false); return; }
+          setPhase("install");
+          const result = await fetch("/api/documents/office-install", { method: "POST", signal: abort.signal });
+          if (!result.ok) {
+            const failure = await result.json().catch(() => ({})) as { code?: string; version?: string | null; updateTo?: string | null };
+            // Cancelled on the Features page: offer the install again.
+            if (failure.code === "office_install_cancelled") { if (active) setInstallRequested(false); return; }
+            // No release this version reads carries the Office files: a retry cannot help, an update can.
+            if (failure.code === "office_release_missing") throw new Error(failure.updateTo
+              ? message(`OpenProgram ${failure.version} cannot download Office support: releases before ${failure.updateTo} do not include it. Update OpenProgram to ${failure.updateTo} or newer, then install again.`,
+                `OpenProgram ${failure.version} 无法下载 Office 支持：${failure.updateTo} 之前的版本不包含它。请把 OpenProgram 更新到 ${failure.updateTo} 或更高版本后再安装。`)
+              : message("No OpenProgram release offers the Office files this version needs. Update OpenProgram to the newest version, then install again.",
+                "没有任何 OpenProgram 版本提供此版本所需的 Office 文件。请把 OpenProgram 更新到最新版本后再安装。"));
+            throw new Error(message("Installation failed. Check your connection and available disk space, then retry.", "安装失败，请检查网络和可用磁盘空间后重试。"));
           }
-          if (!active || !host.current) return;
-          setPhase("document");
-          instance = await createBoundOfficeEditor({ container: host.current, controller, bytes: openingBytes,
-            fileName: fileName(path), hostUrl: available.hostUrl!, readonly: readOnly, initialMode: openingMode, moduleUrl: available.moduleUrl ?? "",
-            packageVersion: available.packageVersion, hostBuildId: available.hostBuildId,
-            assetManifestDigest: available.assetManifestDigest, selection: earlier ? undefined : available.selection, signal: abort.signal,
-            earlier,
-            allowWarmPark: !earlier,
-            revision: versionToken,
-            isVisible: () => paneVisibleRef.current,
-            deferFidelityCheck: true,
-            onReadonlyChange: handleReadonlyChange,
-            onError: handleEditorError });
+          available = await officeHostAvailability(session, fetch, abort.signal);
+          if (!available.available) throw new Error(message("Office installation is unavailable.", "Office 安装尚不可用。"));
         }
+        if (!active || !host.current) return;
+        setPhase("document");
+        const instance = await createBoundOfficeEditor({ container: host.current, controller, bytes: openingBytes,
+          fileName: fileName(path), hostUrl: available.hostUrl!, readonly: readOnly, initialMode: openingMode, moduleUrl: available.moduleUrl ?? "",
+          packageVersion: available.packageVersion, hostBuildId: available.hostBuildId,
+          assetManifestDigest: available.assetManifestDigest, selection: earlier ? undefined : available.selection, signal: abort.signal,
+          earlier,
+          allowWarmPark: !earlier,
+          revision: openingVersionToken,
+          isVisible: () => paneVisibleRef.current,
+          deferFidelityCheck: true,
+          onReadonlyChange: handleReadonlyChange,
+          onError: handleEditorError });
         if (!active) { await (instance.destroyNow ? instance.destroyNow() : instance.destroy()); return; }
         editor.current = instance;
         setOpened(true);
@@ -282,20 +333,8 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
         setLoading(false);
       }
     })();
-    return () => {
-      active = false;
-      abort.abort();
-      announce(null);
-      const instance = editor.current;
-      editor.current = null;
-      if (!instance) return;
-      if (hibernatingRef.current && instance.destroyNow) {
-        void instance.destroyNow();
-        return;
-      }
-      void instance.destroy();
-    };
-  }, [controller, path, readOnly, attempt, installRequested, earlier, hibernated]);
+    return cleanupEditor;
+  }, [controller, path, readOnly, attempt, installRequested, earlier, hibernated, hasBytes]);
   useEffect(() => { if (editor.current) editor.current.setReadonly(wantReadonly); }, [wantReadonly]);
   const installing = loading && phase === "install";
   const progressKey = `${JSON.stringify(controller?.identity ?? null)}:${path}:${attempt}:${installRequested}`;
@@ -309,9 +348,21 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
       const progress = report?.features?.find((row) => row.id === "office")?.progress;
       if (active && typeof progress === "number") setProgressState({ key: progressKey, value: progress });
     };
-    void read();
-    const timer = setInterval(() => void read(), 1000);
-    return () => { active = false; clearInterval(timer); };
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void read();
+    };
+    poll();
+    const timer = setInterval(poll, 1000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void read();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [installing, progressKey]);
   useEffect(() => { host.current?.toggleAttribute("inert", busy); }, [busy]);
   const startupError = error !== null && !opened;
@@ -319,7 +370,7 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
   const elsewhere = startupError && /^local_\w+_required$/.test(error);
   // Without the editor the content is shown below the bar that says why.
   const withContent = disabled || needsInstall || startupError;
-  const showOpeningPreview = phase === "document" && loading && !withContent && !hibernated;
+  const showOpeningPreview = phase === "document" && loading && !withContent && !hibernated && !canInstantReclaim;
   const content = <div className="min-h-0 flex-1 overflow-auto"><OfficeContent controller={controller} bytes={bytes} path={path} earlier={earlier} place={place} requests={requests} /></div>;
   const bar = "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs";
   return <div className={`office-editor-surface relative flex h-full min-h-[320px] flex-col overflow-hidden`}>

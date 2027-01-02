@@ -11,6 +11,7 @@
 <tr><th scope="row"><strong>自动写入</strong></th><td>把已结束的对话变成 Topic 记录（<code translate="no">memory.writer.enabled</code>）。</td></tr>
 <tr><th scope="row"><strong>写入时机</strong></th><td><code translate="no">memory.writer.trigger</code>：<strong>自动</strong>（默认）在上下文压缩、达到轮次或 Token 阈值时及时写入；<strong>仅上下文压缩时</strong>只在压缩时写入；<strong>按对话 Token 量</strong>仅按写入频率触发。</td></tr>
 <tr><th scope="row"><strong>写入频率</strong></th><td>累积约 8K、16K 或 32K token 后写入（<code translate="no">memory.writer.trigger_tokens</code>）。</td></tr>
+<tr><th scope="row"><strong>自动写入轮次阈值</strong></th><td>写入时机为“自动”时，未写入的消息达到这个数量也会写入，你的消息和回复合计（<code translate="no">memory.writer.trigger_turns</code>，默认 12；0 表示关闭）。</td></tr>
 <tr><th scope="row"><strong>闲置多久后写入</strong></th><td>对话无人操作多少分钟后把未写入轮次刷新进记忆（<code translate="no">memory.writer.idle_minutes</code>，默认 20 分钟）。</td></tr>
 <tr><th scope="row"><strong>写入导入的对话</strong></th><td>是否把从 Claude Code、Codex、Cursor 等工具导入的对话也写入记忆（<code translate="no">memory.writer.imported_sessions</code>，默认关闭）。关闭时仍可通过 <code translate="no">search_sessions</code> 检索原对话。</td></tr>
 <tr><th scope="row"><strong>每日整理上限</strong></th><td>每份记忆工作区每天整理最多消耗的 Token 数（<code translate="no">memory.organize.daily_tokens</code>，默认 300,000；0 表示不设上限）。</td></tr>

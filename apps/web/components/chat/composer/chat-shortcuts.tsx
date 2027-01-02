@@ -14,6 +14,7 @@ import { usePermissionMode, type PermissionMode } from "./controls/toggles/use-p
 import { toggleVoiceConversation } from "./voice/toggle-voice";
 
 const DIALOG_LAYER = "[role='dialog'], [role='alertdialog']";
+const CLOSED_OR_HIDDEN = "[hidden], [aria-hidden='true'], [inert], [data-state='closed'], [data-rail-hidden], [data-hidden], [data-file-pane-hidden]";
 
 /** Next permission tier in `options` after `current` (wrapping around), or
  *  `null` when fewer than two options exist. */
@@ -49,11 +50,13 @@ export function permissionCycleKeyFree(
 
 /** Whether `app.toolsExpand` (`Ctrl+O`) may run: yields while a modal dialog is open. */
 export function toolsExpandKeyFree(page: Document = document): boolean {
-  return ![...page.querySelectorAll(DIALOG_LAYER)].some(
-    (layer) =>
-      layer.getClientRects().length > 0
-      && !layer.closest("[aria-hidden='true'], [inert], [data-state='closed']"),
-  );
+  for (const layer of page.querySelectorAll(DIALOG_LAYER)) {
+    if (layer.closest(CLOSED_OR_HIDDEN)) continue;
+    const style = (layer as HTMLElement).style;
+    if (style?.display === "none" || style?.contentVisibility === "hidden") continue;
+    if (layer.getClientRects().length > 0) return false;
+  }
+  return true;
 }
 
 function BoundPermissionCycleShortcut({ active }: { active: boolean }) {

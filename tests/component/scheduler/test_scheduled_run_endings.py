@@ -883,11 +883,11 @@ class _StartingAdapter:
         self.execution = SimpleNamespace(status=ExecutionStatus.FAILED, current_attempt_id=None)
 
 
-def _start(world, monkeypatch, adapter, *, event=None, waits_for=None):
+def _start(world, monkeypatch, adapter, *, event=None, waits_for=None, prompt="check"):
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.permissions import rule
 
-    spec = {"session_id": SESSION, "agent_id": "main", "prompt": "check",
+    spec = {"session_id": SESSION, "agent_id": "main", "prompt": prompt,
             "job_authority": {"principal_id": "owner", "authority_tier": "owner"},
             **({"event": waits_for} if waits_for else {})}
     monkeypatch.setattr(worker, "_verify_execution_spec", lambda value: (value, None))
@@ -961,6 +961,66 @@ def test_a_task_in_an_archived_conversation_starts_no_turn(world, monkeypatch):
     run_finish.finish(outcome)
     assert [run["status"] for run in task_runs.recent("t1")] == [task_runs.SKIPPED]
     assert world.reported == []
+
+
+def test_a_run_is_skipped_when_who_has_its_branch_cannot_be_read(world, monkeypatch):
+    from openprogram.state.store.session import operations
+
+    def unreadable(_session_id):
+        raise OSError("record not readable")
+
+    monkeypatch.setattr(operations, "running_operations", unreadable)
+    prepared, adapter = [], _StartingAdapter()
+    monkeypatch.setattr(task_branch, "prepare", lambda *arguments: prepared.append(arguments))
+    monkeypatch.setattr(adapter, "admit", lambda *_arguments, **_keywords: pytest.fail("a turn was requested"))
+    outcome = _start(world, monkeypatch, adapter)
+    run_finish.finish(outcome)
+    assert prepared == [] and _runs() == [(task_runs.SKIPPED, "could not read whether its branch was busy")]
+    assert "record not readable" in (world.root / "run.log").read_text(encoding="utf-8")
+
+
+def test_a_run_waits_out_an_operation_on_its_own_branch_only(world, monkeypatch):
+    from openprogram.state.store.session import operations
+
+    first = task_branch.prepare(SESSION, TASK)
+    selected = world.db.get_session(SESSION)["active_branch_id"]
+    held = [{"kind": "compact", "branch_id": selected, "scope": "branch"}]
+    monkeypatch.setattr(operations, "running_operations", lambda _session_id: held)
+    assert first.branch_id != selected and worker._branch_held(SESSION, TASK) is None
+    held[0]["branch_id"] = first.branch_id
+    outcome = _start(world, monkeypatch, _StartingAdapter(activated=None))
+    assert (outcome["status"], outcome["text"]) == (task_runs.SKIPPED, "its branch was busy")
+
+
+def _forget_task_branch(db, *, settings_only):
+    """The task has run, and the record of its branch, or the settings on it, are gone."""
+    with db._opened_for_write(SESSION) as (log, index):
+        meta = log.read_meta()
+        refs = dict(meta["branch_refs"])
+        own = next(key for key, ref in refs.items() if ref.get(task_branch.TASK_FIELD))
+        record = refs.pop(own)
+        if settings_only:
+            refs[own] = {key: value for key, value in record.items() if key != "config"}
+        meta["branch_refs"] = refs
+        db._store_meta(log, index, meta)
+
+
+@pytest.mark.parametrize("settings_only", [False, True])
+@pytest.mark.parametrize("prompt, said", [("check", "settings of this task's branch are missing"),
+                                          ("检查", "设置记录缺失")])
+def test_a_task_whose_branch_record_is_missing_fails_instead_of_taking_the_selected_branchs(
+        world, monkeypatch, prompt, said, settings_only):
+    first = task_branch.prepare(SESSION, TASK)
+    world.db.append_message(SESSION, {"id": first.msg_id, "role": "user", "content": "check",
+                                      "predecessor": first.parent}, advance_head=False)
+    _forget_task_branch(world.db, settings_only=settings_only)
+    before = world.db.get_session(SESSION)
+    assert task_branch.bound_tip(SESSION, "t1") == first.msg_id
+    adapter = _StartingAdapter()
+    monkeypatch.setattr(adapter, "admit", lambda *_arguments, **_keywords: pytest.fail("a turn was requested"))
+    outcome = _start(world, monkeypatch, adapter, prompt=prompt)
+    assert outcome["status"] == task_runs.FAILED and said in outcome["text"]
+    assert world.db.get_session(SESSION) == before
 
 
 def test_an_unfinished_run_from_an_earlier_worker_blocks_the_next(world, tmp_path, monkeypatch):

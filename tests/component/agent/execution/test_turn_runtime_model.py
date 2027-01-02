@@ -265,6 +265,7 @@ def test_gui_public_wrapper_propagates_selected_runtime_to_subprocess(
     from openprogram.state.worktree.context import set_worktree, reset_worktree
 
     work_token = set_worktree("/tmp/selected-project")
+    req.branch_id = "branch_of_the_turn"
     try:
         wrapped = _wrap_agentic_runtime_block(tool, req, lambda _: None, "reply")
         asyncio.run(
@@ -276,6 +277,7 @@ def test_gui_public_wrapper_propagates_selected_runtime_to_subprocess(
             ("selected", "chat-model")
         ]
         assert [kw.get("work_dir") for kw in captured] == ["/tmp/selected-project"]
+        assert [kw.get("branch_id") for kw in captured] == ["branch_of_the_turn"]
     finally:
         reset_worktree(work_token)
         binding.release()

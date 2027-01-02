@@ -300,7 +300,7 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">seed</th><td><code translate="no">base.tar.zst</code>、<code translate="no">version.tar.zst</code>（不带封存副本：它们是已压缩的数据，约 65 MB）、<code translate="no">repo.bundle</code>（只带发布提交）、launcher（macOS 上是签名的 helper bundle，隐私授权绑定的唯一身份）、<code translate="no">shell-compat.json</code>、只用标准库的 <code translate="no">bootstrap/</code> 工具。命令行安装脚本用同一份 seed 的 <code translate="no">.tar.gz</code> 形式，<code translate="no">scripts/release/build-release-seed.sh</code> 构建两种形式</td></tr>
-<tr><th scope="row">启动计数</th><td>worker 经 launcher 启动，守护计数覆盖每一次启动；短促的认证命令用版本自己的 Python，不计数</td></tr>
+<tr><th scope="row">启动计数</th><td>launcher 只计 worker 自己的启动（<code translate="no">worker run</code>）；经过它的其他命令不计数，也不会移动版本</td></tr>
 <tr><th scope="row">桌面加载</th><td>失败按壳版本记入 <code translate="no">boot/&lt;id&gt;.desktop-failed</code>，App 重新启动并回退。成功写 <code translate="no">boot/&lt;id&gt;.desktop-ready</code></td></tr>
 <tr><th scope="row">恢复页</th><td>没有版本能加载；fallback 上 <code translate="no">/healthz</code> 失败 120 秒；App 菜单（Windows 和 Linux 上是 <strong>File</strong>）；macOS 和 Windows 启动时按住 Shift；Linux 上用 <code translate="no">--recovery</code> 和 deb 启动器动作</td></tr>
 <tr><th scope="row">Git</th><td>base 在 macOS、Windows 和 Linux 上带固定版本的 Git，排在 <code translate="no">PATH</code> 最前</td></tr>

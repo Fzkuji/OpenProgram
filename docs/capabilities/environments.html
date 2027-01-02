@@ -69,13 +69,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">Not installed or not signed in there</th><td>Its row reads <strong>Install…</strong> or <strong>Set up…</strong> and shows the commands: open a terminal there, install, sign in. OpenProgram runs none of them. Then <strong>Check Again</strong>. In the terminal interface <code translate="no">/harness &lt;id&gt;</code> prints the same commands; on the command line <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code> does.</td></tr>
+<tr><th scope="row">Not installed there</th><td>The Harness menu leaves it out. Settings lists it with the install commands. In the terminal interface <code translate="no">/harness &lt;id&gt;</code> prints the same commands; on the command line <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code> does.</td></tr>
+<tr><th scope="row">Not signed in there</th><td>Its row reads <strong>Set up…</strong> and shows the commands: open a terminal there and sign in. OpenProgram runs none of them. Then <strong>Check Again</strong>. In the terminal interface <code translate="no">/harness &lt;id&gt;</code> prints the same commands; on the command line <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code> does.</td></tr>
 <tr><th scope="row">OpenProgram's models</th><td>In WSL, Codex and Claude Code can run any enabled model, as on this computer. An SSH host does not reach OpenProgram's models: the agent uses its own there.</td></tr>
 <tr><th scope="row">Stop</th><td>Ends the agent there and what it started. The next message continues the same session.</td></tr>
 <tr><th scope="row">Attached files</th><td>Copied to <code translate="no">~/.cache/openprogram/attachments</code> on an SSH host; read from this computer's drive in WSL</td></tr>
 <tr><th scope="row">Private chat</th><td>What the agent kept of it there is deleted when the chat ends, as on this computer. While the machine does not answer, OpenProgram tries again, also after a restart.</td></tr>
 <tr><th scope="row">Updates</th><td>Update the agent in a terminal there</td></tr>
-<tr><th scope="row">iPhone app</th><td>Its Harness list shows the agents installed there. The commands for a missing one are in the web page, the desktop app, the terminal interface and the command line.</td></tr>
+<tr><th scope="row">iPhone app</th><td>Its Harness list shows the agents installed there. The commands for a missing one are in Settings, the terminal interface and the command line.</td></tr>
 </tbody>
 </table>
 <h2 id="limits">Limits</h2>

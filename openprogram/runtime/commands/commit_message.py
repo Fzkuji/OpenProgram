@@ -29,8 +29,11 @@ def _working_directory(session_ctx: dict[str, Any]) -> Path:
     if session_id:
         try:
             from openprogram.state.worktree.manager import get_manager
+            from openprogram.state.worktree.store import CURRENT_BRANCH
 
-            active = get_manager().find_active_for_session(session_id)
+            # The context names a branch only when it is not the selected one.
+            active = get_manager().find_active_for_session(
+                session_id, session_ctx.get("branch_id") or CURRENT_BRANCH)
             if active is not None:
                 return Path(active.worktree_path)
         except Exception:

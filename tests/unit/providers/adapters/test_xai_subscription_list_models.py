@@ -43,7 +43,7 @@ def test_fetch_hits_cli_proxy_with_grok_headers(monkeypatch):
                 ],
                 "api_backend": "responses",
                 "supports_backend_search": True,
-            }, {"id": "future-grok"}]}
+            }, {"id": "future-grok"}, {"id": "grok-4.7-build-fast", "name": "Grok 4.7 Fast"}]}
 
     class _Client:
         def get(self, url, headers=None, timeout=None):
@@ -56,13 +56,16 @@ def test_fetch_hits_cli_proxy_with_grok_headers(monkeypatch):
         lambda *_a, **_k: _ClientContext(_Client()),
     )
     out = X.fetch("xai-subscription", 5.0)
-    assert [m["id"] for m in out] == ["grok-4.6", "future-grok"]
+    assert [m["id"] for m in out] == ["grok-4.6", "future-grok", "grok-4.7-build-fast"]
     assert out[0]["context_window"] == 500_000
     assert out[0]["thinking_levels"] == ["xhigh", "high", "medium", "low"]
     assert out[0]["default_thinking_level"] == "high"
     assert out[0]["api_backend"] == "responses"
     assert "max_tokens" not in out[0]
     assert out[1] == {"id": "future-grok", "name": "future-grok"}
+    # Only the subscription offers it, so its list price comes from here.
+    assert out[2] == {"id": "grok-4.7-build-fast", "name": "Grok 4.7 Fast",
+                      "input_cost": 4.0, "output_cost": 12.0, "cache_read_cost": 1.0}
     assert calls["url"] == "https://cli-chat-proxy.grok.com/v1/models"
     assert calls["headers"].get("X-XAI-Token-Auth") == "xai-grok-cli"
     assert calls["headers"].get("Authorization") == "Bearer tok_abc"

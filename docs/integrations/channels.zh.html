@@ -50,7 +50,7 @@
 <ol>
 <li><code translate="no">openprogram channels setup</code></li>
 <li>给机器人发消息。第一条回复是配对码。</li>
-<li><code translate="no">openprogram channels access approve &lt;channel&gt; &lt;code&gt;</code></li>
+<li>在<strong>设置 → 消息渠道</strong>批准该发送者。</li>
 </ol>
 <p class="note">之后对话出现在对话列表里。</p>
 <h2 id="per-platform-prerequisites">各平台准备</h2>
@@ -60,7 +60,7 @@
 <tr><th scope="row">Telegram</th><td><a href="https://t.me/BotFather">@BotFather</a>，<code translate="no">/newbot</code>，复制 token。不需要 webhook 或公网 IP。</td></tr>
 <tr><th scope="row">Discord</th><td>在 <a href="https://discord.com/developers/applications">Developer Portal</a> 创建应用和 bot。在 <strong>Bot</strong> 页开启 <strong>Message Content Intent</strong>，否则网关拒绝连接。把 bot 邀请到服务器。</td></tr>
 <tr><th scope="row">Slack</th><td>在 <a href="https://api.slack.com/apps">api.slack.com/apps</a> 创建并安装应用。开启 <strong>Socket Mode</strong>。bot token 权限：<code translate="no">chat:write</code>、<code translate="no">app_mentions:read</code> 和所订阅事件需要的 history 权限，如 <code translate="no">im:history</code>。app token 在 <strong>Basic Information → App-Level Tokens</strong>，带 <code translate="no">connections:write</code>。订阅 <code translate="no">message</code> 和 <code translate="no">app_mention</code>，适配器只处理这两种。两个 token 都必须有。</td></tr>
-<tr><th scope="row">微信</th><td>个人微信，不需要公众号。在<strong>设置 → 渠道 → 添加 bot</strong> 里选微信并点<strong>获取二维码</strong>，或运行登录命令；用微信扫码并确认。二维码过期后点<strong>换新码</strong>。扫码人直接放行，无需配对码。凭证保留到出现 <code translate="no">bot token invalid — relogin required</code>。走腾讯 iLink 后端，其条款限个人使用。</td></tr>
+<tr><th scope="row">微信</th><td>个人微信，不需要公众号。在<strong>设置 → 消息渠道 → 添加 bot</strong> 里选微信并点<strong>获取二维码</strong>，或运行登录命令；用微信扫码并确认。二维码过期后点<strong>换新码</strong>。扫码人直接放行，无需配对码。凭证保留到出现 <code translate="no">bot token invalid — relogin required</code>。走腾讯 iLink 后端，其条款限个人使用。</td></tr>
 <tr><th scope="row">飞书 / Lark</th><td>在开发者后台 <a href="https://open.feishu.cn/app">open.feishu.cn/app</a> 或 <a href="https://open.larksuite.com/app">open.larksuite.com/app</a> 创建企业自建应用，添加<strong>机器人</strong>能力。用 App ID 和 App Secret 在这里添加账号；属于哪个平台会自动判断。账号<strong>运行中</strong>之后，在后台打开<strong>事件与回调</strong>：订阅方式选使用长连接接收事件（只有账号已连接时才能保存），添加 <code translate="no">im.message.receive_v1</code> 及其权限，允许应用以机器人身份发消息（<code translate="no">im:message:send_as_bot</code>），然后发布版本。不需要公网地址。</td></tr>
 <tr><th scope="row">钉钉</th><td>在 <a href="https://open-dev.dingtalk.com">open-dev.dingtalk.com</a> 创建企业内部应用，添加<strong>机器人</strong>能力，消息接收模式选 <strong>Stream 模式</strong>，然后发布版本。用 Client ID 和 Client Secret 在这里添加账号。不需要公网地址。</td></tr>
 </tbody></table>
@@ -84,13 +84,13 @@ openprogram channels bindings rm &lt;binding_id&gt;</code></pre>
 <tr><th scope="row"><code translate="no">/detach</code>、<code translate="no">/connections</code></th><td>撤销、列出</td></tr>
 </tbody></table>
 <h2 id="谁能和你的机器人说话">谁能和你的机器人说话</h2>
-<p>私聊使用配对。未列入的发送者的消息在到达 agent 前被丢弃，发送者收到八位配对码。批准只能通过本地 CLI 或 API，聊天里输入什么都不能批准任何人。没有关闭这道门的设置。</p>
+<p>私聊使用配对。未列入的发送者的消息在到达 agent 前被丢弃，发送者收到八位配对码。有新的请求时 OpenProgram 会通知你。在这台电脑的<strong>设置 → 消息渠道</strong>或用本地 CLI 批准；聊天里输入什么都不能批准任何人。没有关闭这道门的设置。</p>
 <pre translate="no" tabindex="0"><code>openprogram channels access list                       # 策略 + allowlist + 待批配对码
 openprogram channels access approve telegram K7XQ2MVR  # 按配对码批准
 openprogram channels access allow telegram 123456789   # 直接按 user id 加入 allowlist
 openprogram channels access revoke telegram 123456789  # 移除一个发信人</code></pre>
 <ul>
-<li>配对码一小时过期；被挡的发送者再次收到同一码，最多每分钟一次。</li>
+<li>配对码一小时过期。在此之前，该发送者的后续消息没有回复；每个账号最多保留三个请求。</li>
 <li><code translate="no">access allow</code> 不用配对码直接加入已知的平台 ID。</li>
 <li>名单上的人都到达同一 agent 并代表你，记忆是整个实例一个工作区。只放你愿意把这台机器交给他的人。</li>
 </ul>
@@ -141,7 +141,7 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row">绑定对话的回复</th><td>每条助手回复都发出，不管谁启动的轮次：App 里输入、Goal 或提醒。只发回复：你输入的内容、工具进度和思考留在 App。常驻检查和定时任务改发报告，除非 Agent 的<strong>渠道</strong>设置已关闭。</td></tr>
 <tr><th scope="row">审批暂停</th><td>先发之前写的，再发审批或问题；答复后只发之后的</td></tr>
 <tr><th scope="row">没有接收方</th><td>未指定聊天的 Telegram、Discord、Slack 账号，回复留在 App</td></tr>
-<tr><th scope="row">投递失败</th><td>平台连不上或限流时，消息先留存，平台恢复后发出，最多保留 24 小时，重启后仍在；<strong>设置 → 渠道</strong>显示等待发送的数量。确定送不到的消息，App 会通知渠道和原因，并在账号上显示，直到有消息送达。两种情况下回复都保存在对话里</td></tr>
+<tr><th scope="row">投递失败</th><td>平台连不上或限流时，消息先留存，平台恢复后发出，最多保留 24 小时，重启后仍在；<strong>设置 → 消息渠道</strong>显示等待发送的数量。确定送不到的消息，App 会通知渠道和原因，并在账号上显示，直到有消息送达。两种情况下回复都保存在对话里</td></tr>
 <tr><th scope="row">账号状态</th><td>设置的频道页，每个 bot 一行：<strong>运行中</strong>、<strong>已关闭</strong>、<strong>未登录</strong>、<strong>已退出登录</strong>（token 或登录已失效）、<strong>因错误停止</strong>、<strong>正在重连</strong>（平台没有应答，会自动继续）、<strong>没有响应</strong>或<strong>尚未启动</strong>。异常状态会写明该做什么，重新登录后 bot 自动启动。</td></tr>
 </tbody></table>
 <h2 id="how-chats-map-to-sessions">聊天和对话</h2>
@@ -177,10 +177,10 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row"><code translate="no">mention</code></th><td>只有 @ 或回复 bot 才开始，提及被去掉。下一轮得到最近 50 条其他消息和发送者，Web 记录里在“earlier messages in the chat”开关后面。</td></tr>
 <tr><th scope="row"><code translate="no">ambient</code></th><td>每条消息开始一轮，agent 决定是否用 <code translate="no">chat_send</code> 发言。对未提及消息的回复留在 Web 记录，标为“overheard”。没有输入状态或确认表情。提及的消息正常回答。每条消息一次模型调用。</td></tr>
 </tbody></table>
-<pre translate="no" tabindex="0"><code>openprogram channels accounts set telegram require_mention on       # 或 off（discord、slack 同样可用）
+<pre translate="no" tabindex="0"><code>openprogram channels accounts set telegram require_mention on       # 或 off（所有支持群聊的渠道）
 openprogram channels accounts set telegram group_sessions per-user  # 或 shared（仅 telegram）</code></pre>
 <ul>
-<li><code translate="no">require_mention</code> 设默认：<code translate="no">on</code> 是 <code translate="no">mention</code>，<code translate="no">off</code>（默认）是 <code translate="no">always</code>。</li>
+<li><code translate="no">require_mention</code> 设默认：<code translate="no">on</code> 是 <code translate="no">mention</code>，<code translate="no">off</code> 是 <code translate="no">always</code>。未设置时，飞书、Lark 和钉钉为 <code translate="no">on</code>，其他渠道为 <code translate="no">off</code>。</li>
 <li>有完全访问的人用 <code translate="no">/activation mention|always|ambient</code>；单独使用显示当前模式。私聊不受限。</li>
 <li><code translate="no">group_sessions</code>（Telegram，需重启 worker）：<code translate="no">shared</code>（默认）或 <code translate="no">per-user</code>。</li>
 <li>群成员能接触 agent 的记忆。<code translate="no">/memory read</code> 禁止写入，<code translate="no">/memory off</code> 移除，<code translate="no">/memory on</code>（默认）跟随 agent 设置。私聊始终跟随 agent。</li>
@@ -240,8 +240,8 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方向</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">接收</th><td>保存到 <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，每个 20 MB，列为 <code translate="no">[attachment: &lt;path&gt; (&lt;type&gt;, &lt;size&gt;)]</code>。图片也给模型，每边缩到最多 2,576 像素；iPhone 以文件发来的 HEIC 在 macOS 上会转换格式。没能取到的文件会留一行说明。</td></tr>
-<tr><th scope="row">Telegram 语音</th><td>用“设置 → 语音”里的引擎转成文字加进消息，配文保留。需要 <code translate="no">ffmpeg</code>；转写失败时这一轮会写明原因，音频文件仍在附件里。</td></tr>
+<tr><th scope="row">接收</th><td>保存到 <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，每个 20 MB，列为 <code translate="no">[attachment: &lt;name&gt; (&lt;extension&gt;, &lt;size&gt; KB) @json "&lt;path&gt;"]</code>。图片也给模型，每边缩到最多 2,576 像素；iPhone 以文件发来的 HEIC 在 macOS 上会转换格式。没能取到的文件会留一行说明。</td></tr>
+<tr><th scope="row">Telegram 语音</th><td>用“设置 → 语音”里的引擎转成文字加进消息，配文保留。<code translate="no">voice.auto_transcribe_voice_messages</code> 可关闭转写，<code translate="no">voice.max_auto_transcribe_minutes</code> 限制时长。需要 <code translate="no">ffmpeg</code>；转写失败时这一轮会写明原因，音频文件仍在附件里。</td></tr>
 <tr><th scope="row">微信媒体</th><td>从腾讯 CDN 加密下载后解密。语音有微信转写就用转写，否则保存为模型听不了的 <code translate="no">.silk</code>。</td></tr>
 <tr><th scope="row">回复消息</th><td>被引用的文字以 <code translate="no">&gt; quoted</code> 块显示在上方（Telegram、Discord 回复；Slack 帖子）</td></tr>
 <tr><th scope="row">发送</th><td>Telegram：图片或文档。Discord：上传并带说明。Slack：外部上传，<code translate="no">files:write</code>。微信：加密、上传、按类型发送，100 MB，说明作单独消息。只上传 Agent 用 <code translate="no">send_file</code> 交出的文件；它写在回复里的标记不发送任何文件，并变成一句简短说明。</td></tr>
@@ -252,7 +252,7 @@ send_file("telegram", "default", "123456", "/path/to/report.pdf", caption="周�
 <table class="stack fixed">
 <thead><tr><th scope="col">出了什么</th><th scope="col">怎么办</th></tr></thead>
 <tbody>
-<tr><th scope="row">收到配对码而不是回答</th><td><code translate="no">access approve &lt;channel&gt; &lt;code&gt;</code> 或 <code translate="no">access allow &lt;channel&gt; &lt;user-id&gt;</code></td></tr>
+<tr><th scope="row">收到配对码而不是回答</th><td>在<strong>设置 → 消息渠道</strong>批准，或运行 <code translate="no">access approve &lt;channel&gt; &lt;code&gt;</code> 或 <code translate="no">access allow &lt;channel&gt; &lt;user-id&gt;</code></td></tr>
 <tr><th scope="row"><code translate="no">[no agent configured]</code></th><td><code translate="no">openprogram agents add main</code>，然后 <code translate="no">channels setup</code> 或 <code translate="no">channels bindings add</code></td></tr>
 <tr><th scope="row"><code translate="no">account … has no bot_token</code></th><td><code translate="no">openprogram channels accounts login &lt;channel&gt; --id &lt;account&gt;</code></td></tr>
 <tr><th scope="row"><code translate="no">Slack account … needs both bot_token (xoxb-...) and app_token (xapp-...)</code></th><td>重新登录并粘贴两个</td></tr>

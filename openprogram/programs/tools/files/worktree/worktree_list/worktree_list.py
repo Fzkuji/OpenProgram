@@ -21,7 +21,8 @@ from openprogram.state.worktree.types import WorktreeStatus
         "active / committing / merged / discarded / kept / errored. "
         "Empty = no filter.\n"
         "  scope: 'session' (default; only worktrees bound to this "
-        "session) or 'all' (every worktree in the profile)."
+        "session) or 'all' (every worktree in the profile; those of "
+        "another conversation are marked and are for reading)."
     ),
     toolset=["core"],
 )
@@ -44,15 +45,19 @@ def worktree_list(status_filter: str = "", scope: str = "session") -> str:
                 )
         filt = out
 
+    scope = (scope or "session").strip() or "session"
+    if scope not in ("session", "all"):
+        return f"[worktree_list error] unknown scope {scope!r}; use session or all."
     rows = mgr.list_worktrees(
         status_filter=filt,
-        parent_session=sid if scope.strip() == "session" else None,
+        parent_session=sid if scope == "session" else None,
     )
     if not rows:
         return "[worktree_list] no worktrees"
     lines = [
         f"{wt.id}  {wt.status.value:10s}  {wt.branch_name}  "
         f"({wt.source_repo} → {wt.worktree_path})"
+        + ("  [another conversation's]" if sid and wt.parent_session != sid else "")
         for wt in rows
     ]
     return "[worktree_list]\n" + "\n".join(lines)

@@ -25,6 +25,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style;
 }
 
 .detail-section { margin-bottom: 16px; }

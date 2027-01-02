@@ -18,7 +18,9 @@ class SubAgentProgram(Agent):
     @staticmethod
     def starts_sub_agent(folder: str):
         from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn
+        from openprogram.state.facts.execution import turn_branch
         marker = Path(folder) / 'accepted'
+        (Path(folder) / 'branch').write_text(turn_branch('session') or '')
         result = run_agent_turn('session', 'look around', 'main', on_accepted=lambda job: marker.write_text(job.id))
         (Path(folder) / 'result').write_text(result.final_text)
         return result.final_text
@@ -51,6 +53,7 @@ async def main():
         run_agent_method_in_subprocess, tool_name='starts_sub_agent', kwargs={'folder': str(folder)},
         session_id='session', anchor_msg_id='anchor', work_dir=str(folder), on_event=lambda _event: None,
         execution_id='execution', authority=local_owner_authority(), timeout_seconds=40,
+        branch_id='branch_of_the_turn',
     )
     print(json.dumps({'result': str(result)}))
 
@@ -76,3 +79,5 @@ def test_a_function_subprocess_starts_a_sub_agent_in_the_worker(tmp_path):
     assert (folder / "result").exists(), finished.stdout + finished.stderr
     assert (folder / "result").read_text() == "sub-agent reply"
     assert json.loads((folder / "spawned").read_text()) == {"accepted_first": True}
+    # What it starts takes the settings of the branch its turn runs on.
+    assert (folder / "branch").read_text() == "branch_of_the_turn"

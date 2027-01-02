@@ -141,6 +141,26 @@ it('/trust says what names a script, where the folder is, and that the outside a
   } finally { view.unmount(); }
 });
 
+it("/trust asks about the project's hooks while new folders are not reviewed", async () => {
+  const hooks = { path: '.openprogram/hooks.json', kind: 'settings', sha256: 'abc', size: 9, text: '{}', cut: false, changed: false };
+  let review: object = { ...nothing, by: 'setting', pending: [hooks] };
+  const worker = workerRoutes({
+    'GET /api/folder-trust': () => review,
+    'POST /api/folder-trust': () => (review = { ...nothing, by: 'setting', agreed: [hooks.path] }),
+  });
+  const { view, sendText } = interactive();
+  try {
+    await sendText('/trust');
+    await view.settle();
+    expect(screen(view)).toMatch(/hooks\.json.*Use this file/);
+    await view.type(KEYS.down);
+    await view.type(KEYS.enter);
+    await view.settle();
+    expect(worker.of('POST /api/folder-trust')[0]?.body).toEqual({ session_id: 'selected', answer: 'files', files: { '.openprogram/hooks.json': 'abc' } });
+    expect(output(view)).toMatch(/hooks as you agreed/);
+  } finally { view.unmount(); }
+});
+
 it('/run prepare runs what prepares the folder', async () => {
   const run = { id: 'p1', session_id: 'selected', name: '@prepare', command: 'npm ci', last_line: '', status: 'passed', exit_code: 0 };
   const shown = { folder: '/work', worktree: true, commands: [], prepare: { command: 'npm ci', source: '', for_new: false, due: true, run: null } };

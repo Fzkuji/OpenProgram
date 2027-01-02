@@ -1,6 +1,10 @@
 import AccountContext
+import AlertComponent
+import AlertInputFieldComponent
 import AsyncDisplayKit
 import AvatarNode
+import ChatTextInputPanelNode
+import ComponentFlow
 import Display
 import Foundation
 import PeerInfoScreen
@@ -29,6 +33,7 @@ enum OpenProgramHooksSetup {
             guard AppLanguage.use(code) else {
                 return
             }
+            OpenProgramTurnComposer.changed.putNext(Void())
             let server = TelegramServer.shared
             server.queue.async { server.catalogue.languageChanged() }
         })
@@ -63,7 +68,8 @@ enum OpenProgramHooksSetup {
             let channel = peerId.id._internalGetInt64Value()
             if let topic = Self.topic(threadId), isForum || peerId.namespace == Namespaces.Peer.CloudUser,
                let settings = TelegramGlance.settings(in: isForum ? channel : TelegramIdentity.account, topic: topic) {
-                return OpenProgramPeerHooks.ChatSummary(isTopic: true, model: settings.model, permission: Self.shortPermission(settings.permission), changes: "")
+                return OpenProgramPeerHooks.ChatSummary(isTopic: true, model: TelegramModelOption.label(provider: settings.provider, model: settings.model, zh: Self.isChinese),
+                                                        permission: TelegramPermissionModes.name(of: settings.permission, harness: settings.harness, zh: Self.isChinese), changes: "")
             }
             if isForum, TelegramGlance.homes(of: channel) != nil {
                 return OpenProgramPeerHooks.ChatSummary(isTopic: false, model: "", permission: "", changes: "")
@@ -218,12 +224,50 @@ enum OpenProgramHooksSetup {
         }
 
         OpenProgramPeerHooks.openChatTurnSettings = { context, navigationController, peerId, threadId in
-            Self.ask({ _ in
-                Self.chat(peerId: peerId, threadId: threadId).map { (chat: $0, initial: TurnSettingsState($0)) }
-            }) { target in
-                guard let target else { return }
-                navigationController.pushViewController(makeTurnSettingsController(context: context, chat: target.chat, initial: target.initial))
+            Self.openTurnSettings(context: context, on: navigationController, peerId: peerId, threadId: threadId)
+        }
+
+        TelegramGlance.onSettingsChanged = {
+            DispatchQueue.main.async {
+                OpenProgramTurnComposer.changed.putNext(Void())
             }
+        }
+
+        OpenProgramTurnComposer.isEnabled = { peerId, threadId in
+            guard !TelegramGlance.computers.isEmpty else {
+                return false
+            }
+            switch peerId.namespace {
+            case Namespaces.Peer.CloudChannel:
+                return true
+            case Namespaces.Peer.CloudUser:
+                let userId = peerId.id._internalGetInt64Value()
+                if TelegramAgentSnapshots.snapshot(userId: userId) != nil {
+                    return true
+                }
+                if let topic = Self.resolveTopic(threadId),
+                   TelegramGlance.settings(in: TelegramIdentity.account, topic: topic) != nil {
+                    return true
+                }
+                return TelegramGlance.draftSettings(for: TelegramCatalogue.Row.agent(userId).key) != nil
+            default:
+                return false
+            }
+        }
+
+        OpenProgramTurnComposer.chip = { peerId, threadId in
+            return TurnComposerMenu.chipState(settings: Self.glanceSettings(peerId: peerId, threadId: threadId), zh: Self.isChinese)
+        }
+
+        OpenProgramTurnComposer.makeMenu = { context, peerId, threadId, sourceView, dismissDelay, requestImmediateLayout in
+            return TurnComposerMenu.makeController(
+                context: context,
+                peerId: peerId,
+                threadId: threadId,
+                sourceView: sourceView,
+                dismissDelay: dismissDelay,
+                requestImmediateLayout: requestImmediateLayout
+            )
         }
 
         OpenProgramPeerHooks.openChatChanges = { context, navigationController, peerId, threadId in
@@ -296,6 +340,89 @@ enum OpenProgramHooksSetup {
             }) { world in
                 guard let world else { return }
                 navigationController.pushViewController(makeServerSettingsController(context: context, world: world))
+            }
+        }
+
+        OpenProgramDeviceHooks.canRename = { hash in
+            guard TelegramGlance.computers.first?.isDemo != true else {
+                return false
+            }
+            if hash == 0 {
+                return true
+            }
+            return TelegramGlance.computers.contains(where: { !$0.isDemo && TelegramServer.computerHash($0.id) == hash })
+        }
+
+        OpenProgramDeviceHooks.rename = { context, controller, hash, done in
+            Task { @MainActor in
+                let zh = Self.isChinese
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                let title = zh ? "修改设备名称" : "Rename Device"
+                let currentName: String
+                let defaultName: String
+                let explanation: String
+                let targetComputerId: String?
+
+                if hash == 0 {
+                    currentName = ThisPhone.name
+                    defaultName = ThisPhone.defaultName
+                    explanation = zh
+                        ? "更改这台 iPhone 在电脑和设备列表中的显示名称。留空将恢复默认名称（\(defaultName)）。"
+                        : "Change how this iPhone appears on your computers and in Devices. Leave empty to restore the default name (\(defaultName))."
+                    targetComputerId = nil
+                } else if let computer = ComputerStore.shared.computers.first(where: { !$0.isDemo && TelegramServer.computerHash($0.id) == hash }) {
+                    currentName = computer.displayName
+                    defaultName = computer.defaultDisplayName
+                    explanation = zh
+                        ? "更改这台电脑在这台手机上的显示名称。留空将恢复默认名称（\(defaultName)）。"
+                        : "Change how this computer appears on this phone. Leave empty to restore the default name (\(defaultName))."
+                    targetComputerId = computer.id
+                } else {
+                    return
+                }
+
+                let input = AlertInputFieldComponent.ExternalState()
+                let content: [AnyComponentWithIdentity<AlertComponentEnvironment>] = [
+                    AnyComponentWithIdentity(id: "title", component: AnyComponent(AlertTitleComponent(title: title))),
+                    AnyComponentWithIdentity(id: "text", component: AnyComponent(AlertTextComponent(content: .plain(explanation)))),
+                    AnyComponentWithIdentity(id: "input", component: AnyComponent(AlertInputFieldComponent(
+                        context: context,
+                        initialValue: currentName,
+                        placeholder: defaultName,
+                        hasClearButton: true,
+                        isSecureTextEntry: false,
+                        keyboardType: .default,
+                        autocapitalizationType: .words,
+                        autocorrectionType: .no,
+                        isInitiallyFocused: true,
+                        externalState: input
+                    ))),
+                ]
+                controller.present(AlertScreen(
+                    configuration: AlertScreen.Configuration(allowInputInset: true),
+                    content: content,
+                    actions: [
+                        .init(title: presentationData.strings.Common_Cancel),
+                        .init(title: presentationData.strings.Common_Save, type: .default, action: {
+                            let entered = input.value
+                            if let computerId = targetComputerId {
+                                let updated = ComputerStore.shared.rename(computerId, to: entered) ?? defaultName
+                                done(updated)
+                                OpenProgramDeviceHooks.changed.putNext(Void())
+                            } else {
+                                _ = ThisPhone.setName(entered)
+                                let updated = ThisPhone.name
+                                let server = TelegramServer.shared
+                                server.queue.async {
+                                    server.catalogue.phoneRenamed()
+                                }
+                                done(updated)
+                                OpenProgramDeviceHooks.changed.putNext(Void())
+                            }
+                        }),
+                    ],
+                    updatedPresentationData: (presentationData, context.sharedContext.presentationData)
+                ), in: .window(.root))
             }
         }
 
@@ -481,8 +608,52 @@ enum OpenProgramHooksSetup {
         }
     }
 
+    static func openTurnSettings(context: AccountContext, on navigationController: NavigationController? = nil, peerId: EnginePeer.Id, threadId: Int64?) {
+        Self.ask({ catalogue -> (target: TurnSettingsTarget, initial: TurnSettingsState)? in
+            if let chat = Self.resolveChat(peerId: peerId, threadId: threadId) {
+                return (.chat(chat), TurnSettingsState(chat))
+            }
+            if let row = Self.resolveRow(of: peerId), let draft = catalogue.draftState(for: row) {
+                let agentName = draft.world.agent(draft.agentId)?.name ?? (draft.agentId.isEmpty ? "OpenProgram" : draft.agentId)
+                return (.draft(row: row, world: draft.world), TurnSettingsState(settings: draft.settings, agentId: draft.agentId, agentName: agentName))
+            }
+            return nil
+        }) { resolved in
+            guard let resolved, let nav = navigationController ?? currentNavigationController() else { return }
+            nav.pushViewController(makeTurnSettingsController(context: context, target: resolved.target, initial: resolved.initial))
+        }
+    }
+
+    static func glanceSettings(peerId: EnginePeer.Id, threadId: Int64?) -> TelegramGlance.Settings? {
+        if let topic = Self.resolveTopic(threadId) {
+            let space = peerId.namespace == Namespaces.Peer.CloudChannel
+                ? peerId.id._internalGetInt64Value()
+                : TelegramIdentity.account
+            return TelegramGlance.settings(in: space, topic: topic)
+        }
+        if let row = Self.resolveRow(of: peerId) {
+            return TelegramGlance.draftSettings(for: row.key)
+        }
+        return nil
+    }
+
+    static func resolveTopic(_ threadId: Int64?) -> Int32? {
+        return Self.topic(threadId)
+    }
+
+    static func resolveChat(peerId: EnginePeer.Id, threadId: Int64?) -> TelegramWorld.Chat? {
+        return Self.chat(peerId: peerId, threadId: threadId)
+    }
+
+    static func resolveRow(of peerId: EnginePeer.Id) -> TelegramCatalogue.Row? {
+        return Self.row(of: peerId)
+    }
+
     private static func topic(_ threadId: Int64?) -> Int32? {
-        return threadId.flatMap { Int32(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+        guard let threadId, threadId != EngineMessage.newTopicThreadId else {
+            return nil
+        }
+        return Int32(exactly: threadId).flatMap { $0 > 0 ? $0 : nil }
     }
 
     private static func chat(peerId: EnginePeer.Id, threadId: Int64?) -> TelegramWorld.Chat? {
@@ -549,18 +720,5 @@ enum OpenProgramHooksSetup {
             ]),
         ])
         (navigationController.topViewController as? ViewController)?.present(sheet, in: .window(.root))
-    }
-
-    private static func shortPermission(_ mode: String) -> String {
-        let zh = Self.isChinese
-        switch mode.lowercased() {
-        case "ask", "default": return zh ? "询问" : "Ask"
-        case "acceptedits", "accept_edits": return zh ? "自动编辑" : "Accept edits"
-        case "plan": return zh ? "只读规划" : "Plan"
-        case "auto": return zh ? "自动审批" : "Auto"
-        case "bypass", "full_access": return zh ? "完全访问" : "Bypass"
-        // One this app does not know goes by its name; one not read yet is left out.
-        default: return mode
-        }
     }
 }

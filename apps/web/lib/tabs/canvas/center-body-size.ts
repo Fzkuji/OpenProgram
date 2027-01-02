@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { canvasGeometry, canvasViewport, type LayoutNode } from "./canvas-layout";
 import { CANVAS_FULLSCREEN_EVENT, canvasCoversWindow } from "./canvas-fullscreen";
-import { onRailMotionChange, railsMoving } from "./rail-motion";
+import { onViewportMotionChange, viewportMoving } from "./rail-motion";
 import { createSplitLayoutMeasureScheduler, isSplitLayoutAvailable } from "./split-layout";
 
 /** The centre body's measured size. A rail that slides changes it on every
@@ -53,10 +53,10 @@ export function watchCenterBodySize(body: Element): () => void {
     const entry = entries[entries.length - 1];
     if (!entry) return;
     const size = borderBox(entry);
-    // While a rail slides or drags in single-pane mode, skip pixel-by-pixel
-    // Zustand updates as long as the split-availability threshold is not
-    // crossed; flush the final size once motion ends.
-    if (railsMoving() && !body.parentElement?.hasAttribute?.("data-split")) {
+    // While a rail, canvas, or window resizes in single-pane mode, skip
+    // pixel-by-pixel Zustand updates as long as the split-availability
+    // threshold is not crossed; flush the final size once motion ends.
+    if (viewportMoving() && !body.parentElement?.hasAttribute?.("data-split")) {
       const current = useCenterBodySize.getState();
       if (current.width > 0 && isSplitLayoutAvailable(current.width) === isSplitLayoutAvailable(size.width)) {
         pending = size;
@@ -66,8 +66,8 @@ export function watchCenterBodySize(body: Element): () => void {
     pending = null;
     setCenterBodySize(size.width, size.height);
   });
-  const offMotion = onRailMotionChange(() => {
-    if (railsMoving() || !pending) return;
+  const offMotion = onViewportMotionChange((moving) => {
+    if (moving || !pending) return;
     const next = pending;
     pending = null;
     setCenterBodySize(next.width, next.height);

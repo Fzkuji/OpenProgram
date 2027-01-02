@@ -167,83 +167,92 @@ function PinnedRow({ line, entry, iconName, dragProps, onActivate, onManage, onU
   const application = entry.kind === "application";
 
   return (
-    <DropdownMenu open={menu.open} onOpenChange={menu.onOpenChange}>
-      <div
-        {...dragProps}
-        {...keyFocus}
-        role="button"
-        tabIndex={0}
-        className={cn(sidebarNavItemClass, "rail-row relative select-none", styles.reflow)}
-        data-flip={`program:${entry.key}`}
-        data-flip-carry={line ? undefined : "row"}
-        data-menu-host=""
-        data-menu-open={menu.open ? "" : undefined}
-        data-tip={entry.tip}
-        data-pinned-key={entry.key}
-        data-pinned-kind={entry.kind}
-        onClick={onActivate}
-        onKeyDown={(event) => { if (event.target === event.currentTarget) activateOnKey(onActivate)(event); }}
-        onContextMenu={(event) => menu.show(event, [])}
-        onMouseEnter={() => iconRef.current?.startAnimation?.()}
-        onMouseLeave={() => iconRef.current?.stopAnimation?.()}
-      >
-        <DropdownMenuTrigger asChild>
-          <span aria-hidden="true" tabIndex={-1} className="pointer-events-none absolute size-0" style={menu.at} />
-        </DropdownMenuTrigger>
-        <span className={sidebarNavIconClass} aria-hidden="true">
-          <ProgramIcon entry={entry} iconName={iconName} iconRef={iconRef} />
+    <div
+      {...dragProps}
+      {...keyFocus}
+      role="button"
+      tabIndex={0}
+      className={cn(sidebarNavItemClass, "rail-row relative select-none", styles.reflow)}
+      data-flip={`program:${entry.key}`}
+      data-flip-carry={line ? undefined : "row"}
+      data-menu-host=""
+      data-menu-open={menu.open ? "" : undefined}
+      data-tip={entry.tip}
+      data-pinned-key={entry.key}
+      data-pinned-kind={entry.kind}
+      onClick={onActivate}
+      onKeyDown={(event) => { if (event.target === event.currentTarget) activateOnKey(onActivate)(event); }}
+      onContextMenu={(event) => menu.show(event, [])}
+      onMouseEnter={() => iconRef.current?.startAnimation?.()}
+      onMouseLeave={() => iconRef.current?.stopAnimation?.()}
+    >
+      {/* Lazy-mount Radix DropdownMenu strictly while this pinned row's menu
+          is open so reparenting FavoritesList across 0 <-> 2 column crossings
+          mounts zero idle popper trees. */}
+      {menu.open ? (
+        <span
+          className="contents"
+          onClick={(event) => event.stopPropagation()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <DropdownMenu open onOpenChange={menu.onOpenChange}>
+            <DropdownMenuTrigger asChild>
+              <span aria-hidden="true" tabIndex={-1} className="pointer-events-none absolute size-0" style={menu.at} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="start"
+              side="bottom"
+              sideOffset={4}
+              onCloseAutoFocus={(event) => event.preventDefault()}
+              className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}
+            >
+              <DropdownMenuItem onSelect={onActivate} className={item}>
+                <MenuRow glyph={application ? "square-arrow-right-up" : "play"} label={application ? text("Open", "打开") : text("Run", "运行")} />
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={onManage} className={item}>
+                <MenuRow glyph={application ? "widget-2" : "box"}
+                  label={application ? text("View in Applications", "在应用中查看") : text("View in Programs", "在程序中查看")} />
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className={MENU_SEPARATOR} />
+              <DropdownMenuItem onSelect={onUnpin} className={item}>
+                <MenuRow glyph="pin" label={text("Unpin", "取消固定")} />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </span>
-        <span className="sidebar-nav-text relative flex min-w-0 items-center" data-flip={`label:${entry.key}`}>
-          <span className="sidebar-nav-label title-fade min-w-0 flex-1 overflow-hidden whitespace-nowrap leading-[20px]">{entry.label}</span>
-          <button
-            type="button"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (menu.open) menu.close();
-              else menu.show(event, []);
-            }}
-            aria-label={text(`Options for ${entry.label}`, `${entry.label} 的操作`)}
-            aria-haspopup="menu"
-            aria-expanded={menu.open}
-            data-state={menu.open ? "open" : "closed"}
-            className={cn(styles.programMenu, `ui-list-item-action absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
-              items-center justify-center text-text-muted
-              opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
-              group-hover:opacity-100 group-hover:pointer-events-auto
-              focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
-              data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
-              data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
-              hover:bg-bg-selected hover:text-text-bright`)}
-          >
-            <MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON} aria-hidden="true" />
-          </button>
-        </span>
-      </div>
-      <DropdownMenuContent
-        align="start"
-        side="bottom"
-        sideOffset={4}
-        onCloseAutoFocus={(event) => event.preventDefault()}
-        onClick={(event) => event.stopPropagation()}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-        className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}
-      >
-        <DropdownMenuItem onSelect={onActivate} className={item}>
-          <MenuRow glyph={application ? "square-arrow-right-up" : "play"} label={application ? text("Open", "打开") : text("Run", "运行")} />
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onManage} className={item}>
-          <MenuRow glyph={application ? "widget-2" : "box"}
-            label={application ? text("View in Applications", "在应用中查看") : text("View in Programs", "在程序中查看")} />
-        </DropdownMenuItem>
-        <DropdownMenuSeparator className={MENU_SEPARATOR} />
-        <DropdownMenuItem onSelect={onUnpin} className={item}>
-          <MenuRow glyph="pin" label={text("Unpin", "取消固定")} />
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      ) : null}
+      <span className={sidebarNavIconClass} aria-hidden="true">
+        <ProgramIcon entry={entry} iconName={iconName} iconRef={iconRef} />
+      </span>
+      <span className="sidebar-nav-text relative flex min-w-0 items-center" data-flip={`label:${entry.key}`}>
+        <span className="sidebar-nav-label title-fade min-w-0 flex-1 overflow-hidden whitespace-nowrap leading-[20px]">{entry.label}</span>
+        <button
+          type="button"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (menu.open) menu.close();
+            else menu.show(event, []);
+          }}
+          aria-label={text(`Options for ${entry.label}`, `${entry.label} 的操作`)}
+          aria-haspopup="menu"
+          aria-expanded={menu.open}
+          data-state={menu.open ? "open" : "closed"}
+          className={cn(styles.programMenu, `ui-list-item-action absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
+            items-center justify-center text-text-muted
+            opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
+            group-hover:opacity-100 group-hover:pointer-events-auto
+            focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
+            data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
+            data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
+            hover:bg-bg-selected hover:text-text-bright`)}
+        >
+          <MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON} aria-hidden="true" />
+        </button>
+      </span>
+    </div>
   );
 }

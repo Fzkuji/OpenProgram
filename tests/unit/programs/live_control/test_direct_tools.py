@@ -39,6 +39,25 @@ def test_connected_tools_obey_profile_limits_and_tool_gates(tmp_path, monkeypatc
         assert ok and text == f"{name}:ok" and chat.tools.started[name].is_set(), text
 
 
+def test_bypass_runs_directly_what_auto_would_ask_about(tmp_path, monkeypatch):
+    from openprogram.runtime.conversation.session_settings import session_config
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    with live_chat(tmp_path) as chat:
+        monkeypatch.setattr("openprogram.runtime.conversation.model_tools.resolve_tools",
+                            lambda *_a, **_kw: [chat.tools.tool("bash")])
+
+        def run(mode, **rules):
+            monkeypatch.setattr(session_config, "conversation_permission", lambda _: {
+                "permission_mode": mode, "permission_rules": PermissionRules(**rules)})
+            return direct_tools.execute(jobs.Job(id=f"{mode}{len(rules)}", live_id="live", conversation=chat.session_id,
+                                                 text="push", direct=("bash", {"command": "git push --force"})))
+
+        assert not run("auto")[0] and not run("bypass", deny=["bash"])[0]
+        assert not chat.tools.started["bash"].is_set()
+        assert run("bypass") == (True, "bash:ok")
+
+
 def test_plan_mode_does_not_allow_direct_writing(tmp_path, monkeypatch):
     from openprogram.runtime.conversation.session_settings import session_config
     from openprogram.runtime.permissions.modes import PermissionRules

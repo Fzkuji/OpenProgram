@@ -139,7 +139,7 @@
 .document li > :is(ul, ol) { margin: 0.2em 0 0; }
 .document li > p { margin: 0; }
 /* Task items: the checkbox stands where the bullet would; done items fade. */
-.document li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
+.document li:global(.md-task-item) { list-style: none; }
 .document li input[type="checkbox"] {
   width: 14px;
   height: 14px;
@@ -147,7 +147,7 @@
   vertical-align: -0.12em;
   accent-color: var(--accent-blue);
 }
-.document li:has(> input[type="checkbox"]:checked:first-child, > p:first-child > input[type="checkbox"]:checked:first-child) {
+.document li:global(.md-task-checked) {
   color: var(--text-muted);
   text-decoration: line-through;
 }

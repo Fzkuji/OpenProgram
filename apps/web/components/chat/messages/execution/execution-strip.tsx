@@ -206,7 +206,7 @@ export function ExecutionStrip({
           purpose needs explaining. */}
       <button
         type="button"
-        className="tl-toggle"
+        className={summary.label && streaming && codeRain ? "tl-toggle has-code-rain" : "tl-toggle"}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
@@ -307,6 +307,7 @@ export function StepRow({
   onOpenDetail,
   syncDetail,
   inlineBody,
+  inlineBodyClass,
   subSteps,
   defaultKidsOpen,
   stateKey,
@@ -347,6 +348,8 @@ export function StepRow({
   /** Custom detail loaders opt in after their in-flight output request settles. */
   syncDetail?: boolean;
   inlineBody?: React.ReactNode;
+  /** Static variant class(es) for `.tl-step-body` (avoids runtime `:has()` selectors). */
+  inlineBodyClass?: string;
   subSteps?: React.ReactNode;
   /** 仅当前行的直接子树初始展开。 */
   defaultKidsOpen?: boolean;
@@ -453,7 +456,20 @@ export function StepRow({
         onClick={toggleable ? toggle : undefined}
         onKeyDown={toggleable ? onHeadKeyDown : undefined}
         onPointerEnter={toggleable ? onHeadPrepare : undefined}
-        onFocus={toggleable ? onHeadPrepare : undefined}
+        onFocus={(e) => {
+          if (toggleable) onHeadPrepare?.();
+          const target = e.target as HTMLElement;
+          let visible = false;
+          try { visible = target.matches(":focus-visible"); } catch { visible = false; }
+          if (visible) e.currentTarget.setAttribute("data-focus-visible", "true");
+          else e.currentTarget.removeAttribute("data-focus-visible");
+        }}
+        onBlur={(e) => {
+          const next = e.relatedTarget as HTMLElement | null;
+          if (!next || !e.currentTarget.contains(next)) {
+            e.currentTarget.removeAttribute("data-focus-visible");
+          }
+        }}
         aria-expanded={toggleable ? expanded : undefined}
         style={toggleable ? undefined : { cursor: "default" }}
       >
@@ -516,7 +532,7 @@ export function StepRow({
       {underHead}
       {inlineBody ? (
         <Collapse open={expanded}>
-          <div className="tl-step-body">{inlineBody}</div>
+          <div className={inlineBodyClass ? `tl-step-body ${inlineBodyClass}` : "tl-step-body"}>{inlineBody}</div>
         </Collapse>
       ) : null}
       {subSteps ? (
@@ -727,6 +743,7 @@ export const FunctionStep = memo(function FunctionStep({
           ? <McpAppView app={app} input={block.input} sessionId={sessionId}
               viewId={block.tool_call_id} ended={ended} />
           : undefined}
+        inlineBodyClass={app ? (app.prefers_border === false ? "is-mcp-app is-borderless" : "is-mcp-app") : undefined}
         open={app ? appChosen ?? true : undefined}
         onOpenChange={app ? setAppOpen : undefined}
       />
@@ -770,6 +787,11 @@ export const FunctionStep = memo(function FunctionStep({
             viewId={block.tool_call_id} ended={ended} />
         : hasInlineDiff
           ? <InlineEditDiffBody block={block} sessionId={sessionId} assistantMsgId={reviewMsgId} />
+          : undefined}
+      inlineBodyClass={app && !kids.length
+        ? (app.prefers_border === false ? "is-mcp-app is-borderless" : "is-mcp-app")
+        : hasInlineDiff
+          ? "is-inline-diff"
           : undefined}
       open={app && !kids.length ? appChosen ?? true : undefined}
       onOpenChange={app && !kids.length ? setAppOpen : undefined}

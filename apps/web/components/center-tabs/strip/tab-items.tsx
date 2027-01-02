@@ -393,7 +393,7 @@ function TabItemView({
         type="button"
         className={styles.tabClose}
         aria-label={closeLabel}
-        title={closeLabel}
+        data-tip={closeLabel}
         tabIndex={active ? 0 : -1}
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}

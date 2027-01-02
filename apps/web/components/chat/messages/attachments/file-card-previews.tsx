@@ -12,6 +12,7 @@ import { readPreviewBytes } from "@/lib/documents/read-preview-bytes";
 import { buildArchiveTree, fetchArchiveListing, formatBytes, type ArchiveListing, type ArchiveNode } from "@/lib/files/archive";
 import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
+import { onViewportMotionChange, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import styles from "./assistant-file-cards.module.css";
 
 export interface PreviewInfo { pages?: number; files?: number; }
@@ -30,14 +31,92 @@ function useNearViewport(ref: RefObject<HTMLElement | null>): boolean {
   return near;
 }
 
+const CARD_WIDTH_SETTLE_MS = 140;
+
 function useWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(0);
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry.contentRect.width)));
+    let committed = 0;
+    let pending = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settleFrame = 0;
+    const isMoving = () => viewportMoving();
+    const clearScheduled = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (settleFrame) {
+        cancelAnimationFrame(settleFrame);
+        settleFrame = 0;
+      }
+    };
+    const commit = (next: number) => {
+      if (next <= 0 || next === committed) return;
+      committed = next;
+      pending = 0;
+      setWidth(next);
+    };
+    const scheduleSettleCommit = () => {
+      if (pending <= 0 || pending === committed) {
+        pending = 0;
+        return;
+      }
+      if (typeof requestAnimationFrame !== "function") {
+        if (!isMoving()) commit(pending);
+        return;
+      }
+      if (settleFrame) return;
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = 0;
+        if (!isMoving() && pending > 0 && pending !== committed) commit(pending);
+      });
+    };
+    const onMotionChange = () => {
+      if (isMoving()) {
+        clearScheduled();
+        return;
+      }
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      scheduleSettleCommit();
+    };
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const next = Math.round(entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width);
+      if (next <= 0) return;
+      if (next === committed) {
+        pending = 0;
+        clearScheduled();
+        return;
+      }
+      // First measurement renders immediately so cards appear at once; later
+      // width changes coalesce until rail/canvas/window resize settles so a
+      // resize never re-renders every card and PDF canvas on every pixel.
+      if (committed === 0 && !isMoving()) {
+        commit(next);
+        return;
+      }
+      pending = next;
+      if (timer !== undefined) clearTimeout(timer);
+      if (!isMoving()) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!isMoving()) scheduleSettleCommit();
+        }, CARD_WIDTH_SETTLE_MS);
+      }
+    });
     observer.observe(element);
-    return () => observer.disconnect();
+    const offViewport = onViewportMotionChange(onMotionChange);
+    return () => {
+      clearScheduled();
+      observer.disconnect();
+      offViewport();
+    };
   }, [ref]);
   return width;
 }

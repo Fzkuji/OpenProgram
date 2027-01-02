@@ -195,10 +195,11 @@ def _check_cloud_allowed(
         if allow_cloud_once or engine in approved:
             return
         raise VoiceError(
-            f"Sending audio to {service} requires confirmation under voice.cloud_policy=ask_before_cloud.",
+            f"{service} may not receive audio yet (voice.cloud_policy=ask_before_cloud). Voice input in a chat asks for "
+            "the permission; or choose Allow cloud or the local engine in Settings → Voice.",
             "cloud_consent_required",
             service,
-            zh=f"将音频发送给 {service} 需要你的确认（当前策略：云端前询问）。你可以授权本次使用、允许 {service}，或改用本机离线模型。",
+            zh=f"还没有允许把音频发送给 {service}（当前策略：云端前询问）。在聊天里使用语音输入时会询问；也可以在“设置 → 语音”中选择“允许云端”或本机引擎。",
         )
 
 

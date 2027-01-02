@@ -581,12 +581,12 @@ export function useTabPointerDrag({
         drag.moveRaf = 0;
         const next = pointerDragRef.current === drag ? drag.pendingMove : null;
         drag.pendingMove = null;
-        if (next) applyPointerDragMove(drag, next);
+        if (next) applyPointerDragMove(drag, next, true);
       });
     }
   }
 
-  function applyPointerDragMove(drag: PointerDragState, e: PointerEvent) {
+  function applyPointerDragMove(drag: PointerDragState, e: PointerEvent, alreadyCoalesced = false) {
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     // Single-tab window: dragging the lone tab moves the WHOLE window (nothing
@@ -631,10 +631,16 @@ export function useTabPointerDrag({
       // stopping mid-drag (to "prepare a merge") produced a visible stutter.
       // Whether it merges is decided at release by the live hit test, so the
       // window can keep tracking the cursor right up to release. Tab stays at 0.
-      bridge!.moveWindowBy!(
-        e.screenX - drag.lastScreenX,
-        e.screenY - drag.lastScreenY,
-      );
+      const moveDx = e.screenX - drag.lastScreenX;
+      const moveDy = e.screenY - drag.lastScreenY;
+      const moveFn = bridge!.moveWindowBy! as ((dx: number, dy: number) => void) & {
+        immediate?: (dx: number, dy: number) => void;
+      };
+      if (alreadyCoalesced && typeof moveFn.immediate === "function") {
+        moveFn.immediate(moveDx, moveDy);
+      } else {
+        moveFn(moveDx, moveDy);
+      }
       drag.lastScreenX = e.screenX;
       drag.lastScreenY = e.screenY;
       drag.lastTx = 0;
@@ -823,7 +829,7 @@ export function useTabPointerDrag({
         cancelAnimationFrame(drag.moveRaf);
         drag.moveRaf = 0;
       }
-      applyPointerDragMove(drag, pending);
+      applyPointerDragMove(drag, pending, true);
     }
     const resourceTarget = drag.started ? resourceDropTarget(drag.subject, e.clientX, e.clientY) : null;
     pointerDragRef.current = null;

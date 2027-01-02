@@ -53,7 +53,7 @@
 <tbody>
 <tr><th scope="row">服务商列表</th><td>有 <code translate="no">provider.json</code> 的服务商加 models.dev 索引，只有名字和状态</td></tr>
 <tr><th scope="row">模型列表</th><td>针对单个服务商查询（<code translate="no">_browse_models_with_error</code>）：有凭据时用官方来源，models.dev 补全或顶替，否则为空。结果用短内存缓存</td></tr>
-<tr><th scope="row">只有官方列表里有的模型</th><td>接受什么输入（图片、文件、工具）取自它的 id 所延伸的那个已收录模型，<code translate="no">grok-4.7-build-fast</code> 取自 <code translate="no">grok-4.7</code>，因为没有说明的一行就是纯文字。价格、上下文和名字不继承</td></tr>
+<tr><th scope="row">只有官方列表里有的模型</th><td>接受什么输入（图片、文件、工具）取自它的 id 所延伸的那个已收录模型，<code translate="no">grok-4.7-build-fast</code> 取自 <code translate="no">grok-4.7</code>，因为没有说明的一行就是纯文字。价格、上下文和名字不继承：只有订阅提供的模型，价格来自该 provider 的 adapter</td></tr>
 <tr><th scope="row">订阅目录</th><td>另存原子的最后完好副本：请求失败时可显示过期行，但只有非空的官方目录才能退役模型</td></tr>
 <tr><th scope="row">models.dev 目录</th><td>存在内存和磁盘里，一小时内算新。磁盘副本的新旧按文件时间算，因为每条命令都是新进程</td></tr>
 </tbody>

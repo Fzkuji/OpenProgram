@@ -52,7 +52,7 @@
 </tbody>
 </table>
 <p class="note">Renderer: <code translate="no">open-bot-avatar</code>, loaded on first use by <code translate="no">bot/runtime.ts</code>. <code translate="no">BotAvatar</code> mounts into a host element of the asked size. Live characters share one frame loop, pause off screen and when the page is hidden, and are the still picture under reduced motion.</p>
-<p class="note">The frame loop is <code translate="no">bot/frame-clock.ts</code>. A character under 128px is drawn 30 times a second; the package's own loop asked for every display frame and skipped the rest, so the composer's chip kept an idle page at 120 frames a second. Ours sleeps on a timer until the next drawing is due.</p>
+<p class="note">The frame loop is <code translate="no">bot/frame-clock.ts</code>. It uncaps the package's 30 FPS small-character throttle onto native <code translate="no">requestAnimationFrame</code>, sleeps on a timer for explicit longer waits (&ge; 50 ms), stops when characters are still or off screen, and pauses while hidden or during rail and canvas motion.</p>
 <p class="note">The package takes no other loop, so <code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code> puts it in the package's place in every build and in the development server. A test fails when a new package version changes that file.</p>
 <p class="note">The silhouette is the picture: no circle clip, no tile. Uploaded and generated Agent pictures keep a rounded-square frame. <code translate="no">app/styles/design/icons.css</code> keeps a character's drawing at its body box's size inside controls that size svgs as icons.</p>
 

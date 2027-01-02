@@ -12,7 +12,23 @@ export function isFollowLocked(scrollerKey: string): boolean {
   return followLocks.has(scrollerKey);
 }
 
+function escapeSelectorValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
+  return value.replace(/["\\]/g, "\\$&");
+}
+
+function findRowById(area: HTMLElement, id: string): HTMLElement | null {
+  const escaped = escapeSelectorValue(id);
+  try {
+    return area.querySelector<HTMLElement>(`[data-msg-slot="${escaped}"], [data-msg-id="${escaped}"]`);
+  } catch {
+    return Array.from(area.querySelectorAll<HTMLElement>("[data-msg-slot], [data-msg-id]"))
+      .find((el) => (el.dataset.msgSlot || el.dataset.msgId) === id) ?? null;
+  }
+}
+
 export function captureHistoryAnchor(area: HTMLElement): HistoryAnchor | null {
+  if (area.clientHeight <= 0) return null;
   const top = area.getBoundingClientRect().top;
   const rows = area.querySelectorAll<HTMLElement>('[data-msg-slot], [data-msg-id]');
   for (const row of rows) {
@@ -26,8 +42,7 @@ export function captureHistoryAnchor(area: HTMLElement): HistoryAnchor | null {
 }
 /** Move the area so the anchor's row stands where it was noted. */
 export function placeAnchor(area: HTMLElement, anchor: HistoryAnchor): boolean {
-  const row = Array.from(area.querySelectorAll<HTMLElement>('[data-msg-slot], [data-msg-id]'))
-    .find(el => (el.dataset.msgSlot || el.dataset.msgId) === anchor.id);
+  const row = findRowById(area, anchor.id);
   if (!row) return false;
   const moved = row.getBoundingClientRect().top - area.getBoundingClientRect().top - anchor.offset;
   if (moved) area.scrollTop += moved;
@@ -46,7 +61,7 @@ export function restoreHistoryAnchor(area: HTMLElement, anchor: HistoryAnchor): 
  *  view at the end after a row shrank was already moved by the browser. */
 export function holdViewBelow(row: HTMLElement, grew: number): void {
   const area = row.closest<HTMLElement>('.chat-area');
-  if (!area || (grew < 0 && area.scrollHeight - area.scrollTop - area.clientHeight < 2)) return;
+  if (!area || area.hasAttribute("data-width-settling") || (grew < 0 && area.scrollHeight - area.scrollTop - area.clientHeight < 2)) return;
   if (row.getBoundingClientRect().bottom <= area.getBoundingClientRect().top) area.scrollTop += grew;
 }
 

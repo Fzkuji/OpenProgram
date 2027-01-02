@@ -360,7 +360,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {profiled("CenterTabStrip", <CenterTabStrip />)}
         </div>
       ) : null}
-      <div className="app">
+      <div
+        className="app"
+        data-split={canvasLeaves.length > 1 && !canvas.zoomedPaneId ? "" : undefined}
+      >
       {profiled("Sidebar", <Sidebar />)}
       <ControlTips />
       {/* Center column: browser-style tab strip over the active tab's

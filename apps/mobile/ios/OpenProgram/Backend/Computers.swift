@@ -17,6 +17,8 @@ struct Computer: Codable, Identifiable, Equatable {
     /// one made for a linked computer. What the phone keeps is under it.
     let id: String
     var name: String
+    /// An optional local display name chosen by the user on this phone.
+    var customName: String?
     /// Every address the pairing link named, as origins (`http://10.0.0.5:18100`,
     /// `https://x.ts.net`). None: the phone is not paired with it itself.
     var addresses: [String]
@@ -33,9 +35,10 @@ struct Computer: Codable, Identifiable, Equatable {
     /// Whether it is one of the person's own devices; nil: nobody has said.
     var mine: Bool?
 
-    init(id: String, name: String, addresses: [String], host: String? = nil, system: String? = nil, version: String? = nil, passages: [Passage] = [], key: String? = nil, mine: Bool? = nil) {
+    init(id: String, name: String, customName: String? = nil, addresses: [String], host: String? = nil, system: String? = nil, version: String? = nil, passages: [Passage] = [], key: String? = nil, mine: Bool? = nil) {
         self.id = id
         self.name = name
+        self.customName = Self.normalizeCustomName(customName)
         self.addresses = addresses
         self.host = host
         self.system = system
@@ -49,6 +52,7 @@ struct Computer: Codable, Identifiable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try values.decode(String.self, forKey: .id)
         self.name = try values.decode(String.self, forKey: .name)
+        self.customName = Self.normalizeCustomName(try values.decodeIfPresent(String.self, forKey: .customName))
         self.addresses = try values.decode([String].self, forKey: .addresses)
         self.host = try values.decodeIfPresent(String.self, forKey: .host)
         self.system = try values.decodeIfPresent(String.self, forKey: .system)
@@ -104,7 +108,19 @@ struct Computer: Codable, Identifiable, Equatable {
         return nil
     }
 
-    var displayName: String {
+    static let maxCustomNameLength = 64
+
+    static func normalizeCustomName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let singleLine = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !singleLine.isEmpty else { return nil }
+        return String(singleLine.prefix(Self.maxCustomNameLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var defaultDisplayName: String {
         guard !isDemo else { return name }
         if let profile = profileLabel,
            !name.hasSuffix("(\(profile))"),
@@ -112,6 +128,14 @@ struct Computer: Codable, Identifiable, Equatable {
             return "\(name) (\(profile))"
         }
         return name
+    }
+
+    var displayName: String {
+        guard !isDemo else { return name }
+        if let custom = Self.normalizeCustomName(customName) {
+            return custom
+        }
+        return defaultDisplayName
     }
 
     var appLabel: String {
@@ -206,6 +230,9 @@ struct ComputerList: Equatable {
         }
         if let known = self.index(computer.id) ?? self.match(computer) {
             self.computers[known].name = computer.name
+            if let incomingCustom = Computer.normalizeCustomName(computer.customName) {
+                self.computers[known].customName = incomingCustom
+            }
             self.computers[known].addresses = computer.addresses
             self.computers[known].host = computer.host ?? self.computers[known].host
             self.computers[known].system = computer.system ?? self.computers[known].system
@@ -246,6 +273,7 @@ struct ComputerList: Equatable {
         }
         let left = self.computers[goes]
         self.computers[stays].name = self.computers[at].name
+        self.computers[stays].customName = self.computers[stays].customName ?? left.customName
         self.computers[stays].system = self.computers[at].system
         self.computers[stays].version = self.computers[at].version
         self.computers[stays].proves = self.computers[stays].proves || left.proves
@@ -275,6 +303,21 @@ struct ComputerList: Equatable {
         if let at = self.index(id) {
             self.computers[at].mine = mine
         }
+    }
+
+    /// Gives a paired or linked computer a local display name on this phone; nil or empty restores its default name.
+    @discardableResult
+    mutating func rename(_ id: String, to name: String?) -> Bool {
+        guard let at = self.index(id), !self.computers[at].isDemo else {
+            return false
+        }
+        let normalized = Computer.normalizeCustomName(name)
+        let target = (normalized == self.computers[at].defaultDisplayName) ? nil : normalized
+        guard self.computers[at].customName != target else {
+            return false
+        }
+        self.computers[at].customName = target
+        return true
     }
 
     /// The newest card of a computer the phone is paired with names these ways to it. A new one is tried as well. One

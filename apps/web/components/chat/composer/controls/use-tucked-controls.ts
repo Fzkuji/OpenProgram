@@ -25,9 +25,9 @@
  * composer, a toggle re-rendered the whole composer, about 8 ms (traced),
  * in the frame the slide starts.
  */
-import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { useReducedMotion } from "framer-motion";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { usePrefersReducedMotion } from "@/lib/reduced-motion";
+import { paneMotion } from "../input/hold-measure";
 
 const KEY = "openprogram.composer.tucked";
 
@@ -109,7 +109,7 @@ function createTuckStore(): TuckStore {
 export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled: boolean) {
   const bandRef = useRef<HTMLDivElement | null>(null);
   const [store] = useState(createTuckStore);
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
 
   // The box covers the rows while they are tucked or still sliding out;
   // settled and out, the rows' own popovers go back on top of the box.
@@ -126,12 +126,12 @@ export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled
   }, [boxRef, enabled, store]);
 
   // The ring follows the box's own rectangle (the box is inset in its
-  // stack), RIM_OUT larger on every side. It is placed in the observer's
-  // callback, after layout, and only a side that moved is written: a pane
-  // that moves resizes or recentres the box in every frame, but rarely
-  // all four sides, and an unchanged value written again still reaches
-  // every MutationObserver on the page.
-  useLayoutEffect(() => {
+  // stack), RIM_OUT larger on every side. It is placed post-paint in
+  // useEffect and in the observer's callback, after layout, and only a side
+  // that moved is written: a pane that moves resizes or recentres the box in
+  // every frame, but rarely all four sides, and an unchanged value written
+  // again still reaches every MutationObserver on the page.
+  useEffect(() => {
     const box = boxRef.current, band = bandRef.current;
     if (!enabled || !box || !band) return;
     const set = (side: "left" | "top" | "width" | "height", px: number) => {
@@ -140,51 +140,55 @@ export function useTuckedControls(boxRef: RefObject<HTMLElement | null>, enabled
     };
     // Every read before any write: a read after a written side made the
     // browser lay the page out again inside the callback, in each frame a
-    // moving pane resized the box. While a rail is moving or being dragged,
-    // defer updating the invisible tuck ring until the rail settles so this
+    // moving pane resized the box. While a rail or canvas pane is moving,
+    // defer updating the invisible tuck ring until motion settles so this
     // observer does not dirty layout mid-frame for every downstream observer.
-    let dirtyWhileMoving = false;
-    let settleRaf = 0;
-    let settleTimer = 0;
+    let dirty = false, roDone = false, raf = 0, timer = 0;
     const place = () => {
-      const left = box.offsetLeft, top = box.offsetTop, width = box.offsetWidth, height = box.offsetHeight;
-      set("left", left - RIM_OUT);
-      set("top", top - RIM_OUT);
-      set("width", width + 2 * RIM_OUT);
-      set("height", height + 2 * RIM_OUT);
+      const l = box.offsetLeft, t = box.offsetTop, w = box.offsetWidth, h = box.offsetHeight;
+      set("left", l - RIM_OUT);
+      set("top", t - RIM_OUT);
+      set("width", w + 2 * RIM_OUT);
+      set("height", h + 2 * RIM_OUT);
     };
     const onResize = () => {
-      if (railsMoving()) {
-        dirtyWhileMoving = true;
-        return;
-      }
+      if (paneMotion.moving()) { dirty = true; return; }
+      roDone = true;
       place();
     };
-    place();
+    if (paneMotion.moving()) dirty = true;
+    else place();
     const observer = new ResizeObserver(onResize);
     observer.observe(box);
     if (box.parentElement) observer.observe(box.parentElement);
-    const offMotion = onRailMotionChange(() => {
-      if (railsMoving() || !dirtyWhileMoving) return;
-      dirtyWhileMoving = false;
-      if (settleRaf) cancelAnimationFrame(settleRaf);
-      if (settleTimer) { window.clearTimeout(settleTimer); settleTimer = 0; }
-      // Run post-paint (rAF -> setTimeout(0)) so offsetLeft/Top/Width/Height
-      // read a clean layout tree instead of forcing an 8ms synchronous layout
-      // inside FireAnimationFrame right after transitionend (traced).
-      settleRaf = requestAnimationFrame(() => {
-        settleRaf = 0;
-        settleTimer = window.setTimeout(() => {
-          settleTimer = 0;
-          if (!railsMoving()) place();
-          else dirtyWhileMoving = true;
+    const offMotion = paneMotion.onChange(() => {
+      if (paneMotion.moving()) {
+        if (raf || timer) {
+          if (raf) { cancelAnimationFrame(raf); raf = 0; }
+          if (timer) { window.clearTimeout(timer); timer = 0; }
+          if (!roDone) dirty = true;
+        }
+        return;
+      }
+      if (!dirty) return;
+      dirty = false;
+      roDone = false;
+      if (raf) cancelAnimationFrame(raf);
+      if (timer) { window.clearTimeout(timer); timer = 0; }
+      observer.unobserve(box);
+      observer.observe(box);
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        timer = window.setTimeout(() => {
+          timer = 0;
+          if (!roDone) { if (paneMotion.moving()) dirty = true; else place(); }
         }, 0);
       });
     });
     return () => {
       offMotion();
-      if (settleRaf) cancelAnimationFrame(settleRaf);
-      if (settleTimer) window.clearTimeout(settleTimer);
+      if (raf) cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
       observer.disconnect();
     };
   }, [boxRef, enabled]);

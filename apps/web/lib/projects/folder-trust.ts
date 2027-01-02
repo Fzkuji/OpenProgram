@@ -25,7 +25,8 @@ export type FolderReview = {
   folder: string;
   /** `ask`: files wait or were agreed to one by one. `all`: every file is used. `off`: none is. */
   state: "ask" | "all" | "off";
-  /** `update`: the folder was a project before this question existed. `setting`: the question is turned off. */
+  /** `update`: the folder was a project before this question existed. `setting`: the question is turned off, and
+   *  only OpenProgram's hooks of the project (`.openprogram/hooks.json`) wait for an answer. */
   by: "" | "person" | "update" | "setting";
   pending: PendingFile[];
   agreed: string[];
@@ -48,7 +49,7 @@ export const kindName = (kind: TrustKind, text: Text): string => ({
   command: text("Slash command", "斜杠命令"),
   agent: text("Agent", "Agent"),
   plugins: text("Plugins to load", "要加载的插件"),
-  settings: text("Settings of an outside agent; can hold hooks and permissions", "外部 Agent 的设置，可能包含 hook 和权限"),
+  settings: text("Settings; can hold hooks and permissions", "设置，可能包含 hook 和权限"),
   servers: text("MCP servers to start", "要启动的 MCP 服务器"),
   skill: text("Skill", "技能"),
   script: text("Script that is run", "会运行的脚本"),
@@ -57,9 +58,14 @@ export const kindName = (kind: TrustKind, text: Text): string => ({
 
 /** What was said about the folder, in a sentence. */
 export function reviewWords(review: FolderReview, text: Text): string {
-  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和 Agent 在你信任之后才使用。");
+  if (review.by === "setting") {
+    if (review.pending.length) return text("New folders are not reviewed and their files are used, except this project's hooks, which wait for your review.", "未开启新文件夹的查看，其中的文件都会使用；这个项目的 hook 除外，它们等待你查看。");
+    if (review.declined?.length) return text("New folders are not reviewed and their files are used, except this project's hooks, as you chose.", "未开启新文件夹的查看，其中的文件都会使用；按你的选择，不使用这个项目的 hook。");
+    if (review.agreed.length) return text("New folders are not reviewed and their files are used, this project's hooks as you agreed. A change to the hooks asks again.", "未开启新文件夹的查看，其中的文件都会使用；按你的同意使用这个项目的 hook，hook 有改动时会再次询问。");
+    return text("New folders are not reviewed; the files of every folder are used.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。");
+  }
   if (review.state === "all") {
-    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和 Agent 在你信任之后才使用。")
+    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands, agents and OpenProgram's hooks are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令、Agent 和 OpenProgram 的 hook 在你信任之后才使用。")
       : text("Every file is used, later ones too.", "使用所有文件，包括以后新增的。");
   }
   if (review.state === "off") return text("None of these files is used, and nothing is asked.", "不使用其中任何文件，也不再询问。");

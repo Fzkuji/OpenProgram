@@ -187,6 +187,13 @@ def test_the_plain_terminal_chat_says_the_same():
     assert '"Tidy up", one that is private or deleted' in beside
 
 
+def test_the_choice_to_scan_is_not_called_switched_off():
+    from openprogram.interfaces.cli.repl.handlers import _rewind_facts
+
+    chosen, _small = _rewind_facts({"no_snapshots": ["off"], "snapshot_limits": {"files": 1, "bytes": 1 << 30, "scanned_bytes": 512 << 10}})
+    assert chosen.startswith("Small files are scanned instead of taking snapshots") and "switched off" not in chosen
+
+
 def test_a_computer_without_git_says_so(store, project, monkeypatch):  # noqa: F811
     def no_git(*_args, **_options):
         raise FileNotFoundError(2, "git")

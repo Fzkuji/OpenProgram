@@ -28,8 +28,7 @@ import { useSessionHistory } from "@/lib/chat/history/session-history";
 import { loadSessionHistoryWindow } from "@/lib/runtime-bridge/session/session-history-loader";
 import { useSessionStore } from "@/lib/session-store";
 import { setFollowLock } from "@/lib/chat/history/history-viewport";
-import { canvasPanesMoving, onCanvasMotionChange } from "../../../../lib/tabs/canvas/canvas-motion";
-import { onRailMotionChange, railsMoving } from "../../../../lib/tabs/canvas/rail-motion";
+import { onViewportMotionSettle, viewportMoving } from "../../../../lib/tabs/canvas/rail-motion";
 
 /** How long after the reader's own input growth is left unpinned. */
 const READER_INPUT_MS = 600;
@@ -39,6 +38,68 @@ const SCROLL_KEYS = new Set([
 const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 type FollowKind = "send" | "jump";
+
+const pendingPins = new Set<() => void>();
+const pinSentinels = new Set<HTMLElement>();
+let pinUsers = 0;
+let pinObs: ResizeObserver | null = null;
+let pinCh: MessageChannel | null = null;
+let pinChPosted = false;
+let pinTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopPinWait(): void {
+  if (pinObs) for (const el of pinSentinels) pinObs.unobserve(el);
+  pinSentinels.clear();
+  if (pinTimer !== null) { clearTimeout(pinTimer); pinTimer = null; }
+}
+function flushPinBatch(): void {
+  stopPinWait();
+  if (!pendingPins.size) return;
+  const batch = [...pendingPins];
+  pendingPins.clear();
+  for (const run of batch) run();
+}
+function releasePinBatch(): void {
+  if (--pinUsers > 0) return;
+  pinUsers = 0;
+  pendingPins.clear();
+  stopPinWait();
+  pinChPosted = false;
+  pinObs?.disconnect();
+  pinObs = null;
+  if (pinCh) {
+    pinCh.port1.onmessage = null;
+    pinCh.port1.close();
+    pinCh.port2.close();
+    pinCh = null;
+  }
+}
+/** Pre-paint shared live-pin batcher: observes a deeper child (`[data-turn-stage]`)
+ *  on ONE persistent ResizeObserver so Blink flushes all panes in iteration 2
+ *  before Paint (0 FrcS/FrcL, 0 lag); MessageChannel fallback covers empty/mock DOMs. */
+function queueLivePin(flush: () => void, sentinel: HTMLElement | null): void {
+  pendingPins.add(flush);
+  if (sentinel && typeof ResizeObserver === "function") {
+    pinObs ??= new ResizeObserver(flushPinBatch);
+    if (!pinSentinels.has(sentinel)) { pinSentinels.add(sentinel); pinObs.observe(sentinel); }
+  }
+  if (typeof MessageChannel === "function") {
+    if (!pinChPosted) {
+      pinChPosted = true;
+      if (!pinCh) {
+        pinCh = new MessageChannel();
+        pinCh.port1.onmessage = () => { pinChPosted = false; flushPinBatch(); };
+      }
+      pinCh.port2.postMessage(null);
+    }
+  } else if (pinTimer === null) {
+    pinTimer = setTimeout(flushPinBatch, 0);
+  }
+}
+function cancelQueuedLivePin(flush: () => void): void {
+  pendingPins.delete(flush);
+  if (!pendingPins.size) stopPinWait();
+}
 
 interface FollowOp {
   sessionId: string;
@@ -90,6 +151,7 @@ export function useChatAreaStick(
   const turnStageActiveRef = useRef(false);
   const selfNoteRef = useRef(false);
   const pendingArrivalSnapRef = useRef(false);
+  const pendingArrivalThroughMotionRef = useRef(false);
   const pendingSnapRafRef = useRef(0);
   const [noteTick, setNoteTick] = useState(0);
   const [detached, setDetached] = useState(false);
@@ -186,6 +248,7 @@ export function useChatAreaStick(
 
   const cancelPendingSnap = useCallback(() => {
     pendingArrivalSnapRef.current = false;
+    pendingArrivalThroughMotionRef.current = false;
     if (pendingSnapRafRef.current) {
       cancelAnimationFrame(pendingSnapRafRef.current);
       pendingSnapRafRef.current = 0;
@@ -199,37 +262,53 @@ export function useChatAreaStick(
     scrollTopRef.current = snapToLatest(area);
   }, [cancelPendingSnap, markProgrammatic, releaseHold]);
 
+  const syncOverflowAnchor = useCallback((area: HTMLElement | null) => {
+    if (!area?.style) return;
+    // Bottom-pinned scrollers keep `overflow-anchor: none` so live bottom-pin
+    // never fights Chromium's top-line anchor during width narrowing; scrolled-up
+    // scrollers enable native `overflow-anchor: auto` so the reader's exact line
+    // stays locked in C++ across every resize pixel with zero JS rect loops.
+    const next = stuckRef.current ? "none" : "auto";
+    if (area.style.overflowAnchor !== next) area.style.overflowAnchor = next;
+  }, []);
+
   /** Publish the follow state and the button from it. */
   const publish = useCallback((area: HTMLElement, knownRemaining?: number) => {
     if (jumpingRef.current) {
       // The button stays until the ride finishes.
       stuckRef.current = true;
+      syncOverflowAnchor(area);
       return;
     }
     const op = opRef.current;
     if (op?.awaitingLatest && opCurrent(op)) {
       // Waiting for the newest page: not following yet, button as it was.
       stuckRef.current = false;
+      syncOverflowAnchor(area);
       setDetached(true);
       return;
     }
     const following = stuckRef.current;
+    syncOverflowAnchor(area);
     const hasNewer = !atLatestWindow();
     const remaining = knownRemaining ?? remainingScroll(area);
     setDetached(!following);
     setShowJump((was) => jumpVisible(was, { following, hasNewer, remaining }));
-  }, [atLatestWindow, opCurrent]);
+  }, [atLatestWindow, opCurrent, syncOverflowAnchor]);
 
-  const scheduleArrivalSnap = useCallback((area: HTMLElement) => {
+  const scheduleArrivalSnap = useCallback((area: HTMLElement, snapThroughMotion = false) => {
     if (typeof requestAnimationFrame !== "function") return applySnap(area);
     cancelPendingSnap();
     pendingArrivalSnapRef.current = true;
+    pendingArrivalThroughMotionRef.current = snapThroughMotion;
     const epoch = interactionRef.current, key = activeKeyRef.current;
     pendingSnapRafRef.current = requestAnimationFrame(() => {
       pendingSnapRafRef.current = 0;
       if (!pendingArrivalSnapRef.current) return;
+      const allowMoving = pendingArrivalThroughMotionRef.current;
       pendingArrivalSnapRef.current = false;
-      if (epoch === interactionRef.current && activeKeyRef.current === key && !railsMoving() && !canvasPanesMoving() && area.isConnected && area.clientHeight > 0 && stuckRef.current && !readerActive() && atLatestWindow()) {
+      pendingArrivalThroughMotionRef.current = false;
+      if (epoch === interactionRef.current && activeKeyRef.current === key && (!viewportMoving() || allowMoving) && area.isConnected && area.clientHeight > 0 && stuckRef.current && !readerActive() && atLatestWindow()) {
         applySnap(area);
         publish(area, 0);
       }
@@ -248,6 +327,7 @@ export function useChatAreaStick(
     cancelJumpRef.current = null;
     jumpingRef.current = true;
     stuckRef.current = true;
+    syncOverflowAnchor(area);
     const cancel = animateJumpToLatest(
       area,
       () => {
@@ -255,6 +335,7 @@ export function useChatAreaStick(
         cancelJumpRef.current = null;
         jumpingRef.current = false;
         stuckRef.current = true;
+        syncOverflowAnchor(area);
         scrollTopRef.current = area.scrollTop;
         publish(area);
       },
@@ -267,7 +348,7 @@ export function useChatAreaStick(
       },
     );
     if (jumpingRef.current) cancelJumpRef.current = cancel;
-  }, [columnOf, publish, releaseHold, syncTurnStage]);
+  }, [columnOf, publish, releaseHold, syncOverflowAnchor, syncTurnStage]);
 
   const stopJump = useCallback(() => {
     const cancel = cancelJumpRef.current;
@@ -296,6 +377,7 @@ export function useChatAreaStick(
     const area = areaRef ? areaRef.current : document.getElementById("chatArea");
     const msgs = columnRef ? columnRef.current : document.getElementById("chatMessages");
     if (!area || !msgs) return;
+    syncOverflowAnchor(area);
 
     // The composer floats over the transcript and its height never moves
     // the text. A taller composer grows the column's reserve (its bottom
@@ -340,7 +422,35 @@ export function useChatAreaStick(
       if (need > own + 0.5) msgs.style.setProperty(COMPOSER_HOLD_VAR, `${Math.ceil(need)}px`);
       else heldRef.current = false;
     };
+    pinUsers += 1;
+    let disposed = false;
+    let pendingLivePin: { target: number; scrollHeight: number } | null = null;
+    const flushLivePin = () => {
+      const pin = pendingLivePin;
+      pendingLivePin = null;
+      if (
+        disposed
+        || !pin
+        || !area.isConnected
+        || !stuckRef.current
+        || readerActive()
+        || !atLatestWindow()
+        || heldRef.current
+        || jumpingRef.current
+        || turnStageActiveRef.current
+      ) return;
+      if (pin.target !== scrollTopRef.current) {
+        markProgrammatic();
+        area.scrollTop = pin.scrollHeight;
+        scrollTopRef.current = pin.target;
+      }
+    };
+    const cancelLivePin = () => {
+      pendingLivePin = null;
+      cancelQueuedLivePin(flushLivePin);
+    };
     const cancelPending = () => {
+      cancelLivePin();
       cancelPendingSnap();
       const op = opRef.current;
       interactionRef.current += 1;
@@ -351,6 +461,7 @@ export function useChatAreaStick(
       if (jumpingRef.current) {
         stopJump();
         stuckRef.current = false;
+        syncOverflowAnchor(area);
       }
       if (op && op.generation > 0) {
         settleTakeLatest(op.sessionId, op.scrollerKey, op.generation);
@@ -362,24 +473,30 @@ export function useChatAreaStick(
     };
 
     let dirtyWhileMoving = false;
-    const moving = () => railsMoving() || canvasPanesMoving();
+    let lastScrollClientWidth = 0;
 
     const onScroll = () => {
-      // Width changes during a sidebar drag or collapse/expand re-wrap text
-      // and fire synthetic scroll events before layout is clean; reading
-      // scrollHeight/getComputedStyle(paddingBottom) here forced 14-32ms of
-      // synchronous layouts mid-motion (traced). Defer to one clean settle
-      // pass unless the reader is scrolling.
-      if ((moving() || pendingArrivalSnapRef.current) && !pointerArmedRef.current && !readerActive()) {
-        if (moving()) dirtyWhileMoving = true;
+      // Width changes during a sidebar drag, canvas transition, or window
+      // resize re-wrap text and fire synthetic scroll events before layout is
+      // clean; reading scrollHeight/getComputedStyle(paddingBottom) here forced
+      // 14-32ms of synchronous layouts mid-motion (traced). Defer to one clean
+      // post-paint settle pass unless the reader is scrolling.
+      if ((viewportMoving() || pendingArrivalSnapRef.current) && !pointerArmedRef.current && !readerActive()) {
+        if (viewportMoving()) dirtyWhileMoving = true;
         return;
       }
       if (area.clientHeight <= 0) return;
+      const widthNow = area.clientWidth;
+      // Width-induced reflow (e.g. widening a pane clamps scrollTop downward)
+      // must never be misclassified as the reader scrolling upward.
+      const widthChanged = lastScrollClientWidth > 0 && widthNow > 0 && widthNow !== lastScrollClientWidth;
+      if (widthNow > 0) lastScrollClientWidth = widthNow;
       const programmatic = programmaticRef.current;
       if (pointerArmedRef.current && !programmatic) {
         cancelPending();
       }
       const movedUp = !programmatic
+        && !(widthChanged && !readerActive())
         && scrolledAwayFromLatest(scrollTopRef.current, area.scrollTop);
       // A view taken up to a message (rail, search hit, parent return) is
       // not pulled back by the late snap of an earlier placement.
@@ -407,6 +524,8 @@ export function useChatAreaStick(
     const follow = () => {
       typesetMath(msgs);
       if (area.clientHeight <= 0) return;
+      const settledWidth = area.clientWidth;
+      if (settledWidth > 0) lastScrollClientWidth = settledWidth;
       const op = opRef.current;
       if (jumpingRef.current) {
         publish(area);
@@ -497,28 +616,86 @@ export function useChatAreaStick(
     // waiting for its first resize snaps either way.
     let contentSize = "";
     let areaSize = "";
+    let lastAreaHeight = 0;
+    let lastMsgsHeight = 0;
+    const scheduleLivePin = (target: number, scrollHeight: number) => {
+      pendingLivePin = { target, scrollHeight };
+      const lastChild = msgs.lastElementChild;
+      const sentinel = lastChild && lastChild !== msgs && "style" in lastChild
+        ? (lastChild as HTMLElement)
+        : null;
+      queueLivePin(flushLivePin, sentinel);
+    };
     const ro = new ResizeObserver((entries) => {
-      if (moving()) {
+      if (viewportMoving()) {
+        let hasSize = false;
+        let areaHeightChanged = false;
+        let msgsHeightChanged = false;
         for (const entry of entries ?? []) {
           if (entry.target === area) {
             const box = entry.borderBoxSize?.[0];
             const w = typeof box?.inlineSize === "number" ? Math.round(box.inlineSize) : entry.contentRect.width;
             const h = typeof box?.blockSize === "number" ? Math.round(box.blockSize) : entry.contentRect.height;
+            if (h > 0) {
+              hasSize = true;
+              if (h !== lastAreaHeight) {
+                areaHeightChanged = true;
+                lastAreaHeight = h;
+              }
+            }
+            if (w > 0 && lastScrollClientWidth === 0) lastScrollClientWidth = w;
             areaSize = `${w}x${h}`;
           } else if (entry.target === msgs) {
-            contentSize = `${entry.contentRect.width}x${entry.contentRect.height}`;
+            const box = entry.borderBoxSize?.[0];
+            const h = typeof box?.blockSize === "number" ? Math.round(box.blockSize) : entry.contentRect.height;
+            if (h > 0) {
+              hasSize = true;
+              if (h !== lastMsgsHeight) {
+                msgsHeightChanged = true;
+                lastMsgsHeight = h;
+              }
+            }
+            contentSize = `${entry.contentRect.width}x${h}`;
           }
         }
-        // Do not read clientHeight/scrollHeight or write scrollTop inside the
-        // ResizeObserver batch during rail/canvas moves: an earlier observer
-        // (e.g. sidebar column switch) may have just mutated DOM and made the
-        // page layout dirty (forcing 20-28ms synchronous layouts). CSS
-        // `[data-width-settling] { overflow-anchor: auto }` holds the view
-        // steadily mid-flight, and `onMotionEnd -> follow()` snaps cleanly on
-        // settle.
+        // When a newly arriving conversation mounts/swaps into `#chatArea`
+        // during an already-active canvas transition (e.g. closing the left
+        // split pane so the right peer chat moves into the lone chat shell),
+        // snap to latest once on the pre-paint ResizeObserver so Frame 0
+        // shows the bottom of the surviving chat rather than `scrollTop = 0`.
+        if (pendingArrivalThroughMotionRef.current && hasSize) {
+          cancelLivePin();
+          cancelPendingSnap();
+          if (area.clientHeight > 0 && stuckRef.current && !readerActive() && atLatestWindow()) {
+            applySnap(area);
+            publish(area, 0);
+          }
+        } else if (
+          (msgsHeightChanged || areaHeightChanged)
+          && stuckRef.current
+          && !readerActive()
+          && atLatestWindow()
+          && !heldRef.current
+          && !jumpingRef.current
+          && !turnStageActiveRef.current
+          && lastAreaHeight > 0
+          && lastMsgsHeight > lastAreaHeight
+        ) {
+          // Live bottom-pin during width narrowing / viewport motion without
+          // reading `scrollHeight`/`clientHeight`/`getComputedStyle` or writing
+          // `scrollTop` synchronously inside the ResizeObserver turn.
+          const nextTarget = Math.max(0, Math.ceil(lastMsgsHeight - lastAreaHeight));
+          if (nextTarget !== scrollTopRef.current) {
+            scheduleLivePin(nextTarget, Math.ceil(lastMsgsHeight));
+          }
+        }
+        // Keep `dirtyWhileMoving = true` so `onViewportMotionSettle -> follow()`
+        // performs one clean post-settle verification once `data-width-settling`
+        // clears and off-screen rows finish re-wrapping.
         dirtyWhileMoving = true;
         return;
       }
+      cancelLivePin();
       let reserveOnly = true;
       let column = false;
       for (const entry of entries ?? []) {
@@ -527,11 +704,16 @@ export function useChatAreaStick(
           const w = typeof box?.inlineSize === "number" ? Math.round(box.inlineSize) : area.clientWidth;
           const h = typeof box?.blockSize === "number" ? Math.round(box.blockSize) : area.clientHeight;
           if (h <= 0) return;
+          lastAreaHeight = h;
+          if (w > 0 && lastScrollClientWidth === 0) lastScrollClientWidth = w;
           const size = `${w}x${h}`;
           if (size !== areaSize) { areaSize = size; reserveOnly = false; }
         } else if (entry.target === msgs) {
           column = true;
-          const size = `${entry.contentRect.width}x${entry.contentRect.height}`;
+          const box = entry.borderBoxSize?.[0];
+          const h = typeof box?.blockSize === "number" ? Math.round(box.blockSize) : entry.contentRect.height;
+          if (h > 0) lastMsgsHeight = h;
+          const size = `${entry.contentRect.width}x${h}`;
           if (size !== contentSize) { contentSize = size; reserveOnly = false; }
         }
       }
@@ -542,21 +724,22 @@ export function useChatAreaStick(
       if (column && reserveOnly && !sendWaiting && !jumpingRef.current && !turnStageActiveRef.current && area.clientHeight > 0) keepPlace();
       else follow();
     });
-    const onMotionEnd = () => {
-      if (moving() || !dirtyWhileMoving) return;
+    const offSettle = onViewportMotionSettle(() => {
+      cancelLivePin();
+      if (!dirtyWhileMoving) return;
       dirtyWhileMoving = false;
       follow();
-    };
-    const offRail = onRailMotionChange(onMotionEnd);
-    const offCanvas = onCanvasMotionChange(onMotionEnd);
+    });
     ro.observe(msgs, { box: "border-box" });
     // The area too: a window made only shorter changes its clientHeight
     // but neither the column's box nor scrollTop, so nothing else would
     // follow the latest and it would slide under the composer.
     ro.observe(area, { box: "border-box" });
     return () => {
-      offRail();
-      offCanvas();
+      disposed = true;
+      cancelLivePin();
+      releasePinBatch();
+      offSettle();
       // A new key's layout effect may already own a follow operation. Old
       // listener cleanup must not cancel that incoming viewport operation.
       if (activeKeyRef.current === chatKey) {
@@ -579,8 +762,9 @@ export function useChatAreaStick(
       heldRef.current = false;
       clearTurnStage(msgs);
       msgs.style.removeProperty(COMPOSER_HOLD_VAR);
+      area.style.removeProperty("overflow-anchor");
     };
-  }, [paintRows, chatKey, sessionId, areaRef, columnRef, applySnap, atLatestWindow, cancelPendingSnap, clearTurnStage, markProgrammatic, opCurrent, publish, readerActive, setApplied, stopJump, syncTurnStage]);
+  }, [paintRows, chatKey, sessionId, areaRef, columnRef, applySnap, atLatestWindow, cancelPendingSnap, clearTurnStage, markProgrammatic, opCurrent, publish, readerActive, setApplied, stopJump, syncOverflowAnchor, syncTurnStage]);
 
   useLayoutEffect(() => {
     const area = areaRef ? areaRef.current : document.getElementById("chatArea");
@@ -644,6 +828,7 @@ export function useChatAreaStick(
     if (arriving) {
       clearTurnStage();
       stuckRef.current = true;
+      syncOverflowAnchor(area);
       setDetached(false);
       setShowJump(false);
     }
@@ -701,12 +886,14 @@ export function useChatAreaStick(
       if (needsLatest) setFollowLock(chatKey, true);
       if (alreadyAwaiting || (jumpOwnsThisNote && !jumpingRef.current)) {
         stuckRef.current = false;
+        syncOverflowAnchor(area);
         setDetached(true);
       } else if (jumpOwnsThisNote) {
         // Jump animation owns this note; hide only after verified settle.
       } else if (needsLatest) {
         const effectGen = ++effectGenRef.current;
         stuckRef.current = false;
+        syncOverflowAnchor(area);
         setDetached(true);
         opRef.current = {
           sessionId: sid,
@@ -754,6 +941,7 @@ export function useChatAreaStick(
             return;
           }
           stuckRef.current = true;
+          syncOverflowAnchor(live);
           if (isUserSend) startSendGlide(live, epoch);
           else applySnap(live);
           setApplied(chatKey, note.generation);
@@ -774,8 +962,9 @@ export function useChatAreaStick(
         })();
       } else {
         stuckRef.current = true;
+        syncOverflowAnchor(area);
         if (isUserSend) startSendGlide(area, epoch);
-        else scheduleArrivalSnap(area);
+        else scheduleArrivalSnap(area, arriving && viewportMoving());
         setApplied(chatKey, note.generation);
         settleTakeLatest(sid, chatKey, note.generation);
         setFollowLock(chatKey, false);
@@ -825,7 +1014,7 @@ export function useChatAreaStick(
         publish(area, rem);
       }
     }
-  }, [chatKey, newTurnSeed, paintRows, hasNewer, historyLoading, sessionId, areaRef, noteTick, applySnap, appliedOf, atLatestWindow, cancelPendingSnap, clearTurnStage, opCurrent, publish, readerActive, scheduleArrivalSnap, setApplied, startSendGlide, stopJump, syncTurnStage]);
+  }, [chatKey, newTurnSeed, paintRows, hasNewer, historyLoading, sessionId, areaRef, noteTick, applySnap, appliedOf, atLatestWindow, cancelPendingSnap, clearTurnStage, opCurrent, publish, readerActive, scheduleArrivalSnap, setApplied, startSendGlide, stopJump, syncOverflowAnchor, syncTurnStage]);
 
   useEffect(() => {
     if (areaRef) return;
@@ -841,6 +1030,7 @@ export function useChatAreaStick(
       op.welcomeArmed = false;
       applySnap(area);
       stuckRef.current = true;
+      syncOverflowAnchor(area);
       setDetached(false);
       setShowJump(false);
     };
@@ -850,7 +1040,7 @@ export function useChatAreaStick(
     const observer = new MutationObserver(tryWelcome);
     observer.observe(mount, { childList: true });
     return () => observer.disconnect();
-  }, [welcomeVisible, areaRef, applySnap, atLatestWindow, opCurrent]);
+  }, [welcomeVisible, areaRef, applySnap, atLatestWindow, opCurrent, syncOverflowAnchor]);
 
   const jumpToLatest = useCallback(async () => {
     if (pendingJumpRef.current) return;
@@ -892,6 +1082,7 @@ export function useChatAreaStick(
       cancelJumpRef.current?.();
       jumpingRef.current = true;
       stuckRef.current = true;
+      syncOverflowAnchor(area);
       const generation = sid && key ? (peekTakeLatest(sid, key)?.generation ?? 0) : 0;
       opRef.current = key && sid
         ? {
@@ -913,6 +1104,7 @@ export function useChatAreaStick(
           cancelJumpRef.current = null;
           jumpingRef.current = false;
           stuckRef.current = true;
+          syncOverflowAnchor(area);
           setDetached(false);
           setShowJump(false);
           if (sid && key) {
@@ -930,7 +1122,7 @@ export function useChatAreaStick(
     } finally {
       if (isCurrent()) pendingJumpRef.current = false;
     }
-  }, [sessionId, areaRef, setApplied, releaseHold]);
+  }, [sessionId, areaRef, setApplied, releaseHold, syncOverflowAnchor]);
 
   // `detached`: the view no longer follows the latest. `showJump`: the
   // reader is far enough above it for the button.

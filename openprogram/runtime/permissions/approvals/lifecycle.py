@@ -158,13 +158,13 @@ def spawn_permission_snapshot(store, parent, child):
     dirs = values.get("additional_working_dirs")
     if isinstance(dirs, list) and dirs:
         snapshot["additional_working_dirs"] = [str(path) for path in dirs]
-    enabled = _caller_sandbox(values, parent.session_id)
+    enabled = caller_sandbox(values, parent.session_id)
     if isinstance(enabled, bool):
         snapshot["sandbox_enabled"] = enabled
     return snapshot
 
 
-def _caller_sandbox(values, session_id):
+def caller_sandbox(values, session_id):
     """The Sandbox the caller's stored turn ``values`` run with, or ``None`` (the global default).
 
     A turn that left it to its project (``None``) is resolved here, against

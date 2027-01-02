@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import sqlite3
+import stat
 import struct
 
 import httpx
@@ -75,6 +78,38 @@ def test_only_the_subscribing_phone_can_read_the_notice_and_it_names_no_conversa
     assert request.headers["Content-Encoding"] == "aes128gcm" and request.headers["Urgency"] == "high"
     assert request.headers["Authorization"].startswith("vapid t=") and f"k={web_push.public_key()}" in request.headers["Authorization"]
     assert phone.read(request.content) == {"title": "OpenProgram", "body": "有对话在等你", "url": "/s/abc", "tag": "attention:abc"}
+
+
+def test_a_pairing_request_goes_by_the_switch_for_what_needs_the_owner(posts):
+    sent, _ = posts
+    phone = Phone()
+    web_push.save_subscription(phone.subscription(), device_id=None, lang="en", categories=["replies"])
+    assert not web_push.takes("pairing")
+    web_push.save_subscription(phone.subscription(), device_id=None, lang="en", categories=["attention"])
+    assert web_push.send("pairing", tag="pairing:telegram:a1:999:1") == 1
+    assert phone.read(sent[0].content)["body"] == "Someone in a chat app asks to reach your Agent"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_only_the_owner_reads_the_subscriptions_also_of_a_database_made_before(state):
+    folder = state / "web_push"
+    folder.mkdir()
+    before = sqlite3.connect(folder / "web_push.db")
+    before.execute("PRAGMA journal_mode=WAL")
+    before.execute("CREATE TABLE kept (x)")
+    files = [folder / f"web_push.db{suffix}" for suffix in ("", "-wal", "-shm")]
+    for file in files:
+        file.chmod(0o644)
+    web_push.save_subscription(Phone().subscription(), device_id=None, lang="en", categories=None)
+    assert [stat.S_IMODE(file.stat().st_mode) for file in files] == [0o600] * 3
+    before.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_a_new_subscription_database_is_the_owners_only(state):
+    web_push.save_subscription(Phone().subscription(), device_id=None, lang="en", categories=None)
+    modes = {file.name: stat.S_IMODE(file.stat().st_mode) for file in (state / "web_push").iterdir()}
+    assert modes == dict.fromkeys(("web_push.db", "web_push.db-wal", "web_push.db-shm"), 0o600)
 
 
 def test_the_vapid_token_is_signed_by_this_computers_key_for_the_push_service(posts):

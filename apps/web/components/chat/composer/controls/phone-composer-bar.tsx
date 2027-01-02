@@ -42,7 +42,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { navigate } from "@/lib/nav/navigate";
 import { SolarIcon } from "@/components/solar-icons";
-import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
+import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedInChat, listedModel, unavailable } from "@/lib/models/harnesses";
 import { toggleCompare } from "@/lib/chat/compare/compare-state";
 import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question-state";
 import { useScopedSessionId, useSessionScope } from "@/lib/session-store/session-scope";
@@ -385,7 +385,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
           value={harness.harness ?? OPENPROGRAM_HARNESS}
           groups={[{ options: [
             { value: OPENPROGRAM_HARNESS, label: "OpenProgram" },
-            ...(harness.harnesses ?? []).map((h) => ({
+            ...(harness.harnesses ?? []).filter((h) => listedInChat(h, harness.harness)).map((h) => ({
               value: h.id,
               label: [h.label, harnessNote(h, text)].filter(Boolean).join(" · "),
               disabled: !!unavailable(h) && !canSetUp(h) && !canEdit(h),

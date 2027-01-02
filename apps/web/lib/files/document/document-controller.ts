@@ -31,6 +31,16 @@ export function canDownloadDisk(state: DocumentControllerState): boolean {
   return Boolean(state.snapshot || (state.status === "error" && state.error instanceof OversizedProjectFile));
 }
 export type DocumentListener = (state: DocumentControllerState) => void;
+const richEditorListeners = new Set<() => void>();
+function notifyRichEditorsChanged(): void {
+  for (const listener of richEditorListeners) {
+    try { listener(); } catch { /* Listener isolation. */ }
+  }
+}
+export function subscribeRichEditors(listener: () => void): () => void {
+  richEditorListeners.add(listener);
+  return () => { richEditorListeners.delete(listener); };
+}
 const renames = new Set<{ projectId: string; paths: string[] }>();
 function matchesRename(identity: DocumentIdentity, rename: { projectId: string; paths: string[] }): boolean {
   return identity.kind === "project" && identity.projectId === rename.projectId &&
@@ -297,12 +307,24 @@ export class DocumentController {
     this.richGeneration = generation;
     this.richLeaseRevoked = false;
     this.richDirty = Boolean(editor.getState?.().dirty);
+    notifyRichEditorsChanged();
+    if (typeof editor.invokePlugin === "function" && typeof window !== "undefined") {
+      void import("@/lib/documents/office-live-commands").then((mod) => {
+        mod.installOfficeLiveCommandBridge();
+        mod.syncLiveOfficeEditors();
+      }).catch(() => undefined);
+    }
     return () => {
       if (this.richEditor !== editor) return;
       this.richEditor = null;
       this.richDirty = false;
+      notifyRichEditorsChanged();
       this.release();
     };
+  }
+  /** The currently attached rich document editor, if any. */
+  getRichEditor(): RichDocumentEditor | null {
+    return this.richLeaseRevoked ? null : this.richEditor;
   }
   markRichEditorDirty(dirty: boolean, editor?: RichDocumentEditor): void {
     if (editor && editor !== this.richEditor) return;
@@ -349,6 +371,7 @@ export class DocumentController {
     try {
       await editor.destroy();
       if (this.richEditor === editor) this.richEditor = null;
+      notifyRichEditorsChanged();
     } catch (error) {
       if (this.richEditor !== editor) this.richEditor = editor;
       throw error;
@@ -702,6 +725,7 @@ export class DocumentController {
         if (editor) {
           await editor.destroy();
           if (this.richEditor === editor) this.richEditor = null;
+          notifyRichEditorsChanged();
         }
       } catch (error) {
         this.closeRequested = false;

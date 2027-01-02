@@ -150,7 +150,8 @@ function labeledButton(host, label) {
 function assertIconButton(button, label) {
   assert.ok(button, `missing button for ${label}`);
   assert.equal(button.getAttribute("aria-label"), label);
-  assert.equal(button.getAttribute("title"), label);
+  assert.equal(button.hasAttribute("title"), false, `${label} must use HoverTip instead of native title=`);
+  assert.ok(button.hasAttribute("data-state"), `${label} must be wrapped in HoverTip`);
   assert.ok(button.querySelector("svg"), `${label} must render an icon, not wrapping text`);
   for (const longLabel of LONG_LABELS) {
     assert.equal(button.textContent.includes(longLabel), false, `${label} must not wrap ${JSON.stringify(longLabel)} as button text`);
@@ -236,7 +237,7 @@ await build({
 });
 const { BrowserMenu, showBookmarksBar, setShowBookmarksBar, consumeBrowserImportRequest } = await import(pathToFileURL(menuBundle));
 
-test("compact control buttons keep takeover labels on title and aria-label instead of wrapping text", async () => {
+test("compact control buttons keep takeover labels on HoverTip and aria-label instead of wrapping text", async () => {
   await mounted(host => {
     assert.equal(host.firstElementChild?.getAttribute("data-compact"), "true");
     assertIconButton(labeledButton(host, "Show actions"), "Show actions");

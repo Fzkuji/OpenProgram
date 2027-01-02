@@ -620,8 +620,9 @@ _NO_SNAPSHOT = {
     "no_git": ("Snapshots need Git, and none was found on this computer.", "快照需要 Git，但这台电脑上没有找到。"),
     "disk_full": ("Snapshots need free disk space of twice the project's size.", "快照需要项目两倍大小的磁盘剩余空间，现在不够。"),
     "no_folder": ("The project folder could not be read for a snapshot.", "无法读取项目文件夹，没有建立快照。"),
-    "off": ("Snapshots are switched off (openprogram config set execution.file_snapshots snapshots).",
-            "快照已关闭（用 openprogram config set execution.file_snapshots snapshots 打开）。"),
+    "off": ("Small files are scanned instead of taking snapshots "
+            "(openprogram config set execution.file_snapshots snapshots takes them again).",
+            "按设置只扫描小文件，不建立快照（用 openprogram config set execution.file_snapshots snapshots 恢复快照）。"),
     "home": ("This conversation has no project, so its folder gets no snapshots.", "这个对话没有项目，所以它的文件夹没有快照。"),
     "first_copy": ("The first snapshot of this project was not complete yet.", "当时这个项目的第一份快照还没有完成。"),
 }

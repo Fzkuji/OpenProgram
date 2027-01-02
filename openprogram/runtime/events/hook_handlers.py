@@ -4,7 +4,7 @@ A hook entry, in ``config.json``'s ``hooks`` or a plugin's hooks, names its
 ``type`` as Claude Code's do (``command`` is the default and runs through
 ``shell_hooks.py``):
 
-* ``{"type": "http", "url": "...", "headers": {...}, "timeout": 30}`` posts
+* ``{"type": "http", "url": "...", "headers": {...}, "timeout": 60}`` posts
   the event as JSON to ``url``. On a gate event the reply decides: a JSON
   body with ``"decision": "block"`` (Claude Code's ``hookSpecificOutput.
   permissionDecision: "deny"`` too) or the status 403 denies, with
@@ -12,7 +12,7 @@ A hook entry, in ``config.json``'s ``hooks`` or a plugin's hooks, names its
   notify event the request runs in the background and the reply is ignored.
   A header value may name an environment variable as ``$NAME`` or
   ``${NAME}``, so a token stays out of the file.
-* ``{"type": "prompt", "prompt": "...", "timeout": 30}`` asks the background
+* ``{"type": "prompt", "prompt": "...", "timeout": 60}`` asks the background
   model (the last one used) to judge a gate event: ``$ARGUMENTS`` in the
   prompt stands for the event as JSON, which is appended when the prompt
   does not name it. The model answers ``{"ok": true}`` or ``{"ok": false,
@@ -27,7 +27,8 @@ A hook entry, in ``config.json``'s ``hooks`` or a plugin's hooks, names its
 
 A hook that cannot run, times out or answers something unreadable allows the
 action, with a warning in the log. With ``"fail_closed": true`` it refuses the
-action, except on an event of ``registry.CONTINUES``.
+action, except on an event of ``registry.CONTINUES``. On ``session.context`` a
+refusal is only logged, this one too.
 """
 from __future__ import annotations
 
@@ -47,7 +48,7 @@ from typing import Any, Callable
 _log = logging.getLogger(__name__)
 
 TYPES = ("command", "http", "prompt", "agent")
-DEFAULT_TIMEOUT_S = 30.0
+DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_AGENT_TIMEOUT_S = 60.0
 DEFAULT_AGENT_MAX_TURNS = 5
 MIN_AGENT_MAX_TURNS = 1

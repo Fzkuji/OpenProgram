@@ -254,8 +254,8 @@ test("SHL2-03, 05, 07, 08, 10, 12, 14, 15, 16, 17 structural contracts", () => {
 
   // SHL2-17: UpdateBadge localization + wide sidebar Abilities context-menu refresh.
   const badge = read("components/sidebar/update-badge.tsx");
-  assert.match(badge, /text\("Wait",\s*"等待"\)/);
-  assert.match(badge, /text\("New",\s*"新版本"\)/);
+  assert.match(badge, /text\("Update available",\s*"有可用更新"\)/);
+  assert.match(badge, /text\("Ready to update",\s*"更新已就绪"\)/);
   const primaryNav = read("components/sidebar/sidebar-primary-nav.tsx");
   assert.match(primaryNav, /<ContextMenu>/);
 });

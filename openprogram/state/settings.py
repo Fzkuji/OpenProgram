@@ -2068,29 +2068,34 @@ SETTINGS: list[SettingSpec] = [
         label="Event hook commands", widget="json", label_zh="事件钩子命令",
         apply=APPLY_LIVE, default={},
         validate=_validate_hooks,
-        help='Shell commands subscribed to bus events, as {"<event>": '
-             '[{"command": "...", "timeout": 60}]}. An entry may add '
+        help='What runs at an event of a conversation, as {"<event>": '
+             '[{"command": "...", "timeout": 60}]}. Instead of a command an entry may have '
+             '"type": "http" with a "url", "prompt" with a "prompt" a model decides by, or "agent" '
+             'with a "prompt" a read-only sub-agent checks. An entry may add '
              '"matcher": "Bash|Edit" to run for these tools only, '
              '"shell": "bash" (the default) or "powershell", or "args": '
              '[...] to run the command directly without a shell, "if": "Bash(git *)" '
              'to narrow it to the calls a permission rule names, or "enabled": false '
              "to keep it without running it. The event arrives as "
              "JSON on the command's stdin. Gate events (tool.before, "
-             "tool.finished, turn.before, turn.stop) follow the Claude Code hooks "
+             "tool.finished, permission.request, turn.before, turn.stop) follow the Claude Code hooks "
              "exit-code protocol: "
              "exit 0 allows, exit 2 denies with stderr as the reason, any "
-             "other exit code is ignored (fail-open). Notify events "
-             "(turn.start, turn.end, session.start, goal.update) run the "
+             'other exit code is ignored (fail-open) unless the entry has "fail_closed": true. Notify events '
+             "(turn.failed, file.changed, session.end, worktree.created) run the "
              "command in the background and ignore the exit code. Timeout "
-             "defaults to 60 seconds per command. A change applies within "
-             "seconds.",
-        help_zh='订阅事件的 Shell 命令，写作 {"<事件>": [{"command": "...", "timeout": 60}]}。'
+             "defaults to 60 seconds. A change applies within "
+             "seconds. A project's own hooks are in its .openprogram/hooks.json, which runs once you trust it.",
+        help_zh='在对话的事件发生时运行的内容，写作 {"<事件>": [{"command": "...", "timeout": 60}]}。'
+                '每项也可以不写命令，改用 "type": "http" 和 "url"，"prompt" 和由模型判断的规则 "prompt"，'
+                '或 "agent" 和由只读子 Agent 检查的 "prompt"。'
                 '每项可以加上 "matcher": "Bash|Edit"（只对这些工具运行）、"shell": "bash"（默认）或 "powershell"，'
                 '用 "args": [...] 不经 shell 直接运行，用 "if": "Bash(git *)" 限定为权限规则所指的调用，'
                 '或用 "enabled": false 保留但不运行。事件以 JSON 从命令的标准输入传入。'
-                "可拦截的事件（tool.before、tool.finished、turn.before、turn.stop）按退出码决定：0 放行；2 拒绝，标准错误的内容作为理由；"
-                "其他退出码不影响执行。其余事件（turn.start、turn.end、session.start、goal.update）在后台运行命令，"
-                "不看退出码。每条命令默认最长 60 秒。修改在几秒内生效。",
+                "可拦截的事件（tool.before、tool.finished、permission.request、turn.before、turn.stop）按退出码决定：0 放行；2 拒绝，标准错误的内容作为理由；"
+                '其他退出码不影响执行，除非该项写了 "fail_closed": true。'
+                "其余事件（turn.failed、file.changed、session.end、worktree.created）在后台运行命令，"
+                "不看退出码。默认最长 60 秒。修改在几秒内生效。项目自己的 hook 写在 .openprogram/hooks.json 中，在你信任它之后运行。",
     ),
     SettingSpec(
         key="tools.default_permission_mode", path=("tools", "default_permission_mode"),
@@ -2186,10 +2191,12 @@ SETTINGS: list[SettingSpec] = [
         key="tools.review_new_folders", path=("tools", "review_new_folders"),
         group="Security", label="Review the files of new folders", widget="toggle", apply=APPLY_LIVE,
         label_zh="查看新文件夹中的文件", default=False,
-        help="Off by default: workspace files (AGENTS.md, skills, slash commands, agents, hooks and MCP servers) "
-             "take effect at once in every folder without review. Turn on to hold newly opened or changed "
+        help="Off by default: workspace files (AGENTS.md, skills, slash commands, agents, and the hooks and MCP servers "
+             "of outside agents) take effect at once in every folder without review; only OpenProgram's own hooks of a "
+             "project (.openprogram/hooks.json) wait for your answer. Turn on to hold newly opened or changed "
              "folder files until you review and trust them.",
-        help_zh="默认关闭：工作区文件（AGENTS.md、技能、斜杠命令、Agent、hook 和 MCP 服务器）在每个文件夹中立即生效，不经审查。"
+        help_zh="默认关闭：工作区文件（AGENTS.md、技能、斜杠命令、Agent，以及外部 Agent 的 hook 和 MCP 服务器）在每个文件夹中立即生效，不经审查；"
+                "只有项目中 OpenProgram 自己的 hook（.openprogram/hooks.json）等待你的确认。"
                 "开启后，首次打开或发生改动的文件夹文件会先暂停生效，等你查看并信任后再启用。",
     ),
     SettingSpec(
@@ -2865,7 +2872,7 @@ def openai_responses_compact_mode() -> str:
 
 def set_setting(key: str, value: Any) -> dict:
     """Validate + persist one setting. Returns ``{applied, value[, note]}``
-    on success or ``{error}`` on failure, in the language of whoever set it. ``applied`` is ``"live"`` or
+    (``{applied, set[, note]}`` for a secret, whose value is not sent back) on success or ``{error}`` on failure, in the language of whoever set it. ``applied`` is ``"live"`` or
     ``"next_start"``. Routes through the existing typed writer when one
     exists (``ui.*`` → ``set_ui_ports``), else a guarded dot-path write.
     """
@@ -3009,6 +3016,6 @@ def set_setting(key: str, value: Any) -> dict:
         user_config.update_config(lambda cfg: _set_at(cfg, spec.path, coerced))
     setting_rules.after_write(spec.key, coerced)
 
-    result: dict = {"applied": spec.apply, "value": coerced}
-
-    return result
+    if spec.secret:
+        return {"applied": spec.apply, "set": bool(coerced)}
+    return {"applied": spec.apply, "value": coerced}

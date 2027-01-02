@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { chooseMicrophone, useMicrophoneChoice } from "@/lib/voice/microphone-choice";
 import { microphoneErrorText } from "@/lib/voice/microphone-error";
 import { VoiceRecorder } from "@/lib/voice/recorder";
-import { recognizerProblem, transcribePhrase, type VoiceStatus } from "@/lib/voice/speech-service";
+import { recognizerProblem, transcribePhrase, unapprovedServices, type VoiceStatus } from "@/lib/voice/speech-service";
 import { SettingsRow } from "../settings-ui";
 import { SettingsDropdown } from "./general-section";
 
@@ -84,6 +84,15 @@ export function MicrophoneSetting({ status }: { status: VoiceStatus }) {
         const problem = recognizerProblem(status, text);
         if (problem) return fail(text(`The microphone works. ${problem.message}`, `麦克风正常。${problem.message}`));
         setPhase("finishing");
+        const unapproved = unapprovedServices(status, status.resolved_engine);
+        if (unapproved.length) {
+          const allowed = await (await import("@/lib/voice/cloud-consent")).askForCloud(unapproved, text);
+          if (recorder.current !== mine) return;
+          if (!allowed) {
+            end();
+            return setOutcome({ message: text("The microphone works. What you said was not sent.", "麦克风正常。你说的话没有发送。"), failed: false });
+          }
+        }
         try {
           const said = await transcribePhrase(wav, text);
           if (recorder.current !== mine) return;

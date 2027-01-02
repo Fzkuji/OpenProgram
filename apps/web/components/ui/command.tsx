@@ -59,7 +59,7 @@ function CommandDialog({
       <DialogContent
         data-command-dialog=""
         className={cn(
-          "top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 shadow-(--popover-shadow) transition-shadow hover:shadow-(--popover-shadow-hover) ring-(color:--popover-ring)",
+          "top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 shadow-(--popover-shadow) ring-(color:--popover-ring)",
           className
         )}
         showCloseButton={showCloseButton}

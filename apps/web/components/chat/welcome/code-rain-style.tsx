@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef } from "react";
 
-import { CODE_RAIN_FONT, codeRainPalette, fillMirrored, mirror, randomGlyph } from "@/lib/chat/code-rain";
+import { CODE_RAIN_FONT, codeRainPalette, fillMirrored, mirror, randomGlyph, swapChance } from "@/lib/chat/code-rain";
 import { useWelcomeBackdropPref } from "@/lib/prefs/appearance/welcome-backdrop-pref";
 
 /** Whether the code rain style is on. */
@@ -42,8 +42,9 @@ export function CodeRainIcon({ size = 18, className = "" }: { size?: number; cla
     const draw = (now: number) => {
       raf = 0;
       if (document.hidden) return;
-      const dt = Math.min(0.1, (now - last) / 1000);
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
       last = now;
+      const swapProb = swapChance(0.04, dt);
       const pal = codeRainPalette();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
@@ -57,7 +58,7 @@ export function CodeRainIcon({ size = 18, className = "" }: { size?: number; cla
         for (let k = 0; k < tail; k++) {
           const y = Math.floor(c.head / step) * step - k * step + step / 2;
           if (y < 0 || y > size) continue;
-          if (Math.random() < 0.04) c.glyphs[k] = randomGlyph();
+          if (Math.random() < swapProb) c.glyphs[k] = randomGlyph();
           ctx.globalAlpha = k === 0 ? 1 : 1 - k / tail;
           ctx.fillStyle = k === 0 ? pal.head : pal.tail;
           fillMirrored(ctx, c.glyphs[k], c.x, y);

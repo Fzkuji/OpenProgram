@@ -2,9 +2,10 @@
 
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownWideNarrow, Check, Copy } from "lucide-react";
-import { translateText, useTranslation } from "@/lib/i18n";
+import { useTranslation, translateText } from "@/lib/i18n";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { HoverTip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Breadcrumb, BreadcrumbEllipsis, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -103,6 +104,7 @@ export function FileBreadcrumb({ root, path, absolutePath, onLocate }: { root: s
   const widthsByKeyRef = useRef(new Map<string, number[]>());
   const lastWidthRef = useRef(0);
   const keyRef = useRef(`${root}\0${path}`);
+  const pendingFitRef = useRef(false);
   const observerRef = useRef<ResizeObserver | null>(null);
   const parts = path.split("/").filter(Boolean);
   const [{ firstVisible, leadingWidth }, setLayout] = useState<{ firstVisible: number; leadingWidth?: number }>({ firstVisible: Math.max(0, parts.length - 1) });
@@ -135,12 +137,24 @@ export function FileBreadcrumb({ root, path, absolutePath, onLocate }: { root: s
   });
   useEffect(() => {
     let disposed = false;
+    const flushPendingFit = () => {
+      if (disposed || !pendingFitRef.current || viewportMoving()) return;
+      pendingFitRef.current = false;
+      const width = lastWidthRef.current || ref.current?.clientWidth || 0;
+      if (width > 0) {
+        lastWidthRef.current = width;
+        applyFit(width);
+      }
+    };
+    const stopSettle = onViewportMotionSettle(flushPendingFit);
     const observer = new ResizeObserver((entries) => {
       if (disposed || !ref.current) return;
       if (!entries?.length) {
+        if (viewportMoving()) { pendingFitRef.current = true; return; }
         const w = ref.current.clientWidth;
         if (w <= 0) return;
         lastWidthRef.current = w;
+        pendingFitRef.current = false;
         applyFit(w);
         return;
       }
@@ -158,7 +172,17 @@ export function FileBreadcrumb({ root, path, absolutePath, onLocate }: { root: s
         lastWidthRef.current = navWidth;
         if (unchanged && widthsByKeyRef.current.has(keyRef.current)) return;
       }
-      if (lastWidthRef.current > 0) applyFit(lastWidthRef.current);
+      // During rail drags/transitions or window resizes, defer DOM measurement
+      // and React truncation updates until motion settles so dragging never
+      // re-renders Radix breadcrumb menus every pixel.
+      if (viewportMoving()) {
+        pendingFitRef.current = true;
+        return;
+      }
+      if (lastWidthRef.current > 0) {
+        pendingFitRef.current = false;
+        applyFit(lastWidthRef.current);
+      }
     });
     observerRef.current = observer;
     if (ref.current) observer.observe(ref.current);
@@ -167,18 +191,27 @@ export function FileBreadcrumb({ root, path, absolutePath, onLocate }: { root: s
       void document.fonts.ready.then(() => {
         if (disposed) return;
         widthsByKeyRef.current.clear();
+        if (viewportMoving()) {
+          pendingFitRef.current = true;
+          return;
+        }
         if (measureRef.current) {
           observer.unobserve(measureRef.current);
           observer.observe(measureRef.current);
         }
       });
     }
-    return () => { disposed = true; observerRef.current = null; observer.disconnect(); };
+    return () => { disposed = true; stopSettle(); observerRef.current = null; observer.disconnect(); };
   }, []);
   useEffect(() => {
     const key = `${root}\0${path}`;
     keyRef.current = key;
+    if (viewportMoving()) {
+      pendingFitRef.current = true;
+      return;
+    }
     if (widthsByKeyRef.current.has(key) && lastWidthRef.current > 0) {
+      pendingFitRef.current = false;
       applyFit(lastWidthRef.current);
       return;
     }
@@ -186,7 +219,7 @@ export function FileBreadcrumb({ root, path, absolutePath, onLocate }: { root: s
     // entries; browsers deliver clean post-layout entries for measureRef.
     if (typeof requestAnimationFrame !== "function") {
       const w = lastWidthRef.current || ref.current?.clientWidth || 0;
-      if (w > 0) { lastWidthRef.current = w; applyFit(w); }
+      if (w > 0) { lastWidthRef.current = w; pendingFitRef.current = false; applyFit(w); }
       return;
     }
     const observer = observerRef.current;

@@ -568,6 +568,9 @@ async def _websocket_handler(ws):
         from openprogram.interfaces.server.websocket_actions.webtab import release_connection
 
         release_connection(ws)
+        office_live = sys.modules.get("openprogram.interfaces.server.websocket_actions.files.office_live")
+        if office_live is not None:
+            office_live.release_connection(ws)
         from openprogram.interfaces.server.server_runtime import private_chats
 
         private_chats.release(ws)

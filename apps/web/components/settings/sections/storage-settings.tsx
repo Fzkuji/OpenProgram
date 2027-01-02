@@ -66,8 +66,19 @@ export function StorageSettings() {
   const following = measuring !== null || busy !== null;
   useEffect(() => {
     if (!following) return;
-    const timer = window.setInterval(() => void refreshSettings(STORAGE_URL), FOLLOW_MS);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refreshSettings(STORAGE_URL);
+    };
+    const timer = window.setInterval(poll, FOLLOW_MS);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void refreshSettings(STORAGE_URL);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [following]);
 
   async function stop() {
@@ -157,9 +168,9 @@ export function StorageSettings() {
                   description={text(category.about, category.about_zh)}
                 >
                   {category.clearable || category.page ? (
-                    <div className="flex flex-wrap items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       {category.page ? (
-                        <Button asChild variant="ghost"><Link href={category.page}>{text("Manage", "管理")}</Link></Button>
+                        <Button asChild variant="elevated"><Link href={category.page}>{text("Manage", "管理")}</Link></Button>
                       ) : null}
                       {category.clearable ? (
                         <Button variant="elevated" disabled={busy !== null} onClick={() => setQuestion(category)}>

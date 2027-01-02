@@ -171,7 +171,8 @@ def list_worktrees(
     return out
 
 
-_CURRENT = object()
+#: ``find_active_for_session``: the branch the session works on now. ``None`` says there is no branch.
+CURRENT_BRANCH: Any = object()
 
 
 def current_branch_for(session_id: str) -> Optional[str]:
@@ -192,16 +193,17 @@ def current_branch_for(session_id: str) -> Optional[str]:
         return None
 
 
-def find_active_for_session(session_id: str, branch_id: Any = _CURRENT) -> Optional[Worktree]:
+def find_active_for_session(session_id: str, branch_id: Any = CURRENT_BRANCH) -> Optional[Worktree]:
     """The ACTIVE worktree a branch of the session runs in.
 
     A worktree created for one branch (``parent_branch``) serves that
     branch only; a conversation-wide one (no ``parent_branch``) serves
     every branch that has none of its own. ``branch_id`` defaults to the
-    current turn's branch, else the selected one. A worktree bound to a
+    current turn's branch, else the selected one; ``None`` finds the
+    conversation-wide one only. A worktree bound to a
     job (a sub-agent's, a self-update repair candidate) is that job's and
     never a branch's working directory, even though the session owns it."""
-    if branch_id is _CURRENT:
+    if branch_id is CURRENT_BRANCH:
         branch_id = current_branch_for(session_id)
     rows = list_worktrees(
         status_filter={WorktreeStatus.ACTIVE},
@@ -239,6 +241,7 @@ __all__ = [
     "delete_worktree",
     "list_worktrees",
     "find_active_for_session",
+    "CURRENT_BRANCH",
     "current_branch_for",
     "active_at_path",
     "find_for_job",

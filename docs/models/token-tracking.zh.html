@@ -10,7 +10,7 @@
 <tr><th scope="row"><code translate="no">cache_read</code></th><td>由提示词缓存提供</td></tr>
 <tr><th scope="row"><code translate="no">cache_write</code></th><td>写入提示词缓存（仅显式缓存）</td></tr>
 <tr><th scope="row"><code translate="no">total_tokens</code></th><td>厂商报告的总数</td></tr>
-<tr><th scope="row"><code translate="no">cost</code></th><td>美元，按已启用模型的每百万 token 价格计算</td></tr>
+<tr><th scope="row"><code translate="no">cost</code></th><td>美元，按已启用模型的每百万 token 标价计算。订阅覆盖的调用不另外收费，用量页显示为<strong>套餐内</strong></td></tr>
 </tbody>
 </table>
 <h2>各协议报告什么</h2>
@@ -19,8 +19,8 @@
 <thead><tr><th scope="col">协议</th><th scope="col">Provider</th><th scope="col">原始字段</th><th scope="col">缓存</th></tr></thead>
 <tbody>
 <tr><th scope="row">Anthropic Messages</th><td><code translate="no">anthropic</code>，以及 <code translate="no">minimax</code>、<code translate="no">kimi_coding</code>、<code translate="no">vercel_ai_gateway</code> 等网关</td><td><code translate="no">input_tokens</code> <code translate="no">output_tokens</code> <code translate="no">cache_read_input_tokens</code> <code translate="no">cache_creation_input_tokens</code></td><td>读、写</td></tr>
-<tr><th scope="row">OpenAI Responses</th><td><code translate="no">openai</code> <code translate="no">openai_codex</code> <code translate="no">azure_openai_responses</code> <code translate="no">github_copilot</code></td><td><code translate="no">input_tokens</code>（已减缓存）<code translate="no">output_tokens</code> <code translate="no">input_tokens_details.cached_tokens</code> <code translate="no">total_tokens</code></td><td>读</td></tr>
-<tr><th scope="row">OpenAI Completions</th><td><code translate="no">deepseek</code> <code translate="no">groq</code> <code translate="no">mistral</code> <code translate="no">openrouter</code> 及其他兼容端点</td><td><code translate="no">prompt_tokens</code> <code translate="no">completion_tokens</code>（<code translate="no">completion_tokens_details</code> 的推理单列）<code translate="no">total_tokens</code></td><td>无</td></tr>
+<tr><th scope="row">OpenAI Responses</th><td><code translate="no">openai</code> <code translate="no">openai_codex</code> <code translate="no">azure_openai_responses</code> <code translate="no">github_copilot</code> <code translate="no">xai_subscription</code></td><td><code translate="no">input_tokens</code>（已减缓存）<code translate="no">output_tokens</code> <code translate="no">input_tokens_details.cached_tokens</code> <code translate="no">total_tokens</code></td><td>读</td></tr>
+<tr><th scope="row">OpenAI Completions</th><td><code translate="no">deepseek</code> <code translate="no">groq</code> <code translate="no">mistral</code> <code translate="no">openrouter</code> <code translate="no">xai</code> 及其他兼容端点</td><td><code translate="no">prompt_tokens</code> <code translate="no">completion_tokens</code>（<code translate="no">completion_tokens_details</code> 的推理单列）<code translate="no">total_tokens</code></td><td>无</td></tr>
 <tr><th scope="row">Google Generative AI</th><td><code translate="no">google</code></td><td><code translate="no">prompt_token_count</code> <code translate="no">candidates_token_count</code> <code translate="no">total_token_count</code></td><td>无</td></tr>
 <tr><th scope="row">Cloud Code Assist</th><td><code translate="no">gemini_subscription</code> <code translate="no">google_gemini_cli</code></td><td><code translate="no">promptTokenCount</code> <code translate="no">candidatesTokenCount</code> <code translate="no">thoughtsTokenCount</code> <code translate="no">cachedContentTokenCount</code> <code translate="no">totalTokenCount</code></td><td>读</td></tr>
 <tr><th scope="row">Bedrock Converse Stream</th><td><code translate="no">amazon_bedrock</code></td><td><code translate="no">inputTokens</code> <code translate="no">outputTokens</code> <code translate="no">cacheReadInputTokens</code> <code translate="no">cacheWriteInputTokens</code> <code translate="no">totalTokens</code></td><td>读、写</td></tr>

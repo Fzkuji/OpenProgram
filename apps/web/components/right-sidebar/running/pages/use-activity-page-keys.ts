@@ -8,6 +8,8 @@
  *  A back that answers false had nowhere to go, and leaves Esc to what is around. */
 import { useEffect, useRef, type RefObject } from "react";
 
+export const ACTIVITY_ROWS_REVEALED_EVENT = "op:activity-rows-revealed";
+
 const motion = (): ScrollBehavior => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 const setStop = (row: HTMLElement, value: "0" | "-1") => { if (row.getAttribute("tabindex") !== value) row.setAttribute("tabindex", value); };
 const isTextBox = (target: EventTarget | null) => target instanceof HTMLElement && Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
@@ -37,7 +39,10 @@ export function useActivityPageKeys(root: RefObject<HTMLElement | null>, scrolle
     };
     keepOneStop();
     const watcher = typeof MutationObserver === "undefined" ? null : new MutationObserver(keepOneStop);
-    watcher?.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    // Watch structural DOM changes only; chart reveal() notifies via
+    // ACTIVITY_ROWS_REVEALED_EVENT instead of firing on every inline style write.
+    watcher?.observe(list, { childList: true, subtree: true });
+    list.addEventListener(ACTIVITY_ROWS_REVEALED_EVENT, keepOneStop);
 
     // The arrows move among the rows that are drawn: a chart keeps the rows
     // of a column out of view out of the layout, and one of those takes no focus.
@@ -100,6 +105,7 @@ export function useActivityPageKeys(root: RefObject<HTMLElement | null>, scrolle
     page.addEventListener("focusin", onFocusIn);
     return () => {
       watcher?.disconnect();
+      list.removeEventListener(ACTIVITY_ROWS_REVEALED_EVENT, keepOneStop);
       page.removeEventListener("keydown", onKeyDown);
       page.removeEventListener("focusin", onFocusIn);
     };

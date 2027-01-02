@@ -291,7 +291,7 @@ def finalize_turn(
         from openprogram.state import project_commit as _pc
         _commit_sha = _pc.commit_turn_changes(
             req.session_id, req.user_text or "",
-            _project_baseline, on_event=on_event,
+            _project_baseline, branch_id=getattr(req, "branch_id", None), on_event=on_event,
         )
         # Record turn → project-commit sha on the assistant node so a
         # later revert_turn knows which git commit this turn produced
@@ -367,7 +367,7 @@ def finalize_error_turn(
         from openprogram.state import project_commit as _pc
         _pc.commit_turn_changes(
             req.session_id, req.user_text or "",
-            _project_baseline, on_event=on_event,
+            _project_baseline, branch_id=getattr(req, "branch_id", None), on_event=on_event,
         )
     except Exception:
         _log.debug(

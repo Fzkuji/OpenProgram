@@ -36,6 +36,10 @@ export function createDocumentMarkdown(resolveImage?: (src: string) => string | 
         headings.add(key);
         return `<h${token.depth} data-section-key="${escapeHtml(key)}">${label}</h${token.depth}>\n`;
       },
+      listitem(token) {
+        const cls = token.task ? (token.checked ? ' class="md-task-item md-task-checked"' : ' class="md-task-item"') : "";
+        return `<li${cls}>${this.parser.parse(token.tokens)}</li>\n`;
+      },
       html(token) { return escapeHtml(token.text); },
       code(token) {
         const body = token.escaped ? token.text : escapeHtml(token.text);

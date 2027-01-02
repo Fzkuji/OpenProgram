@@ -31,9 +31,12 @@ const { invalidateAllSettings } = await import("../../lib/prefs/settings-cache.t
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const TOKEN = { key: "computer_use.chrome_extension_token", group: "Computer use", label: "Playwright Extension token", widget: "text", apply: "live", set: false };
+
 function serveBrowsers(browsers) {
   globalThis.fetch = async (url) => {
     if (url === "/api/features") return new Response(JSON.stringify({ schema: 3, groups: [], features: [], browsers }), { status: 200 });
+    if (url.startsWith("/api/settings")) return new Response(JSON.stringify({ settings: [TOKEN] }), { status: 200 });
     throw new Error(`unexpected fetch ${url}`);
   };
 }
@@ -84,6 +87,7 @@ describe("browser settings", () => {
     const link = view.container.querySelector('a[href="https://chromewebstore.google.com/detail/x"]');
     assert.equal(link.textContent, "Get the extension");
     assert.equal(link.getAttribute("target"), "_blank");
+    assert.equal(view.container.querySelector('[aria-label="Playwright Extension token"]').getAttribute("type"), "password");
     await view.unmount();
   });
 

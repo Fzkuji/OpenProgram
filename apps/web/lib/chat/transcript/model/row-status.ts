@@ -97,9 +97,9 @@ export function rowStatusForExecution(status: unknown): string {
   }
 }
 
-const AGENT_PHASE = new Map<string, "running" | "cancelling" | "finished">([
-  ["pending", "running"],
-  ["queued", "running"],
+const AGENT_PHASE = new Map<string, "queued" | "running" | "cancelling" | "finished">([
+  ["pending", "queued"],
+  ["queued", "queued"],
   ["running", "running"],
   ["cancelling", "cancelling"],
   ["completed", "finished"],
@@ -111,15 +111,20 @@ const AGENT_PHASE = new Map<string, "running" | "cancelling" | "finished">([
 /** Every status a spawned agent's card can carry. */
 export const AGENT_STATUSES: readonly string[] = [...AGENT_PHASE.keys()];
 
+/** Admitted and not started yet: the agent waits for one that runs to end. */
+export function isAgentQueued(status: string | null | undefined): boolean {
+  return AGENT_PHASE.get(status ?? "") === "queued";
+}
+
 /** The agent is queued or working. */
 export function isAgentRunning(status: string | null | undefined): boolean {
-  return AGENT_PHASE.get(status ?? "") === "running";
+  const phase = AGENT_PHASE.get(status ?? "");
+  return phase === "queued" || phase === "running";
 }
 
 /** The agent has not finished: working, or still being cancelled. */
 export function isAgentLive(status: string | null | undefined): boolean {
-  const phase = AGENT_PHASE.get(status ?? "");
-  return phase === "running" || phase === "cancelling";
+  return isAgentRunning(status) || AGENT_PHASE.get(status ?? "") === "cancelling";
 }
 
 /** The agent's job has ended. */

@@ -636,8 +636,7 @@ def with_current_location(snapshot: dict, session_id: str) -> dict:
     a resume resolves the location afresh, so a safe point must record the
     location as it is now rather than as it was when the turn began. It is
     resolved the way a resume resolves it, from the session's records and not
-    from the running context: ``worktree_create`` binds its worktree only in
-    the context the tool ran in.
+    from the running context.
     """
     semantics = snapshot.get("request_semantics")
     if not isinstance(semantics, dict):
@@ -1927,6 +1926,7 @@ def run_loop_blocking(
         )
     else:
         from openprogram.runtime.conversation.turn_runtime import hook_context
+        hook_context.ready(req.session_id)
         if refused := hook_context.ask_about_message(req, cancel_event):
             return hook_context.refuse(req, refused, db=db, ordered_blocks_out=ordered_blocks_out)
         context = _new_turn_agent_context(

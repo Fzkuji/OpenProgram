@@ -37,6 +37,9 @@ check() {
   fi
 }
 
+# One quoted path a line: swiftc splits a response file at unquoted spaces, and a checkout's path may have some.
+quoted() { sed 's/["\\]/\\&/g; s/.*/"&"/'; }
+
 # The modules that this checkout's own files in Telegram's modules make different from that build's.
 for folder in "$ios"/TelegramKit/Replacements/*/; do
   module="$(basename "$folder")"
@@ -45,10 +48,10 @@ for folder in "$ios"/TelegramKit/Replacements/*/; do
   if [[ -z "$changed" ]]; then continue; fi
   cp -R "$built" "$work/$module"
   cp -R "$folder" "$work/$module/"
-  find "$work/$module" -name '*.swift' | LC_ALL=C sort >"$work/files"
+  find "$work/$module" -name '*.swift' | LC_ALL=C sort | quoted >"$work/files"
   check -parse-as-library -module-name "$module" -emit-module -emit-module-path "$work/modules/$module.swiftmodule" "@$work/files"
 done
 
-find "$ios/OpenProgram" -name '*.swift' | LC_ALL=C sort >"$work/files"
+find "$ios/OpenProgram" -name '*.swift' | LC_ALL=C sort | quoted >"$work/files"
 check -typecheck -module-name OpenProgram "@$work/files"
 echo "$(wc -l <"$work/files" | tr -d ' ') files of the app compile; not checked: Patches/Modules, resources, linking"

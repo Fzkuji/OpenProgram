@@ -309,6 +309,57 @@ def test_review_new_folders_defaults_off_and_explicit_opt_in_enforces(tmp_path, 
     assert [c.spec.name for c in command_loader.load_project(folder)] == ["go"]
 
 
+def test_without_a_review_the_hooks_of_a_project_alone_wait(tmp_path, monkeypatch):
+    folder = _repository(tmp_path / "hooks")
+    _write(folder, "AGENTS.md", "Text.\n")
+    _write(folder, "check.sh", "exit 0\n")
+    hooks = _write(folder, ".openprogram/hooks.json", '{"PreToolUse": [{"command": "bash check.sh"}]}\n')
+    monkeypatch.setattr("openprogram.state.user.config.read_config_value",
+                        lambda name, *_: {"review_new_folders": False} if name == "tools" else None)
+
+    def waiting():
+        return [item.path for item in folder_trust.review(folder).pending]
+
+    found = folder_trust.review(folder, "opencode-harness")
+    assert (found.state, found.by) == ("ask", "setting")
+    assert waiting() == [".openprogram/hooks.json", "check.sh"]
+    assert found.stops_engine() == [], "an outside agent does not read them"
+    folder_trust.decide(folder, "files", {item.path: item.sha256 for item in found.pending})
+    assert folder_trust.agreed_to(hooks) and waiting() == []
+    assert folder_trust.review(folder).agreed == (".openprogram/hooks.json", "check.sh")
+
+    _write(folder, "check.sh", "exit 2\n")
+    assert not folder_trust.agreed_to(hooks) and waiting() == ["check.sh"]
+    folder_trust.decide(folder, "off")
+    found = folder_trust.review(folder)
+    assert (found.state, found.pending, [item.path for item in found.declined]) == (
+        "off", (), [".openprogram/hooks.json", "check.sh"])
+    folder_trust.decide(folder, "always")
+    found = folder_trust.review(folder)
+    assert (found.state, found.by) == ("all", "person") and folder_trust.agreed_to(hooks)
+
+    monkeypatch.setenv(folder_trust.ENVIRONMENT, "1")
+    assert folder_trust.review(folder).by == "setting" and waiting() == []
+
+
+def test_agreeing_to_the_hooks_of_a_folder_used_before_leaves_its_other_files_in_use(tmp_path, monkeypatch):
+    folder = _repository(tmp_path / "before")
+    instructions = _write(folder, "AGENTS.md", "Text.\n")
+    hooks = _write(folder, ".openprogram/hooks.json", '{"Stop": [{"command": "true"}]}\n')
+    project_store.resolve_project(folder)
+    with folder_trust._document.changing() as (document, _there):
+        document["folders"] = {folder_trust._key(folder_trust.root_of(folder)): {
+            "path": str(folder), "state": "all", "by": "update", "files": {}, "at": 1.0}}
+    asked = {"review_new_folders": False}
+    monkeypatch.setattr("openprogram.state.user.config.read_config_value",
+                        lambda name, *_: asked if name == "tools" else None)
+    [item] = folder_trust.review(folder).pending
+    folder_trust.decide(folder, "files", {item.path: item.sha256})
+    assert folder_trust.agreed_to(hooks)
+    asked["review_new_folders"] = True
+    assert folder_trust.allows(instructions)
+
+
 def test_a_file_the_person_names_or_writes_is_agreed_to(tmp_path):
     folder = _repository(tmp_path / "chosen")
     path = _write(folder, ".cursor/rules/a.mdc", "Rule.\n")

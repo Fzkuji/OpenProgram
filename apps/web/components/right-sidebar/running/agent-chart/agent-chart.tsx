@@ -10,13 +10,14 @@
 import { ChevronLeft } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type MutableRefObject, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { availableExecutionActions, type ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import type { ActivityRun } from "@/lib/net/execution/activity-runs-client";
 import { processIsActive } from "@/lib/net/execution/process-client";
 import type { ActivityPanelContext, PagePull, Translate } from "../pages/activity-page-types";
 import { ActivityKeyValue, ActivityPanelReact, ActivityRowStoreReact, createActivityRowStore, type ActivityRowStore } from "../pages/activity-page-row";
-import { useActivityPageKeys } from "../pages/use-activity-page-keys";
+import { ACTIVITY_ROWS_REVEALED_EVENT, useActivityPageKeys } from "../pages/use-activity-page-keys";
 import { stepTitle } from "../pages/activity-run-wording";
 import { COLUMN_WIDTH, HEADER_HEIGHT, barColor, buildChart, buildWorkChart, chartWindow, closedRoom, columnsFor, focusOn, levelsOf, readableInput, forEachNode, opensInPlace, rootHeight, sizeChart, stepFocus, travelMs, type ChartAgent, type ChartNode, type ChartOptions, type ChartRoot, type WorkAgent, type WorkTask } from "./agent-chart-model";
 import { doingOf, doingWords } from "@/components/chat/messages/execution/doing";
@@ -82,12 +83,17 @@ function BlockInsides({ node, context, onMeasure }: { node: ChartNode; context: 
   useLayoutEffect(() => {
     const box = element.current;
     if (!box) return;
-    const measure = () => onMeasure(node.id, box.offsetHeight);
+    let dirty = false;
+    const measure = () => {
+      if (viewportMoving()) { dirty = true; return; }
+      dirty = false;
+      onMeasure(node.id, box.offsetHeight);
+    };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(box);
+    const offSettle = onViewportMotionSettle(() => { if (dirty) measure(); });
+    return () => { observer?.disconnect(); offSettle(); };
   }, [node.id, onMeasure]);
   const { event, run } = node;
   // Text here is for reading and copying, so a click in it leaves the block open.
@@ -291,16 +297,19 @@ function glide(seen: Seen[], view: DOMRect, ms: number, more: [HTMLElement, stri
 
 /** What a chart reads of the conversation to word its blocks. */
 function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
-  const { text, now } = context;
+  const { text, now, active } = context;
   const { execution } = context.controller;
   const executionOf = useCallback((run: ActivityRun) => execution(run.execution_id), [execution]);
   // A run just started has no reply saved yet: its execution names the reply it is writing.
   const replyOf = useCallback((run: ActivityRun) => run.message_id ?? executionOf(run)?.display?.assistant_message_id ?? null, [executionOf]);
   const waiting = runs.some(run => { const snapshot = executionOf(run); return snapshot ? context.waitingFor(snapshot) !== null : false; });
   const anyLive = waiting || runs.some(run => run.ended_at === null);
-  const sessionPreparing = useSessionToolPreparing(context.sessionId, anyLive);
+  const activeLive = active && anyLive;
+  const sessionPreparing = useSessionToolPreparing(context.sessionId, activeLive);
   // The words of each reply still going, as one text: the chart is built again when what one does changes, not on every streamed word.
+  // Gated on `active && anyLive` so a collapsed or hidden Activity tab does zero streaming work.
   const doings = useSessionStore(useCallback(state => {
+    if (!activeLive) return "{}";
     const rows = selectViewRows(context.sessionId)(state);
     const words: Record<string, string> = {};
     for (const run of runs) {
@@ -318,18 +327,18 @@ function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
       }
     }
     return JSON.stringify(words);
-  }, [runs, context.sessionId, replyOf, text, sessionPreparing]));
+  }, [activeLive, runs, context.sessionId, replyOf, text, sessionPreparing]));
   const doingByMessage = useMemo(() => JSON.parse(doings) as Record<string, string>, [doings]);
-  // While something runs its time counts up by the second, on its own clock; idle, nothing moves.
+  // While something runs and the chart is visible its time counts up by the second; hidden or idle, nothing ticks.
   const [clock, setClock] = useState(0);
   useEffect(() => {
-    if (!anyLive) return;
+    if (!activeLive) return;
     const timer = window.setInterval(() => setClock(Date.now() / 1000), 1000);
     return () => window.clearInterval(timer);
-  }, [anyLive]);
-  const beat = anyLive ? Math.floor(Math.max(now, clock)) : 0;
+  }, [activeLive]);
+  const beat = activeLive ? Math.floor(Math.max(now, clock)) : 0;
   const options: Omit<ChartOptions, "reportName" | "nextWake" | "earlier"> = {
-    text, now: anyLive ? beat : now,
+    text, now: activeLive ? beat : now,
     waitOf: run => { const snapshot = executionOf(run); return snapshot ? context.waitingFor(snapshot) : null; },
     hasActions: run => executionOf(run) !== null,
     doing: run => doingByMessage[replyOf(run) ?? ""],
@@ -348,6 +357,7 @@ function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
 
 export function AgentChart({ head, context, box, reportName, nextWake, onOpenNextWake, stepBack, onPull }: AgentChartProps) {
   const { text } = context;
+  const mainShape = useConversationAgentShape(context.sessionId);
   const source = useMemo(() => ({ kind: "branch" as const, head }), [head]);
   const { runs, total, loaded, showMore } = useActivityRuns({ sessionId: context.sessionId, source, active: context.active, isOpen: NO_ROWS_OPEN, openVersion: 0, chart: true });
   const { options, executionOf, beat, waiting, doings } = useChartOptions(context, runs);
@@ -356,7 +366,7 @@ export function AgentChart({ head, context, box, reportName, nextWake, onOpenNex
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [runs, total, beat, waiting, doings, text, executionOf, nextWake?.at, nextWake?.line, nextWake?.strong, context.processes.calls, context.processes.items]);
   const names = [text("Topics", "话题"), text("Messages", "消息"), text("Steps", "步骤"), text("Inside a step", "步骤里面")];
-  return <ChartView roots={roots} names={names} context={context} box={box} executionOf={executionOf} showMore={showMore}
+  return <ChartView roots={roots} names={names} context={context} box={box} mainShape={mainShape} executionOf={executionOf} showMore={showMore}
     empty={loaded && runs.length === 0 ? text("No runs yet.", "还没有运行记录。") : null}
     onOpenNextWake={onOpenNextWake} stepBack={stepBack} onPull={onPull} />;
 }
@@ -372,10 +382,11 @@ export interface WorkChartMemory { focus: number; top: number; store: ActivityRo
  *  a column deeper for what a sub-agent did. Each agent's glyph is on one
  *  block, and `marks` says what the panel knows of it.
  *  The panel reads the runs and holds them, so the chart comes back as it was. */
-export function WorkChart({ scopes: given, runsByHead, tasks, context, box, reportName, memory, marks, stoppable, nextWake, onOpenNextWake }: {
+export function WorkChart({ scopes: given, runsByHead, tasks, context, box, reportName, memory, mainShape = "cloud", marks, stoppable, nextWake, onOpenNextWake }: {
   scopes: WorkChartScope[]; runsByHead: ActivityRun[][]; tasks: ReadonlyMap<string, WorkTask>; context: ActivityPanelContext;
   box: RefObject<HTMLDivElement | null>; reportName: (run: ActivityRun) => string | null;
   memory: MutableRefObject<WorkChartMemory | null>;
+  mainShape?: string;
   marks: AgentMarks;
   /** The main agents whose sub-agents are going and can be stopped, by branch. */
   stoppable: readonly string[];
@@ -402,13 +413,17 @@ export function WorkChart({ scopes: given, runsByHead, tasks, context, box, repo
   // back; on the first column Esc is left to whatever is around the panel.
   const stepBack = useRef<(() => boolean) | null>(null);
   useActivityPageKeys(box, box, () => stepBack.current?.() ?? false);
-  return <ChartView roots={roots} names={names} context={context} box={box} executionOf={executionOf} empty={null} stepBack={stepBack} backInHeader memory={memory} marks={marks} onOpenNextWake={onOpenNextWake} />;
+  return <ChartView roots={roots} names={names} context={context} box={box} mainShape={mainShape} executionOf={executionOf} empty={null} stepBack={stepBack} backInHeader memory={memory} marks={marks} onOpenNextWake={onOpenNextWake} />;
 }
 
-function ChartView({ roots, names, context, box, executionOf, showMore, empty, onOpenNextWake, stepBack, onPull, backInHeader, memory, marks }: {
+const initialViewHeight = (measured: number): number =>
+  measured > 0 ? measured : (typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 0);
+
+function ChartView({ roots, names, context, box, mainShape, executionOf, showMore, empty, onOpenNextWake, stepBack, onPull, backInHeader, memory, marks }: {
   roots: ChartRoot[];
   /** The columns' names; a column past the last one named is called the same as it. */
   names: string[]; context: ActivityPanelContext; box: RefObject<HTMLDivElement | null>;
+  mainShape: string;
   executionOf: (run: ActivityRun) => ExecutionSnapshot | null; showMore?: () => Promise<void>; empty: string | null;
   onOpenNextWake?: () => void; stepBack?: MutableRefObject<(() => boolean) | null>; onPull?: PagePull;
   /** A chart with no page around it steps back from its own column header. */
@@ -425,7 +440,6 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   }, [roots, levels]);
   const floorNow = useRef(floor);
   floorNow.current = floor;
-  const mainShape = useConversationAgentShape(context.sessionId);
   const inner = useRef<HTMLDivElement>(null);
   const parts = useRef<ChartParts | null>(null);
   const rootsNow = useRef(roots);
@@ -437,6 +451,11 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   // went to, the level the blocks are laid out at, and where the track sits.
   const count = useRef(1);
   const columnWidth = useRef(COLUMN_WIDTH);
+  const measuredWidth = useRef(0);
+  const measuredHeight = useRef(0);
+  const lastScrollTop = useRef(memory?.current?.top ?? 0);
+  const dirtyResize = useRef(false);
+  const dirtyRoots = useRef(false);
   const focus = useRef(memory?.current?.focus ?? 0);
   const drawn = useRef(-1);
   const shift = useRef(0);
@@ -462,13 +481,20 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     sizeChart(rootsNow.current);
   }, []);
 
-  const setShift = useCallback((x: number) => {
+  const activeNow = useRef(context.active);
+
+  const setShift = useCallback((x: number, restingFirst?: number) => {
     shift.current = x;
     const content = inner.current;
     if (!content) return;
-    content.style.transform = x ? `translate3d(${x}px,0,0)` : "";
+    // At rest, drive the track offset from the CSS container-query column width
+    // so dragging the sidebar resizes and repositions columns with zero JS writes.
+    const nextTransform = restingFirst !== undefined
+      ? (restingFirst > 0 ? `translate3d(calc(${-restingFirst} * var(--chart-col, 256px)),0,0)` : "")
+      : (x ? `translate3d(${x}px,0,0)` : "");
+    if (content.style.transform !== nextTransform) content.style.transform = nextTransform;
     // The column the view starts on carries the way back, when it is not the first.
-    const lead = Math.max(0, Math.round(-x / columnWidth.current));
+    const lead = restingFirst !== undefined ? restingFirst : Math.max(0, Math.round(-x / columnWidth.current));
     if (content.dataset.chartLead !== String(lead)) {
       content.dataset.chartLead = String(lead);
       content.querySelector(":scope > [data-lead]")?.removeAttribute("data-lead");
@@ -483,13 +509,13 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
    *  the rest out of the document's layout, and names each column's parent.
    *  In reach: near the view, in a column the track shows or is about to.
    *  It moves nothing on screen, so it runs on every frame of a scroll. */
-  const reveal = useCallback(() => {
+  const reveal = useCallback((metrics?: { scrollTop: number; clientHeight: number }) => {
     const scroller = box.current;
     const found = parts.current;
     if (!scroller || !found) return;
     const columns = columnsNow.current;
-    const at = scroller.scrollTop;
-    const view = scroller.clientHeight || 0;
+    const at = metrics ? metrics.scrollTop : scroller.scrollTop;
+    const view = metrics ? metrics.clientHeight : (scroller.clientHeight || 0);
     let { lo, hi } = columnsInReach(shift.current, columnWidth.current, count.current, drawn.current, columns.length);
     reach.current = `${lo}:${hi}`;
     // The column of the row that has the focus stays in the layout: a row
@@ -509,10 +535,14 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
       element.style.height = `${node.height}px`;
       if (bar) bar.style.height = `${Math.max(2, node.height - 6)}px`;
     };
+    let visibilityChanged = false;
     const show = (element: HTMLElement | undefined, on: boolean) => {
       if (!element) return;
       const display = on || lingering.current.has(element) ? "" : "none";
-      if (element.style.display !== display) element.style.display = display;
+      if (element.style.display !== display) {
+        element.style.display = display;
+        visibilityChanged = true;
+      }
     };
     for (let depth = 0; depth < columns.length; depth += 1) {
       const live = blind || (depth >= lo && depth <= hi);
@@ -545,6 +575,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
       const name = top?.parent && !top.parent.hidden ? top.parent.title ?? top.parent.line : "";
       if (crumb.textContent !== name) crumb.textContent = name;
     });
+    if (visibilityChanged) scroller.dispatchEvent(new Event(ACTIVITY_ROWS_REVEALED_EVENT));
   }, [box]);
   revealNow.current = reveal;
 
@@ -552,17 +583,21 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
    *  out for all of them, and `reveal` writes the ones in reach. The block
    *  given as `held`, or else the one at the top of the view, keeps its place on screen.
    *  With `ms`, what moved glides there from where it was, in that time. */
-  const place = useCallback((level: number, held: ChartNode | null = null, ms = 0, fresh = false) => {
+  const place = useCallback((level: number, held: ChartNode | null = null, ms = 0, fresh = false, metrics?: { scrollTop: number; clientHeight: number }) => {
     const scroller = box.current;
     const content = inner.current;
     if (!scroller || !content) return;
+    // Read scroller geometry once before any DOM writes below to prevent write-then-read forced layout.
+    // On cold mount (`metrics` provided), zero layout reads happen before reveal() hides off-screen blocks.
+    const at = metrics ? metrics.scrollTop : scroller.scrollTop;
+    const viewHeight = metrics ? metrics.clientHeight : (measuredHeight.current || scroller.clientHeight || 0);
     // What shows now, in the columns that show after too, read before anything is written.
     let seen: Seen[] = [];
     // Where the old layout had every block that glides, shown or not, by id:
     // one far off comes in from there, and one it did not have fades in.
     const before = new Map<string, [number, number]>();
-    // A page that cannot animate (a test's) lays out at once.
-    const glides = ms > 0 && parts.current !== null && drawn.current >= 0 && !stillMotion() && typeof content.animate === "function";
+    // A page that cannot animate (a test's) or is hidden lays out at once without getBoundingClientRect.
+    const glides = activeNow.current && ms > 0 && parts.current !== null && drawn.current >= 0 && !stillMotion() && typeof content.animate === "function";
     const keep = Math.min(drawn.current, level);
     if (glides) {
       const found = parts.current!;
@@ -589,8 +624,6 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     const { others, columnElements } = parts.current ??= findParts(content);
     const columns = columnsNow.current = nodesByDepth(rootsNow.current);
     foldsNow.current = columns.flat().filter(node => node.folds);
-    // Read the box before any write below, or each read costs a layout.
-    const at = scroller.scrollTop;
     let anchor: ChartNode | undefined = held ?? undefined;
     const offset = held ? held.top - at : 0;
     let fraction = 0;
@@ -629,11 +662,16 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     });
     drawn.current = level;
     reach.current = "";
+    let nextScrollTop = at;
     if (anchor && anchor.height > 0) {
-      const top = held ? anchor.top - offset : anchor.top + fraction * anchor.height;
-      if (Math.abs(scroller.scrollTop - top) >= 1) scroller.scrollTop = top;
+      const top = Math.max(0, held ? anchor.top - offset : anchor.top + fraction * anchor.height);
+      if (Math.abs(at - top) >= 1) {
+        scroller.scrollTop = top;
+        lastScrollTop.current = top;
+        nextScrollTop = top;
+      }
     }
-    reveal();
+    reveal({ scrollTop: nextScrollTop, clientHeight: viewHeight });
     if (!glides) return;
     const found = parts.current;
     const byId = new Map<string, ChartNode>();
@@ -658,8 +696,8 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     }
     // A block that was too far off to be shown comes in from where the old
     // layout had it, worked out, not read; one the old chart did not have fades in.
-    const now = scroller.scrollTop;
-    const room = scroller.clientHeight;
+    const now = nextScrollTop;
+    const room = viewHeight;
     const more: [HTMLElement, string][] = [];
     const fades: HTMLElement[] = [];
     const arrive = (element: HTMLElement | undefined, node: ChartNode, bar: HTMLElement | undefined) => {
@@ -689,19 +727,24 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     }
   }, [box, reveal]);
 
-  /** How many columns the width holds and how wide each is. True when that changed. */
-  const fit = useCallback((): boolean => {
+  /** How many columns the width holds. Updates --chart-cols only on 1↔2↔3
+   *  threshold crossings so CSS 100cqi resizes columns with 0 per-pixel writes. */
+  const fit = useCallback((measuredWidthArg?: number): boolean => {
     const scroller = box.current;
     const content = inner.current;
-    const width = scroller?.clientWidth ?? 0;
+    const width = measuredWidthArg ?? (measuredWidth.current > 0 ? measuredWidth.current : (scroller?.clientWidth ?? 0));
     if (!scroller || !content || width <= 0) return false;
     const columns = columnsFor(width, Math.max(1, levels - floorNow.current));
     const each = width / columns;
-    if (columns === count.current && each === columnWidth.current && content.style.getPropertyValue("--chart-col")) return false;
+    const nextCols = String(columns);
+    const colsChanged = columns !== count.current || content.style.getPropertyValue("--chart-cols") !== nextCols;
     count.current = columns;
     columnWidth.current = each;
-    content.style.setProperty("--chart-col", `${each}px`);
-    return true;
+    if (!moving.current) {
+      shift.current = -chartWindow(focus.current, columns, levels, floorNow.current).first * each;
+    }
+    if (colsChanged) content.style.setProperty("--chart-cols", nextCols);
+    return colsChanged;
   }, [box, levels]);
 
   /** The view the focus asks for, at once: a width change lands in its own frame. */
@@ -710,22 +753,71 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     moving.current = false;
     if (inner.current) inner.current.style.willChange = "";
     const { first, last } = chartWindow(focus.current, count.current, levels, floorNow.current);
-    setShift(-first * columnWidth.current);
-    if (last !== drawn.current) place(last);
+    setShift(-first * columnWidth.current, first);
+    if (last !== drawn.current) {
+      place(last, null, 0, false, {
+        scrollTop: lastScrollTop.current,
+        clientHeight: initialViewHeight(measuredHeight.current),
+      });
+    }
   }, [place, setShift, levels]);
 
   // A new chart glides what moved from where it was, and fades in what is new:
   // a title or a topic that arrives, a message that starts.
   useLayoutEffect(() => {
     if (extras.current.size) applyExtras();
-    fit();
+    // Never read scroller.clientWidth synchronously on cold mount: ResizeObserver
+    // delivers post-layout width/height before first paint, after reveal() has
+    // already hidden off-screen blocks with display:none.
+    if (measuredWidth.current > 0) fit(measuredWidth.current);
     // A chart that lost its deepest column shows the deepest one left.
     focus.current = Math.max(floor, Math.min(focus.current, levels - 1));
     const { first, last } = chartWindow(focus.current, count.current, levels, floor);
-    if (!moving.current) setShift(-first * columnWidth.current);
-    if (drawn.current < 0) { parts.current = null; place(last); return; }
+    if (!moving.current) setShift(-first * columnWidth.current, first);
+    if (drawn.current < 0) {
+      parts.current = null;
+      dirtyRoots.current = false;
+      place(last, null, 0, false, {
+        scrollTop: lastScrollTop.current,
+        clientHeight: initialViewHeight(measuredHeight.current),
+      });
+      return;
+    }
+    if (!activeNow.current) {
+      dirtyRoots.current = true;
+      return;
+    }
+    dirtyRoots.current = false;
     place(moving.current ? Math.min(drawn.current, levels - 1) : last, null, GROW_MS, true);
   }, [roots, place, fit, setShift, applyExtras, levels, floor]);
+
+  // Flush any deferred root or resize updates cleanly when returning to active,
+  // with zero work on warm tab switches where nothing changed while hidden.
+  useLayoutEffect(() => {
+    activeNow.current = context.active;
+    if (!context.active || drawn.current < 0) return;
+    if (dirtyRoots.current) {
+      dirtyRoots.current = false;
+      dirtyResize.current = false;
+      if (measuredWidth.current > 0) fit(measuredWidth.current);
+      const { first, last } = chartWindow(focus.current, count.current, levels, floorNow.current);
+      if (!moving.current) setShift(-first * columnWidth.current, first);
+      place(moving.current ? Math.min(drawn.current, levels - 1) : last, null, 0, true, {
+        scrollTop: lastScrollTop.current,
+        clientHeight: initialViewHeight(measuredHeight.current),
+      });
+    } else if (dirtyResize.current) {
+      dirtyResize.current = false;
+      if (measuredWidth.current > 0 && fit(measuredWidth.current)) {
+        rest();
+      } else {
+        reveal({
+          scrollTop: lastScrollTop.current,
+          clientHeight: initialViewHeight(measuredHeight.current),
+        });
+      }
+    }
+  }, [context.active, fit, levels, place, rest, reveal, setShift]);
 
   // A chart that left the document comes back where the reader was, and
   // says where it is when it leaves.
@@ -733,8 +825,12 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     const scroller = box.current;
     if (!memory || !scroller) return;
     const top = memory.current?.top ?? 0;
-    if (top) { scroller.scrollTop = top; reveal(); }
-    return () => { memory.current = { focus: focus.current, top: scroller.scrollTop, store }; };
+    if (top) {
+      lastScrollTop.current = top;
+      scroller.scrollTop = top;
+      reveal({ scrollTop: top, clientHeight: initialViewHeight(measuredHeight.current) });
+    }
+    return () => { memory.current = { focus: focus.current, top: lastScrollTop.current, store }; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once in, once out
   }, []);
 
@@ -773,15 +869,22 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   const travel = useCallback((target: number, held: ChartNode | null) => {
     const content = inner.current;
     if (!content) return;
+    const wasMoving = moving.current;
+    const prevFirst = chartWindow(focus.current, count.current, levels, floorNow.current).first;
     stopTravel.current();
     focus.current = target;
     const { first, last } = chartWindow(target, count.current, levels, floorNow.current);
-    const from = shift.current;
+    const from = wasMoving ? shift.current : -prevFirst * columnWidth.current;
     const to = -first * columnWidth.current;
     // The heights change with the slide, in the same time on the same curve.
     if (last !== drawn.current) place(last, held, travelMs(to - from, columnWidth.current));
-    const done = () => { moving.current = false; content.style.willChange = ""; stopTravel.current = () => {}; };
-    if (Math.abs(to - from) < 0.5) { setShift(to); done(); return; }
+    const done = () => {
+      moving.current = false;
+      content.style.willChange = "";
+      stopTravel.current = () => {};
+      setShift(-first * columnWidth.current, first);
+    };
+    if (Math.abs(to - from) < 0.5) { done(); return; }
     moving.current = true;
     content.style.willChange = "transform";
     stopTravel.current = tweenTo(from, to, travelMs(to - from, columnWidth.current), setShift, done);
@@ -797,7 +900,13 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     // Columns move by the track's transform alone; the box never scrolls sideways.
     const onScroll = () => {
       if (scroller.scrollLeft) scroller.scrollLeft = 0;
-      if (!frame.current) frame.current = requestAnimationFrame(() => { frame.current = 0; reveal(); });
+      if (!frame.current) {
+        frame.current = requestAnimationFrame(() => {
+          frame.current = 0;
+          lastScrollTop.current = scroller.scrollTop;
+          reveal(measuredHeight.current > 0 ? { scrollTop: lastScrollTop.current, clientHeight: measuredHeight.current } : undefined);
+        });
+      }
     };
     // A sideways swipe turns one column: the track follows the fingers, a
     // column at most; when they lift it carries on to the column they were
@@ -811,9 +920,12 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     const stopSwipe = observeSwipe(scroller, {
       begin: () => {
         // A swipe that starts while the track still moves carries on from where it is.
+        const wasMoving = moving.current;
         stopTravel.current();
         home = focus.current;
-        start = shift.current;
+        start = wasMoving
+          ? shift.current
+          : -chartWindow(home, count.current, levels, floorNow.current).first * columnWidth.current;
         moving.current = true;
         content.style.willChange = "transform";
         return true;
@@ -859,14 +971,49 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     };
     scroller.addEventListener("scroll", onScroll);
     content.addEventListener("focusin", onFocusIn);
-    // The sidebar's width decides the columns in the frame it changes.
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { if (fit()) rest(); else reveal(); });
+    // The sidebar's width decides the columns in the frame it crosses 1↔2↔3.
+    // Width-only drag pixels inside the same column count do 0 DOM writes and defer reveal until settle.
+    let dirtyReveal = false;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const entryWidth = rect?.width;
+      const entryHeight = rect?.height;
+      const width = typeof entryWidth === "number" && entryWidth > 0 ? entryWidth : undefined;
+      const height = typeof entryHeight === "number" && entryHeight > 0 ? entryHeight : undefined;
+      if (width !== undefined) measuredWidth.current = width;
+      if (height !== undefined) measuredHeight.current = height;
+      if (!activeNow.current) {
+        dirtyResize.current = true;
+        return;
+      }
+      if (fit(width)) {
+        dirtyReveal = false;
+        rest();
+      } else if (viewportMoving()) {
+        dirtyReveal = true;
+      } else {
+        dirtyReveal = false;
+        reveal({
+          scrollTop: lastScrollTop.current,
+          clientHeight: height ?? initialViewHeight(measuredHeight.current),
+        });
+      }
+    });
     observer?.observe(scroller);
+    const offSettle = onViewportMotionSettle(() => {
+      if (!dirtyReveal || !activeNow.current) return;
+      dirtyReveal = false;
+      reveal({
+        scrollTop: lastScrollTop.current,
+        clientHeight: initialViewHeight(measuredHeight.current),
+      });
+    });
     return () => {
       scroller.removeEventListener("scroll", onScroll);
       content.removeEventListener("focusin", onFocusIn);
       stopSwipe();
       observer?.disconnect();
+      offSettle();
       cancelAnimationFrame(frame.current);
       frame.current = 0;
       // A move cut short lands where it was going.
@@ -915,9 +1062,9 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   // A block's details are built from the pages' rows, which read the panel
   // and the open rows from above them: the chart gives both itself, so it
   // works wherever it is drawn, on a page or on the overview.
-  return <ActivityPanelReact.Provider value={context}><ActivityRowStoreReact.Provider value={store}><div ref={box as RefObject<HTMLDivElement | null>} className={styles.cols}>
-    <div ref={inner} className="relative flex w-max" data-chart-lead="0">
-      {nodes.map((column, depth) => <div key={depth} className="relative w-[var(--chart-col,256px)] flex-none" data-chart-column={depth}>
+  return <ActivityPanelReact.Provider value={context}><ActivityRowStoreReact.Provider value={store}><div ref={box as RefObject<HTMLDivElement | null>} className={styles.cols} data-scrollbar="none">
+    <div ref={inner} className={`${styles.inner} relative flex w-max`} data-chart-lead="0">
+      {nodes.map((column, depth) => <div key={depth} className="relative flex-none w-[var(--chart-col,256px)]" data-chart-column={depth}>
         <div className={styles.ch}>
           {backInHeader && depth > floor ? <Button type="button" variant="ghost" className={`${pageStyles.tl} ${styles.chBack}`} data-chart-back={depth} onClick={back} aria-label={context.text("Back one column", "退回一列")}>
             <ChevronLeft size={14} strokeWidth={1.8} aria-hidden="true" />{nameOf(depth)}
@@ -925,7 +1072,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
           <span data-chart-name={depth}>{nameOf(depth)}</span>{depth > 0 ? <span className={styles.crumb} data-chart-crumb={depth} /> : null}
         </div>
         {column.filter(node => !node.parent?.folds).map(block)}
-        {depth > 0 ? nodes[depth - 1].filter(node => node.folds).map(node => <div key={node.id} className={`${styles.cell} absolute right-0 left-0 overflow-clip`} data-chart-cell={node.id}>{node.kids!.map(block)}</div>) : null}
+        {depth > 0 ? nodes[depth - 1].filter(node => node.folds).map(node => <div key={node.id} className={`${styles.cell} absolute right-0 left-0 overflow-clip`} data-chart-cell={node.id} data-scrollbar="none">{node.kids!.map(block)}</div>) : null}
         {others.map(root => {
           if (root.kind === "gap") return <div key={root.id} className={`${styles.block} ${styles.gap}`} data-chart-root={root.id} data-small={depth >= 2 ? "1" : undefined}><span className={styles.day}>{root.day}</span><span className={styles.dash} /><span className={styles.line}>{depth === floor ? root.idle : null}</span></div>;
           if (depth !== floor) return null;

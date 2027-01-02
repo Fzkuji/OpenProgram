@@ -611,7 +611,8 @@ def test_a_private_chat_leaves_nothing_in_the_agent_there(there, monkeypatch):
     script.chmod(0o755)
     assert session_removal.remove("opencode-harness", "ses_1", str(there.project.path), "box") is True
     assert (there.home / "said").read_text(encoding="utf-8").strip().endswith("my app session delete ses_1")
-    assert session_removal.keeps_copy("grok-harness", "box") and not session_removal.keeps_copy("codex-harness", "box")
+    assert session_removal.keeps_copy("goose-harness", "box") and not session_removal.keeps_copy("codex-harness", "box")
+    assert not session_removal.keeps_copy("grok-harness", "box")
 
     # A machine that does not answer is asked again later; one that is gone from the devices is not.
     there.state.up = False

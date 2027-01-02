@@ -2,11 +2,11 @@
 
 import type { Transition, Variants } from "framer-motion";
 import { motion, useAnimation } from "framer-motion";
-import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
+import { forwardRef, memo, useCallback, useImperativeHandle, useRef } from "react";
 
 import { cn } from "@/lib/utils";
 
-import type { AnimatedNavIconHandle, AnimatedNavIconProps } from "../_shared";
+import { useWaapiIcon, WaapiIconBox, type AnimatedNavIconHandle, type AnimatedNavIconProps } from "../_shared";
 
 // ─── flame (program icon choice) ───────────────────────────────
 const FLAME_PATH_VARIANTS: Variants = {
@@ -294,83 +294,37 @@ export const ChartColumnIncreasingIcon = forwardRef<
 });
 ChartColumnIncreasingIcon.displayName = "ChartColumnIncreasingIcon";
 // ─── compass (program icon choice) ───────────────────────────────────────────
-export const CompassIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
-  ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
-    const controls = useAnimation();
-    const isControlledRef = useRef(false);
+// Damped spring (stiffness: 120, damping: 15, mass: 1) sampled across 720ms
+// into WAAPI keyframes — preserves the exact needle spin and overshoot while
+// removing Framer's JS `frameloop` and per-frame SVG inline-style mutations.
+const COMPASS_ORIGIN_STYLE = { transformOrigin: "12px 12px" } as const;
+const COMPASS_WAAPI_OPTIONS: KeyframeAnimationOptions = { duration: 720, easing: "linear" };
+const COMPASS_ANGLES = [0, 56.9, 163.35, 260.68, 327.56, 363.66, 377.33, 378.13, 373.47, 367.87, 363.43, 360.68, 360];
+const COMPASS_ENTER_KEYFRAMES: Keyframe[] = COMPASS_ANGLES.map((a) => ({ transform: `rotate(${a}deg)` }));
+const COMPASS_LEAVE_KEYFRAMES: Keyframe[] = COMPASS_ANGLES.map((a) => ({ transform: `rotate(${360 - a}deg)` }));
 
-    useImperativeHandle(ref, () => {
-      isControlledRef.current = true;
-
-      return {
-        startAnimation: () => controls.start("animate"),
-        stopAnimation: () => controls.start("normal"),
-      };
+export const CompassIcon = memo(forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
+  ({ onMouseEnter, onMouseLeave, ...props }, ref) => {
+    const needleRef = useRef<SVGPolygonElement>(null);
+    const { handleMouseEnter, handleMouseLeave } = useWaapiIcon({
+      ref,
+      onMouseEnter,
+      onMouseLeave,
+      enterTracks: () => [{ el: needleRef.current, keyframes: COMPASS_ENTER_KEYFRAMES, options: COMPASS_WAAPI_OPTIONS }],
+      leaveTracks: () => [{ el: needleRef.current, keyframes: COMPASS_LEAVE_KEYFRAMES, options: COMPASS_WAAPI_OPTIONS }],
     });
-
-    const handleMouseEnter = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) {
-          onMouseEnter?.(e);
-        } else {
-          controls.start("animate");
-        }
-      },
-      [controls, onMouseEnter]
-    );
-
-    const handleMouseLeave = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) {
-          onMouseLeave?.(e);
-        } else {
-          controls.start("normal");
-        }
-      },
-      [controls, onMouseLeave]
-    );
-
     return (
-      <div
-        className={cn("inline-flex", className)}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        {...props}
-      >
-        <svg
-          fill="none"
-          height={size}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          viewBox="0 0 24 24"
-          width={size}
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <circle cx="12" cy="12" r="10" />
-          <motion.polygon
-            animate={controls}
-            points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"
-            transition={{
-              type: "spring",
-              stiffness: 120,
-              damping: 15,
-            }}
-            variants={{
-              normal: {
-                rotate: 0,
-              },
-              animate: {
-                rotate: 360,
-              },
-            }}
-          />
-        </svg>
-      </div>
+      <WaapiIconBox {...props} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
+        <circle cx="12" cy="12" r="10" />
+        <polygon
+          ref={needleRef}
+          points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"
+          style={COMPASS_ORIGIN_STYLE}
+        />
+      </WaapiIconBox>
     );
-  }
-);
+  },
+));
 
 CompassIcon.displayName = "CompassIcon";
 

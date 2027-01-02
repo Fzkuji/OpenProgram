@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Awaitable, Callable
 
+from openprogram.runtime.execution.attempts import AttemptConflict
+
 from .command_schema import (
     PUBLIC_COMMAND_ACTIONS,
     validate_execution_command_request,
@@ -341,7 +343,6 @@ async def submit_execution_control(
     """
     from openprogram.runtime.execution import default_control_service, default_store
     from openprogram.runtime.execution.store import ExecutionConflict, CommandConflict
-    from openprogram.runtime.execution.attempts import AttemptConflict
     from openprogram.runtime.execution.state_machine import InvalidCommand
 
     from openprogram.state.authority import has_capability, normalize_authority

@@ -541,7 +541,6 @@ export function QuestionMode({ decision, onResolve, queue }: QuestionModeProps) 
                 <code
                   key={rule}
                   className="max-w-full break-all rounded-xs border border-(--border-light) bg-(--bg-secondary) px-1.5 py-0.5 font-mono text-fs-2xs leading-4 text-text-muted"
-                  title={rule}
                   data-saved-rule-pattern=""
                 >
                   {rule}

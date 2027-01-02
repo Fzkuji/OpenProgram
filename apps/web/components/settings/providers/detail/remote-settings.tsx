@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { SettingsHeading } from "@/components/settings/settings-ui";
 import { useTranslation } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -20,6 +21,8 @@ type RemoteCard = {
   error?: string;
   read_error?: string;
 };
+export type RemoteModelScope = "local" | "smart" | "all";
+
 type RemoteStatus = {
   ok: boolean;
   addresses: string[];
@@ -31,12 +34,14 @@ type RemoteStatus = {
   connect_agents: boolean;
   mcp: boolean;
   mcp_server: string;
+  model_scope?: RemoteModelScope;
+  machine_id?: string;
   quotas: RemoteCard[];
 };
 type Options = Partial<
   Pick<
     RemoteStatus,
-    "keep_self" | "library" | "connect_agents" | "mcp" | "addresses"
+    "keep_self" | "library" | "connect_agents" | "mcp" | "addresses" | "model_scope"
   >
 >;
 
@@ -196,9 +201,11 @@ export function RemoteSelfNotice({
 export function RemoteSharing({
   remote,
   name,
+  onChanged,
 }: {
   remote: Remote;
   name: string;
+  onChanged?: () => void;
 }) {
   const { text } = useTranslation();
   const { status: s, busy } = remote;
@@ -219,6 +226,22 @@ export function RemoteSharing({
         </Button>
       </div>
     ) : null;
+  const scope: RemoteModelScope = s.model_scope ?? "all";
+  const scopeDesc =
+    scope === "local"
+      ? text(
+          `Only local GPU / inference models running on ${name}.`,
+          `仅同步 ${name} 上运行的本地模型（Ollama、vLLM、MLX 等）。`,
+        )
+      : scope === "smart"
+        ? text(
+            `All local models on ${name}, plus cloud models not already enabled here.`,
+            `自动同步 ${name} 的全部本地模型，并仅补充本机尚未启用的云端模型，避免重复项。`,
+          )
+        : text(
+            `Every model enabled on ${name}.`,
+            `同步 ${name} 上已启用的全部模型。`,
+          );
   const rows = [
     {
       key: "library" as const,
@@ -256,6 +279,38 @@ export function RemoteSharing({
       aria-label={text(`Shared from ${name}`, `从 ${name} 共享`)}
     >
       <SettingsHeading title={text(`Shared from ${name}`, `从 ${name} 共享`)} />
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b py-2">
+        <div className="min-w-0 flex-1">
+          <div>{text("Models", "模型范围")}</div>
+          <p className="text-fs-sm text-text-muted">{scopeDesc}</p>
+        </div>
+        <ToggleGroup
+          type="single"
+          variant="segmented"
+          size="sm"
+          value={scope}
+          disabled={busy}
+          aria-label={text("Models scope", "模型范围")}
+          onValueChange={(value) => {
+            if (!value || value === scope) return;
+            void remote
+              .setOptions({ model_scope: value as RemoteModelScope })
+              .then((ok) => {
+                if (ok) onChanged?.();
+              });
+          }}
+        >
+          <ToggleGroupItem value="local">
+            {text("Local only", "仅本地模型")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="smart">
+            {text("Smart", "智能补充")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="all">
+            {text("All", "全部模型")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
       {rows.map((row) => (
         <div
           key={row.key}

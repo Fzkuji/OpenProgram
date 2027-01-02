@@ -379,6 +379,14 @@ async def _delivered(stream_fn, provider, model: Model, context, opts, budget, r
     ways = remote_port.bases(model)
     if ways and ways[0] != model.base_url:
         model = model.model_copy(update={"base_url": ways[0]})
+    remote_pin = remote_port.pinned_credential(model, opts)
+    if remote_pin:
+        merged_headers = dict(getattr(opts, "headers", None) or {})
+        merged_headers.setdefault("X-OpenProgram-Credential", remote_pin)
+        if hasattr(opts, "model_copy"):
+            opts = opts.model_copy(update={"headers": merged_headers})
+        else:
+            opts = SimpleStreamOptions(**{**vars(opts), "headers": merged_headers})
     way = 0
     told_way = not ways
     idle_s = _idle_bound(provider)

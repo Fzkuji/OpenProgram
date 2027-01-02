@@ -27,7 +27,17 @@ from typing import Optional
 _log = logging.getLogger(__name__)
 
 
-_current_worktree_path: ContextVar[Optional[str]] = ContextVar(
+class _Binding:
+    """One binding. Every tool call runs in a copy of the turn's context; the
+    copies share this object, so a tool can move the turn (``move_worktree``)."""
+
+    __slots__ = ("path",)
+
+    def __init__(self, path: Optional[str]) -> None:
+        self.path = path
+
+
+_current_worktree_path: ContextVar[Optional[_Binding]] = ContextVar(
     "_current_worktree_path", default=None
 )
 
@@ -40,7 +50,17 @@ def set_worktree(path: Optional[str]):
     Passing ``None`` explicitly is allowed and behaves the same as a
     no-op binding (still returns a token so caller code symmetry holds).
     """
-    return _current_worktree_path.set(path)
+    return _current_worktree_path.set(_Binding(path))
+
+
+def move_worktree(path: Optional[str]) -> None:
+    """Point the running turn's binding at ``path``, for its later tool calls
+    too. ``set_worktree`` inside a tool reaches only that one call."""
+    binding = _current_worktree_path.get()
+    if binding is None:
+        set_worktree(path)
+    else:
+        binding.path = path
 
 
 def reset_worktree(token) -> None:
@@ -65,11 +85,13 @@ def clear_worktree() -> None:
 def current_worktree_path() -> Optional[str]:
     """Read the current worktree path. ``None`` means "no active
     worktree, use default behaviour"."""
-    return _current_worktree_path.get(None)
+    binding = _current_worktree_path.get()
+    return None if binding is None else binding.path
 
 
 __all__ = [
     "set_worktree",
+    "move_worktree",
     "reset_worktree",
     "clear_worktree",
     "current_worktree_path",

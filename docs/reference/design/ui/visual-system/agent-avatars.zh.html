@@ -52,7 +52,7 @@
 </tbody>
 </table>
 <p class="note">渲染器：<code translate="no">open-bot-avatar</code>，由 <code translate="no">bot/runtime.ts</code> 首次使用时加载。<code translate="no">BotAvatar</code> 挂载到指定大小的宿主元素。活动角色共用一个帧循环，离开屏幕或页面隐藏时暂停，减少动态时显示静态图。</p>
-<p class="note">帧循环是 <code translate="no">bot/frame-clock.ts</code>。小于 128px 的角色每秒绘制 30 次；软件包自带的循环每个显示帧都请求一次，再跳过多余的，输入框的芯片因此让空闲页面保持每秒 120 帧。这里的循环用定时器睡到下一次绘制的时间。</p>
+<p class="note">帧循环是 <code translate="no">bot/frame-clock.ts</code>。它解除软件包对小角色的 30 FPS 限速并直接运行在原生 <code translate="no">requestAnimationFrame</code> 上，显式长等待（&ge; 50 ms）使用定时器休眠，角色静止或离屏时停止，页面隐藏及侧栏或画布移动期间暂停。</p>
 <p class="note">软件包不能换用别的循环，所以每次构建和开发服务器里都由 <code translate="no">apps/web/scripts/runtime/bot-frame-clock.cjs</code> 把它放到软件包那个文件的位置。软件包新版本改动那个文件时，测试会失败。</p>
 <p class="note">轮廓本身就是图：不裁圆，没有底板。上传和生成的 Agent 图保留圆角方框。<code translate="no">app/styles/design/icons.css</code> 让角色在把 svg 当图标定尺寸的控件里保持身体框大小。</p>
 

@@ -22,8 +22,8 @@
  * Every other row opens one page (activity-page.tsx). Each overview section
  * folds to its header, like the sidebar's, and stays folded in this browser.
  */
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
@@ -98,13 +98,195 @@ const CHART_BRANCHES = 6;
 const RUNTIME_BRANCHES = 24;
 const MAIN_HEAD: readonly (string | null)[] = [null];
 const NO_SEGMENTS: TaskSegment[] = [];
+const DRAWER_MS = 240;
+const DRAWER_FADE_MS = 160;
 
-export const RunningPanel = memo(function RunningPanel({ active, sessionId, resetSignal }: { active: boolean; sessionId: string | null; resetSignal?: number }) {
-  const { text } = useTranslation();
-  // One page at a time, opened from level 1 and tied to its conversation.
-  const [opened, setOpened] = useState<{ sessionId: string | null; target: ActivityPageTarget } | null>(null);
-  const page = opened && opened.sessionId === sessionId ? opened.target : null;
+type LevelOneReturn = { scrollTop: number; opener: number; focus: boolean };
+type OpenedPage = { sessionId: string | null; target: ActivityPageTarget } | null;
+
+/** Keeps recently-exited program rows mounted long enough for MotionDrawer to
+ *  glide them closed cleanly, without Framer Motion layout height loops. */
+function ProgramDrawerRows({ items, reducedMotion, renderRow }: {
+  items: readonly ManagedProcess[];
+  reducedMotion: boolean;
+  renderRow: (item: ManagedProcess) => ReactNode;
+}) {
+  const [prevItems, setPrevItems] = useState(items);
+  const [tracked, setTracked] = useState<Array<{ item: ManagedProcess; open: boolean }>>(() =>
+    items.map(item => ({ item, open: true })),
+  );
+  if (prevItems !== items) {
+    setPrevItems(items);
+    const seen = new Set(items.map(entry => entry.id));
+    const next: Array<{ item: ManagedProcess; open: boolean }> = items.map(entry => ({ item: entry, open: true }));
+    if (!reducedMotion) {
+      for (const existing of tracked) {
+        if (!seen.has(existing.item.id)) next.push({ item: existing.item, open: false });
+      }
+    }
+    setTracked(next);
+  }
+  const hasClosing = tracked.some(entry => !entry.open);
+  useEffect(() => {
+    if (!hasClosing) return;
+    const timer = window.setTimeout(() => {
+      setTracked(prev => (prev.some(entry => !entry.open) ? prev.filter(entry => entry.open) : prev));
+    }, DRAWER_MS + 40);
+    return () => window.clearTimeout(timer);
+  }, [hasClosing]);
+
+  const liveById = useMemo(() => new Map(items.map(item => [item.id, item])), [items]);
+  const ms = reducedMotion ? 0 : DRAWER_MS;
+  const fadeMs = reducedMotion ? 0 : DRAWER_FADE_MS;
+  return <>
+    {tracked.map(({ item, open }) => (
+      <MotionDrawer key={item.id} open={open} slidePx={0} scaleFrom={1} openMs={ms} closeMs={ms} fadeOutMs={fadeMs}>
+        {renderRow(liveById.get(item.id) ?? item)}
+      </MotionDrawer>
+    ))}
+  </>;
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+
+type SubscribableStore<S> = {
+  getState: () => S;
+  subscribe: (listener: () => void) => () => void;
+};
+
+/** Subscribes to a Zustand store only while `active === true`. When inactive,
+ *  registers zero listeners so background store churn triggers 0 re-renders
+ *  while keeping the DOM mounted under `content-visibility: hidden`. */
+function useGatedStore<S, T>(active: boolean, store: SubscribableStore<S>, select: (state: S) => T): T {
+  const subscribe = active ? store.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = () => select(store.getState());
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+interface ActivityMetaSnapshot {
+  conversationBranches: ReturnType<typeof useConversationBranches>;
+  pendingInbox: ReturnType<typeof usePendingInbox>;
+  mainShape: string;
+  listView: ReturnType<typeof useActivityView>;
+  worktrees: ReturnType<typeof useSessionWorktrees>;
+}
+
+interface MetaBus {
+  get: () => ActivityMetaSnapshot | null;
+  set: (next: ActivityMetaSnapshot) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function sameMeta(a: ActivityMetaSnapshot | null, b: ActivityMetaSnapshot): boolean {
+  if (!a) return false;
+  return (
+    a.conversationBranches === b.conversationBranches
+    && a.pendingInbox === b.pendingInbox
+    && a.mainShape === b.mainShape
+    && a.listView === b.listView
+    && a.worktrees === b.worktrees
+  );
+}
+
+function createMetaBus(): MetaBus {
+  let current: ActivityMetaSnapshot | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (next) => {
+      if (sameMeta(current, next)) return;
+      current = next;
+      listeners.forEach(listener => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+/** Active-only bridge for low-frequency hooks that do not take an `active`
+ *  flag (branches, pending inbox, avatar shape, collapsed sections, worktrees).
+ *  Unmounts cleanly when `!active` while keeping the Activity DOM mounted and
+ *  avoiding extra commits during high-frequency execution/run updates. */
+const ActivityMetaBridge = memo(function ActivityMetaBridge({
+  sessionId,
+  bus,
+}: {
+  sessionId: string | null;
+  bus: MetaBus;
+}) {
   const conversationBranches = useConversationBranches(sessionId);
+  const pendingInbox = usePendingInbox();
+  const mainShape = useConversationAgentShape(sessionId);
+  const listView = useActivityView();
+  const worktrees = useSessionWorktrees(sessionId);
+  const snapshot = useMemo<ActivityMetaSnapshot>(
+    () => ({ conversationBranches, pendingInbox, mainShape, listView, worktrees }),
+    [conversationBranches, pendingInbox, mainShape, listView, worktrees],
+  );
+  useLayoutEffect(() => {
+    bus.set(snapshot);
+  }, [bus, snapshot]);
+  return null;
+});
+
+/** Lazy-mount, never-unmount shell: before first visit returns null (zero DOM
+ *  or subscriptions). After first visit keeps the Activity DOM mounted under
+ *  `.right-view`'s `content-visibility: hidden` (preserving collapse fades and
+ *  eliminating warm remount stalls) while unmounting `ActivityMetaBridge` and
+ *  detaching store subscriptions when `!active`. */
+export const RunningPanel = memo(function RunningPanel({ active, sessionId, resetSignal }: { active: boolean; sessionId: string | null; resetSignal?: number }) {
+  const [everOpened, setEverOpened] = useState(active);
+  if (active && !everOpened) setEverOpened(true);
+  if (!everOpened) return null;
+  return <RunningPanelShell active={active} sessionId={sessionId} resetSignal={resetSignal} />;
+});
+
+function RunningPanelShell({ active, sessionId, resetSignal }: { active: boolean; sessionId: string | null; resetSignal?: number }) {
+  // Freeze sessionId while hidden so switching conversations on another tab
+  // causes zero re-renders or WorkChart remounts until Activity becomes active.
+  const [shownSessionId, setShownSessionId] = useState(sessionId);
+  if (active && shownSessionId !== sessionId) setShownSessionId(sessionId);
+  const [metaBus] = useState(createMetaBus);
+  return <>
+    {active ? <ActivityMetaBridge sessionId={sessionId} bus={metaBus} /> : null}
+    <RunningPanelReady active={active} sessionId={shownSessionId} resetSignal={resetSignal} metaBus={metaBus} />
+  </>;
+}
+
+const RunningPanelReady = memo(function RunningPanelReady({
+  active,
+  sessionId,
+  resetSignal,
+  metaBus,
+}: {
+  active: boolean;
+  sessionId: string | null;
+  resetSignal?: number;
+  metaBus: MetaBus;
+}) {
+  const meta = useSyncExternalStore(metaBus.subscribe, metaBus.get, metaBus.get);
+  if (!meta) return null;
+  return <RunningPanelView active={active} sessionId={sessionId} resetSignal={resetSignal} meta={meta} />;
+});
+
+const RunningPanelView = memo(function RunningPanelView({
+  active,
+  sessionId,
+  resetSignal,
+  meta,
+}: {
+  active: boolean;
+  sessionId: string | null;
+  resetSignal?: number;
+  meta: ActivityMetaSnapshot;
+}) {
+  const { text } = useTranslation();
+  const { conversationBranches, pendingInbox, mainShape, listView, worktrees } = meta;
+  const [opened, setOpened] = useState<OpenedPage>(null);
+  // One page at a time, opened from level 1 and tied to its conversation.
+  const page = opened && opened.sessionId === sessionId ? opened.target : null;
   // The chart reads the branches worth a row: the checked-out one, then the
   // newest. With one branch the main agent is the whole conversation and
   // none is named; with more, each branch the reader made is a main agent of
@@ -126,36 +308,23 @@ export const RunningPanel = memo(function RunningPanel({ active, sessionId, rese
   const state = useExecutionDebugger(active, sessionId, { inspect: false, branches: askedBranches });
   const processes = useManagedProcesses(active, sessionId, page?.kind === "program" ? page.processId : null);
   const { work: ongoing, refresh: refreshOngoing } = useConversationWork(active, sessionId);
-  // Reports from every always-on conversation still waiting for the user.
-  const pendingInbox = usePendingInbox();
   const [copied, setCopied] = useState<string | null>(null);
-  const conversationTitle = useSessionStore(s => (sessionId ? s.conversations[sessionId]?.title : undefined) || "");
+  const conversationTitle = useGatedStore(active, useSessionStore, s => (sessionId ? s.conversations[sessionId]?.title : undefined) || "");
   // A conversation whose turns left no execution record still has its main
   // agent: resting, its row reads the conversation's last activity.
-  const conversationUpdatedAt = useSessionStore(s => (sessionId ? s.conversations[sessionId]?.updated_at : undefined) ?? null);
-  // The main agent's rows wear the conversation Agent's character.
-  const mainShape = useConversationAgentShape(sessionId);
+  const conversationUpdatedAt = useGatedStore(active, useSessionStore, s => (sessionId ? s.conversations[sessionId]?.updated_at : undefined) ?? null);
   // Questions and approvals are answered in the chat's input box, which
   // shows each one with its choices; Activity says what is asked and goes there.
-  const allDecisions = useSessionStore(s => s.pendingDecisions);
-  const listView = useActivityView();
-  // A branch running in its own git worktree says how many files it changed there.
-  const worktrees = useSessionWorktrees(sessionId);
-  const selectedBranchId = useSessionStore(s => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
+  const allDecisions = useGatedStore(active, useSessionStore, s => s.pendingDecisions);
+  const selectedBranchId = useGatedStore(active, useSessionStore, s => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
   const [programsShown, setProgramsShown] = useState(PAGE);
-  // A program row, and the group with its header, open and close by height
-  // as programs start and end, as a project's rows do in the sidebar.
   const reducedMotion = usePrefersReducedMotion();
-  const reveal = {
-    initial: { height: 0, opacity: 0, overflow: "hidden" },
-    animate: { height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } },
-    exit: { height: 0, opacity: 0, overflow: "hidden" },
-    transition: reducedMotion ? { duration: 0 } : { height: { duration: 0.24, ease: [0.2, 0.7, 0.2, 1] }, opacity: { duration: 0.16 } },
-  } as const;
+  const drawerMs = reducedMotion ? 0 : DRAWER_MS;
+  const drawerFadeMs = reducedMotion ? 0 : DRAWER_FADE_MS;
   // What only the server knows of the helpers: stalled, queued, what they cost.
   const roster = useAgentRoster(active, sessionId, askedBranches);
   // The conversation's tasks as their newest replies left them: the chart's rows.
-  const taskSegments = useTaskStore(s => (sessionId ? s.segmentsBySession[sessionId] : undefined) ?? NO_SEGMENTS);
+  const taskSegments = useGatedStore(active, useTaskStore, s => (sessionId ? s.segmentsBySession[sessionId] : undefined) ?? NO_SEGMENTS);
   const chartTasks = useMemo(() => {
     const newest = new Map<string, TaskSegment>();
     for (const segment of taskSegments) if (!segment.legacy && (newest.get(segment.taskId)?.updatedAt ?? -1) <= segment.updatedAt) newest.set(segment.taskId, segment);
@@ -166,24 +335,32 @@ export const RunningPanel = memo(function RunningPanel({ active, sessionId, rese
   }, [taskSegments]);
   const chartBox = useRef<HTMLDivElement>(null);
   const chartMemory = useRef<WorkChartMemory | null>(null);
+  const levelOneReturn = useRef<LevelOneReturn>({ scrollTop: 0, opener: -1, focus: false });
   const [stopping, setStopping] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // Level 1 leaves the document while a page rests over it; its scroll and
   // opener come back with it. A page slides in over it and off again.
   const levelOneScroll = useRef<HTMLDivElement>(null);
-  const levelOneReturn = useRef({ scrollTop: 0, opener: -1, focus: false });
   const slide = usePageSlide(() => setOpened(null));
   const { cut: cutSlide, leave: leaveSlide } = slide;
   const overviewShown = !page || slide.beneath;
   // Read here, not in the chart: the runs stay while a page rests over the overview.
   const { runsByHead: chartRuns, loaded: chartRead } = useWorkRuns(sessionId ?? "", chartBranches ? chartBranches.map(branch => branch.head) : MAIN_HEAD, active && overviewShown);
-  useEffect(() => {
-    cutSlide();
-    setOpened(null);
+
+  const [prevSessionId, setPrevSessionId] = useState<string | null>(sessionId);
+  if (prevSessionId !== sessionId) {
+    setPrevSessionId(sessionId);
     setProgramsShown(PAGE);
-    chartMemory.current = null;
-    levelOneReturn.current = { scrollTop: 0, opener: -1, focus: false };
+  }
+  const lastEffectSession = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastEffectSession.current !== null && lastEffectSession.current !== sessionId) {
+      cutSlide();
+      chartMemory.current = null;
+      levelOneReturn.current = { scrollTop: 0, opener: -1, focus: false };
+    }
+    lastEffectSession.current = sessionId;
   }, [sessionId, cutSlide]);
   useLayoutEffect(() => {
     const element = levelOneScroll.current;
@@ -503,17 +680,19 @@ export const RunningPanel = memo(function RunningPanel({ active, sessionId, rese
       {outgoing.length > 0 && section("sent", text("Sent messages", "发出的消息"), outgoing.map(send => <RosterRow key={`out:${send.job_id}`} outgoing name={send.to} indent={0} text={text}
         status={send.status === "waiting" ? "waiting" : send.status === "relaying" ? "relaying" : rosterStatus("run", { agent_status: send.status, queued: false, usage: null })}
         onOpen={(e) => void openConversationHead(send.to_session, send.to_head, Boolean(e?.metaKey || e?.ctrlKey))} />))}
-      <AnimatePresence initial={false}>{work.length > 0 && <motion.div key="programs" {...reveal}>{section("programs", text("Programs and commands", "程序和命令"), <>
-        <AnimatePresence initial={false}>{work.slice(0, programsShown).map(entry => <motion.div key={entry.id} {...reveal}>{programRow(entry)}</motion.div>)}</AnimatePresence>
-        {work.length > programsShown && <Button type="button" variant="link" size="xs" onClick={() => setProgramsShown(value => value + 50)}>
-          {text(`Show ${Math.min(50, work.length - programsShown)} earlier`, `显示更早的 ${Math.min(50, work.length - programsShown)} 个`)}
-        </Button>}
-      </>, programsReady)}</motion.div>}</AnimatePresence>
+      <MotionDrawer open={work.length > 0} slidePx={0} scaleFrom={1} openMs={drawerMs} closeMs={drawerMs} fadeOutMs={drawerFadeMs}>
+        {section("programs", text("Programs and commands", "程序和命令"), <>
+          <ProgramDrawerRows items={work.slice(0, programsShown)} reducedMotion={reducedMotion} renderRow={programRow} />
+          {work.length > programsShown && <Button type="button" variant="link" size="xs" onClick={() => setProgramsShown(value => value + 50)}>
+            {text(`Show ${Math.min(50, work.length - programsShown)} earlier`, `显示更早的 ${Math.min(50, work.length - programsShown)} 个`)}
+          </Button>}
+        </>, programsReady)}
+      </MotionDrawer>
       {openItems.length > 0 && section("open-work", text("Open work", "未完成事项"), openItems.map(openWorkRow))}
       {routines.length > 0 && section("scheduled", text("Scheduled tasks", "定时任务"), routines.map(routineRow), scheduledReady)}
     </div>
     {hasChart ? <div className="flex min-h-0 flex-1 flex-col px-2">
-      <WorkChart key={sessionId} scopes={chartScopes} runsByHead={chartRuns} tasks={chartTasks} context={context} box={chartBox} memory={chartMemory} reportName={run => reportNameForRun(run, context)}
+      <WorkChart key={sessionId} scopes={chartScopes} runsByHead={chartRuns} tasks={chartTasks} context={context} box={chartBox} memory={chartMemory} mainShape={mainShape} reportName={run => reportNameForRun(run, context)}
         marks={chartMarks} stoppable={stoppableScopes} nextWake={nextWakeOf(ongoing, currentScope.active, text)} onOpenNextWake={() => open({ kind: "main", id: currentScope.key })} />
     </div> : null}
   </section> : null}{pageLayer}</>;

@@ -100,8 +100,19 @@ function ChatPreviews({ sessionId, conversationId, chatKey, given }: {
   useChanged("processes", () => (running.length ? refresh(false) : undefined));
   useEffect(() => {
     if (!starting) return;
-    const timer = setInterval(() => void refresh(false).catch(() => undefined), STARTING_MS);
-    return () => clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refresh(false).catch(() => undefined);
+    };
+    const timer = setInterval(poll, STARTING_MS);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void refresh(false).catch(() => undefined);
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [starting, refresh]);
 
   useEffect(() => {

@@ -321,6 +321,7 @@ def _wrap_agentic_runtime_block(
                             surface_context_snapshot=surface_snapshot,
                             detached=detached,
                             permission_mode_snapshot=effective_req.permission_mode,
+                            branch_id=req.branch_id,
                             render_range=req.render_range,
                             timeout_seconds=limits.timeout_seconds,
                             budget_seconds=limits.budget_seconds,

@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { onViewportMotionChange } from "@/lib/tabs/canvas/rail-motion";
 import { cn } from "@/lib/utils";
 
 /** Exact critically-damped spring parameters matching the previous Framer Motion
@@ -157,6 +158,8 @@ export function ActivePill({
   const layout = useContext(ActivePillLayout);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const activeFlightRef = useRef<ActiveFlight | null>(null);
+  const restingRectRef = useRef<PillRect | null>(null);
+  const pendingFromRef = useRef<PillRect | null>(null);
   const classes = cn(
     "pointer-events-none absolute -inset-px overflow-hidden rounded-(--ui-list-radius)",
     className,
@@ -168,59 +171,113 @@ export function ActivePill({
     if (!el) return;
 
     const prev = handoffRegistry.get(layoutId);
-    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const prevSnapshot = prev ? { rect: prev.rect, unmountedAt: prev.unmountedAt } : null;
     if (prev) {
       clearHandoff(layoutId);
-      if (now - prev.unmountedAt <= HANDOFF_WINDOW_MS && !prefersReducedMotion() && typeof el.animate === "function") {
-        // layout-read: shared pill FLIP starts before paint from the outgoing pill's rect to this pill's live rect.
-        const to = el.getBoundingClientRect();
-        if (to.width > 0 && to.height > 0 && prev.rect.width > 0 && prev.rect.height > 0) {
-          const dx = prev.rect.left - to.left;
-          const dy = prev.rect.top - to.top;
-          const sx = prev.rect.width / to.width;
-          const sy = prev.rect.height / to.height;
-          const moved = Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5;
-          const resized = Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01;
-          if (moved || resized) {
-            const prevOrigin = el.style.transformOrigin;
-            const prevWill = el.style.willChange;
-            if (resized) el.style.transformOrigin = "0 0";
-            el.style.willChange = "transform";
-            const anim = el.animate(
-              buildSpringKeyframes(dx, dy, sx, sy, resized),
-              { duration: SPRING_DURATION_MS, easing: "linear" },
-            );
-            const flight: PillFlight = {
-              dx,
-              dy,
-              sx,
-              sy,
-              toRect: { left: to.left, top: to.top, width: to.width, height: to.height },
-              startTime: now,
-              duration: SPRING_DURATION_MS,
-            };
-            activeFlightRef.current = { anim, flight };
-            const cleanupStyles = () => {
-              if (activeFlightRef.current?.anim === anim) activeFlightRef.current = null;
-              if (resized) el.style.transformOrigin = prevOrigin;
-              el.style.willChange = prevWill;
-            };
-            anim.addEventListener?.("finish", cleanupStyles);
-            anim.addEventListener?.("cancel", cleanupStyles);
-          }
-        }
+      pendingFromRef.current = prev.rect;
+    } else {
+      pendingFromRef.current = null;
+    }
+    restingRectRef.current = null;
+
+    let cancelled = false;
+    let settled = false;
+    const scroller = el.closest?.(".rail-scroll, .overflow-y-auto, [data-scroll-container]") ?? null;
+    const invalidateResting = () => { restingRectRef.current = null; };
+    scroller?.addEventListener("scroll", invalidateResting, { passive: true });
+    const offViewportMotion = onViewportMotionChange(invalidateResting);
+    if (typeof window !== "undefined") window.addEventListener("resize", invalidateResting, { passive: true });
+
+    const measureAndStart = () => {
+      if (cancelled || settled) return;
+      settled = true;
+      pendingFromRef.current = null;
+      if (!el.isConnected) return;
+      // layout-read: runs inside one-shot post-layout ResizeObserver (pre-paint) to start WAAPI flight with 0 forced layout.
+      const to = el.getBoundingClientRect();
+      if (to.width <= 0 || to.height <= 0) return;
+      const toRect: PillRect = { left: to.left, top: to.top, width: to.width, height: to.height };
+      restingRectRef.current = toRect;
+      if (!prevSnapshot) return;
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now - prevSnapshot.unmountedAt > HANDOFF_WINDOW_MS || prefersReducedMotion() || typeof el.animate !== "function") {
+        return;
       }
+      if (prevSnapshot.rect.width <= 0 || prevSnapshot.rect.height <= 0) return;
+      const dx = prevSnapshot.rect.left - toRect.left;
+      const dy = prevSnapshot.rect.top - toRect.top;
+      const sx = prevSnapshot.rect.width / toRect.width;
+      const sy = prevSnapshot.rect.height / toRect.height;
+      const moved = Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5;
+      const resized = Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01;
+      if (!moved && !resized) return;
+      const prevOrigin = el.style.transformOrigin;
+      const prevWill = el.style.willChange;
+      if (resized) el.style.transformOrigin = "0 0";
+      el.style.willChange = "transform";
+      const anim = el.animate(
+        buildSpringKeyframes(dx, dy, sx, sy, resized),
+        { duration: SPRING_DURATION_MS, easing: "linear" },
+      );
+      const flight: PillFlight = {
+        dx,
+        dy,
+        sx,
+        sy,
+        toRect,
+        startTime: now,
+        duration: SPRING_DURATION_MS,
+      };
+      activeFlightRef.current = { anim, flight };
+      const cleanupStyles = () => {
+        if (activeFlightRef.current?.anim === anim) activeFlightRef.current = null;
+        if (resized) el.style.transformOrigin = prevOrigin;
+        el.style.willChange = prevWill;
+      };
+      anim.addEventListener?.("finish", cleanupStyles);
+      anim.addEventListener?.("cancel", cleanupStyles);
+    };
+
+    // Defer geometry read from useLayoutEffect (pre-layout -> forces full
+    // recalc/layout of newly revealed panels) to a one-shot ResizeObserver
+    // (runs post-layout, pre-paint in the SAME frame -> Frame 0 glide with
+    // zero forced style/layout).
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(() => {
+        ro?.disconnect();
+        ro = null;
+        measureAndStart();
+      });
+      ro.observe(el);
+    } else {
+      measureAndStart();
     }
 
     return () => {
+      cancelled = true;
+      ro?.disconnect();
+      ro = null;
+      offViewportMotion();
+      scroller?.removeEventListener("scroll", invalidateResting);
+      if (typeof window !== "undefined") window.removeEventListener("resize", invalidateResting);
       const running = activeFlightRef.current;
       let rect: PillRect | null = null;
       if (running) {
         rect = sampleFlightRect(running);
         activeFlightRef.current = null;
         running.anim.cancel();
+      } else if (pendingFromRef.current) {
+        // Rapid double-switch before the first pill's post-layout RO fired:
+        // forward the previous origin directly with 0 DOM reads.
+        rect = pendingFromRef.current;
+        pendingFromRef.current = null;
+      } else if (restingRectRef.current) {
+        // Reuse clean post-layout resting rect (0 forced layout on unmount!).
+        rect = restingRectRef.current;
+        restingRectRef.current = null;
       } else if (el.isConnected) {
-        // layout-read: capture outgoing pill rect before React detaches it so the incoming pill starts before paint.
+        // layout-read: fallback only after container scroll/resize invalidated the cached post-layout resting rect.
         const r = el.getBoundingClientRect();
         rect = { left: r.left, top: r.top, width: r.width, height: r.height };
       }

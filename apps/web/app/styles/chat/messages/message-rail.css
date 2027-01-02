@@ -8,6 +8,20 @@
   height: 0;
   z-index: 6;
   pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-standard), visibility 0s linear 0s;
+}
+/* Narrow panes reclaim the left rail lane via the fluid gutter (<640px), so
+   fade and disable the rail cleanly instead of clipping it against prose. */
+@container chat-pane (width < 640px) {
+  .msg-rail-anchor {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--ease-standard), visibility 0s linear var(--motion-fast);
+  }
+  .msg-rail {
+    pointer-events: none;
+  }
 }
 .msg-rail {
   position: absolute;
@@ -114,6 +128,7 @@
   opacity: 1;
 }
 @media (prefers-reduced-motion: reduce) {
+  .msg-rail-anchor,
   .msg-rail-dash { transition: none; }
 }
 /* 单条预览卡：跟随悬停刻度垂直定位，弹在刻度右侧。 */

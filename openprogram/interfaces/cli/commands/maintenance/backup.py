@@ -90,9 +90,8 @@ def _cmd_backup_create(include_credentials: bool = False) -> int:
     print(tr(f"  content: {', '.join(tops)}", f"  内容：{'、'.join(tops)}"))
     if include_credentials:
         print(tr(
-            "  WARNING: credential opt-in allows plaintext credentials from "
-            "config, AuthStore, account .env, Channels, and MCP storage.",
-            "  警告：你选择了包含凭据，备份中可能有来自配置、AuthStore、账号 .env、聊天渠道和 MCP 存储的明文凭据。",
+            "  WARNING: this backup holds plaintext credentials: API keys, sign-ins, tokens and other secrets.",
+            "  警告：这份备份以明文保存 API key、登录信息、令牌和其他密钥。",
         ))
         print(tr("  Web runtime tokens and pending pairing codes are never included.",
                  "  Web 运行时令牌和待处理的配对码始终不包含在内。"))

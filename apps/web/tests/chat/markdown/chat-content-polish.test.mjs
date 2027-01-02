@@ -111,7 +111,7 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
   const userCardRule = bubbles.match(/\.message\.user \.message-content\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(userCardRule, /box-shadow:\s*var\(--composer-shadow\);/);
   assert.match(userCardRule, /width:\s*fit-content;/);
-  assert.match(userCardRule, /max-width:\s*75%;/);
+  assert.match(userCardRule, /max-width:\s*clamp\(75%,\s*calc\(47% \+ 175px\),\s*88%\);/);
 
   const assistantRule = bubbles.match(/\.message\.assistant\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(assistantRule, /--reply-gap:\s*14px;/);
@@ -168,7 +168,7 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
   const stepBodyRule = execution.match(/\.tl-step-body\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(stepBodyRule, /background:\s*transparent;/);
   assert.match(stepBodyRule, /border-left:\s*1\.5px solid\b/);
-  assert.match(execution, /\.tl-step-body:has\(> \.tl-mcp-app\)\s*\{[^}]*border:\s*0\.5px solid\b/s);
+  assert.match(execution, /\.tl-step-body\.is-mcp-app\s*\{[^}]*border:\s*0\.5px solid\b/s);
   assert.doesNotMatch(thinkingTranslate, /\btitle=/);
 
   assert.doesNotMatch(fileLinks, /var\(--accent\)/);

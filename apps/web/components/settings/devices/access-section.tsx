@@ -54,8 +54,19 @@ export function useWays(): [Ways | null, ChangeWays] {
   const waiting = !!ways?.anywhere?.on && ways.anywhere.state !== "running" && ways.anywhere.state !== "error";
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setInterval(() => void read(), 2000);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void read();
+    };
+    const timer = window.setInterval(poll, 2000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void read();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [waiting, read]);
   const change = useCallback<ChangeWays>(async (body) => {
     try {

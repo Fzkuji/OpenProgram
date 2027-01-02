@@ -143,32 +143,38 @@ function unsentState(row: QueuedMessage, text: Text, connected: boolean, branch:
   return { tone: "wait", tag: sending, status: sending };
 }
 
-type EditorFiles = ReturnType<typeof useComposerAttachments>;
+type EditorAttachments = Omit<
+  ReturnType<typeof useComposerAttachments>,
+  "composerRootRef" | "fileInputRef"
+>;
 
-function EditorForm({ sessionId, value, setValue, files, kept = [], onRemoveKept, note, blocked, saveLabel, onSave, onCancel }: {
-  sessionId: string; value: string; setValue(value: string): void; files: EditorFiles;
+function EditorForm({ sessionId, value, setValue, composerRootRef, fileInputRef, attachments, kept = [], onRemoveKept, note, blocked, saveLabel, onSave, onCancel }: {
+  sessionId: string; value: string; setValue(value: string): void;
+  composerRootRef: React.MutableRefObject<HTMLDivElement | null>;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  attachments: EditorAttachments;
   /** Files of the message that are already on the computer the Worker runs on. */
   kept?: ParsedAttachment[]; onRemoveKept?(index: number): void;
   note?: string; blocked: boolean; saveLabel: string; onSave(): void; onCancel(): void;
 }) {
   const { text } = useTranslation();
-  return <div className={styles.editor} ref={files.composerRootRef} data-file-drop=""
-    onDragOver={files.onDragOver} onDragLeave={files.onDragLeave} onDrop={files.onDrop}>
+  return <div className={styles.editor} ref={composerRootRef} data-file-drop=""
+    onDragOver={attachments.onDragOver} onDragLeave={attachments.onDragLeave} onDrop={attachments.onDrop}>
     {kept.length > 0 && <div className="flex flex-wrap gap-[6px] p-[8px_12px_0]">{kept.map((item, index) =>
       <div className={`${editorStyles.existingItem} flex items-center min-w-0 max-w-full`} key={`${index}:${item.filename}`}>
         <AttachmentChips items={[item]} sessionId={sessionId} />
         <Button variant="ghost" size="icon-xs" type="button" aria-label={text(`Remove ${item.filename}`, `移除 ${item.filename}`)}
           onClick={() => onRemoveKept?.(index)}><X size={14} /></Button>
       </div>)}</div>}
-    <AttachmentStrip sessionId={sessionId} pendingImages={files.pendingImages} pendingDocs={files.pendingDocs}
-      imageError={files.imageError} fileInputRef={files.fileInputRef} onFileInputChange={files.onFileInputChange}
-      onRemoveImage={files.removeImage} onRemoveDoc={files.removeDoc} onDismissError={() => files.setImageError(null)} />
+    <AttachmentStrip sessionId={sessionId} pendingImages={attachments.pendingImages} pendingDocs={attachments.pendingDocs}
+      imageError={attachments.imageError} fileInputRef={fileInputRef} onFileInputChange={attachments.onFileInputChange}
+      onRemoveImage={attachments.removeImage} onRemoveDoc={attachments.removeDoc} onDismissError={() => attachments.setImageError(null)} />
     {note && <div role="status" className={styles.note} data-tone="error">{note}</div>}
     <textarea autoFocus aria-label={text("Edit queued message", "编辑排队消息")}
       value={value} rows={3} onChange={event => setValue(event.target.value)}
       onPaste={event => {
         if (event.clipboardData.files.length) {
-          event.preventDefault(); void files.addFiles(Array.from(event.clipboardData.files));
+          event.preventDefault(); void attachments.addFiles(Array.from(event.clipboardData.files));
         }
       }}
       onKeyDown={event => {
@@ -176,7 +182,7 @@ function EditorForm({ sessionId, value, setValue, files, kept = [], onRemoveKept
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); if (!blocked) onSave(); }
       }} />
     <div className="flex items-center gap-[6px] px-[8px] pb-[8px]">
-      <Button type="button" variant="elevated" size="sm" onClick={files.onPickImages}><Paperclip size={14} />{text("Add attachment", "添加附件")}</Button>
+      <Button type="button" variant="elevated" size="sm" onClick={attachments.onPickImages}><Paperclip size={14} />{text("Add attachment", "添加附件")}</Button>
       <span className="flex-1" />
       <Button type="button" variant="elevated" size="sm" onClick={onCancel}>{text("Cancel", "取消")}</Button>
       <Button type="button" size="sm" onClick={onSave} disabled={blocked}>{saveLabel}</Button>
@@ -205,25 +211,26 @@ function UnsentEditor({ row, sessionId }: { row: QueuedMessage; sessionId: strin
   const branch = useSessionStore(s => sendBranch(s.composerSettingsBySession?.[sessionId]));
   const unowned = branchUnknown(row, branch);
   const [initial] = useState(() => snapshotQueuedAttachments(row));
-  const files = useComposerAttachments(`queue:${sessionId}:${row.id}`, initial);
+  const { composerRootRef, fileInputRef, ...attachments } = useComposerAttachments(`queue:${sessionId}:${row.id}`, initial);
   const cancel = () => {
     const queue = useSendQueue.getState();
     queue.endEdit(sessionId, row.id);
     queue.drain(sessionId);
   };
   useWhenGone(cancel);
-  const needsFiles = Boolean(row.storedAttachmentIds) && !queuedFilesReady({ images: files.pendingImages, docs: files.pendingDocs });
-  const blocked = needsFiles || (unowned && !branch) || Boolean(attachmentsBlockSend(files.pendingImages, files.pendingDocs))
-    || (!value.trim() && !files.pendingImages.length && !files.pendingDocs.length && !row.recording);
+  const needsFiles = Boolean(row.storedAttachmentIds) && !queuedFilesReady({ images: attachments.pendingImages, docs: attachments.pendingDocs });
+  const blocked = needsFiles || (unowned && !branch) || Boolean(attachmentsBlockSend(attachments.pendingImages, attachments.pendingDocs))
+    || (!value.trim() && !attachments.pendingImages.length && !attachments.pendingDocs.length && !row.recording);
   const save = () => {
     const queue = useSendQueue.getState();
     queue.updateDraft(sessionId, row.id, {
-      text: value.trim(), images: files.pendingImages, docs: files.pendingDocs,
+      text: value.trim(), images: attachments.pendingImages, docs: attachments.pendingDocs,
       ...(unowned && branch ? { assignBranch: branch } : {}),
     });
     queue.drain(sessionId);
   };
-  return <EditorForm sessionId={sessionId} value={value} setValue={setValue} files={files} blocked={blocked}
+  return <EditorForm sessionId={sessionId} value={value} setValue={setValue}
+    composerRootRef={composerRootRef} fileInputRef={fileInputRef} attachments={attachments} blocked={blocked}
     note={needsFiles ? text("Attach the files again before saving.", "请重新添加附件后再保存。") : undefined}
     saveLabel={unowned ? text("Queue on this branch", "在当前分支排队") : text("Save", "保存")} onSave={save} onCancel={cancel} />;
 }
@@ -238,7 +245,7 @@ function WaitingEditor({ message, sessionId, onClose }: { message: WaitingMessag
   const [kept, setKept] = useState(initial.attachments);
   const [refusal, setRefusal] = useState<{ code: string; error: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const files = useComposerAttachments(`queue:${sessionId}:${message.id}`, NO_FILES);
+  const { composerRootRef, fileInputRef, ...attachments } = useComposerAttachments(`queue:${sessionId}:${message.id}`, NO_FILES);
   const { id } = message;
   const saved = useRef(false);
   useWhenGone(() => {
@@ -254,33 +261,34 @@ function WaitingEditor({ message, sessionId, onClose }: { message: WaitingMessag
     void changeWaitingMessage(sessionId, id, { do: "edit" }).then((refused) => { if (refused?.code) setRefusal(refused); });
   }, [connected, sessionId, id]);
   const gone = LEFT_THE_LIST.includes(refusal?.code ?? "");
-  const blocked = saving || Boolean(attachmentsBlockSend(files.pendingImages, files.pendingDocs))
-    || (!value.trim() && !kept.length && !files.pendingImages.length && !files.pendingDocs.length && !initial.recordings.length);
+  const blocked = saving || Boolean(attachmentsBlockSend(attachments.pendingImages, attachments.pendingDocs))
+    || (!value.trim() && !kept.length && !attachments.pendingImages.length && !attachments.pendingDocs.length && !initial.recordings.length);
   const save = async () => {
     // The markers of the files that stay go back into the text. The Worker
     // writes those of the files it is sent.
     const markers = [...kept, ...initial.recordings].flatMap(({ raw }) => raw ? [raw] : []);
     const withMarkers = (more: string[] = []) => [[...markers, ...more].join("\n"), value.trim()].filter(Boolean).join("\n\n");
     if (gone) {
-      if (!sendFromOutside(sessionId, withMarkers(), { images: files.pendingImages, docs: files.pendingDocs })) return;
+      if (!sendFromOutside(sessionId, withMarkers(), { images: attachments.pendingImages, docs: attachments.pendingDocs })) return;
       saved.current = true;
       onClose();
       return;
     }
     setSaving(true);
-    const envelope = buildAttachmentEnvelope(files.pendingImages, files.pendingDocs);
-    const byPath = buildAttachmentEnvelope([], files.pendingDocs.filter((doc) => doc.sourcePath || typeof doc.dataB64 !== "string"));
-    const attachments = [...envelope.imagesPayload, ...envelope.docsPayload];
+    const envelope = buildAttachmentEnvelope(attachments.pendingImages, attachments.pendingDocs);
+    const byPath = buildAttachmentEnvelope([], attachments.pendingDocs.filter((doc) => doc.sourcePath || typeof doc.dataB64 !== "string"));
+    const payload = [...envelope.imagesPayload, ...envelope.docsPayload];
     const refused = await changeWaitingMessage(sessionId, id, {
       do: "edit", text: withMarkers(byPath.mentions), files: kept.flatMap((item) => item.sourcePath || item.path || []),
-      ...(attachments.length ? { attachments } : {}),
+      ...(payload.length ? { attachments: payload } : {}),
     });
     setSaving(false);
     if (refused) { setRefusal(refused); return; }
     saved.current = true;
     onClose();
   };
-  return <EditorForm sessionId={sessionId} value={value} setValue={setValue} files={files}
+  return <EditorForm sessionId={sessionId} value={value} setValue={setValue}
+    composerRootRef={composerRootRef} fileInputRef={fileInputRef} attachments={attachments}
     kept={kept} onRemoveKept={(index) => setKept(kept.filter((_, at) => at !== index))}
     note={refusal?.error} blocked={blocked}
     saveLabel={gone ? text("Send as a new message", "作为新消息发送") : text("Save", "保存")}

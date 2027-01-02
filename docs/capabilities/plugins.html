@@ -1,7 +1,7 @@
 <title>Plugins</title>
 <meta name="description" content="Install and manage declarative plugins: skills, commands, agents, hooks, MCP servers and providers.">
 <h1>Plugins</h1>
-<p>A plugin is a manifest naming skills, slash commands, agents, hooks, MCP servers and model provider directories, in the format Claude Code, Codex, OpenCode or Hermes already use. OpenProgram mounts the contents; no plugin code runs inside it. Code that adds tools or a screen is an <a href="applications.html">application</a>.</p>
+<p>A plugin is a manifest naming skills, slash commands, agents, hooks, MCP servers, language servers, output styles and model provider directories, in the format Claude Code, Codex, OpenCode or Hermes already use. OpenProgram mounts the contents; no plugin code runs inside it. Code that adds tools or a screen is an <a href="applications.html">application</a>.</p>
 <h2 id="install-and-manage">Commands</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
@@ -24,6 +24,8 @@
 <tr><th scope="row"><code translate="no">community</code></th><td>Default for installed plugins; can be enabled immediately. Its hook commands run only in the OS sandbox. On Windows without WSL2 they do not run, and one with <code translate="no">"shell": "powershell"</code> never does; tool calls go ahead, and the plugin's error says so. Elsewhere, or with <code translate="no">sandbox.unavailable_policy</code> set to <code translate="no">refuse</code>, a missing sandbox makes a gate hook deny.</td></tr>
 <tr><th scope="row"><code translate="no">untrusted</code></th><td>Not enabled, because hooks and MCP servers run commands. Set by an explicit downgrade, or when the check of an npm or git install finds something: turning the plugin on then shows what was found and asks once.</td></tr>
 </tbody></table>
+<p><code translate="no">install</code> and an import from another app keep the SHA-256 of the plugin's files in <code translate="no">~/.openprogram/extension-pins.json</code>; a later change gives a warning, or keeps the plugin off with <code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=strict</code>. A folder you put into <code translate="no">~/.openprogram/plugins/</code> yourself, or one a project's <code translate="no">plugins.json</code> names, has no such record and is not compared.</p>
+<p>While the trust file or <code translate="no">extension-pins.json</code> is there but cannot be read, no plugin is turned on and its error names the file: restore it, or delete it to begin anew.</p>
 <p class="note">The Web UI uses the same management API through the plugin routes.</p>
 <h2 id="what-a-plugin-may-contain">Contents</h2>
 <p>Manifests are tried in this order:</p>
@@ -40,11 +42,13 @@
 <tr><th scope="row"><code translate="no">skills</code></th><td>A directory of <code translate="no">SKILL.md</code> skills</td></tr>
 <tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>, or a directory of <code translate="no">.md</code> files with front matter. A command or skill under a name OpenProgram uses itself is typed <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code></td></tr>
 <tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> list, or a directory of <code translate="no">.md</code> agents. Created with the id <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>, which is also its name when another Agent has the name; kept on disable, because deleting an agent would delete its sessions.</td></tr>
-<tr><th scope="row"><code translate="no">hooks</code></th><td>Shell commands on events, inline or a <code translate="no">.json</code> path</td></tr>
+<tr><th scope="row"><code translate="no">hooks</code></th><td>What runs on events, inline or a <code translate="no">.json</code> path</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td><code translate="no">{name: {command, args, env} | {url}}</code> inline, or a <code translate="no">.mcp.json</code> path. Running while enabled.</td></tr>
+<tr><th scope="row"><code translate="no">lspServers</code></th><td>Language servers: <code translate="no">{language: {command, args, extensions}}</code> inline, or a <code translate="no">.lsp.json</code> path</td></tr>
+<tr><th scope="row"><code translate="no">outputStyles</code></th><td><a href="../reference/output-styles.html">Output styles</a>: <code translate="no">{name: text}</code>, or a directory of <code translate="no">.md</code> files</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td>A directory whose children each hold a <code translate="no">provider.json</code></td></tr>
 </tbody></table>
-<p>In a Claude Code or Codex plugin, what the manifest does not name is found in the standard places: <code translate="no">skills/</code>, <code translate="no">commands/</code>, <code translate="no">agents/</code>, <code translate="no">hooks/hooks.json</code>, <code translate="no">.mcp.json</code> and <code translate="no">.lsp.json</code>. A key may also hold a list of paths. Plugins those apps have installed can be <a href="../reference/session-import.html#setup">imported</a>.</p>
+<p>In a Claude Code or Codex plugin, what the manifest does not name is found in the standard places: <code translate="no">skills/</code>, <code translate="no">commands/</code>, <code translate="no">agents/</code>, <code translate="no">output-styles/</code>, <code translate="no">hooks/hooks.json</code>, <code translate="no">.mcp.json</code> and <code translate="no">.lsp.json</code>. A key may also hold a list of paths. Plugins those apps have installed can be <a href="../reference/session-import.html#setup">imported</a>.</p>
 <p class="note">Everything mounts through one context owned by <code translate="no">plugin:&lt;name&gt;</code>; <code translate="no">disable</code> and <code translate="no">reload</code> remove all of it.</p>
 <h3>Hooks</h3>
 <p>OpenProgram's shape (same as <code translate="no">hooks</code> in <code translate="no">config.json</code>), then Claude Code's <code translate="no">hooks/hooks.json</code>:</p>

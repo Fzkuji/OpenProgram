@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { HoverTip } from "@/components/ui/tooltip";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
 import { RailSplit, RailToggle, SecondaryRail, showRailContent } from "@/components/ui/secondary-rail";
@@ -705,7 +706,7 @@ export function ProgramsPage({
                             className={cn(styles.graphNode, isRoot && styles.graphRoot, !isRoot && styles.graphNodeClickable)}
                             style={{ left: node.x, top: node.y }}
                             data-graph-node={node.id}
-                            title={node.path}
+                            data-tip={node.path}
                             onClick={() => { void navigateToGraphNode(node); }}
                           >
                             <span className={styles.graphNodeIcon}>{usesApplicationIcon(node) ? <Boxes size={16} /> : node.program_kind ? <Wrench size={16} /> : <FileCode size={16} />}</span>
@@ -740,9 +741,17 @@ export function ProgramsPage({
               resultIndex={searchMatches.length ? searchMatchIndex % searchMatches.length : 0}
               onMoveResult={moveSearchResult}
               actions={
-                <button className={fileStyles.iconBtn} type="button" title={text("Refresh", "刷新")} onClick={() => { void refreshPrograms(); }}>
-                  <RefreshCw />
-                </button>
+                <HoverTip label={text("Refresh", "刷新")}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={text("Refresh", "刷新")}
+                    onClick={() => { void refreshPrograms(); }}
+                  >
+                    <RefreshCw aria-hidden />
+                  </Button>
+                </HoverTip>
               }
             />}
             <div className={styles.tree}>{renderTree()}</div>

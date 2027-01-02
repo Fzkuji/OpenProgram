@@ -107,6 +107,17 @@ def test_without_the_app_the_phone_or_else_the_worker_tells(told):
     assert finished(told, "k2")[1:] == [("phones", "replies")]
 
 
+def test_a_pairing_request_from_a_chat_app_reaches_the_owner(told, app):
+    from openprogram.interfaces.server.server_runtime import interface_link
+
+    interface_link.tell_owner("pairing", "pairing:telegram:a1:999:1", Both("Eve asks", "Eve 请求"),
+                              title=Both("Telegram pairing request", "Telegram 配对请求"), session_id="", urgent=True)
+    settle()
+    [notice] = app.heard
+    assert notice["title"] == {"en": "Telegram pairing request", "zh": "Telegram 配对请求"}
+    assert notice["urgent"] is True and told.went == []
+
+
 def test_an_app_that_says_nothing_shows_the_notice_no_more(told, app, monkeypatch):
     monkeypatch.setattr(owner_notices, "ANSWER_SECONDS", 0.1)
     app.does = lambda notice: time.sleep(0.3) or "shown"

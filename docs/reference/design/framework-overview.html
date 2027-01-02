@@ -184,7 +184,7 @@
 <thead class="sr"><tr><th scope="col">Area</th><th scope="col">Boundary</th></tr></thead>
 <tbody>
 <tr><th scope="row">Plugin gate</th><td><code translate="no">ctx.gate("tool.before", …)</code> can only deny. Command and HTTP hooks can also rewrite the input, hide the output or end the run.</td></tr>
-<tr><th scope="row">Approval</th><td>A hook that answers <code translate="no">ask</code> refuses the call; no approval card is shown.</td></tr>
+<tr><th scope="row">Approval</th><td>A hook that answers <code translate="no">ask</code> shows the approval card for a top-level tool call. A call made inside code, or with no one to answer, is refused.</td></tr>
 <tr><th scope="row">Tests</th><td>Several <code translate="no">process_user_turn</code> and <code translate="no">agent_loop</code> paths have no covering tests.</td></tr>
 <tr><th scope="row">Context engine</th><td><code translate="no">ContextEngine.after_turn</code> has a stub on the abstract base and the working version on the concrete engine.</td></tr>
 </tbody>

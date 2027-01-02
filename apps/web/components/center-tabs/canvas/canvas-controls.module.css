@@ -15,7 +15,7 @@
 /* An animated layout change moves the content panes; their frames and the
    dividers would sit at the new layout from the first frame, so they wait
    out the move and fade back in. */
-:global([data-canvas-animating]) > .pane,
+:global([data-canvas-animating]) > .pane:not([data-canvas-ghost]),
 :global([data-canvas-animating]) > .divider {
   opacity: 0;
   transition: none;
@@ -24,16 +24,6 @@
 
 .pane[data-single="true"] {
   box-shadow: none;
-}
-
-/* Reserve a uniform 22px top clearance on split-pane page surfaces so the
-   centered traffic-light handle never overlaps Browser, Terminal, Bookmarks,
-   History, Downloads, Review, or DocumentWindow headers. */
-:global(.center-col[data-split]) .pane ~ :global(.center-canvas-content[data-page-surface]),
-:global(.center-col[data-split]) .pane ~ :global(div) > :global(.center-canvas-content[data-page-surface]) {
-  --split-handle-clearance: 22px;
-  box-sizing: border-box;
-  padding-top: var(--split-handle-clearance);
 }
 
 /* 空格子没有内容卡片垫底，自己画同一种浮起卡片。 */

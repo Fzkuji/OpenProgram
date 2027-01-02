@@ -17,6 +17,7 @@ import { Mic, MicOff, Square, Trash2 } from "lucide-react";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { useTranslation } from "@/lib/i18n";
 import { VoiceRecorder } from "@/lib/voice/recorder";
+import { transcribePhrase } from "@/lib/voice/speech-service";
 import { errorDetailText } from "@/lib/net/error-text";
 import { SECONDS, useNow } from "@/lib/clock/use-now";
 import { Button } from "@/components/ui/button";
@@ -36,11 +37,6 @@ interface RecordingReply {
   steps?: unknown;
   state?: unknown;
   error?: unknown;
-}
-
-/** A transcribed phrase. */
-interface TranscribeReply {
-  text?: unknown;
 }
 const WARN_SECONDS = 30;
 
@@ -189,13 +185,16 @@ function RecordingBar() {
   const narrate = useCallback((wav: Blob) => {
     const t = Math.max(0, Math.round(now() - wavMs(wav)));
     const job = (async () => {
+      let said: string;
       try {
-        const response = await fetch("/api/voice/transcribe", {
-          method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav,
-        });
-        const body = await response.json().catch(() => ({})) as TranscribeReply;
-        const said = typeof body.text === "string" ? body.text.trim() : "";
-        if (!response.ok || !said) return;
+        said = await transcribePhrase(wav, textRef.current);
+        setMicError("");
+      } catch (error) {
+        setMicError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (!said) return;
+      try {
         await fetch(`/api/recordings/${id}/narration`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t, text: said }),
         });

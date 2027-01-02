@@ -64,9 +64,20 @@ class DetectedLocal(TypedDict):
     enabled: bool
 
 
+class DetectedPaired(TypedDict):
+    machine_id: str
+    label: str
+    address: str
+    online: bool
+    provider_id: Optional[str]
+    enabled: bool
+    model_scope: str
+
+
 class DetectedPayload(TypedDict):
     env: list[DetectedEnvKey]
     local: list[DetectedLocal]
+    paired: list[DetectedPaired]
     popular: list[PopularProvider]
     #: How many providers the catalogue offers (for "Search N providers").
     catalogue_count: int
@@ -206,18 +217,41 @@ def popular(*, stored: Optional[set[str]] = None, env: Optional[list[DetectedEnv
     return out
 
 
+def paired_servers() -> list[DetectedPaired]:
+    try:
+        from openprogram.models.providers.catalog import remote_port
+        rows = remote_port.paired_computers()
+    except Exception:
+        return []
+    out: list[DetectedPaired] = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("machine_id"):
+            continue
+        out.append({
+            "machine_id": str(row["machine_id"]),
+            "label": str(row.get("label") or row["machine_id"]),
+            "address": str(row.get("address") or ""),
+            "online": bool(row.get("online")),
+            "provider_id": str(row["provider_id"]) if row.get("provider_id") else None,
+            "enabled": bool(row.get("enabled")),
+            "model_scope": str(row.get("model_scope") or "smart"),
+        })
+    return out
+
+
 def detected() -> DetectedPayload:
     stored = _stored_providers()
     ids = _catalogue_ids()
     env = env_keys(ids, stored=stored)
-    return {"env": env, "local": local_servers(), "popular": popular(stored=stored, env=env),
-            "catalogue_count": len(ids)}
+    return {"env": env, "local": local_servers(), "paired": paired_servers(),
+            "popular": popular(stored=stored, env=env), "catalogue_count": len(ids)}
 
 
 __all__ = [
     "AuthKind",
     "DetectedEnvKey",
     "DetectedLocal",
+    "DetectedPaired",
     "DetectedPayload",
     "PopularProvider",
     "ProviderChoice",
@@ -225,5 +259,6 @@ __all__ = [
     "detected",
     "env_keys",
     "local_servers",
+    "paired_servers",
     "popular",
 ]

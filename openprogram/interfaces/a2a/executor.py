@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import replace
 import inspect
 import json
 import logging
@@ -222,7 +223,9 @@ class A2AService:
             except Exception:
                 _log.debug("A2A push delivery failed for %s -> %s", rec.task_id, cfg.url, exc_info=True)
 
-    async def execute_task(self, rec: A2ATaskRecord, message: dict[str, Any]) -> A2ATaskRecord:
+    async def execute_task(
+        self, rec: A2ATaskRecord, message: dict[str, Any], *, caller: dict[str, Any],
+    ) -> A2ATaskRecord:
         store = get_a2a_store()
         working_msg = {"kind": "message", "role": "agent", "parts": [{"kind": "text", "text": "Working"}]}
         rec = await asyncio.to_thread(store.transition_task, rec.task_id, state="working", status_message=working_msg) or rec
@@ -269,7 +272,7 @@ class A2AService:
                         bind_trace_context(trace_id=parsed_tp[0], span_id=parsed_tp[1])
                     )
                     tp_stack.enter_context(new_child_span())
-                out = handler(rec, message)
+                out = handler(replace(rec, caller=caller), message)
                 if inspect.isawaitable(out):
                     out = await out
 
@@ -445,8 +448,10 @@ class A2AService:
                             rec.task_id,
                         )
 
-    def start_background_task(self, rec: A2ATaskRecord, message: dict[str, Any]) -> asyncio.Task[A2ATaskRecord]:
-        task = asyncio.create_task(self.execute_task(rec, message), name=f"a2a-task:{rec.task_id}")
+    def start_background_task(
+        self, rec: A2ATaskRecord, message: dict[str, Any], *, caller: dict[str, Any],
+    ) -> asyncio.Task[A2ATaskRecord]:
+        task = asyncio.create_task(self.execute_task(rec, message, caller=caller), name=f"a2a-task:{rec.task_id}")
         with self._lock:
             self._running[rec.task_id] = task
 
@@ -494,6 +499,7 @@ class A2AService:
         workspace_id: str,
         org_id: str | None,
         principal_id: str,
+        caller: dict[str, Any],
         is_owner: bool,
         base_url: str,
         has_invoke_scope: bool,
@@ -524,6 +530,8 @@ class A2AService:
             ctx_id = msg.get("contextId") or (str(params["contextId"]) if params.get("contextId") else None)
             req_tid = msg.get("taskId") or (str(params["id"]) if params.get("id") else None)
             meta = dict(params.get("metadata")) if isinstance(params.get("metadata"), dict) else {}
+            # The Worker records which question a task waits on.
+            meta.pop("pending_wait", None)
             active_tp = current_traceparent()
             if active_tp and "traceparent" not in meta:
                 meta["traceparent"] = active_tp
@@ -579,7 +587,7 @@ class A2AService:
 
             if method in {"message/stream", "tasks/sendSubscribe"}:
                 q = self.subscribe(rec.task_id)
-                self.start_background_task(rec, msg)
+                self.start_background_task(rec, msg, caller=caller)
 
                 async def _stream_events():
                     try:
@@ -598,7 +606,7 @@ class A2AService:
 
                 return None, _stream_events()
 
-            final_rec = await self.execute_task(rec, msg)
+            final_rec = await self.execute_task(rec, msg, caller=caller)
             return {"jsonrpc": "2.0", "id": req_id, "result": final_rec.to_a2a_task_dict()}, None
 
         if method == "tasks/get":
@@ -665,7 +673,7 @@ class A2AService:
                 return _err(-32002, "Task is already in terminal state")
             with self._lock:
                 was_local = tid in self._running
-            self.cancel_running_task(tid, task_rec=rec)
+            self.cancel_running_task(tid, task_rec=replace(rec, caller=caller))
             if not was_local:
                 self._publish(tid, make_status_update_event(rec.task_id, rec.context_id, "canceled", final=True))
                 self._publish(tid, None)

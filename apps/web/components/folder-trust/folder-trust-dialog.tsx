@@ -125,7 +125,7 @@ export function FolderTrustDialog({ state, onClose }: { state: ReviewState; onCl
             "文件夹过大，无法完整查看：Agent 可能会遇到未在此列出的文件。")}</p> : null}
           {error ? <p role="alert" className="mt-2 text-[var(--accent-orange)]">{error}</p> : null}
         </div>
-        {review.by === "setting" ? null : (
+        {review.by === "setting" && review.state === "all" ? null : (
           <DialogFooter>
             {review.state !== "off" ? <Button variant="ghost" disabled={busy} onClick={() => void answer("off")}>{text("Never Use Them", "不使用")}</Button> : null}
             {review.state !== "all" ? <Button variant="elevated" disabled={busy} onClick={() => void answer("always")}>{text("Always Trust This Folder", "始终信任此文件夹")}</Button> : null}

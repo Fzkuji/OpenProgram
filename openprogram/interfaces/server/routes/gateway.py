@@ -188,9 +188,14 @@ def register(app) -> None:
             moved = compact_to(agent, request.headers, context, model)
             # masked before it is routed, with request redaction on (masking.py)
             context, vault = await masked(context, agent)
+            # A paired computer or gateway-key caller may pin a specific key on
+            # this computer via X-OpenProgram-Credential; agent-scoped keys cannot.
+            from openprogram.interfaces.server.routes.gateway_remote import _held as _agent_only_key
+            pin_cred = "" if _agent_only_key(request) else (request.headers.get("x-openprogram-credential") or "").strip()
             # each request's way kept in the routing trace (trace.py)
             call = await gateway_trace.open_traced(request.headers, agent, moved, options, lambda: UpstreamCall.open(
-                moved, context, options, harness=agent, level_asked=level_asked, vault=vault))
+                moved, context, options, harness=agent, level_asked=level_asked, vault=vault,
+                pin_credential=pin_cred))
         except BaseException:
             end()
             raise

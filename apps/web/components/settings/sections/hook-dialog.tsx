@@ -13,10 +13,10 @@ import { SimpleSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useTranslation } from "@/lib/i18n";
-import { HOOK_EVENTS, hookEvent, hookKind, type HookEntry } from "@/lib/settings/hooks";
+import { HOOK_EVENTS, hookEvent, hookKind, type HookEntry, type HookKind } from "@/lib/settings/hooks";
 
 /** What each kind of hook keeps of its text; the other two go when the kind changes. */
-const TEXT_FIELD = { command: "command", http: "url", prompt: "prompt" } as const;
+const TEXT_FIELD = { command: "command", http: "url", prompt: "prompt", agent: "prompt" } as const satisfies Record<HookKind, string>;
 const DEFAULT_SECONDS = 60;
 
 export interface HookPlace { event: string; entry: HookEntry }
@@ -45,6 +45,8 @@ export function HookDialog({ hook, onSave, onClose }: {
   // Nothing reads an answer there, so a rule would never be asked for.
   const unread = listed && !about.answers;
   const idleRule = unread && kind === "prompt";
+  // An event of a call the permission rule in `if` can name.
+  const conditional = Boolean(about.tool && about.answers);
   const wrongSeconds = seconds.trim() !== "" && !/^[1-9]\d*$/.test(seconds.trim());
   const cursor = Boolean(entry.cursor_event);
 
@@ -52,12 +54,14 @@ export function HookDialog({ hook, onSave, onClose }: {
     const clean: HookEntry = { ...entry, [field]: written };
     for (const other of ["command", "url", "prompt"] as const) if (other !== field) delete clean[other];
     if (kind === "command") delete clean.type; else clean.type = kind;
-    if (kind !== "command") for (const key of ["args", "shell", "cwd", "async"] as const) delete clean[key];
+    if (kind !== "command") for (const key of ["args", "shell", "cwd"] as const) delete clean[key];
+    if (kind === "prompt") delete clean.async;
     if (kind !== "http") delete clean.headers;
+    if (kind !== "agent") for (const key of ["max_turns", "model"] as const) delete clean[key];
     if (seconds.trim()) clean.timeout = Number(seconds); else delete clean.timeout;
-    if (!about.tool && !cursor) delete clean.if;
+    if (listed && !conditional && !cursor) delete clean.if;
     for (const key of ["matcher", "if", "cwd"] as const) if (!String(clean[key] ?? "").trim()) delete clean[key];
-    if (about.resumes || unread) delete clean.fail_closed;
+    if (about.stopsNothing || unread) delete clean.fail_closed;
     for (const key of ["async", "fail_closed"] as const) if (!clean[key]) delete clean[key];
     setSaving(true);
     const why = await onSave({ event, entry: clean });
@@ -109,6 +113,7 @@ export function HookDialog({ hook, onSave, onClose }: {
                 { value: "command", label: text("A command on this computer", "这台电脑上的命令") },
                 ...(cursor ? [] : [{ value: "http", label: text("A web address the event is sent to", "接收事件的网址") }]),
                 ...(about.answers || kind === "prompt" ? [{ value: "prompt", label: text("A rule a model decides by", "由模型判断的规则") }] : []),
+                ...(cursor ? [] : [{ value: "agent", label: text("A check by a sub-agent that only reads", "由只读子 Agent 执行的检查") }]),
               ]}
             />
             {idleRule ? (
@@ -122,13 +127,14 @@ export function HookDialog({ hook, onSave, onClose }: {
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="hook-text">
-              {kind === "command" ? text("Command", "命令") : kind === "http" ? text("Address", "网址") : text("Rule", "规则")}
+              {kind === "command" ? text("Command", "命令") : kind === "http" ? text("Address", "网址")
+                : kind === "prompt" ? text("Rule", "规则") : text("What it checks", "检查内容")}
             </Label>
             <Textarea
               id="hook-text"
               autoFocus
-              spellCheck={kind === "prompt"}
-              className={kind === "prompt" ? "min-h-20" : "min-h-14 font-mono"}
+              spellCheck={field === "prompt"}
+              className={field === "prompt" ? "min-h-20" : "min-h-14 font-mono"}
               value={entry[field] ?? ""}
               onChange={(e) => set({ [field]: e.target.value })}
             />
@@ -138,14 +144,19 @@ export function HookDialog({ hook, onSave, onClose }: {
               </p>
             ) : null}
           </div>
-          {about.tool || entry.matcher ? (
+          {about.tool || about.files || entry.matcher ? (
             <div className="flex flex-col gap-2">
-              <Label htmlFor="hook-matcher">{text("Tools (empty: every tool)", "工具（留空表示所有工具）")}</Label>
-              <Input type="text" id="hook-matcher" className="font-mono" spellCheck={false} placeholder="Bash|Edit"
+              <Label htmlFor="hook-matcher">
+                {about.tool ? text("Tools (empty: every tool)", "工具（留空表示所有工具）")
+                  : about.files ? text("File names (empty: every file)", "文件名（留空表示所有文件）")
+                    : text("Only for (empty: always)", "仅用于（留空表示始终）")}
+              </Label>
+              <Input type="text" id="hook-matcher" className="font-mono" spellCheck={false}
+                placeholder={about.tool ? "Bash|Edit" : about.files ? "package.json" : undefined}
                 value={entry.matcher ?? ""} onChange={(e) => set({ matcher: e.target.value })} />
             </div>
           ) : null}
-          {about.tool && !cursor ? (
+          {conditional && !cursor ? (
             <div className="flex flex-col gap-2">
               <Label htmlFor="hook-if">{text("Only for calls like (a permission rule)", "仅用于这类调用（权限规则）")}</Label>
               {/* one language: an example to type */}
@@ -172,7 +183,7 @@ export function HookDialog({ hook, onSave, onClose }: {
               <p role="alert" className="text-fs-xs text-destructive">{text("Enter a whole number of seconds.", "请输入整数秒数。")}</p>
             ) : null}
           </div>
-          {about.answers && !about.resumes ? (
+          {about.answers && !about.stopsNothing ? (
             <label className="flex items-center justify-between gap-3 text-fs-base text-text-primary">
               {text("Refuse when it cannot run, fails or takes too long", "无法运行、出错或超时时拒绝")}
               <Switch checked={entry.fail_closed === true} onCheckedChange={(on) => set({ fail_closed: on })} />

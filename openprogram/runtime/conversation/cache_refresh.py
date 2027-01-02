@@ -40,6 +40,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from openprogram.host._platform import background_passes
+from openprogram.models.usage import usage_scope
+from openprogram.models.usage.event import CALL_KIND_CACHE_REFRESH
 from openprogram.runtime.context.compaction import fork
 from openprogram.runtime.context.token_accounting import tuning
 from openprogram.runtime.conversation import side_work
@@ -243,7 +245,6 @@ def _refresh(rest: _Rest) -> Optional[_Rest]:
 def _hides_now(rest: _Rest) -> tuple[Any, ...]:
     """The rules a refresh of ``rest`` sent now hides values by."""
     from openprogram.models.providers.request_hygiene.redaction import hiding_rules
-    from openprogram.models.usage import usage_scope
 
     with usage_scope(session_id=rest.session_id):
         return hiding_rules()
@@ -251,9 +252,6 @@ def _hides_now(rest: _Rest) -> tuple[Any, ...]:
 
 async def _send(source: fork.ForkSource, rest: _Rest) -> Any:
     """Send the request of ``source`` again as it was, for one token of output."""
-    from openprogram.models.usage import usage_scope
-    from openprogram.models.usage.event import CALL_KIND_CACHE_REFRESH
-
     # It loads the token counter's library.
     bounded_summary = await asyncio.to_thread(
         importlib.import_module, "openprogram.runtime.context.compaction.bounded_summary")

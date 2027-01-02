@@ -70,6 +70,11 @@ class Asked:
         assert wait_until(lambda: self.buttons == [])
         return command["payload"]
 
+    def asks_for_a_note(self) -> None:
+        """The alert comes from the screen's queue, before or after Telegram has its answer to the press."""
+        assert wait_until(lambda: (self.phone.do("messages", chat="c"), self.phone.until("messages"),
+                                   any(event["event"] == "asks for a note" for event in self.phone.events))[-1])
+
     def nothing_sent(self) -> None:
         self.phone.shown()
         assert not self.server.commands and not self.server.chats
@@ -80,7 +85,7 @@ def test_an_approval_shows_what_it_allows_as_it_is(connect):  # noqa: F811
     wait = Asked(connect, kind="approval", tool="bash", detail="Runs `rm` *here*", args={"command": command},
                  allowed_scopes=["once", "always"])
     assert "Runs `rm` *here*" in wait.text and "echo '**kept**' `id` <b>" in wait.text
-    assert wait.buttons == ["Show more", "Allow Once", "Always Allow", "Decline"]
+    assert wait.buttons == ["Show more", "Allow Once", "Always Allow", "Decline", "Decline with a Note"]
     assert "x" * 15000 in wait.text and command not in wait.text and "more characters are not shown" in wait.text
 
     assert wait.press("Show more") == ""
@@ -90,6 +95,29 @@ def test_an_approval_shows_what_it_allows_as_it_is(connect):  # noqa: F811
     assert wait.press("Always Allow") == ""
     assert wait.sent()["answer"] == {"answer": "approve", "scope": "always"}
     assert "✓ Always Allow" in wait.text
+
+
+@pytest.mark.parametrize(("button", "reason"), [("Decline", None), ("Decline with a Note", "Use trash instead.")])
+def test_an_approval_is_declined_with_what_the_person_says_or_without_words(connect, button, reason):  # noqa: F811
+    """The agent reads the reason as the person's words, so there is none unless they said something."""
+    wait = Asked(connect, kind="approval", tool="bash", args={"command": "rm -r build"})
+    wait.press(button)
+    if reason:
+        wait.asks_for_a_note()
+        wait.nothing_sent()
+        wait.phone.do("note", text=reason)
+    assert wait.sent().get("reason") == reason
+    assert ("Declined: Use trash instead." if reason else "✓ Declined") in wait.text
+
+
+def test_a_note_does_not_decline_a_request_that_has_ended(connect):  # noqa: F811
+    wait = Asked(connect, kind="approval", tool="bash", args={"command": "rm -r build"})
+    wait.press("Decline with a Note")
+    wait.asks_for_a_note()
+    wait.server.push({"type": "question.replied", "data": {"id": "w", "session_id": "c", "answers": []}})
+    assert wait_until(lambda: wait.message is None or wait.buttons == [])
+    wait.phone.do("note", text="Use trash instead.")
+    wait.nothing_sent()
 
 
 def test_the_arguments_of_an_approval_are_shown_once(connect):  # noqa: F811

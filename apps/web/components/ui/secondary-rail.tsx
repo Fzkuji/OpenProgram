@@ -214,6 +214,7 @@ export function RailSplit({
   return (
     <div
       className={cn(styles.split, className)}
+      data-rail-part="split"
       data-rail={open ? "open" : "collapsed"}
       data-collapsible={railKey ? "" : undefined}
     >
@@ -254,6 +255,7 @@ export const SecondaryRail = forwardRef<HTMLElement, {
               id={id}
               aria-label={label}
               className={cn(styles.rail, className)}
+              data-rail-part="rail"
               data-collapsed={open ? undefined : ""}
               data-collapsible={railKey ? "" : undefined}
               {...rest}
@@ -287,7 +289,10 @@ export function RailSearch({ action, ...props }: {
 
 export function RailGroupLabel({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div className={cn(GROUP_LABEL, `${styles.groupLabel} pt-[12px]`, action !== undefined && styles.withAction)}>
+    <div
+      className={cn(GROUP_LABEL, `${styles.groupLabel} pt-[12px]`, action !== undefined && styles.withAction)}
+      data-rail-part="label"
+    >
       {children}
       {action}
     </div>
@@ -316,7 +321,14 @@ export function RailCount({ children }: { children: ReactNode }) {
 
 /** A small outline tag next to a row's name ("Default", "Hidden"). */
 export function RailBadge({ children }: { children: ReactNode }) {
-  return <Badge variant="outline" className="h-[18px] rounded-xs px-1.5 text-fs-2xs font-normal text-text-muted">{children}</Badge>;
+  return (
+    <Badge
+      variant="outline"
+      className="h-[18px] min-w-0 max-w-[45%] shrink rounded-xs px-1.5 text-fs-2xs font-normal text-text-muted"
+    >
+      <span className="min-w-0 truncate">{children}</span>
+    </Badge>
+  );
 }
 
 type RailItemProps = {
@@ -388,7 +400,7 @@ export function RailItem({
       {active && !phoneRoute ? (
         <ActivePill layoutId={`secondary-rail-${pillKey}`} className="bg-bg-hover" />
       ) : null}
-      {icon !== undefined && <span className={styles.icon} aria-hidden>{icon}</span>}
+      {icon !== undefined && <span className={styles.icon} data-rail-part="icon" aria-hidden>{icon}</span>}
       <span className={cn(styles.content, "flex min-w-0 flex-1 items-center overflow-hidden")}>
         <span className={cn(styles.contentInner, "flex min-w-0 flex-1 items-center gap-2")}>
           <span className={`${styles.text} flex-1 min-w-0 flex flex-col`}>

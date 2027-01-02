@@ -10,9 +10,11 @@
 // composer shadow pair) instead of the registry's `shadow-sm ring-1`, so
 // the rails, the centre card (styles/base/layout.css .center-col) and the composer are
 // one raised material with one corner. The card clips its content
-// (overflow-hidden) so panels that paint their own fill, like the file
-// tree, keep the rounded corners; the rail's resize handle is positioned
-// against the outer shell, so it is not clipped.
+// (overflow-clip, never creating a programmatic scroll container so focus
+// or scrollIntoView in a collapsed rail cannot scroll the avatar off-edge)
+// so panels that paint their own fill, like the file tree, keep the rounded
+// corners; the rail's resize handle is positioned against the outer shell,
+// so it is not clipped.
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
@@ -33,7 +35,7 @@ const Sidebar = React.forwardRef<
       <div
         data-sidebar="sidebar"
         data-slot="sidebar-inner"
-        className="flex size-full flex-col overflow-hidden rounded-lg bg-sidebar shadow-raised"
+        className="flex size-full flex-col overflow-clip rounded-lg bg-sidebar shadow-raised"
       >
         {children}
       </div>

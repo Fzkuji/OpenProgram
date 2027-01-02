@@ -11,9 +11,13 @@
    use the full pane width. */
 .peer-session-pane {
   position: relative;
-  /* Matches main pane's composer side margin (24px inputArea padding + 40px
-     content alignment = 64px) so bubbles and composer align flush. */
-  --chat-column-gutter: 64px;
+  /* Named inline-size container matching .center-pane-chat so split panes
+     share the exact same fluid gutter, bubble width, and narrow-chrome rules. */
+  container-type: inline-size;
+  container-name: chat-pane;
+}
+.peer-session-pane > * {
+  --chat-column-gutter: clamp(16px, calc(18cqw - 68px), 68px);
 }
 /* Top edge fade under the split-pane drag handle so scrolled prose never
    collides sharply with the centered ••• grip. */
@@ -29,16 +33,25 @@
   z-index: 4;
 }
 .peer-session-pane .chat-messages {
-  max-width: 100%;
+  width: 100%;
+  max-width: min(var(--chat-column-max), calc(100% - 2 * var(--chat-column-gutter)));
   /* The base rule's `flex: 1` pins the column to the scroller's height
      (the pane's .chat-area is display:flex), so content overflows the box
      and bottom padding can't extend the scroll range. Let it grow. */
   flex: none;
-  /* Top 28px safe clearance under the split-pane handle; horizontal padding
-     matches var(--chat-column-gutter) so messages align flush with the
-     composer column; bottom uses --peer-composer-h (composer height + 24px). */
-  padding: 28px var(--chat-column-gutter) max(var(--peer-composer-h, 180px), var(--composer-hold, 0px)) var(--chat-column-gutter);
+  /* Top 28px safe clearance under the split-pane handle; horizontal column
+     width and centering match the main pane and composer flush at every
+     width; bottom uses --peer-composer-h (composer height + 24px). */
+  padding: 28px 0 max(var(--peer-composer-h, 180px), var(--composer-hold, 0px)) 0;
   margin: 0 auto;
+}
+@container chat-pane (width < 640px) {
+  .peer-session-pane::before {
+    height: 34px;
+  }
+  .peer-session-pane .chat-messages {
+    padding-top: 36px;
+  }
 }
 /* The composer floats OVER the transcript rather than taking a flex row —
    same as the main shell, where `.inputArea` is absolutely anchored inside
@@ -69,8 +82,4 @@
 .peer-session-pane .message.assistant > .typing-indicator,
 .peer-session-pane .message.assistant .message-actions-footer {
   padding-left: 0;
-}
-/* User bubble aligns flush with the composer column (same right edge as main pane). */
-.peer-session-pane .message.user .message-content {
-  max-width: 88%;
 }

@@ -31,7 +31,7 @@ dispatch 里处理, 而 dispatch 只对已放行的发信人运行, 顺序上也
 消息直接丢弃, 不发东西、不生成配对码、不建会话. 某个群可以在 ``rooms.json``
 里带自己的两张名单, 这时账号级名单对这个群不起作用, 绑定的联系人不受影响.
 
-未知发信人首次来信生成配对码并回执说明; 机主 approve 后放行. 配对码
+未知发信人首次来信生成配对码并回执说明, 同时通知机主; 机主 approve 后放行. 配对码
 1 小时过期, 过期后下一条消息刷新. 不存在关闭认证或开放入站的策略.
 
 多人共用: allowlist 放多少人都行, 上面的人都代表机主. 他们共用同一个 agent 和同一份记忆工作区 (``<state>/memory/``), 记忆按发言人
@@ -301,7 +301,22 @@ def decide_inbound_sender(
         + f"  openprogram channels access approve {channel} {row['code']}"
         + _id_flag(account_id)
     )
+    _tell_owner(channel, account_id, user_id, row)
     return _decision(False, "unpaired", "PAIRING_REQUIRED", reply)
+
+
+def _tell_owner(channel: str, account_id: str, user_id: str, row: dict[str, Any]) -> None:
+    """A new request is told to the owner once, also while a window is in front: no window shows it."""
+    from openprogram.runtime import interface_link
+    from openprogram.runtime.conversation.bound_reply import CHANNEL_LABELS
+
+    app, who = CHANNEL_LABELS.get(channel, channel), row["display"]
+    interface_link.tell_owner(
+        "pairing", f"pairing:{channel}:{account_id}:{user_id}:{row['requested_at']}",
+        Both(f"{who} asks to reach your Agent. Approve under Settings → Channels.",
+             f"{who} 请求联系你的 Agent。请在“设置 → 消息渠道”中批准。"),
+        title=Both(f"{app} pairing request", f"{app} 配对请求"), urgent=True,
+    )
 
 
 def group_sender_access(

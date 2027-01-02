@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useContext } from "react";
+import { memo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import type { ConversationGroup, ConversationView } from "@/lib/session-store/conversation-views";
 import type { ConvSummary } from "@/lib/session-store/types";
@@ -10,7 +10,7 @@ import { ProjectMenu } from "../projects/project-menu";
 import styles from "../sidebar.module.css";
 import { ProjectGroupHeader } from "./project-group-header";
 import { useListColumns } from "../use-wide-list";
-import { ListContext } from "./list-context";
+import { useListWindowState } from "./list-context";
 import { projectColumns } from "./project-columns";
 import { ProjectSquares } from "./project-squares";
 import { drawRun, GAP, INITIAL_ROWS, useRun, type Metrics } from "./list-window";
@@ -21,6 +21,7 @@ import {
   computeColumnWindow,
   computeGridRowWindow,
   useWideWindowBounds,
+  WIDE_SQUARES_VIRTUAL_MIN_PROJECTS,
   WIDE_VIRTUAL_MIN_PROJECTS,
 } from "./wide-window";
 
@@ -202,8 +203,6 @@ export interface ProjectGroupProps extends ProjectBodyProps {
   dropGrow: { top: number; bottom: number } | null;
   /** The list is laid out in columns: the project is a card. */
   wide: boolean;
-  /** The card may go undrawn while it is out of view; `height` stands for it. */
-  skip?: boolean;
 }
 
 /**
@@ -212,7 +211,7 @@ export interface ProjectGroupProps extends ProjectBodyProps {
  */
 const itemKey = (item: Pick<ProjectBodyProps, "project" | "groupKey">): string => item.groupKey ?? item.project.id;
 
-const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dragging, dropGrow, wide, skip: _skip, ...body }: ProjectGroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dragging, dropGrow, wide, ...body }: ProjectGroupProps) {
   const key = itemKey(body);
   return (
     <div data-project-id={key} data-flip={`project:${key}`}
@@ -264,7 +263,7 @@ const LOOSE_CHATS = "chats";
 export function ProjectRun({ items, name, filter, chats }: {
   items: readonly ProjectGroupProps[]; name: string; filter: string; chats?: { rows: readonly ConvSummary[]; start: number };
 }) {
-  const { window: list, windowed, keep, view } = useContext(ListContext);
+  const { window: list, windowed, keep, view } = useListWindowState();
   const columns = useListColumns();
   const runShape = shapeOf(items);
   const [element, shown] = useRun(list, "data-project-id",
@@ -287,12 +286,20 @@ export function ProjectRun({ items, name, filter, chats }: {
         return { from, to };
       };
     },
-    runShape);
-  const wideVirtual = columns > 0 && !windowed && items.length >= WIDE_VIRTUAL_MIN_PROJECTS;
+    runShape,
+    windowed);
+  const isSquares = Boolean(items[0]?.squares);
+  const wideActive = columns > 0 && !windowed && items.length > 0;
   const wideBounds = useWideWindowBounds(
-    wideVirtual,
+    wideActive,
     element,
-    `${columns}:${items[0]?.squares ? "sq" : "st"}:${runShape}`,
+    `${columns}:${isSquares ? "sq" : "st"}:${runShape}`,
+    name,
+  );
+  const wideVirtual = wideActive && (
+    items.length >= WIDE_VIRTUAL_MIN_PROJECTS
+    || (isSquares && items.length >= WIDE_SQUARES_VIRTUAL_MIN_PROJECTS)
+    || wideBounds.sectionTop > 0
   );
   const draw = (item: ProjectGroupProps) => <ProjectGroup key={itemKey(item)} {...item} />;
   const keepIds = new Set([shown.focused, ...keep.map((id) => view.groupOf(id))]);
@@ -309,6 +316,17 @@ export function ProjectRun({ items, name, filter, chats }: {
       rows: item.expanded ? item.rows : [],
     }));
   };
+  const spacerBox = (key: string, projects: UndrawnProject[], count: number, height: number, extra?: React.CSSProperties, className?: string) => (
+    <div
+      key={key}
+      ref={(box) => standsFor(box, { projects })}
+      aria-hidden="true"
+      data-undrawn="projects"
+      data-count={count}
+      className={className}
+      style={{ ...extra, height }}
+    />
+  );
   const loose = chats ? (
     <div key="chats" className={`${styles.projectGroup} ${styles.looseChats} relative`} data-flip="project:chats" data-loose-chats={items.length}>
       {columns ? <i aria-hidden="true" data-flip="card:pinned" data-flip-size="scale" className={styles.card} /> : null}
@@ -319,71 +337,33 @@ export function ProjectRun({ items, name, filter, chats }: {
     // Compact squares cards have similar heights: lay them out in a strict
     // row-aligned CSS Grid so top edges stay level and columns never leave
     // single-column voids when switching from list view.
-    const orderedIds = [...(chats ? [LOOSE_CHATS] : []), ...items.map(itemKey)];
-    projectColumns().recordGrid(layoutName(name, columns, filter ? `${filter}&d=sq` : "d=sq"), columns, orderedIds);
+    projectColumns().recordGrid(layoutName(name, columns, filter ? `${filter}&d=sq` : "d=sq"), columns, [...(chats ? [LOOSE_CHATS] : []), ...items.map(itemKey)]);
+    let gridBody: React.ReactNode;
     if (wideVirtual) {
-      type GridCell = { kind: "loose"; height: number } | { kind: "project"; item: ProjectGroupProps; height: number };
-      const cells: GridCell[] = [
-        ...(chats ? [{ kind: "loose" as const, height: 16 + chats.rows.length * 31 }] : []),
-        ...items.map((item) => ({ kind: "project" as const, item, height: columnHeight(item) - 8 })),
+      const cells = [
+        ...(chats ? [{ item: null as ProjectGroupProps | null, height: 16 + chats.rows.length * 31 }] : []),
+        ...items.map((item) => ({ item, height: columnHeight(item) - 8 })),
       ];
-      const { from: fromRow, to: toRow, tops } = computeGridRowWindow(
-        cells.map((cell) => cell.height),
-        columns,
-        wideBounds,
-        8,
-      );
+      const { from, to, tops } = computeGridRowWindow(cells.map((c) => c.height), columns, wideBounds, 8);
       const rowCount = Math.ceil(cells.length / columns);
       const keptRows: number[] = [];
       for (let r = 0; r < rowCount; r += 1) {
-        const start = r * columns;
-        const end = Math.min(cells.length, start + columns);
-        for (let i = start; i < end; i += 1) {
-          const cell = cells[i];
-          if (cell.kind === "loose" || isKeptItem(cell.item)) {
-            keptRows.push(r);
-            break;
-          }
+        for (let i = r * columns; i < Math.min(cells.length, (r + 1) * columns); i += 1) {
+          if (!cells[i].item || isKeptItem(cells[i].item!)) { keptRows.push(r); break; }
         }
       }
-      return (
-        <div
-          ref={element}
-          className="grid items-stretch gap-[8px]"
-          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-          data-project-columns="grid"
-        >
-          {drawRun(
-            rowCount,
-            { from: fromRow, to: toRow },
-            keptRows,
-            (rowIndex) => {
-              const start = rowIndex * columns;
-              const end = Math.min(cells.length, start + columns);
-              return cells.slice(start, end).map((cell) => (cell.kind === "loose" ? loose : draw(cell.item)));
-            },
-            (startRow, endRow) => {
-              const firstCell = startRow * columns;
-              const lastCell = Math.min(cells.length, endRow * columns);
-              const skippedProjects = cells
-                .slice(firstCell, lastCell)
-                .filter((cell): cell is Extract<GridCell, { kind: "project" }> => cell.kind === "project")
-                .map((cell) => cell.item);
-              const projects = undrawnFor(skippedProjects);
-              return (
-                <div
-                  key={`gbox:${startRow}`}
-                  ref={(box) => standsFor(box, { projects })}
-                  aria-hidden="true"
-                  data-undrawn="projects"
-                  data-count={lastCell - firstCell}
-                  style={{ gridColumn: "1 / -1", height: Math.max(0, tops[endRow] - tops[startRow] - 8) }}
-                />
-              );
-            },
-          )}
-        </div>
+      gridBody = drawRun(
+        rowCount,
+        { from, to },
+        keptRows,
+        (r) => cells.slice(r * columns, Math.min(cells.length, (r + 1) * columns)).map((c) => (c.item ? draw(c.item) : loose)),
+        (a, b) => {
+          const slice = cells.slice(a * columns, Math.min(cells.length, b * columns));
+          return spacerBox(`gbox:${a}`, undrawnFor(slice.filter((c) => c.item).map((c) => c.item!)), slice.length, Math.max(0, tops[b] - tops[a] - 8), { gridColumn: "1 / -1" });
+        },
       );
+    } else {
+      gridBody = <>{loose}{items.map(draw)}</>;
     }
     return (
       <div
@@ -392,8 +372,7 @@ export function ProjectRun({ items, name, filter, chats }: {
         style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         data-project-columns="grid"
       >
-        {loose}
-        {items.map(draw)}
+        {gridBody}
       </div>
     );
   }
@@ -404,55 +383,32 @@ export function ProjectRun({ items, name, filter, chats }: {
     const stacks = projectColumns().arrange(layoutName(name, columns, filter), columns,
       [...(chats ? [{ id: LOOSE_CHATS, height: 16 + chats.rows.length * 31, column: 0 }] : []),
         ...items.map((item) => ({ id: itemKey(item), height: columnHeight(item) }))]);
+    const renderId = (id: string) => (id === LOOSE_CHATS ? loose : draw(byId.get(id)!));
     return (
       <div ref={element} className="flex items-start gap-[8px]" data-project-columns="stack">
         {stacks.map((ids, column) => {
-          if (!wideVirtual) {
-            return (
-              <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">
-                {ids.map((id) => (id === LOOSE_CHATS ? loose : draw(byId.get(id)!)))}
-              </div>
+          const colBody = !wideVirtual ? ids.map(renderId) : (() => {
+            const { from, to, tops } = computeColumnWindow(
+              ids.map((id) => (id === LOOSE_CHATS ? 24 + (chats?.rows.length ?? 0) * 31 : columnHeight(byId.get(id)!))),
+              wideBounds,
             );
-          }
-          const heights = ids.map((id) =>
-            id === LOOSE_CHATS ? 24 + (chats?.rows.length ?? 0) * 31 : columnHeight(byId.get(id)!));
-          const { from, to, tops } = computeColumnWindow(heights, wideBounds);
-          const keptInColumn = ids.flatMap((id, index) => {
-            if (id === LOOSE_CHATS) return [index];
-            const item = byId.get(id)!;
-            return isKeptItem(item) ? [index] : [];
-          });
-          return (
-            <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">
-              {drawRun(
-                ids.length,
-                { from, to },
-                keptInColumn,
-                (index) => {
-                  const id = ids[index];
-                  return id === LOOSE_CHATS ? loose : draw(byId.get(id)!);
-                },
-                (a, b) => {
-                  const skipped = ids
-                    .slice(a, b)
-                    .filter((id) => id !== LOOSE_CHATS)
-                    .map((id) => byId.get(id)!);
-                  const projects = undrawnFor(skipped);
-                  return (
-                    <div
-                      key={`wbox:${column}:${a}`}
-                      ref={(box) => standsFor(box, { projects })}
-                      aria-hidden="true"
-                      data-undrawn="projects"
-                      data-count={b - a}
-                      className="shrink-0"
-                      style={{ height: Math.max(0, tops[b] - tops[a]) }}
-                    />
-                  );
-                },
-              )}
-            </div>
-          );
+            const keptCols = ids.flatMap((id, idx) => (id === LOOSE_CHATS || isKeptItem(byId.get(id)!) ? [idx] : []));
+            return drawRun(
+              ids.length,
+              { from, to },
+              keptCols,
+              (idx) => renderId(ids[idx]),
+              (a, b) => spacerBox(
+                `wbox:${column}:${a}`,
+                undrawnFor(ids.slice(a, b).filter((id) => id !== LOOSE_CHATS).map((id) => byId.get(id)!)),
+                b - a,
+                Math.max(0, tops[b] - tops[a]),
+                undefined,
+                "shrink-0",
+              ),
+            );
+          })();
+          return <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">{colBody}</div>;
         })}
       </div>
     );
@@ -467,17 +423,7 @@ export function ProjectRun({ items, name, filter, chats }: {
         const projects = items.slice(from, to).map((item): UndrawnProject => ({
           id: itemKey(item), height: heightOf(item, shown.metrics), header, row, rows: item.expanded ? item.rows : [],
         }));
-        return (
-          <div
-            key={`box:${from}`}
-            ref={(box) => standsFor(box, { projects })}
-            aria-hidden="true"
-            data-undrawn="projects"
-            data-count={to - from}
-            className="shrink-0"
-            style={{ height: projects.reduce((total, project) => total + project.height + GAP, -GAP) }}
-          />
-        );
+        return spacerBox(`box:${from}`, projects, to - from, projects.reduce((total, project) => total + project.height + GAP, -GAP), undefined, "shrink-0");
       }) : items.map(draw)}
     </div>
     </>

@@ -12,6 +12,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
+
 from .project_scope import refuse_limited, requested_project
 
 
@@ -37,10 +39,10 @@ def _trust(request: Request, body: dict[str, Any]) -> JSONResponse:
     want = body.get("trusted") is not False
     if want and body.get("sha256") != file.sha256:
         return JSONResponse({"error": "The file changed since you read it.", "code": "file_changed"}, status_code=409)
-    if want:
-        trusted_files.trust(file.kind, file.path, file.sha256)
-    else:
-        trusted_files.withdraw(file.kind, file.path, file.sha256)
+    try:
+        (trusted_files.trust if want else trusted_files.withdraw)(file.kind, file.path, file.sha256)
+    except OSError as exc:
+        return JSONResponse({"error": said(exc)}, status_code=503)
     return JSONResponse({"path": file.path, "trusted": file.refusal is None})
 
 

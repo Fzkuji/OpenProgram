@@ -20,6 +20,14 @@ def test_a_name_has_one_decision() -> None:
     assert not set(backup.CREDENTIAL_ENTRIES) & (set(backup.INCLUDED) | set(backup.REGENERATED))
 
 
+def test_the_backup_pages_name_what_a_backup_holds() -> None:
+    for page in ("backup.html", "backup.zh.html"):
+        text = (ROOT / "docs/server" / page).read_text(encoding="utf-8")
+        missing = [name for name in (*backup.INCLUDED, *backup.CREDENTIAL_ENTRIES)
+                   if f">{name}</code>" not in text and f">{name}/</code>" not in text]
+        assert not missing, f"docs/server/{page} does not name {missing}"
+
+
 def test_the_scan_sees_the_ways_code_builds_a_state_path() -> None:
     source = '''
 from pathlib import Path

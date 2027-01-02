@@ -77,6 +77,7 @@ class Computer(Worker):
         # What it was asked for a credential with, and what it refuses it with.
         self.joins: list[dict] = []
         self.hellos: list[dict] = []
+        self.patches: list[tuple[str, dict]] = []
         self.refuses_join: dict = {}
         self.liar: Device | None = None
         self.row = CREDENTIAL.split(".")[1]
@@ -105,6 +106,14 @@ class Computer(Worker):
             text = json.dumps(said).encode()
             writer.write(f"HTTP/1.1 {status} {HTTPStatus(status).phrase}\r\nContent-Type: application/json\r\nContent-Length: {len(text)}\r\n"
                          "Connection: close\r\n\r\n".encode() + text)
+            await writer.drain()
+            return writer.close()
+        if head.startswith(b"PATCH"):
+            named = dict(line.lower().split(b": ", 1) for line in head.split(b"\r\n")[1:] if b": " in line)
+            length = int(named.get(b"content-length", b"0"))
+            body = json.loads(await reader.readexactly(length)) if length else {}
+            self.patches.append((head.split()[1].decode(), body))
+            writer.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             await writer.drain()
             return writer.close()
         within, out = await asyncio.open_connection("127.0.0.1", int(self._inner))
@@ -814,3 +823,38 @@ def test_a_device_added_elsewhere_is_told_once(again, computers):  # noqa: F811
     omen.tell()
     settled(phone, omen)
     assert questions(phone) == []
+
+
+def test_renaming_this_phone_resigns_card_pushes_to_peer_and_patches_label(again, computers):  # noqa: F811
+    """Renaming this iPhone bumps its card revision, pushes the signed card to peers, and PATCHes the server label."""
+    omen, _mac, phone = both(again, computers)
+    initial_card = facts.body("card", omen.cards[omen.phone])
+    initial_rev = initial_card["rev"]
+
+    phone.do("rename phone", name="  Work iPhone 16 Pro  ")
+    renamed = phone.until("renamed phone")
+    assert renamed["name"] == "Work iPhone 16 Pro"
+    assert renamed["custom"] == "Work iPhone 16 Pro"
+    assert renamed["default"] == "iPhone 15"
+
+    assert wait_until(lambda: facts.body("card", omen.cards[omen.phone])["name"] == "Work iPhone 16 Pro")
+    updated_card = facts.body("card", omen.cards[omen.phone])
+    assert updated_card["rev"] > initial_rev
+    assert wait_until(lambda: any(
+        path == f"/api/auth/devices/{omen.row}" and body == {"label": "Work iPhone 16 Pro"}
+        for path, body in omen.patches
+    ))
+
+    # Clearing the custom name restores the hardware model default and propagates again.
+    phone.do("rename phone", name="   ")
+    restored = phone.until("renamed phone")
+    assert restored["name"] == "iPhone 15"
+    assert restored["custom"] == ""
+    assert wait_until(lambda: facts.body("card", omen.cards[omen.phone])["name"] == "iPhone 15")
+    restored_card = facts.body("card", omen.cards[omen.phone])
+    assert restored_card["rev"] > updated_card["rev"]
+    assert wait_until(lambda: any(
+        path == f"/api/auth/devices/{omen.row}" and body == {"label": "iPhone 15"}
+        for path, body in omen.patches
+    ))
+

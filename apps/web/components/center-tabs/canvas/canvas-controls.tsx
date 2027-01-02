@@ -9,6 +9,7 @@ import { canvasCssGeometry, canvasGeometry, canvasViewport, leaves, presetLayout
 import { smallCanvasPanes, useCenterBodySize } from "@/lib/tabs/canvas/center-body-size";
 import { rememberCanvas, takePreviousCanvas } from "@/lib/tabs/canvas/canvas-history";
 import { setCanvasDragging, startPaneDrag } from "@/lib/tabs/canvas/canvas-drag";
+import { acquireDragShield } from "@/lib/ui/drag-shield";
 import { useTranslation } from "@/lib/i18n";
 import { shellPart } from "@/components/shell-part";
 import { PaneDragLabel } from "../strip/tab-items";
@@ -45,7 +46,22 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const foldTimer = useRef<number | undefined>(undefined);
   /** The current press on a grip, and whether it has moved like a drag. */
   const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  useEffect(() => () => { window.clearTimeout(hoverTimer.current); window.clearTimeout(foldTimer.current); }, []);
+  const dragReleaseFrame = useRef(0);
+  const activeDragEndRef = useRef<(() => void) | null>(null);
+  const dragShieldReleaseRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    window.clearTimeout(hoverTimer.current);
+    window.clearTimeout(foldTimer.current);
+    activeDragEndRef.current?.();
+    activeDragEndRef.current = null;
+    dragShieldReleaseRef.current?.();
+    dragShieldReleaseRef.current = null;
+    if (dragReleaseFrame.current) {
+      cancelAnimationFrame(dragReleaseFrame.current);
+      dragReleaseFrame.current = 0;
+      setCanvasDragging(false);
+    }
+  }, []);
   /** Close the menu: it stays drawn for a moment to fold away, not vanish. */
   const fold = (paneId: string) => {
     window.clearTimeout(foldTimer.current);
@@ -57,11 +73,9 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
     const dismiss = () => { fold(menu.paneId); setMenu(null); setQuarters(false); };
     // Option shows the quarters in place of the halves, as on macOS.
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") dismiss(); else if (e.key === "Alt") setQuarters(e.type === "keydown"); };
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("keydown", key);
-    window.addEventListener("keyup", key);
-    window.addEventListener("resize", dismiss);
-    return () => { window.removeEventListener("pointerdown", dismiss); window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("resize", dismiss); };
+    const listeners = [["pointerdown", dismiss], ["keydown", key], ["keyup", key], ["resize", dismiss]] as const;
+    for (const [ev, fn] of listeners) window.addEventListener(ev, fn as EventListener);
+    return () => { for (const [ev, fn] of listeners) window.removeEventListener(ev, fn as EventListener); };
   }, [menu]);
   // Pixel geometry is read when an event needs it; rendering depends only on
   // which panes are too small to show, so a sliding rail does not render
@@ -79,20 +93,25 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const update = (canvas: CanvasLayout) => useCenterTabs.getState().setCanvas(targetId, canvas);
   const remember = () => rememberCanvas(historyKeys, layout);
   const focus = (paneId: string) => update({ ...layout, focusedPaneId: paneId });
-  const zoom = (paneId: string) => { captureCanvasTransition(); update({ ...layout, focusedPaneId: paneId, zoomedPaneId: layout.zoomedPaneId === paneId ? undefined : paneId }); };
+  const zoom = (paneId: string) => {
+    const unzooming = layout.zoomedPaneId === paneId;
+    const content = all.find(pane => pane.id === paneId)?.content;
+    captureCanvasTransition({}, unzooming ? { noGhosts: true } : { staying: content ? [content] : [] });
+    update({ ...layout, focusedPaneId: paneId, zoomedPaneId: unzooming ? undefined : paneId });
+  };
   /** Take a pane off the canvas; its tab goes back to the strip. The
    *  layout changes in the click's frame; the pane folds away while the
    *  panes beside it grow into its room. */
   const close = (paneId: string) => {
     const content = all.find(pane => pane.id === paneId)?.content;
-    captureCanvasTransition({}, { closing: content ? [content] : [] }); remember(); update({ ...layout, zoomedPaneId: undefined, root: removePane(layout.root, paneId) });
+    captureCanvasTransition({}, { closing: [content ?? paneId] }); remember(); update({ ...layout, zoomedPaneId: undefined, root: removePane(layout.root, paneId) });
   };
   const split = (side: "right" | "bottom") => { remember(); const next = insertPane(layout.root, layout.focusedPaneId, side, null); update({ root: next.root, focusedPaneId: next.paneId }); };
   const tile = (paneId: string, to: CanvasTile | "fill") => {
     if (to === "fill") { zoom(paneId); return; }
     const next = tilePane(layout.root, paneId, to);
     if (next.root === layout.root) return;
-    captureCanvasTransition(); remember(); update({ root: next.root, focusedPaneId: next.paneId });
+    captureCanvasTransition({}, { noGhosts: true }); remember(); update({ root: next.root, focusedPaneId: next.paneId });
   };
   /** Lay the canvas out as a preset with `paneId`'s tab first (second when reversed). */
   const arrange = (preset: CanvasPreset, paneId = layout.focusedPaneId, reversed = false) => {
@@ -101,13 +120,17 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
     const contents = lead ? (reversed ? [others[0], lead, ...others.slice(1)].filter((c): c is string => !!c) : [lead, ...others]) : others;
     const next = presetLayout(preset, contents);
     if (reversed && lead && contents.length === 1) next.root = mapNode(next.root, next.root.id, n => n.kind === "split" ? { ...n, children: [...n.children].reverse() } : n);
-    captureCanvasTransition(); remember(); update({ ...next, focusedPaneId: leaves(next.root).find(p => p.content === lead)?.id ?? next.focusedPaneId });
+    captureCanvasTransition({}, { staying: contents }); remember(); update({ ...next, focusedPaneId: leaves(next.root).find(p => p.content === lead)?.id ?? next.focusedPaneId });
   };
   /** macOS "Return to Previous Size": leave Fill first, then step back through layouts. */
   const restore = () => {
-    if (layout.zoomedPaneId) { captureCanvasTransition(); update({ ...layout, zoomedPaneId: undefined }); return true; }
+    if (layout.zoomedPaneId) { captureCanvasTransition({}, { noGhosts: true }); update({ ...layout, zoomedPaneId: undefined }); return true; }
     const previous = takePreviousCanvas(historyKeys);
-    if (previous) { captureCanvasTransition(); update(previous); }
+    if (previous) {
+      const staying = leaves(previous.root).flatMap(p => p.content ? [p.content] : []);
+      captureCanvasTransition({}, { staying });
+      update(previous);
+    }
     return !!previous;
   };
   const closeMenu = () => { window.clearTimeout(hoverTimer.current); if (menu) fold(menu.paneId); setMenu(null); setQuarters(false); };
@@ -122,7 +145,7 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const leaveHoverMenu = () => { window.clearTimeout(hoverTimer.current); if (menu?.hover) hoverTimer.current = window.setTimeout(closeMenu, 240); };
   const pin = () => { window.clearTimeout(hoverTimer.current); if (menu?.hover) setMenu({ ...menu, hover: false }); };
   /** Run a window button only for a real click: not the tail of a drag. */
-  const pressed = (run: () => void) => (e: React.MouseEvent) => { const current = press.current; press.current = null; if (e.detail > 0 && current?.moved) return; run(); };
+  const onLightClick = (e: React.MouseEvent, run: () => void) => { const current = press.current; press.current = null; if (e.detail > 0 && current?.moved) return; run(); };
   /** Red: close the tab itself, through the strip's own close. */
   const closeTab = (paneId: string, tabId: string | null) => {
     closeMenu();
@@ -133,7 +156,7 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
   const openAlone = (paneId: string, tabId: string | null) => {
     closeMenu();
     if (!tabId) { zoom(paneId); return; }
-    captureCanvasTransition(); remember();
+    captureCanvasTransition({}, { staying: [tabId] }); remember();
     const s = useCenterTabs.getState();
     s.ungroupTab(tabId); s.setActive(tabId);
   };
@@ -208,9 +231,10 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
               const current = { x: e.clientX, y: e.clientY, moved: false };
               press.current = current;
               const track = (ev: PointerEvent) => { if (Math.hypot(ev.clientX - current.x, ev.clientY - current.y) > 6) current.moved = true; };
+              const offTrack = () => window.removeEventListener("pointermove", track, true);
               window.addEventListener("pointermove", track, true);
-              window.addEventListener("pointerup", () => window.removeEventListener("pointermove", track, true), { capture: true, once: true });
-              window.addEventListener("pointercancel", () => window.removeEventListener("pointermove", track, true), { capture: true, once: true });
+              window.addEventListener("pointerup", offTrack, { capture: true, once: true });
+              window.addEventListener("pointercancel", offTrack, { capture: true, once: true });
               if (p.content) startPaneDrag(e, p.content, e.currentTarget.querySelector<HTMLElement>("[data-pane-drag-label]"));
             }}
             onContextMenu={e => { e.preventDefault(); e.stopPropagation(); openMenu(p.id); }}>
@@ -219,15 +243,15 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
                 drag never clicks them. */}
             <span className={styles.lights}>
               <button type="button" className={styles.light} data-pane-light="close" aria-label={p.content ? text(`Close ${title}`, `关闭 ${title}`) : text("Close pane", "关闭格子")}
-                onClick={pressed(() => closeTab(p.id, p.content))}><X aria-hidden /></button>
+                onClick={(e) => onLightClick(e, () => closeTab(p.id, p.content))}><X aria-hidden /></button>
               <button type="button" className={styles.light} data-pane-light="minimize" aria-label={text(`Move ${title} to the tab strip`, `把 ${title} 收回标签栏`)}
-                onClick={pressed(() => { closeMenu(); close(p.id); })}><Minus aria-hidden /></button>
+                onClick={(e) => onLightClick(e, () => { closeMenu(); close(p.id); })}><Minus aria-hidden /></button>
               <button type="button" className={styles.light} data-pane-light="zoom" aria-haspopup="menu" aria-expanded={menu?.paneId === p.id}
                 aria-label={text(`Open ${title} on its own`, `单独打开 ${title}`)}
                 onPointerEnter={e => { if (e.buttons || (menu && !menu.hover)) return; window.clearTimeout(hoverTimer.current); hoverTimer.current = window.setTimeout(() => openMenu(p.id, true), 250); }}
                 onPointerLeave={() => { if (!menu) window.clearTimeout(hoverTimer.current); }}
                 onKeyDown={e => { if (e.key === "ArrowDown") { e.preventDefault(); openMenu(p.id); } }}
-                onClick={pressed(() => openAlone(p.id, p.content))}><Maximize2 aria-hidden /></button>
+                onClick={(e) => onLightClick(e, () => openAlone(p.id, p.content))}><Maximize2 aria-hidden /></button>
             </span>
             {tab && <PaneDragLabel tab={tab} />}
           </div>
@@ -251,34 +275,142 @@ export function CanvasControls({ layout, targetId }: { layout: CanvasLayout; tar
         </div>}
       </div>;
     })}
-    {!layout.zoomedPaneId && dividers.map((d, dividerIndex) => { const key = `${d.splitId}:${d.index}`; const live = activeDivider?.key === key ? activeDivider : null; return <div key={key} className={styles.divider} data-active={!!live || undefined} role="separator" aria-orientation={d.dir === "row" ? "vertical" : "horizontal"} aria-valuenow={Math.round(d.sizes[d.index]*100)} tabIndex={0}
+    {!layout.zoomedPaneId && dividers.map((d, dividerIndex) => { const key = `${d.splitId}:${d.index}`; const live = activeDivider?.key === key ? activeDivider : null; return <div key={key} className={styles.divider} data-canvas-divider={key} data-active={!!live || undefined} role="separator" aria-orientation={d.dir === "row" ? "vertical" : "horizontal"} aria-valuenow={Math.round(d.sizes[d.index]*100)} tabIndex={0}
       style={cssGeometry.dividers[dividerIndex]}
-      onDoubleClick={() => { captureCanvasTransition(); remember(); update({ ...layout,root:mapNode(layout.root,d.splitId,n => n.kind === "split" ? { ...n,sizes:n.sizes.map((s,i) => i===d.index || i===d.index+1 ? (n.sizes[d.index]+n.sizes[d.index+1])/2 : s) } : n) }); }}
+      onDoubleClick={() => { captureCanvasTransition({}, { noGhosts: true }); remember(); update({ ...layout,root:mapNode(layout.root,d.splitId,n => n.kind === "split" ? { ...n,sizes:n.sizes.map((s,i) => i===d.index || i===d.index+1 ? (n.sizes[d.index]+n.sizes[d.index+1])/2 : s) } : n) }); }}
       onKeyDown={e => { if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return; e.preventDefault(); update({ ...layout,root:resizeSplit(layout.root,d.splitId,d.index,e.key==="ArrowLeft"||e.key==="ArrowUp"?-.02:.02,spanOf(d)) }); }}
       onPointerDown={e => {
         if(e.button!==0) return; e.preventDefault(); const start=d.dir==="row"?e.clientX:e.clientY, span=spanOf(d);
-        // Sizes paint once per frame through the unpersisted preview; the
-        // release commits them once. Near a third, a half or two thirds the
-        // divider sticks, like a macOS tile edge.
+        const dividerEl = e.currentTarget;
+        const pointerId = e.pointerId;
+        // Capture pointer on the divider so stationary double-clicks still hit
+        // the divider while the full-screen drag shield covers adjacent iframes.
+        try { dividerEl.setPointerCapture?.(pointerId); } catch { /* synthetic or unsupported */ }
+        activeDragEndRef.current?.();
+        const releaseShield = acquireDragShield(d.dir === "row" ? "col-resize" : "row-resize");
+        dragShieldReleaseRef.current?.();
+        dragShieldReleaseRef.current = releaseShield;
+        const canvasRootEl = dividerEl.closest<HTMLElement>("[data-canvas-root]");
+        // Snapshot DOM handles once at drag start so every drag frame updates
+        // pane/divider CSS calc() lengths directly on the DOM with zero Zustand
+        // mutations and zero AppShell/CanvasControls/CenterTabStrip re-renders.
+        const paneOverlays = new Map<string, HTMLElement>();
+        // Multiple elements can share one `data-center-tab-id` (e.g. a split
+        // peer tab in DAG view renders both `.center-pane-chat` and the
+        // underlying `PeerSessionPane` wrapper), so track every matching node.
+        const contentPanes = new Map<string, HTMLElement[]>();
+        const dividerNodes: HTMLElement[] = [];
+        if (canvasRootEl) {
+          for (const el of canvasRootEl.querySelectorAll<HTMLElement>("[data-canvas-pane]")) {
+            const paneId = el.dataset.canvasPane;
+            if (paneId) paneOverlays.set(paneId, el);
+          }
+          for (const el of canvasRootEl.querySelectorAll<HTMLElement>(":scope > [data-center-tab-id], :scope > [data-file-pane-id], :scope > * > [data-file-pane-id]")) {
+            const tabId = el.dataset.centerTabId || el.dataset.filePaneId;
+            if (!tabId) continue;
+            const list = contentPanes.get(tabId);
+            if (list) list.push(el);
+            else contentPanes.set(tabId, [el]);
+          }
+          dividerNodes.push(...canvasRootEl.querySelectorAll<HTMLElement>("[data-canvas-divider]"));
+        }
+        const initialBody = useCenterBodySize.getState();
+        let lastSmallPanes = smallCanvasPanes(layout.root, initialBody.width, initialBody.height);
+        const applyBox = (el: HTMLElement | undefined, rect: { left: string; top: string; width: string; height: string } | undefined) => {
+          if (el && rect) Object.assign(el.style, rect);
+        };
+        const syncDividerAria = (nextRoot: LayoutNode) => {
+          const findSplit = (n: LayoutNode): Extract<LayoutNode, { kind: "split" }> | null =>
+            n.kind === "pane" ? null : n.id === d.splitId ? n : n.children.reduce<Extract<LayoutNode, { kind: "split" }> | null>((f, c) => f ?? findSplit(c), null);
+          const splitNode = findSplit(nextRoot);
+          if (splitNode) dividerEl.setAttribute("aria-valuenow", String(Math.round(splitNode.sizes[d.index] * 100)));
+        };
+        const paintLiveGeometry = (nextRoot: LayoutNode) => {
+          if (!canvasRootEl || !paneOverlays.size) {
+            useCenterTabs.getState().previewCanvas(targetId, nextRoot);
+            return;
+          }
+          const body = useCenterBodySize.getState();
+          const nextSmall = smallCanvasPanes(nextRoot, body.width, body.height);
+          if (nextSmall !== lastSmallPanes) {
+            lastSmallPanes = nextSmall;
+            useCenterTabs.getState().previewCanvas(targetId, nextRoot);
+            return;
+          }
+          const nextLeaves = leaves(nextRoot);
+          const inset = nextLeaves.length > 1 ? 1 : 0;
+          const overlayGeom = canvasCssGeometry(nextRoot, 0);
+          const contentGeom = inset ? canvasCssGeometry(nextRoot, inset) : overlayGeom;
+          for (const leaf of nextLeaves) {
+            applyBox(paneOverlays.get(leaf.id), overlayGeom.panes.get(leaf.id));
+            if (leaf.content) {
+              const targetBox = contentGeom.panes.get(leaf.id);
+              for (const node of contentPanes.get(leaf.content) ?? []) applyBox(node, targetBox);
+            }
+          }
+          for (let i = 0; i < overlayGeom.dividers.length; i++) {
+            applyBox(dividerNodes[i], overlayGeom.dividers[i]);
+          }
+        };
+        // Sizes paint once per frame directly onto pane/divider inline styles;
+        // release commits once to Zustand while drag-gating is still active,
+        // then releases motion observers on the next animation frame so
+        // pointerup never triggers a synchronous forced-layout settle cliff.
         let moved = false, frame = 0, latest: LayoutNode | null = null, snap: number | null = null, done = false;
         setActiveDivider({ key, snap: null });
+        const cancelDrag = () => {
+          if (dragReleaseFrame.current) {
+            cancelAnimationFrame(dragReleaseFrame.current);
+            dragReleaseFrame.current = 0;
+          }
+          end();
+        };
         const move=(event:PointerEvent) => {
           if (event.buttons === 0) { end(); return; }
-          if (!moved) { moved = true; remember(); setCanvasDragging(true, { cancel: end, release: end }); }
+          if (!moved) {
+            moved = true;
+            if (dragReleaseFrame.current) {
+              cancelAnimationFrame(dragReleaseFrame.current);
+              dragReleaseFrame.current = 0;
+            }
+            remember();
+            setCanvasDragging(true, { cancel: cancelDrag, release: end });
+          }
           const snapped = snapResize(d.sizes, d.index, ((d.dir==="row"?event.clientX:event.clientY)-start)/Math.max(1,span), span);
           latest = resizeSplit(layout.root,d.splitId,d.index,snapped.delta,span);
           if (snapped.snap !== snap) { snap = snapped.snap; setActiveDivider({ key, snap }); }
-          if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (latest && !done) useCenterTabs.getState().previewCanvas(targetId, latest); });
+          if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (latest && !done) paintLiveGeometry(latest); });
         };
         const end=() => {
           if (done) return; done = true;
-          window.removeEventListener("pointermove",move); window.removeEventListener("pointerup",end); window.removeEventListener("pointercancel",end); window.removeEventListener("blur",end);
+          for (const [ev, fn] of dragEvents) window.removeEventListener(ev, fn as EventListener);
+          dividerEl.removeEventListener("lostpointercapture", end);
+          try { if (dividerEl.hasPointerCapture?.(pointerId)) dividerEl.releasePointerCapture?.(pointerId); } catch { /* noop */ }
+          releaseShield();
+          if (dragShieldReleaseRef.current === releaseShield) dragShieldReleaseRef.current = null;
+          if (activeDragEndRef.current === end) activeDragEndRef.current = null;
           cancelAnimationFrame(frame);
-          if (moved) setCanvasDragging(false);
+          if (latest) {
+            paintLiveGeometry(latest);
+            syncDividerAria(latest);
+          }
           setActiveDivider(null);
           if (latest) update({ ...layout, root: latest });
+          if (moved) {
+            if (typeof requestAnimationFrame === "function") {
+              dragReleaseFrame.current = requestAnimationFrame(() => {
+                dragReleaseFrame.current = 0;
+                setCanvasDragging(false);
+              });
+            } else {
+              setCanvasDragging(false);
+            }
+          }
         };
-        window.addEventListener("pointermove",move); window.addEventListener("pointerup",end); window.addEventListener("pointercancel",end); window.addEventListener("blur",end);
+        const dragEvents = [["pointermove", move], ["pointerup", end], ["pointercancel", end], ["blur", end]] as const;
+        activeDragEndRef.current = end;
+        for (const [ev, fn] of dragEvents) window.addEventListener(ev, fn as EventListener);
+        dividerEl.addEventListener("lostpointercapture", end);
       }}>{live?.snap != null && <span className={styles.snap}>{SNAP_LABEL(live.snap)}</span>}</div>; })}
   </>;
 }

@@ -27,6 +27,7 @@ import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { fileResponseMatchesOwner } from "@/lib/files/files-shared";
 import { FILE_SEARCH_WAIT_MS, searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import {
   reconcileWsMutation,
   wsRequest,
@@ -236,11 +237,29 @@ export const FileTree = memo(function FileTree({
   const pierreRef = useRef<PierreTreeHandle>(null);
   const [pendingScrollRestore, setPendingScrollRestore] = useState<{ path: string; offset: number } | null>(null);
   const [detailsInline, setDetailsInline] = useState(false);
+  const lastRenderedPathsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!central) return;
-    const observer = new ResizeObserver(([entry]) => setDetailsInline(entry.contentRect.width >= 700));
+    let pendingWidth: number | null = null;
+    const flush = () => {
+      if (pendingWidth === null || viewportMoving()) return;
+      const width = pendingWidth;
+      pendingWidth = null;
+      setDetailsInline(width >= 700);
+    };
+    const stopSettle = onViewportMotionSettle(flush);
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry?.contentRect?.width;
+      if (typeof width !== "number" || width <= 0) return;
+      if (viewportMoving()) {
+        pendingWidth = width;
+        return;
+      }
+      pendingWidth = null;
+      setDetailsInline(width >= 700);
+    });
     if (rootRef.current) observer.observe(rootRef.current);
-    return () => observer.disconnect();
+    return () => { stopSettle(); observer.disconnect(); };
   }, [central]);
   const listings = useRef(new Map<string, Listing>());
   // The reading of each folder that is on its way; the next one waits for it.
@@ -827,13 +846,14 @@ export const FileTree = memo(function FileTree({
     : null;
 
   /** The tree's right-click menu (shadcn ContextMenu at the pointer): it
-   *  opens over a row only — elsewhere in the tree nothing opens. Keyed by
-   *  project, so switching roots closes it. */
+   *  opens over a row only — elsewhere in the tree nothing opens. Switching
+   *  roots clears menuTarget (unmounting TreeContextMenu) without remounting
+   *  the <file-tree-container> host. */
   function treeMenu(tree: React.ReactNode): React.ReactNode {
     return (
       // Non-modal: a modal menu's focus trap pulls focus back from the name
       // editor that Rename / New File open while it is still closing.
-      <ContextMenu key={projectId} modal={false} onOpenChange={open => { if (!open) setMenuTarget(null); }}>
+      <ContextMenu modal={false} onOpenChange={open => { if (!open) setMenuTarget(null); }}>
         <ContextMenuTrigger asChild onContextMenu={event => {
           if (!rowMenuHit.current) event.preventDefault();
           rowMenuHit.current = false;
@@ -1073,7 +1093,7 @@ export const FileTree = memo(function FileTree({
   function renderSearchResults(): React.ReactNode {
     return (
       <div role="list" aria-label={text("Project search results", "项目搜索结果")} style={{ height: "100%", display: "flex", flexDirection: "column" }}><div className={styles.treeHint}>{text("Matching files and their parent folders", "匹配文件及其父目录")}</div>
-        {treeMenu(<PierreSearchTree key={projectId} ref={pierreRef} projectId={projectId} active={active} matches={pierreSearchEntries} currentPath={currentSearchPath} query={!fuzzySearch ? filter : undefined}
+        {treeMenu(<PierreSearchTree ref={pierreRef} projectId={projectId} active={active} matches={pierreSearchEntries} currentPath={currentSearchPath} query={!fuzzySearch ? filter : undefined}
           onSelect={(path, type) => setSelected({ path, type })} onOpen={path => void revealSearchResult(path, "file")} onActivate={(path, type) => void revealSearchResult(path, type)} onContextMenu={onRowContextMenu} />)}
         {searchHasMore ? (
           <button
@@ -1116,20 +1136,28 @@ export const FileTree = memo(function FileTree({
     () => primaryPath && selection.some(item => item.path === primaryPath) ? selection.map(item => item.path) : primaryPath ? [primaryPath] : [],
     [primaryPath, selection],
   );
+  const syncRenderedRows = useEffectEvent((paths: ReadonlySet<string>) => {
+    lastRenderedPathsRef.current = paths;
+    if (pendingScrollRestore && pierreRef.current?.restoreScrollState(pendingScrollRestore)) setPendingScrollRestore(null);
+    for (const dir of visibleDirectories) {
+      const entries = dirs[dir];
+      if (Array.isArray(entries) && entries.length && paths.has(joinPath(dir, entries[entries.length - 1].name))) loadMore(dir);
+    }
+  });
+  const onRowsRendered = useCallback((paths: ReadonlySet<string>) => {
+    syncRenderedRows(paths);
+  }, []);
+  useEffect(() => {
+    if (lastRenderedPathsRef.current.size) syncRenderedRows(lastRenderedPathsRef.current);
+  }, [dirs, expanded, failed, pendingScrollRestore]);
   function renderTree() {
     if (locationUnavailable) {
       return <ProjectLocationNotice projectId={projectId} onRepaired={() => { setLocationUnavailable(false); setDirs({}); void load(""); }} />;
     }
     return <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }} onKeyDown={onTreeKeyDown}>
       {treeMenu(
-        <PierreFileTree key={projectId} ref={pierreRef} projectId={projectId} active={active} sort={sort} onSortChange={setSort} entries={pierreEntries} query={searchMode === "highlight" && !fuzzySearch ? filter : undefined} matches={filter.trim() ? new Set(searchMatches.map(match => match.path)) : undefined} expanded={expanded} selected={primaryPath}
-          onRowsRendered={paths => {
-            if (pendingScrollRestore && pierreRef.current?.restoreScrollState(pendingScrollRestore)) setPendingScrollRestore(null);
-            for (const dir of visibleDirectories) {
-              const entries = dirs[dir];
-              if (Array.isArray(entries) && entries.length && paths.has(joinPath(dir, entries[entries.length - 1].name))) loadMore(dir);
-            }
-          }}
+        <PierreFileTree ref={pierreRef} projectId={projectId} active={active} sort={sort} onSortChange={setSort} entries={pierreEntries} query={searchMode === "highlight" && !fuzzySearch ? filter : undefined} matches={filter.trim() ? new Set(searchMatches.map(match => match.path)) : undefined} expanded={expanded} selected={primaryPath}
+          onRowsRendered={onRowsRendered}
           onExpandedChange={next => { setExpanded(next); useCenterTabs.getState().updateFileNavigationView?.({ expanded: [...next].sort(), scroll: pierreRef.current?.getScrollState() ?? null }); for (const path of next) if (dirs[path] === undefined) void load(path); }}
           selectedPaths={selectedPaths} movable onSelectionChange={setSelection}
           onMove={(paths, dir) => void moveSelection(paths, dir)}
@@ -1216,7 +1244,7 @@ export const FileTree = memo(function FileTree({
           </>
         }
       />
-      <div className="flex-1 min-h-0 overflow-auto p-0" style={{ overflow: filter.trim() && searchMode !== "highlight" ? "auto" : "hidden" }}>
+      <div className="flex-1 min-h-0 overflow-auto p-0" style={{ overflow: filter.trim() && searchMode !== "highlight" ? "auto" : "hidden", contain: "layout style" }}>
         {filter.trim() && textSearch ? (
           <TextSearchResults answer={textAnswer} searching={textSearching} query={filter} options={textOptions} index={textIndex}
             includeIgnored={searchIgnored} onIncludeIgnored={() => setSearchIgnored(true)} onOpen={openTextMatch} />

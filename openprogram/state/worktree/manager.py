@@ -35,6 +35,7 @@ from openprogram.state.worktree.include_sync import sync_include_files
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.worktree.pull_request_reference import PrRefError, fetch_pr_branch, parse_pr_ref
 from openprogram.state.worktree.store import (
+    CURRENT_BRANCH,
     _worktrees_lock,
     find_active_for_session,
     list_worktrees as _store_list,
@@ -505,10 +506,11 @@ class WorktreeManager:
         )
 
     def find_active_for_session(
-        self, session_id: str, branch_id: Optional[str] = None,
+        self, session_id: str, branch_id: Any = CURRENT_BRANCH,
     ) -> Optional[Worktree]:
         """The worktree the session's branch runs in (the current turn's
-        branch, else the selected one, when ``branch_id`` is omitted)."""
+        branch, else the selected one, when ``branch_id`` is omitted).
+        ``None`` finds only a worktree for the whole conversation."""
         return find_active_for_session(session_id, branch_id)
 
     def summarize(self, wt: Worktree) -> dict:

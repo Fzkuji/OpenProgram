@@ -136,7 +136,7 @@ def _task_name(task: Any) -> str:
 
 def _begin_update(*, task: Any, req: Any, manager: Any) -> dict[str, Any]:
     """Open ``work/<task>`` from ``local`` and make it this turn's working directory."""
-    from openprogram.state.worktree.context import set_worktree
+    from openprogram.state.worktree.context import move_worktree
     from openprogram.state.worktree.manager import WorktreeError
 
     require_local_owner(req)
@@ -154,7 +154,7 @@ def _begin_update(*, task: Any, req: Any, manager: Any) -> dict[str, Any]:
         )
     except WorktreeError as exc:
         raise SelfUpdateToolError(str(exc)) from exc
-    set_worktree(worktree.worktree_path)
+    move_worktree(worktree.worktree_path)
     return {
         "task": name,
         "worktree_id": worktree.id,

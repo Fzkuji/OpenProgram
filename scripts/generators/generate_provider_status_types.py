@@ -29,7 +29,7 @@ _RECORDS = (
     views.UsageTotals, views.DayModel, views.UsageDay, views.UsageModel, views.QuotaSample,
     views.ProviderUsage, views.FallbackModel, views.FallbackPayload,
     detected.ProviderChoice, detected.PopularProvider, detected.DetectedEnvKey, detected.DetectedLocal,
-    detected.DetectedPayload,
+    detected.DetectedPaired, detected.DetectedPayload,
     key_check.Balance, key_check.SuggestedModel, key_check.KeyCheck,
 )
 

@@ -1,6 +1,7 @@
 import { withoutPrivateChats } from "@/lib/chat/private-chats";
 import type { PendingChannelChoice } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import type { ComposerSettings } from "@/lib/session-store/types";
+import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
 import { pendingTransfers } from "@/lib/tabs/transfer/pending-transfer-projection";
 
 export interface PersistedSessionDraftState {
@@ -181,12 +182,8 @@ export function readSessionDraftState(): PersistedSessionDraftState {
       (desktopWindowId() ?? "main") === "main"
       && pendingTransfers().length === 0
     ) {
-      try {
-        localStorage.removeItem("composerDrafts");
-        localStorage.removeItem("composerSettings");
-      } catch {
-        /* retry on the next read */
-      }
+      removeLocal("composerDrafts");
+      removeLocal("composerSettings");
     }
     return current;
   }
@@ -206,14 +203,9 @@ export function readSessionDraftState(): PersistedSessionDraftState {
   };
   if (pendingTransfers().length > 0) return migrated;
   const serialized = serializeSessionDraftState(migrated);
-  try {
-    localStorage.setItem(key, serialized);
-    if (localStorage.getItem(key) !== serialized) return migrated;
-    localStorage.removeItem("composerDrafts");
-    localStorage.removeItem("composerSettings");
-  } catch {
-    return migrated;
-  }
+  if (!writeLocal(key, serialized) || readLocal(key) !== serialized) return migrated;
+  removeLocal("composerDrafts");
+  removeLocal("composerSettings");
   return migrated;
 }
 
@@ -238,9 +230,9 @@ function writeSessionDraftState(
     // Unchanged drafts are not rewritten (each write also wakes every other
     // window's storage listeners). A changed one is read back: tab transfers
     // treat a write that did not land as a failed step.
-    if (localStorage.getItem(key) === serialized) return true;
-    localStorage.setItem(key, serialized);
-    return localStorage.getItem(key) === serialized;
+    if (readLocal(key) === serialized) return true;
+    if (!writeLocal(key, serialized)) return false;
+    return readLocal(key) === serialized;
   } catch {
     return false;
   }

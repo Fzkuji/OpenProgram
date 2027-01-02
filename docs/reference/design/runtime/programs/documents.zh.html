@@ -55,6 +55,26 @@
 </tbody>
 </table>
 <p>查找选中的内容和填写请求期间，编辑器不接受输入。文字相同的两个页眉在这里是两个位置，尽管内容中只显示一次。</p>
+<h2 id="live-commands">已打开编辑器中的实时 AI 命令</h2>
+<p>当 Word、Excel 或 PowerPoint 文档正在本地 ONLYOFFICE 编辑器中打开时，按需加载的 <code translate="no">office_live_edit</code> 工具可以通过已挂载的 <code translate="no">office_editor/selection/</code> 系统插件直接执行白名单内的实时命令，而无需在磁盘上离线重写文件。</p>
+<ol class="flow">
+  <li><strong>注册</strong><small>通过 <code translate="no">office_live_register</code> 上报已打开标签页</small></li>
+  <li><strong>校验</strong><small>严格校验操作名与参数白名单</small></li>
+  <li><strong>事务执行</strong><small>在 ONLYOFFICE 原生构建事务中执行</small></li>
+  <li class="flow-end"><strong>回传</strong><small>经 <code translate="no">office_live_result</code> 返回结果并保留撤销记录</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">安全性</th><td>不接受任意 JavaScript、<code translate="no">eval</code> 或宏脚本字符串。每条命令名称与参数都会在 Python（<code translate="no">office_editor/live_commands.py</code>）、浏览器桥接层（<code translate="no">office-live-commands.ts</code>）和 <code translate="no">selection.js</code> 中依次校验</td></tr>
+<tr><th scope="row">权限边界</th><td>只有已认证且无作用域限制的本地所有者 WebSocket 可以注册已打开的编辑器或返回执行回执。项目路径经服务端路径守卫解析；附件始终为只读</td></tr>
+<tr><th scope="row">原生撤销</th><td>写入类命令运行在 ONLYOFFICE 原生构建事务（<code translate="no">canRunBuilderScript</code>、<code translate="no">_beforeEvalCommand</code>、<code translate="no">_afterEvalCommand</code>、<code translate="no">onEndBuilderScript</code>）之内，生成原子的原生撤销节点，触发排版与表格公式重算，并通知文档控制器持久化修改</td></tr>
+<tr><th scope="row">Word 操作</th><td><code translate="no">read_snapshot</code>、<code translate="no">replace_selection</code>、<code translate="no">insert_text</code>、<code translate="no">insert_paragraph</code>、<code translate="no">search_replace</code>、<code translate="no">add_comment</code>、<code translate="no">set_track_changes</code></td></tr>
+<tr><th scope="row">Excel 操作</th><td><code translate="no">read_range</code>、<code translate="no">set_range_values</code>、<code translate="no">set_formula</code>、<code translate="no">add_comment</code>、<code translate="no">format_range</code>（先提交活动单元格输入，并在写入后触发原生公式重算）</td></tr>
+<tr><th scope="row">PowerPoint 操作</th><td><code translate="no">read_slides</code>、<code translate="no">replace_selected_text</code>、<code translate="no">add_slide</code>、<code translate="no">add_text_box</code>、<code translate="no">update_slide_text</code></td></tr>
+<tr><th scope="row">回退机制</th><td>只读标签页仅允许只读查询操作；未在编辑器中打开的文件返回 <code translate="no">document_not_open</code>，由 Agent 回退到离线的 <code translate="no">office-files</code> 技能处理</td></tr>
+</tbody>
+</table>
 <h2 id="translation">翻译</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>

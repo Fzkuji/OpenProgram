@@ -45,6 +45,7 @@ test("every reason of the Worker has a sentence in both languages", () => {
     seen.add(english);
   }
   assert.equal(seen.size, 8);
+  assert.match(noSnapshotReason("off", limits, (en) => en), /^Small files are scanned instead of taking snapshots/);
 });
 
 test("the section shows the space and the reasons, and deletes only after a yes", async () => {

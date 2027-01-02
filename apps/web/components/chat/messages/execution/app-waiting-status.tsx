@@ -54,10 +54,41 @@ export function AppWaitingStatus({ sessionId }: { sessionId: string }) {
   const hasTimers = visible && tasks.some((t) => t.kind === "timer" && typeof t.ends_at === "number");
 
   useEffect(() => {
-    if (!hasTimers) return;
-    const id = setInterval(() => setNowSec(Date.now() / 1000), 1000);
-    return () => clearInterval(id);
-  }, [hasTimers]);
+    if (!hasTimers || !open) return;
+    let id: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (id !== null) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const start = () => {
+      stop();
+      if (typeof document !== "undefined" && document.hidden) return;
+      id = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        setNowSec(Date.now() / 1000);
+      }, 1000);
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        stop();
+      } else {
+        setNowSec(Date.now() / 1000);
+        start();
+      }
+    };
+    start();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      stop();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [hasTimers, open]);
 
   if (!visible) return null;
 
@@ -66,7 +97,7 @@ export function AppWaitingStatus({ sessionId }: { sessionId: string }) {
   return (
     <div
       className="relative mt-2 inline-flex flex-col items-start"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={() => { setNowSec(Date.now() / 1000); setOpen(true); }}
       onMouseLeave={() => setOpen(false)}
     >
       {open && (
@@ -97,7 +128,10 @@ export function AppWaitingStatus({ sessionId }: { sessionId: string }) {
         type="button"
         className="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-fs-sm text-text-muted transition-colors hover:text-text-secondary"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setNowSec(Date.now() / 1000);
+          setOpen((v) => !v);
+        }}
       >
         <span>{summary}</span>
       </button>

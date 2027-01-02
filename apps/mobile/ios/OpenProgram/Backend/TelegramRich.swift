@@ -508,6 +508,9 @@ enum TelegramRich {
                     showMore(.result, of: block)
                 }
             }
+            if let context = self.context {
+                call += self.conversation(of: block, context: context)
+            }
             if call.isEmpty {
                 inside.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: title)))))
             } else {
@@ -533,6 +536,24 @@ enum TelegramRich {
         return .pageBlockParagraph(.init(text: .textPlain(.init(text: toggleTitle))))
     }
 
+    /// What the sub-agent of a call was told and what it says, in the order it
+    /// came, under the button that opens and closes it. No button: the call began none.
+    private static func conversation(of block: [String: Any], context: AccountContext) -> [Api.PageBlock] {
+        guard let key = (block["agent"] as? [String: String])?["key"] else {
+            return []
+        }
+        let zh = self.isChinese
+        guard let said = block["conversation"] as? [[String: Any]] else {
+            return [self.button(zh ? "显示对话" : "Show Conversation", "ops:\(key)")]
+        }
+        return [self.button(zh ? "隐藏对话" : "Hide Conversation", "ops:\(key)")] + said.flatMap { said -> [Api.PageBlock] in
+            if let prompt = said["prompt"] as? String {
+                return [.pageBlockBlockquote(.init(flags: 0, text: .textPlain(.init(text: prompt)), caption: .textEmpty))]
+            }
+            return self.page(said["text"] as? String ?? "", blocks: said["blocks"] as? [[String: Any]] ?? [], running: said["running"] as? Bool == true, context: context)
+        }
+    }
+
     /// Why a reply failed: the sentence as it is, and the raw error in a line that unfolds.
     private static func failure(_ block: [String: Any]) -> [Api.PageBlock] {
         func plain(_ text: String) -> Api.RichText {
@@ -553,6 +574,11 @@ enum TelegramRich {
         guard blocks.contains(where: { ["thinking", "tool", "failure"].contains(($0["type"] as? String) ?? "") }), let context = self.context else {
             return self.format(markdown)
         }
+        let page = self.page(markdown, blocks: blocks, running: running, thinkingContext: thinkingContext, context: context)
+        return Formatted(text: "", entities: [], rich: .richMessage(.init(flags: 0, blocks: page, photos: [], documents: [])))
+    }
+
+    private static func page(_ markdown: String, blocks: [[String: Any]], running: Bool, thinkingContext: ThinkingContext? = nil, context: AccountContext) -> [Api.PageBlock] {
         var page: [Api.PageBlock] = []
         var hasText = false
         let lastNonTextIndex = blocks.lastIndex(where: {
@@ -572,8 +598,16 @@ enum TelegramRich {
             guard !pendingGroup.isEmpty else {
                 return
             }
-            if let status = self.statusBlock(for: pendingGroup, running: activeAtEnd && pendingHasLastNonText, groupIndex: groupIndex, thinkingContext: thinkingContext) {
+            let isActive = activeAtEnd && pendingHasLastNonText
+            if let status = self.statusBlock(for: pendingGroup, running: isActive, groupIndex: groupIndex, thinkingContext: thinkingContext) {
                 page.append(status)
+            }
+            if isActive {
+                // The line of thinking does not unfold: the agents at work stand under it.
+                for block in pendingGroup where block["agent"] != nil {
+                    page.append(.pageBlockDetails(.init(flags: TelegramToolResult.isOpened(block) ? 1 << 0 : 0, blocks: self.conversation(of: block, context: context),
+                                                        title: .textPlain(.init(text: TelegramToolWords.action(for: block))))))
+                }
             }
             groupIndex += 1
             pendingGroup.removeAll(keepingCapacity: true)
@@ -613,7 +647,7 @@ enum TelegramRich {
                 page.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: label)))))))
             }
         }
-        return Formatted(text: "", entities: [], rich: .richMessage(.init(flags: 0, blocks: page, photos: [], documents: [])))
+        return page
     }
 
     static func format(_ markdown: String) -> Formatted {

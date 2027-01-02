@@ -508,7 +508,9 @@ def _split_frontmatter(text: str) -> tuple[dict[str, str], str]:
 
 def _check(p: Plugin) -> None:
     """Refuse a plugin that names code, or whose pin, trust, compatibility or
-    dependencies fail."""
+    dependencies fail. One without a pin, such as a folder placed by hand, has
+    nothing to compare with; while the pins cannot be read, no plugin is known
+    to be one."""
     name = p.name
     refusal = code_refusal(p.manifest)
     if refusal:
@@ -521,6 +523,9 @@ def _check(p: Plugin) -> None:
 
     pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "warn").strip().lower() or "warn"
     store = get_extension_supply_chain_store()
+    if problem := _trust.problem():
+        p.error = problem
+        raise PermissionError(problem)
     pin = store.get_pin("plugin", name)
     if p.manifest.root and pin_mode != "off" and pin is not None:
         root = Path(p.manifest.root)
@@ -633,10 +638,10 @@ def _repin_linked(p: Plugin) -> None:
     )
 
     store = get_extension_supply_chain_store()
-    pin = store.get_pin("plugin", p.name)
-    if pin is None or pin.source != "link" or pin.signature_b64 or not p.manifest.root:
-        return
     try:
+        pin = store.get_pin("plugin", p.name)
+        if pin is None or pin.source != "link" or pin.signature_b64 or not p.manifest.root:
+            return
         store.record_pin("plugin", p.name, compute_directory_sha256(Path(p.manifest.root)), source="link")
     except Exception:  # noqa: BLE001 - the load reports the mismatch
         _log.warning("plugin %s pin not refreshed on reload", p.name, exc_info=True)

@@ -10,10 +10,9 @@
  *  Panel (MENU_PANEL): rounded-xl (12px = 8px row + 4px p-1) · p-1 · width hugs content,
  *    min-w-32 up to 320px · scrolls past 60vh. Material is Nova's own:
  *    solid bg-popover, ring-1 + shadow from the --popover-ring /
- *    --popover-shadow / --popover-shadow-hover tokens (the files card's
- *    frame in light themes: no hairline, its shadow deepening under the
- *    pointer; lifted in dark ones, app/globals.css) — the same surface
- *    as the Select popup.
+ *    --popover-shadow tokens (emphasised focus shadow at rest in light
+ *    themes with no hairline and no hover jump; lifted in dark ones,
+ *    styles/design/shadcn.css) — the same surface as the Select popup.
  *  Row (itemCls): min-h-(--ui-button-h-sm) (28px) · rounded-md · px-1.5 py-1 · text-fs-base ·
  *    gap-1.5 · icons size-4 ·
  *    hover = `--accent` fill (the ink at 9%), the ONLY row tint (a
@@ -48,7 +47,7 @@
 /** The panel material alone (fill, ring, shadow): floating surfaces that are
  *  not menus, such as the recording bar, wear it so they share the frame. */
 export const POPOVER_SURFACE =
-  "bg-popover text-popover-foreground shadow-(--popover-shadow) transition-shadow hover:shadow-(--popover-shadow-hover) ring-1 ring-(color:--popover-ring)";
+  "bg-popover text-popover-foreground shadow-(--popover-shadow) ring-1 ring-(color:--popover-ring)";
 
 export const MENU_PANEL =
   // 只有内容本身需要固定宽度的菜单（git 的分支列表 + 搜索框）才自带 w-[…]。

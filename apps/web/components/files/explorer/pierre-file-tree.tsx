@@ -3,7 +3,7 @@
 import { draggedRows, writeProjectPaths } from "@/lib/files/project-path-drag";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { FileTree, useFileTree } from "@pierre/trees/react";
-import { computeFileColumnLayout, pierreTreeIcons as icons, pierreTreeCSS as css } from "./pierre-tree-theme";
+import { pierreTreeIcons as icons, pierreTreeCSS as css } from "./pierre-tree-theme";
 import { folderSizeLabel, formatFileBytes, peekFolderSize, useFolderSize } from "../file-management";
 import { createDecorationRedraw, showsBox } from "./decoration-redraw";
 import { useTranslation } from "@/lib/i18n";
@@ -11,6 +11,7 @@ import { dateText } from "@/lib/i18n/format";
 import { FileColumnsHeader, fileKind } from "../tree/file-tree-columns";
 import { carriesFiles } from "../tree/file-tree-drop";
 import { attachOverlayScrollbar } from "@/lib/runtime-bridge/dom/scrollbar";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import styles from "../files-panel.module.css";
 
 export interface PierreTreeEntry { path: string; type: "file" | "dir"; size: number; mtime?: number }
@@ -90,17 +91,34 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   const { text: translate, locale } = useTranslation();
   const words = useRef(translate);
   words.current = translate;
-  const header = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   latest.current = props;
   const host = useRef<HTMLDivElement>(null);
   const syncing = useRef(false);
   const renderedPaths = useRef<ReadonlySet<string>>(new Set());
-  const { onRowsRendered } = props;
-  useEffect(() => { onRowsRendered?.(renderedPaths.current); }, [onRowsRendered]);
   const sizes = useRef(new Map<string, { text: string; scanning: boolean }>());
-  const [visibleFolders, setVisibleFolders] = useState<string[]>([]);
-  const [allColumns, setAllColumns] = useState(false);
+  const [visibleFolders, setVisibleFolders] = useState<{ projectId?: string; paths: string[] }>({ projectId: props.projectId, paths: [] });
+  // Defer Frame-0 FolderSizeSubscription mount bursts when the host panel
+  // opens during a rail transition; flush cleanly once viewport motion settles.
+  const isActive = props.active !== false;
+  const [prevActive, setPrevActive] = useState(isActive);
+  const [sizesDeferred, setSizesDeferred] = useState(() => isActive && viewportMoving());
+  if (isActive !== prevActive) {
+    setPrevActive(isActive);
+    setSizesDeferred(isActive && viewportMoving());
+  }
+  useEffect(() => {
+    if (!sizesDeferred) return;
+    const release = () => {
+      if (!viewportMoving()) setSizesDeferred(false);
+    };
+    const stop = onViewportMotionSettle(release);
+    if (!viewportMoving()) {
+      const id = requestAnimationFrame(release);
+      return () => { stop(); cancelAnimationFrame(id); };
+    }
+    return stop;
+  }, [sizesDeferred]);
   const byPath = useMemo(() => new Map(props.entries.map(entry => [entry.path, entry])), [props.entries]);
   const metadata = useRef(byPath);
   metadata.current = byPath;
@@ -253,14 +271,31 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   const shown = useRef(false);
   const redraw = useMemo(() => createDecorationRedraw({
     redraw: () => model.setComposition(model.getComposition()),
-    visible: () => shown.current,
+    visible: () => shown.current && !viewportMoving(),
   }), [model]);
   // The entries the model holds; null once Pierre itself changed them (a
   // drop, a rename, a dropped draft), since a listing may then take it back.
   const drawn = useRef<PierreTreeEntry[] | null>(null);
+  const lastProjectId = useRef(props.projectId);
   useEffect(() => model.onMutation("*", () => { if (!syncing.current) drawn.current = null; }), [model]);
   useEffect(() => {
     syncing.current = true;
+    // Keep the <file-tree-container> custom element mounted across project
+    // switches so @pierre/trees does not re-run connectedCallback's synchronous
+    // scrollbar-gutter probe on every project tab switch; reset per-project
+    // state in place instead.
+    if (lastProjectId.current !== props.projectId) {
+      lastProjectId.current = props.projectId;
+      sizes.current.clear();
+      drawn.current = null;
+      drafting.current = null;
+      draftName.current = "";
+      pendingRename.current = null;
+      draftOpener.current = { element: null, path: null };
+      renderedPaths.current = new Set();
+      const scroll = scrollElement();
+      if (scroll) scroll.scrollTop = 0;
+    }
     // A further page, or a folder listed for the first time, only adds rows.
     // They are put in their places and the rest stays as it is: selection
     // and its anchor, focus, an open name editor.
@@ -312,7 +347,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   // applySelection reads the selection key below; a selection change alone
   // must not reset the rows, or a Shift-click loses its anchor.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, redraw, props.entries, props.expanded, draftEntry]);
+  }, [model, redraw, props.projectId, props.entries, props.expanded, draftEntry]);
   // Escape or an empty name removes the placeholder: the draft is dropped.
   useEffect(() => model.onMutation("remove", event => {
     if (drafting.current?.path !== normalize(event.path)) return;
@@ -358,12 +393,18 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   }, [model, wantedSelection]);
   useEffect(() => { model.setSearch(props.query || null); }, [model, props.query]);
   useEffect(() => {
+    const flushOnSettle = () => {
+      if (shown.current && !viewportMoving()) redraw.resume();
+    };
+    const stopSettle = onViewportMotionSettle(flushOnSettle);
     const observer = new ResizeObserver((entries) => {
-      shown.current = showsBox(entries.at(-1)?.contentRect);
+      const nextShown = showsBox(entries.at(-1)?.contentRect);
+      shown.current = nextShown;
+      if (!nextShown || viewportMoving()) return;
       redraw.resume();
     });
     if (host.current) observer.observe(host.current);
-    return () => { observer.disconnect(); redraw.cancel(); };
+    return () => { stopSettle(); observer.disconnect(); redraw.cancel(); };
   }, [redraw]);
   const drawnMarks = useRef({ matches: props.matches, locale });
   useEffect(() => {
@@ -393,47 +434,31 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
     let rangeFrame = 0;
     let unsubscribe: (() => void) | undefined;
     let resize: ResizeObserver | undefined;
+    let stopSettle: (() => void) | undefined;
     let cleanupScroll: (() => void) | undefined;
     const connect = () => {
       const root = host.current?.querySelector("file-tree-container")?.shadowRoot;
       if (!root) { frame = requestAnimationFrame(connect); return; }
       const scroll = root.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
-      const columns = header.current;
-      const bare = latest.current.columns === false;
-      if (!scroll || (!columns && !bare)) { frame = requestAnimationFrame(connect); return; }
-      // The vertical bar is the app's overlay thumb, so rows run to the right
-      // edge. Rows never outgrow the panel: Date Modified and Kind join Name
-      // and Size only when all four fit.
-      const measure = () => {
-        const width = scroll.clientWidth;
-        if (!width) return;
-        const { all, nameWidth, sizeWidth, metaWidth } = computeFileColumnLayout(width, bare);
-        host.current?.style.setProperty("--op-files-name-width", `${nameWidth}px`);
-        host.current?.style.setProperty("--op-files-size-width", `${sizeWidth}px`);
-        host.current?.style.setProperty("--op-files-meta-width", `${metaWidth}px`);
-        host.current?.style.setProperty("--op-files-more-columns", all ? "block" : "none");
-        host.current?.style.setProperty("--op-files-meta-columns", all ? `${sizeWidth}px 200px 140px` : `${sizeWidth}px`);
-        host.current?.style.setProperty("--op-files-size-start", all ? "12px" : "6px");
-        host.current?.style.setProperty("--op-files-size-end", all ? "10px" : "0px");
-        if (columns) columns.style.width = `${width}px`;
-        setAllColumns(all);
-      };
+      if (!scroll) { frame = requestAnimationFrame(connect); return; }
       const detachThumb = attachOverlayScrollbar(scroll);
       // Which rows are in view is arithmetic on the scroll position, every
       // row being one height. The drawn rows do not tell: Pierre reuses
-      // their elements, so a jump to the end adds and removes none. The
-      // height and the position are read with the widths, once here and
-      // where the observer reports, and the position where the view moves
-      // (Pierre has read it there already). A change of the rows alone, a
-      // folder opened or a page added, reads nothing.
+      // their elements, so a jump to the end adds and removes none. Width
+      // changes are handled purely in CSS (@container + fluid grid), so only
+      // vertical height or scroll changes recalculate the visible range.
+      // Read `scroll.scrollTop` inside the rAF callback rather than inside the
+      // synchronous `scroll` event handler: `@pierre/trees` and the overlay
+      // scrollbar mutate DOM during the scroll event, so reading `scrollTop`
+      // synchronously there forces a full style + layout flush on every tick.
       let view = scroll.clientHeight;
-      let top = scroll.scrollTop;
-      measure();
+      let pendingRangeOnSettle = false;
       const reportRange = () => {
         cancelAnimationFrame(rangeFrame);
         rangeFrame = 0;
         const count = model.getVisibleCount();
         if (!view || !count) return;
+        const top = scroll.scrollTop;
         const height = model.getItemHeight();
         const first = Math.floor(top / height);
         const last = Math.ceil((top + view) / height) - 1;
@@ -449,15 +474,31 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
         }
         renderedPaths.current = near;
         latest.current.onRowsRendered?.(near);
-        setVisibleFolders(old => old.join("\0") === folders.join("\0") ? old : folders);
+        const pid = latest.current.projectId;
+        setVisibleFolders(old => (old.projectId === pid && old.paths.join("\0") === folders.join("\0") ? old : { projectId: pid, paths: folders }));
       };
       const rangeMoved = () => { rangeFrame ||= requestAnimationFrame(reportRange); };
-      const scrolled = () => { top = scroll.scrollTop; rangeMoved(); };
+      const scrolled = () => { rangeMoved(); };
       scroll.addEventListener("scroll", scrolled, { passive: true });
       unsubscribe = model.subscribe(rangeMoved);
-      resize = new ResizeObserver(() => {
-        view = scroll.clientHeight;
-        measure();
+      stopSettle = onViewportMotionSettle(() => {
+        if (!pendingRangeOnSettle || viewportMoving()) return;
+        pendingRangeOnSettle = false;
+        rangeMoved();
+      });
+      resize = new ResizeObserver((entries) => {
+        const rect = entries?.at(-1)?.contentRect;
+        if (rect && rect.width <= 0 && rect.height <= 0) return;
+        const nextView = typeof rect?.height === "number" && rect.height > 0 ? rect.height : scroll.clientHeight;
+        // Skip width-only rail drags completely: column alignment is pure CSS
+        // and visible row indices depend only on vertical height and scrollTop.
+        if (Math.abs(nextView - view) < 0.5) return;
+        view = nextView;
+        if (viewportMoving()) {
+          pendingRangeOnSettle = true;
+          return;
+        }
+        pendingRangeOnSettle = false;
         rangeMoved();
       });
       resize.observe(scroll);
@@ -465,7 +506,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       reportRange();
     };
     connect();
-    return () => { cancelAnimationFrame(frame); cancelAnimationFrame(rangeFrame); unsubscribe?.(); resize?.disconnect(); cleanupScroll?.(); };
+    return () => { cancelAnimationFrame(frame); cancelAnimationFrame(rangeFrame); unsubscribe?.(); stopSettle?.(); resize?.disconnect(); cleanupScroll?.(); };
   }, [model]);
   const fromEvent = (event: React.SyntheticEvent) => {
     for (const target of event.nativeEvent.composedPath()) {
@@ -484,7 +525,20 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   };
   const sizeProject = props.projectId;
   const external = (event: React.DragEvent) => Boolean(props.onExternalDrop) && carriesFiles(event.dataTransfer);
-  return <div ref={host} className={externalTarget !== null ? styles.externalDrop : undefined} style={{ height: "100%", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" }}
+  const hostStyle = useMemo(
+    () => ({
+      height: "100%",
+      minHeight: 0,
+      minWidth: 0,
+      display: "flex",
+      flexDirection: "column",
+      overflow: "hidden",
+      position: "relative",
+      "--op-files-cols": props.columns === false ? "0" : "1",
+    }) as React.CSSProperties,
+    [props.columns],
+  );
+  return <div ref={host} className={externalTarget !== null ? styles.externalDrop : undefined} style={hostStyle}
     // Pierre writes the dragged row's path as text and allows only a move
     // inside the tree; the project and every dragged row go along too, and
     // a copy is allowed, so a workbench in the window can take them.
@@ -522,7 +576,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       setExternalTarget(null);
       props.onExternalDrop?.(event.dataTransfer, dropDir(event));
     }}>
-    {props.columns === false ? null : <FileColumnsHeader ref={header} allColumns={allColumns} sort={props.sort} onSortChange={props.onSortChange} />}
+    {props.columns === false ? null : <FileColumnsHeader sort={props.sort} onSortChange={props.onSortChange} />}
     <FileTree model={model} style={{ flex: "1 1 0", minHeight: 0, display: "block" }}
       onClick={event => { const entry = fromEvent(event); if (entry) { if (props.onActivate) props.onActivate(entry.path, entry.type); else if (entry.type === "file") props.onOpen?.(entry.path); } }}
       onBlur={event => { const input = renameInput(event); if (input) { pendingRename.current = null; keepDraftName(input); } }}
@@ -538,7 +592,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       }}
       onContextMenu={event => { const entry = fromEvent(event); if (entry) props.onContextMenu?.(event, entry.path, entry.type); }} />
     {externalTarget !== null ? <div className={styles.externalDropHint}>{translate(`Add to ${externalTarget || "the project root"}`, `添加到 ${externalTarget || "项目根目录"}`)}</div> : null}
-    {props.columns === false || props.active === false || !sizeProject ? null : visibleFolders.map(path => <FolderSizeSubscription key={path} projectId={sizeProject} path={path} onValue={onFolderSize} />)}
+    {props.columns === false || !isActive || sizesDeferred || !sizeProject || visibleFolders.projectId !== sizeProject ? null : visibleFolders.paths.map(path => <FolderSizeSubscription key={path} projectId={sizeProject} path={path} onValue={onFolderSize} />)}
   </div>;
 });
 function FolderSizeSubscription({ projectId, path, onValue }: { projectId: string; path: string; onValue(path: string, value: string, scanning: boolean): void }) {
@@ -550,7 +604,8 @@ function FolderSizeSubscription({ projectId, path, onValue }: { projectId: strin
 
 export const PierreSearchTree = forwardRef<PierreTreeHandle, Pick<Props, "projectId" | "active" | "columns" | "readOnly" | "onSelect" | "onOpen" | "onContextMenu" | "onActivate" | "query"> & { matches: PierreTreeEntry[]; currentPath: string | null }>(function PierreSearchTree({ matches, currentPath, ...props }, ref) {
   const [expanded, setExpanded] = useState(new Set<string>());
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ projectId?: string; path: string } | null>(null);
+  const activeSelected = selected && selected.projectId === props.projectId ? selected.path : null;
   const entries = useMemo(() => {
     const rows = new Map<string, PierreTreeEntry>();
     for (const entry of matches) {
@@ -566,6 +621,6 @@ export const PierreSearchTree = forwardRef<PierreTreeHandle, Pick<Props, "projec
   useEffect(() => {
     setExpanded(new Set(entries.filter(entry => entry.type === "dir").map(entry => entry.path)));
   }, [entries]);
-  return <PierreFileTree {...props} ref={ref} entries={entries} expanded={expanded} selected={currentPath ?? selected} matches={new Set(matches.map(entry => entry.path))}
-    onExpandedChange={setExpanded} onSelect={(path, type) => { setSelected(path); props.onSelect(path, type); }} />;
+  return <PierreFileTree {...props} ref={ref} entries={entries} expanded={expanded} selected={currentPath ?? activeSelected} matches={new Set(matches.map(entry => entry.path))}
+    onExpandedChange={setExpanded} onSelect={(path, type) => { setSelected({ projectId: props.projectId, path }); props.onSelect(path, type); }} />;
 });

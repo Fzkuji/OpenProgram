@@ -26,7 +26,8 @@ import { eventFires, releasesHold } from "../../../../lib/keybindings/registry.t
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { joinPhrase } from "@/lib/voice/segmenter";
 import {
-  FEATURE_SETTINGS, recognizerOf, recognizerProblem, transcribePhrase, waitsForModel, type VoiceStatus,
+  FEATURE_SETTINGS, recognizerOf, recognizerProblem, serviceNames, transcribePhrase, unapprovedServices, VOICE_SETTINGS,
+  waitsForModel, type VoiceStatus,
 } from "../../../../lib/voice/speech-service.ts";
 import type { RunningSendMode } from "../submit/use-chat-submit";
 
@@ -89,13 +90,15 @@ interface Options {
   /** Whether the first phrase may wait for the local engine's model to be downloaded; else the recording
    *  does not start without it. */
   mayDownload?: boolean;
+  /** Whether there is room to ask about a cloud service; else the recording does not start without permission. */
+  mayAsk?: boolean;
 }
 
 const loadStatus = () => fetch("/api/voice/status").then(async (r) => await r.json() as VoiceStatus);
 /** How often a download of the speech model is asked for its progress. */
 const PROGRESS_MS = 2000;
 
-export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabled, owner, focusOnStart = false, mayDownload = true }: Options) {
+export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabled, owner, focusOnStart = false, mayDownload = true, mayAsk = true }: Options) {
   const { text } = useTranslation();
   const [state, setState] = useState<VoiceState>("idle");
   const [levels, setLevels] = useState<VoiceLevel[]>(() => Array(VOICE_STRIP_SAMPLES).fill(SILENT));
@@ -260,6 +263,28 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
         setState("idle");
         return;
       }
+      const unapproved = unapprovedServices(status, status.resolved_engine);
+      if (unapproved.length) {
+        // Nothing is under way while the question is open: Esc answers it.
+        const held = holding.current;
+        holding.current = false;
+        stateRef.current = "idle";
+        setState("idle");
+        if (!mayAsk) {
+          const service = serviceNames(unapproved, text);
+          showToast(text(
+            `Nothing was sent to ${service} without your permission. Use voice input in a chat once and allow it, or choose Allow cloud in Settings → Voice.`,
+            `未经你允许，不会发送给 ${service}。请在聊天里用一次语音输入并允许，或在 设置 → 语音 里选择“允许云端”。`,
+          ), { tone: "error", duration: 8000, link: { label: text("Settings", "设置"), href: VOICE_SETTINGS } });
+          return;
+        }
+        const { askForCloud } = await import("../../../../lib/voice/cloud-consent.ts");
+        const allowed = await askForCloud(unapproved, text);
+        // The key that is held to talk was let go for the answer; the chat can have changed.
+        if (!allowed || held || attempt.current !== mine || ownerRef.current !== startedFor) return;
+        stateRef.current = "starting";
+        setState("starting");
+      }
       if (waitsForModel(status)) {
         const row = recognizerOf(status);
         waits = row?.progress ?? 0;
@@ -325,7 +350,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       stopWhenStarted.current = false;
       stop();
     }
-  }, [disabled, focusOnStart, mayDownload, stop, textareaRef, text, transcribe]);
+  }, [disabled, focusOnStart, mayAsk, mayDownload, stop, textareaRef, text, transcribe]);
 
   const cancel = useCallback(() => {
     if (stateRef.current === "idle") return;

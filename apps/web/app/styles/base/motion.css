@@ -124,12 +124,19 @@
 }
 
 @keyframes updateProgressIndeterminate {
-  0%   { transform: translateX(-100%); }
-  100% { transform: translateX(350%); }
+  0%   { transform: translateX(-115%); }
+  100% { transform: translateX(260%); }
 }
 .updateProgressIndeterminate {
-  width: 35%;
-  animation: updateProgressIndeterminate 1.4s ease-in-out infinite;
+  width: 44%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--meter-fill) 88%, transparent) 45%,
+    var(--meter-fill) 65%,
+    transparent 100%
+  );
+  animation: updateProgressIndeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* ===== Reduced motion =====

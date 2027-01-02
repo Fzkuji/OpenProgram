@@ -383,13 +383,13 @@ def test_path_is_safe_uses_worktree_contextvar(tmp_path, monkeypatch):
     project = tmp_path / "project"; project.mkdir()
     monkeypatch.chdir(proc_cwd)
     req = TurnRequest(session_id="s", user_text="", agent_id="main", source="web")
-    token = wt_ctx._current_worktree_path.set(str(project))
+    token = wt_ctx.set_worktree(str(project))
     try:
         assert _path_is_safe("write_file", {"path": str(project / "f.txt")}, req)
         # 进程 cwd 不再是围栏基准。
         assert not _path_is_safe("write_file", {"path": str(proc_cwd / "f.txt")}, req)
     finally:
-        wt_ctx._current_worktree_path.reset(token)
+        wt_ctx.reset_worktree(token)
 
 
 def test_acceptedits_denies_dangerous_path(tmp_path, monkeypatch):

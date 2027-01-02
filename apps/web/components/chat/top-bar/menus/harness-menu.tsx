@@ -4,9 +4,11 @@
  * Harness chip in the composer's right cluster, before the model chip: the
  * engine this conversation's turns run in. OpenProgram is its own engine
  * (the default); an outside agent (Codex) runs the model, tools and
- * approvals itself. A harness not installed or not signed in on the
- * conversation's machine is listed with the reason, and its row opens the
- * commands to run there where they are known (harness-setup-dialog.tsx).
+ * approvals itself. The menu lists the agents installed on the
+ * conversation's machine. One that is installed but not signed in is
+ * listed with the reason, and its row opens the commands to run there
+ * where they are known (harness-setup-dialog.tsx). One that is not
+ * installed is left out; Settings lists it with its install commands.
  *
  * The model, effort, Agent and permission chips follow the chosen harness:
  * `useHarness()` is what they read. With Codex the Agent chip lists Codex's
@@ -52,6 +54,7 @@ import {
   harnessNeeds,
   harnessOf,
   isAddedAgent,
+  listedInChat,
   machineProblem,
   unavailable,
   type Harness,
@@ -305,14 +308,15 @@ export function HarnessRows({ state, onPicked }: { state: HarnessState; onPicked
   const pick = useHarnessPick(state, onPicked);
 
   const reason = (h: Harness) => harnessNote(h, text);
+  const rows = (state.harnesses ?? []).filter((h) => listedInChat(h, state.harness));
 
   return (
     <>
         <DropdownMenuItem onSelect={() => void pick(OPENPROGRAM_HARNESS)} className={cn(itemCls(false), MENU_ITEM_STATES)}>
           <MenuRow icon={<OpenProgramMark />} label="OpenProgram" checked={!state.harness} />
         </DropdownMenuItem>
-        {state.harnesses?.length ? <DropdownMenuSeparator className={MENU_SEPARATOR} /> : null}
-        {(state.harnesses ?? []).map((h) => (
+        {rows.length ? <DropdownMenuSeparator className={MENU_SEPARATOR} /> : null}
+        {rows.map((h) => (
           <DropdownMenuItem
             key={h.id}
             disabled={!!unavailable(h) && !canSetUp(h) && !canEdit(h)}

@@ -993,6 +993,16 @@ def accept(project_id: str, item_id: str, *, merge: bool = True, by_agent: bool 
     return tasks.item_of(board, item.item_id)
 
 
+def agent_may_merge(session_id: str, worktree_id: str) -> bool:
+    """Whether a conversation of the project merges this worktree to accept its finished task (``accept`` by an agent)."""
+    project_id = tasks.project_of(session_id)
+    if not tasks.exists(project_id):
+        return False
+    board = tasks.board_of(project_id)
+    return bool(board.settings().get("agent_accepts")) and any(
+        item.status == "review" and tasks.run_of(item).get("worktree_id") == worktree_id for item in board.list_items())
+
+
 # ── work an agent does ───────────────────────────────────────────────
 
 

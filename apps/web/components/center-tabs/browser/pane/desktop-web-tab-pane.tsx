@@ -27,6 +27,7 @@ import styles from "../browser.module.css";
 import { webToolbarButton } from "../toolbar/toolbar-button";
 import { BookmarksLibraryButton, BrowserMenu } from "../toolbar/browser-controls";
 import { ViewSourceButton } from "../toolbar/view-source-button";
+import { showBookmarksBar, subscribeBrowserPrefs } from "@/lib/browser/browser-prefs";
 import { BookmarkBar } from "../bookmark-bar";
 import { AddressField, ToolbarTip } from "../toolbar/browser-chrome";
 import { controlSurfaceVisible } from "@/lib/browser/control/browser-action-cue";
@@ -49,6 +50,8 @@ export function DesktopWebTabPane({
   menuOwnerId: string;
 }) {
   const { text } = useTranslation();
+  const [hasBookmarks, setHasBookmarks] = useState(showBookmarksBar);
+  useEffect(() => subscribeBrowserPrefs(() => setHasBookmarks(showBookmarksBar())), []);
   const updateWebTab = useCenterTabs((s) => s.updateWebTab);
   const title = useCenterTabs((s) => s.tabs.find((tab) => tab.id === tabId)?.title || url);
   useBrowserResourceStore(s => s.ingestClock);
@@ -600,7 +603,7 @@ export function DesktopWebTabPane({
       data-state={control ? presentedControlState(control) : undefined}
       onKeyDownCapture={handleRendererShortcut}
     >
-      <div className={`${styles.webChrome} relative flex flex-col shrink-0`}>
+      <div className={`${styles.webChrome}${hasBookmarks ? ` ${styles.hasBookmarks}` : ""} relative flex flex-col shrink-0`}>
       <div className={styles.webToolbar}>
         <ToolbarTip label={text("Back", "后退")} action="webpage.back">
           <button

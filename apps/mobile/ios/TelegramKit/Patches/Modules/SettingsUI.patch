@@ -1,7 +1,8 @@
 Devices lists this phone and the computers it is paired with
 (Backend/TelegramComputers.swift). A computer's row says whether it is
-connected and how it is reached, its own screen opens its OpenProgram
-settings, and a removal names what is lost with it (OpenProgramDeviceHooks).
+connected and how it is reached, its own screen lets the person rename this
+phone or any paired/linked computer and opens a computer's OpenProgram settings,
+and a removal names what is lost with it (OpenProgramDeviceHooks).
 What Telegram's screen has that a paired computer has not is left out: the time
 after which an idle session ends, whether a session takes secret chats and
 calls, and a place guessed from an address. The list is read again as a
@@ -128,7 +129,16 @@ Nothing else differs from Telegram's files.
              
 --- a/Sources/Privacy and Security/RecentSessionScreen.swift	
 +++ b/Sources/Privacy and Security/RecentSessionScreen.swift	
-@@ -205,14 +205,8 @@
+@@ -196,6 +196,8 @@
+         var botPeer: EnginePeer?
+         fileprivate var connectedBotRecipients: ConnectedBotRecipientsState?
+         
++        var renamedTitle: String?
++        
+         weak var controller: RecentSessionScreen?
+         
+         init(context: AccountContext, subject: RecentSessionScreen.Subject) {
+@@ -205,14 +207,8 @@
              super.init()
              
              switch subject {
@@ -145,8 +155,12 @@ Nothing else differs from Telegram's files.
              case .website:
                  break
              case let .connectedBot(connectedBot):
-@@ -514,6 +508,8 @@
-                 titleString = session.deviceModel
+@@ -511,9 +507,11 @@
+             
+             switch component.subject {
+             case let .session(session):
+-                titleString = session.deviceModel
++                titleString = state.renamedTitle ?? session.deviceModel
                  if session.isCurrent {
                      subtitleText = .plain(NSAttributedString(string: strings.Presence_online, font: Font.regular(15.0), textColor: theme.actionSheet.controlAccentColor))
 +                } else if !session.region.isEmpty {
@@ -154,7 +168,7 @@ Nothing else differs from Telegram's files.
                  } else {
                      let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
                      subtitleText = .plain(NSAttributedString(string: stringForRelativeActivityTimestamp(strings: strings, dateTimeFormat: presentationData.dateTimeFormat, relativeTimestamp: session.activityDate, relativeTo: timestamp), font: Font.regular(15.0), textColor: theme.actionSheet.secondaryTextColor))
-@@ -528,9 +524,14 @@
+@@ -528,9 +526,14 @@
                  dateString = nil
                  locationString = session.country
                  
@@ -171,7 +185,7 @@ Nothing else differs from Telegram's files.
                  connectedBot = nil
              case let .website(website, peer):
                  titleString = peer?.compactDisplayTitle ?? ""
-@@ -724,6 +725,13 @@
+@@ -724,6 +727,13 @@
                  )
              }
              
@@ -185,7 +199,7 @@ Nothing else differs from Telegram's files.
              clientSectionItems.append(
                  AnyComponentWithIdentity(id: "region", component: AnyComponent(
                      ListActionItemComponent(
-@@ -731,7 +739,7 @@
+@@ -731,7 +741,7 @@
                          style: .glass,
                          title: AnyComponent(MultilineTextComponent(
                              text: .plain(NSAttributedString(
@@ -194,7 +208,7 @@ Nothing else differs from Telegram's files.
                                  font: Font.regular(17.0),
                                  textColor: theme.list.itemPrimaryTextColor
                              )),
-@@ -754,10 +762,11 @@
+@@ -754,10 +764,11 @@
                          )),
                          action: nil,
                          // The row reads as "title, value" (the value text stays selectable for sighted users).
@@ -207,12 +221,43 @@ Nothing else differs from Telegram's files.
              
              if let dateString {
                  clientSectionItems.append(
-@@ -796,6 +805,34 @@
+@@ -796,6 +807,65 @@
                  )
              }
              
 +            if case let .session(session) = component.subject {
 +                let isZh = strings.baseLanguageCode.hasPrefix("zh")
++                if OpenProgramDeviceHooks.canRename?(session.hash) == true {
++                    let renameTitle = isZh ? "设备名称" : "Device Name"
++                    clientSectionItems.append(
++                        AnyComponentWithIdentity(id: "rename", component: AnyComponent(
++                            ListActionItemComponent(
++                                theme: theme,
++                                style: .glass,
++                                title: AnyComponent(MultilineTextComponent(
++                                    text: .plain(NSAttributedString(
++                                        string: renameTitle,
++                                        font: Font.regular(17.0),
++                                        textColor: theme.list.itemPrimaryTextColor
++                                    )),
++                                    maximumNumberOfLines: 1
++                                )),
++                                accessory: .arrow,
++                                action: { _ in
++                                    if let controller = environment.controller() {
++                                        OpenProgramDeviceHooks.rename?(component.context, controller, session.hash) { newName in
++                                            DispatchQueue.main.async {
++                                                state.renamedTitle = newName
++                                                state.updated(transition: .immediate)
++                                            }
++                                        }
++                                    }
++                                },
++                                accessibility: ComponentAccessibility(label: renameTitle, value: titleString)
++                            )
++                        ))
++                    )
++                }
 +                if !session.isCurrent, OpenProgramDeviceHooks.hasSettings?(session.hash) != false {
 +                    clientSectionItems.append(
 +                        AnyComponentWithIdentity(id: "settings", component: AnyComponent(
@@ -242,7 +287,7 @@ Nothing else differs from Telegram's files.
              let clientSection = clientSection.update(
                  component: ListSectionComponent(
                      theme: theme,
-@@ -1325,6 +1362,11 @@
+@@ -1325,6 +1395,11 @@
      }
      
      fileprivate func terminate() {

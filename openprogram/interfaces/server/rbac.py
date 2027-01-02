@@ -230,6 +230,8 @@ WS_CHANNEL_MANAGE_ACTIONS = frozenset({
     "embedded_window_state",
     "framework_interface_register",
     "framework_interface_result",
+    "office_live_register",
+    "office_live_result",
     "remove_binding",
     "set_conversation_channel",
     "start_channel_login",

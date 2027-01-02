@@ -79,3 +79,12 @@ def test_permission_and_folder_review_defaults(monkeypatch):
     assert _setting("agent.max_tree_usd")["value"] == 20.0
     assert _setting("agent.max_hops")["value"] == 8
     assert _setting("agent.max_sends_per_hour")["value"] == 60
+
+
+def test_a_saved_secret_is_not_sent_back(monkeypatch):
+    stored = {}
+    monkeypatch.setattr("openprogram.state.user.config.update_config", lambda change: change(stored))
+    key = "computer_use.chrome_extension_token"
+    assert set_setting(key, "tok-123") == {"applied": "live", "set": True}
+    assert stored["computer_use"]["chrome_extension_token"] == "tok-123"
+    assert set_setting(key, "") == {"applied": "live", "set": False}

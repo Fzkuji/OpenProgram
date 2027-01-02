@@ -210,6 +210,7 @@ export function SessionActionsMenu({
   compact = false,
   align = "end",
   sessionId: forSessionId,
+  onOpenChange,
 }: {
   /** The trigger, passed to DropdownMenuTrigger asChild. */
   children: ReactNode;
@@ -223,6 +224,8 @@ export function SessionActionsMenu({
   align?: "start" | "center" | "end";
   /** Target a specific session (e.g. a split PeerSessionPane) instead of the active tab. */
   sessionId?: string | null;
+  /** Notifies callers (such as `.chat-view-controls`) when the menu opens or closes. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const { t, text } = useTranslation();
   const { sessionId, conv, saved, transcriptView, defaultView, actions, dialogs } = useSessionActions(undefined, forSessionId);
@@ -231,19 +234,23 @@ export function SessionActionsMenu({
   const elsewhere = useContinueElsewhere(sessionId, conv);
   const [menuOpen, setMenuOpen] = useState(false);
   const simple = useSimpleView();
+  const handleOpenChange = (next: boolean) => {
+    setMenuOpen(next);
+    onOpenChange?.(next);
+  };
 
   function onMenuKey(e: React.KeyboardEvent<HTMLDivElement>) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const action = actions[e.key.toLowerCase() as keyof typeof actions];
     if (!action) return;
     e.preventDefault();
-    setMenuOpen(false);
+    handleOpenChange(false);
     action();
   }
 
   return (
     <>
-      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <DropdownMenu open={menuOpen} onOpenChange={handleOpenChange}>
         {tip ? (
           <HoverTip label={tip} side="bottom">
             <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>

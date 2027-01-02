@@ -205,7 +205,10 @@ def _rewrite(request: Request, name: str, project_id: str, source: str, body: di
     if s.trusted:
         # As the loader reads the file back: with ``\n`` line ends.
         text = new_text.replace("\r\n", "\n").replace("\r", "\n")
-        trust(replace(s, sha256=text_sha256(text)))
+        try:
+            trust(replace(s, sha256=text_sha256(text)))
+        except OSError as e:
+            return JSONResponse(content={"error": said(e)}, status_code=503)
     _emit("skills:changed", {"name": name})
     return JSONResponse(content={"ok": True, "path": s.path})
 
@@ -247,7 +250,10 @@ def _trust(request: Request, name: str, body: dict) -> JSONResponse:
             content={"error": "The skill changed since you read it.", "code": "skill_changed"},
             status_code=409,
         )
-    (trust if want else withdraw)(s)
+    try:
+        (trust if want else withdraw)(s)
+    except OSError as e:
+        return JSONResponse(content={"error": said(e)}, status_code=503)
     _emit("skills:changed", {"name": name})
     return JSONResponse(content={"name": name, "trusted": may_open(s)})
 
@@ -439,7 +445,7 @@ def register(app):
     def get_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
         from openprogram.extensions.skills.loader import disabled_names, skill_resource_tree, text_sha256
         from openprogram.extensions.skills.tool import _read_skill_text
-        from openprogram.extensions.skills.trust import held
+        from openprogram.extensions.skills.trust import held, problem
         from openprogram.state.safeguards.skill_scanner import what
         project, error = requested_project(request, project_id)
         if error is not None:
@@ -452,7 +458,7 @@ def register(app):
         if not s.trusted:
             # The whole text, front matter included: what trusting it pins.
             text = _read_skill_text(s)
-            shown = {"sha256": text_sha256(text), "text": text, "held": [
+            shown = {"sha256": text_sha256(text), "text": text, "problem": said(problem(s)), "held": [
                 {**found, "what": said(what(found))} for found in held(s)]}
         return JSONResponse(content={
             "name": s.name,

@@ -17,7 +17,8 @@
  * Same registry as ``openprogram machines``; every change is broadcast so
  * open composers refresh their picker.
  */
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Globe, Monitor, MoreHorizontal, Smartphone } from "lucide-react";
 
@@ -64,6 +65,11 @@ import {
   deviceName, editMyDevices, nameList, useMyDevices, type MyDevice, type MyDevicesEdit,
 } from "@/lib/my-devices/store";
 import { openPermissionsSettings } from "@/lib/access/open-permissions-settings";
+import { invalidate } from "@/lib/prefs/settings-cache";
+import type { DetectedPaired, DetectedPayload } from "@/lib/settings/provider-status.generated";
+import { CATALOGUE_URL, DETECTED_URL } from "./providers/add/data";
+import { STATUS_URL } from "./providers/status/use-provider-status";
+import { refreshAgentChip } from "./providers/types";
 import { permissionsReady, switchable } from "./devices/this-computer-dialog";
 
 export function summary(machine: MachineInfo, kinds: ReturnType<typeof useMachines.getState>["kinds"], locale: string, text: Text): string {
@@ -182,12 +188,15 @@ function Item({ glyph, label, danger = false, onSelect }: { glyph: MenuGlyph; la
 
 export function MachinesSettings() {
   const { text, locale } = useTranslation();
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const items = useMachines((s) => s.items);
   const kinds = useMachines((s) => s.kinds);
   const loaded = useMachines((s) => s.loaded);
   const access = useQuery(systemAccessQuery);
   const [ways, changeWays] = useWays();
   const [phones, setPhones] = useState<{ devices: PairedDevice[]; current: string | null } | null>(null);
+  const [pairedModels, setPairedModels] = useState<Map<string, DetectedPaired>>(new Map());
   const [status, setStatus] = useState<Record<string, { ok: boolean; msg: string }>>({});
   const [adding, setAdding] = useState(false);
   const [manual, setManual] = useState<MachineInfo | null | undefined>(undefined);
@@ -197,12 +206,22 @@ export function MachinesSettings() {
   const paired = useMemo(() => pairedLines(phones?.devices ?? [], items, my.devices), [phones, items, my.devices]);
 
   const readPhones = useCallback(() => readPairedDevices().then(setPhones).catch(() => {}), []);
+  const readPairedModels = useCallback(() => {
+    void jsonFetch<DetectedPayload>(DETECTED_URL)
+      .then((data) => {
+        const map = new Map<string, DetectedPaired>();
+        for (const row of data?.paired ?? []) map.set(row.machine_id, row);
+        setPairedModels(map);
+      })
+      .catch(() => {});
+  }, []);
 
   // The kept list shows at once; this reads it again behind (the store
   // retries a read that gets no answer).
   useEffect(() => {
     void ensureMachines(true);
-  }, []);
+    readPairedModels();
+  }, [readPairedModels]);
   // A device that joined or was removed changes the pairings too.
   useEffect(() => void readPhones(), [my.devices, readPhones]);
 
@@ -294,6 +313,47 @@ export function MachinesSettings() {
       ), { tone: "warn", duration: 8000 });
     }
     if (opens) await signOut(opens);
+  }
+
+  async function connectModelsOf(machine: MachineInfo) {
+    note(machine.id, true, text("Connecting models…", "正在接入模型…"));
+    try {
+      const res = await jsonFetch<{
+        ok?: boolean;
+        id?: string;
+        fetched?: number;
+        added?: number;
+        error?: string;
+        fetch_error?: string;
+      }>("/api/providers/remote-machine", {
+        method: "POST",
+        body: JSON.stringify({ machine_id: machine.id }),
+      });
+      if (!res?.ok || !res.id) {
+        note(machine.id, false, res?.error || text("Could not connect its models.", "无法接入这台电脑的模型。"));
+        return;
+      }
+      invalidate(STATUS_URL);
+      invalidate(DETECTED_URL);
+      invalidate(CATALOGUE_URL);
+      void queryClient.invalidateQueries({ queryKey: ["models-enabled"] });
+      refreshAgentChip();
+      readPairedModels();
+      if (res.fetch_error) {
+        note(machine.id, false, res.fetch_error);
+      } else {
+        note(
+          machine.id,
+          true,
+          text(
+            `Models connected (${res.fetched ?? 0} available).`,
+            `已接入模型（可用 ${res.fetched ?? 0} 个）。`,
+          ),
+        );
+      }
+    } catch (e) {
+      note(machine.id, false, e instanceof Error ? e.message : text("Could not connect its models.", "无法接入这台电脑的模型。"));
+    }
   }
 
   async function test(machine: MachineInfo) {
@@ -523,7 +583,7 @@ export function MachinesSettings() {
           ) : statusDetail ? (
             <span
               data-machine-status-detail
-              title={statusDetail}
+              data-tip={statusDetail}
               className="line-clamp-2 text-fs-xs text-danger-soft [overflow-wrap:anywhere]"
             >
               {statusDetail}
@@ -571,6 +631,22 @@ export function MachinesSettings() {
               {!isRemoteOpenProgram(machine) && !hasUnknownConnection(machine) ? (
                 <Item glyph="pen" label={text("Edit", "编辑")} onSelect={() => setManual(machine)} />
               ) : null}
+              {isRemoteOpenProgram(machine) && !off ? (() => {
+                const pm = pairedModels.get(machine.id);
+                return pm?.provider_id && pm.enabled ? (
+                  <Item
+                    glyph="cpu"
+                    label={text("Model settings", "模型设置")}
+                    onSelect={() => router.push(`/settings/providers/${encodeURIComponent(pm.provider_id!)}`)}
+                  />
+                ) : (
+                  <Item
+                    glyph="cpu"
+                    label={text("Use its models", "使用这台电脑的模型")}
+                    onSelect={() => void connectModelsOf(machine)}
+                  />
+                );
+              })() : null}
               <Item glyph="refresh" label={text("Test", "测试")} onSelect={() => void test(machine)} />
               <Item
                 glyph={off ? "play" : "close-circle"}

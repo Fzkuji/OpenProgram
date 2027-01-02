@@ -349,7 +349,7 @@ function BrowserTabListPopover({
                   <button
                     type="button"
                     aria-label={`${closeLabel}: ${row.label}`}
-                    title={closeLabel}
+                    data-tip={closeLabel}
                     className={styles.tabListRowClose}
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {

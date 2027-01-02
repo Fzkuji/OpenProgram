@@ -53,21 +53,62 @@ def _spec_rows() -> dict[str, dict[str, dict[str, Any]]]:
             for pid, pcfg in cfg.items() if isinstance(pcfg, dict)}
 
 
+def _provider_credentials(provider: str) -> tuple[str, list[dict[str, Any]]]:
+    """Sanitized non-secret credential metadata for ``provider`` on this computer.
+
+    Never returns raw secrets — only credential id, display label, masked tail,
+    email (for OAuth sign-ins), and current usability so a paired computer can
+    render the remote key list in its unified 3-level model picker.
+    """
+    try:
+        from openprogram.host.security.credential_mask import mask_credential
+        from openprogram.models.auth.selection import usable
+        from openprogram.models.auth.store import canonical_provider, get_store
+        pool = get_store().get(canonical_provider(provider))
+    except Exception:  # noqa: BLE001
+        return "in_order", []
+    items: list[dict[str, Any]] = []
+    for cred in pool.credentials:
+        if not cred.enabled:
+            continue
+        tail = ""
+        if cred.kind == "api_key" and cred.payload and cred.payload.auth_value:
+            tail = mask_credential(cred.payload.auth_value)
+        email = str((cred.identity or {}).get("email") or (cred.metadata or {}).get("email") or "")
+        label = str(cred.label or email or cred.display_label() or cred.id)
+        items.append({
+            "id": cred.id,
+            "label": label,
+            "email": email,
+            "key_tail": tail,
+            "usable": bool(usable(cred)),
+        })
+    return str(pool.strategy or "in_order"), items
+
+
 def models() -> dict[str, Any]:
     """``{"object": "list", "data": [...]}`` of the enabled models as another
     OpenProgram reads them."""
+    from openprogram.models.providers.catalog.local import is_local_provider
     from .conversion import enabled_model_refs, label
     from .remote_openprogram import loops, via_here
     rows = _spec_rows()
+    cred_cache: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     data = []
     for row in enabled_model_refs():
         provider, _, model_id = row["id"].partition("/")
         came = (rows.get(provider, {}).get(model_id) or {}).get("remote_via")
         if isinstance(came, list) and loops(came):
             continue
+        if provider not in cred_cache:
+            cred_cache[provider] = _provider_credentials(provider)
+        strategy, creds = cred_cache[provider]
         entry: dict[str, Any] = {
             "id": row["id"], "name": row.get("name") or model_id, "label": label(row),
             "provider_label": row.get("provider_label") or provider, "api": row.get("api") or "",
+            "local": is_local_provider(provider),
+            "credentials": creds,
+            "credential_strategy": strategy,
             "context_window": row.get("context_window"), "max_tokens": row.get("max_tokens"),
             "reasoning": bool(row.get("reasoning")), "thinking_levels": list(row.get("thinking_levels") or []),
             "default_thinking_level": row.get("default_thinking_level"),

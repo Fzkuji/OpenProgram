@@ -2,11 +2,20 @@
 import { Component, type RefObject } from "react";
 
 import { captureHistoryAnchor, placeAnchor, type HistoryAnchor } from "@/lib/chat/history/history-viewport";
+import { viewportMoving } from "@/lib/tabs/canvas/rail-motion";
+import { WIDTH_SETTLING_ATTR } from "./use-message-viewport";
 
 interface Props {
   /** The rows drawn (useRowWindow); the view is held when they change. */
   drawn: ReadonlySet<string> | null;
   areaRef?: RefObject<HTMLElement | null>;
+}
+
+function sameDrawnSet(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 
 /**
@@ -22,7 +31,7 @@ interface Props {
  */
 export class KeepPlace extends Component<Props> {
   shouldComponentUpdate(next: Props): boolean {
-    return next.drawn !== this.props.drawn;
+    return !sameDrawnSet(next.drawn, this.props.drawn);
   }
 
   private area(): HTMLElement | null {
@@ -30,8 +39,11 @@ export class KeepPlace extends Component<Props> {
   }
 
   getSnapshotBeforeUpdate(): HistoryAnchor | null {
+    if (viewportMoving()) return null;
     const area = this.area();
-    if (!area || area.scrollHeight - area.scrollTop - area.clientHeight < 2) return null;
+    if (!area || area.hasAttribute(WIDTH_SETTLING_ATTR)) return null;
+    const clientHeight = area.clientHeight;
+    if (clientHeight <= 0 || area.scrollHeight - area.scrollTop - clientHeight < 2) return null;
     return captureHistoryAnchor(area);
   }
 

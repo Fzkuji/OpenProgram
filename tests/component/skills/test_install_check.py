@@ -200,3 +200,61 @@ def test_a_plugin_folder_of_the_person_is_linked_without_a_check(state) -> None:
     assert plugin_loader.load_plugin("mine").loaded
     plugin_loader.unload_plugin("mine")
     assert state.checks == []
+
+
+@pytest.mark.parametrize("damaged", ["{", "[]", '{"pins": []}'])
+def test_pins_that_cannot_be_read_hold_what_needs_them_and_nothing_else(state, damaged) -> None:
+    install("good", GOOD)
+    install("flagged", FLAGGED)
+    mine = loader.user_dir() / "mine" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text(GOOD, encoding="utf-8")
+    kept = state.folder / "extension-pins.json"
+    before = kept.read_text(encoding="utf-8")
+    kept.write_text(damaged, encoding="utf-8")
+
+    assert offered() == ["mine"]
+    web = client()
+    page = web.get("/api/skills/demo/flagged").json()
+    assert page["trusted"] is False and str(kept) in page["problem"]
+    answer = web.post("/api/skills/demo/flagged/trust", json={"sha256": page["sha256"], "source": page["source"]})
+    assert answer.status_code == 503 and str(kept) in answer.json()["error"]
+    with pytest.raises(OSError, match="cannot be read"):
+        install("flagged", GOOD)
+    assert kept.read_text(encoding="utf-8") == damaged, "nothing is written over it"
+
+    kept.write_text(before, encoding="utf-8")
+    assert offered() == ["demo/good", "mine"]
+
+
+@pytest.mark.parametrize("name", ["extension-pins.json", "plugin-trust.json"])
+def test_no_plugin_is_turned_on_or_changed_while_a_record_about_them_cannot_be_read(state, monkeypatch, name) -> None:
+    root = write_plugin(state.tmp / "src" / "mine", "true")
+    assert installer.install("path", str(root))["success"]
+    kept = state.folder / name
+    before = kept.read_text(encoding="utf-8")
+    kept.write_text("{", encoding="utf-8")
+    plugin_loader.rescan()
+    web = client()
+    refused = web.post("/api/plugins/mine/toggle", json={"enabled": True})
+    assert refused.status_code == 403 and refused.json()["code"] == "refused", "trusting it would not help"
+    assert str(kept) in refused.json()["error"]
+
+    ran: list[str] = []
+    monkeypatch.setattr(installer, "_run_npm", lambda *args, **kw: ran.append(args[0]) or (True, ""))
+    update = installer.install("npm", "theirs")
+    assert not update["success"] and str(kept) in update["log"] and not ran
+    if name == "plugin-trust.json":
+        assert plugin_trust.get_trust("mine") == "untrusted"
+        level = web.post("/api/plugins/mine/trust", json={"level": "community"})
+        assert level.status_code == 503 and str(kept) in level.json()["error"]
+
+    removed = installer.uninstall("mine")
+    assert not removed["success"] and "The plugin is removed" in removed["log"] and str(kept) in removed["log"]
+    assert not (plugin_paths.plugins_dir() / "mine").exists()
+    assert kept.read_text(encoding="utf-8") == "{"
+    kept.write_text(before, encoding="utf-8")
+    assert installer.install("path", str(root))["success"]
+    plugin_loader.rescan()
+    assert plugin_loader.load_plugin("mine").loaded
+    plugin_loader.unload_plugin("mine")

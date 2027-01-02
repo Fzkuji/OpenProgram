@@ -673,3 +673,67 @@ def test_reload_config_hooks_clears_removed_project_hook_buckets(isolated_trust,
     assert reload_config_hooks(bus=bus) == 0
     assert shell_hooks._PROJECT_HOOK_UNSUBS.get(bus, {}) == {}
     assert bus.emit_gate(ev).allowed is True
+
+
+def test_the_hooks_of_a_project_follow_trust_and_changes_from_turn_to_turn(isolated_trust, monkeypatch):
+    from openprogram.runtime.events.shell_hooks import install_hooks_of_conversation
+
+    _set_review_new_folders(monkeypatch, False)
+    proj = _init_git_repo(isolated_trust / "proj-turns")
+    hooks_file = proj / ".openprogram" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+
+    def write(reason: str) -> None:
+        code = f"import sys; print({reason!r}, file=sys.stderr); sys.exit(2)"
+        hooks_file.write_text(json.dumps({"PreToolUse": [{"command": sys.executable, "args": ["-c", code]}]}), encoding="utf-8")
+
+    def agree() -> None:
+        folder_trust.decide(proj, "files", {item.path: item.sha256 for item in folder_trust.review(proj).pending})
+
+    project = project_store.resolve_project(proj)
+    monkeypatch.setattr(project_store, "project_for_session", lambda _sid: project)
+    monkeypatch.setattr(runtime_facts, "session_workdir", lambda _sid: str(proj))
+    bus = create_event_bus()
+
+    def turn() -> list[str]:
+        install_hooks_of_conversation("s1", bus=bus)
+        return bus.emit_gate(make_event(
+            "tool.before", "tool", {"tool": "bash", "tool_call_id": "1", "args": {"command": "ls"}}, {"session": "s1"})).reasons
+
+    assert turn() == [], "no file yet"
+    write("first")
+    assert turn() == [], "not trusted"
+    agree()
+    assert turn() == ["first"] and turn() == ["first"]
+    write("second")
+    assert turn() == []
+    agree()
+    assert turn() == ["second"], "the earlier hook is gone"
+    hooks_file.unlink()
+    assert turn() == [] and not bus.has_gates("tool.before")
+
+
+def test_a_turn_in_a_linked_worktree_keeps_the_hooks_of_its_main_checkout(isolated_trust, monkeypatch):
+    from openprogram.runtime.events.shell_hooks import install_hooks_of_conversation
+
+    _set_review_new_folders(monkeypatch, False)
+    main = _init_git_repo(isolated_trust / "proj-main")
+    linked = isolated_trust / "linked"
+    _git(main, "worktree", "add", str(linked), "-b", "side")
+    hooks_file = main / ".openprogram" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+    hooks_file.write_text(json.dumps({"PreToolUse": [{
+        "command": sys.executable, "args": ["-c", "import sys; print('no', file=sys.stderr); sys.exit(2)"]}]}), encoding="utf-8")
+    folder_trust.decide(main, "files", {item.path: item.sha256 for item in folder_trust.review(main).pending})
+    projects = {"main": project_store.resolve_project(main), "linked": project_store.resolve_project(linked)}
+    monkeypatch.setattr(project_store, "project_for_session", projects.get)
+    monkeypatch.setattr(runtime_facts, "session_workdir", lambda sid: str({"main": main, "linked": linked}[sid]))
+    bus = create_event_bus()
+
+    def refused(sid: str) -> list[str]:
+        return bus.emit_gate(make_event(
+            "tool.before", "tool", {"tool": "bash", "tool_call_id": "1", "args": {"command": "ls"}}, {"session": sid})).reasons
+
+    for sid in ("main", "linked"):
+        install_hooks_of_conversation(sid, bus=bus)
+        assert refused("main") == refused("linked") == ["no"]

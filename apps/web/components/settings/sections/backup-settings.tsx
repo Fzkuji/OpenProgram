@@ -64,8 +64,19 @@ export function BackupSettings() {
   const following = making !== null || busy === "create";
   useEffect(() => {
     if (busy === "restore") return;
-    const timer = window.setInterval(() => void refreshSettings(BACKUPS_URL), following ? FOLLOW_MS : LOOK_MS);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refreshSettings(BACKUPS_URL);
+    };
+    const timer = window.setInterval(poll, following ? FOLLOW_MS : LOOK_MS);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void refreshSettings(BACKUPS_URL);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [following, busy]);
 
   const fail = (what: string, error: unknown) => {

@@ -110,7 +110,7 @@ test("resource click selects a read-only preview without pinning or changing the
     await act(async () => root.render(createElement(SessionResourcesPanel)));
     assert.equal([...host.querySelectorAll("button")].some(b => /pin to top|remove from top/i.test(`${b.title}${b.getAttribute("aria-label") || ""}`)), false);
     assert.match(host.textContent, /Research/);
-    const button = [...host.querySelectorAll("button")].find(b => b.title === page.url);
+    const button = [...host.querySelectorAll("button")].find(b => b.dataset.resourceTarget === page.url);
     assert.ok(button);
     assert.ok(previewInConversationButton(host, "Example Domain"));
     assert.equal([...host.querySelectorAll("button")].some(b => b.textContent === "↗"), false);
@@ -464,15 +464,15 @@ test("resource type group uses a title-adjacent section chevron and keyboard-col
     assert.equal(currentBlock.querySelector("small")?.textContent, "1");
     assert.ok(!current.contains(currentBlock.querySelector("small")), "Current trails the section, not the chevron");
     assert.equal(other.getAttribute("aria-expanded"), "true");
-    assert.ok(host.querySelector('[title="https://example.org"]'));
+    assert.ok(host.querySelector('[data-resource-target="https://example.org"]'));
     await act(async () => {
       current.focus();
       current.dispatchEvent(keydown("Enter"));
     });
     assert.equal(current.getAttribute("aria-expanded"), "false", "Enter toggles the group once");
-    assert.equal(host.querySelector('[title="https://example.org"]'), null);
+    assert.equal(host.querySelector('[data-resource-target="https://example.org"]'), null);
     assert.equal(other.getAttribute("aria-expanded"), "true");
-    assert.ok(host.querySelector('[title="https://other.test"]'));
+    assert.ok(host.querySelector('[data-resource-target="https://other.test"]'));
     assert.equal(hasSearchInput(host), null);
     assert.equal(hasStandaloneShowPreview(host), false);
     await act(async () => {
@@ -480,7 +480,7 @@ test("resource type group uses a title-adjacent section chevron and keyboard-col
       current.dispatchEvent(keydown(" "));
     });
     assert.equal(current.getAttribute("aria-expanded"), "true", "Space toggles the group once");
-    assert.ok(host.querySelector('[title="https://example.org"]'));
+    assert.ok(host.querySelector('[data-resource-target="https://example.org"]'));
     assert.equal(other.getAttribute("aria-expanded"), "true");
   } finally {
     await act(async () => root.unmount()); host.remove();
@@ -700,7 +700,7 @@ test("preview and Open in tab retry only recoverable pages with the exact tab id
     assert.equal(getPreviewPreference("a", "br-a").hidden, false);
 
     hideResourcePreview("a", "br-a");
-    await act(async () => [...host.querySelectorAll("button")].find(button => button.title === failed.url).click());
+    await act(async () => [...host.querySelectorAll("button")].find(button => button.dataset.resourceTarget === failed.url).click());
     assert.deepEqual(globalThis.retryRestoreCalls, [failed.id]);
     globalThis.retryRestoreCalls = [];
     globalThis.retryRestoreResult = () => Promise.reject(new Error("restore failed"));
@@ -763,7 +763,7 @@ test("Terminal rows share the resource list and hide without terminating the nat
     await act(async () => root.render(createElement(SessionResourcesPanel)));
     assert.equal(host.querySelectorAll('[data-resource-kind="terminal"]').length, 1);
     const row = host.querySelector('[data-resource-kind="terminal"] button');
-    assert.equal(row.title, "/project");
+    assert.equal(row.dataset.resourceTarget, "/project");
     await act(async () => executeInterface("resources.show", ["terminal:exact"]));
     assert.ok(host.querySelector('section[aria-label="Terminal resource"]'));
     assert.equal(host.querySelector("dialog"), null);
@@ -786,7 +786,7 @@ test("Terminal rows share the resource list and hide without terminating the nat
     assert.equal(Boolean(host.querySelector('section[aria-label="Terminal resource"]')), false,
       "a selected terminal leaving the session must detach its view");
     await act(async () => useCenterTabs.setState({ tabs: [{ id: "s:b", kind: "session", sessionId: "b", title: "B" }], activeId: "s:b" }));
-    assert.equal(host.querySelector('[data-resource-kind="terminal"] button').title, "/other");
+    assert.equal(host.querySelector('[data-resource-kind="terminal"] button').dataset.resourceTarget, "/other");
   } finally {
     await act(async () => root.unmount()); host.remove();
     useTerminalResources.setState({ rows: {}, available: false, error: "" });
@@ -852,7 +852,7 @@ test("type groups retain sidebar actions and collapse state without using page o
     await act(async () => previewInConversationButton(host, 'Baidu title').click());
     assert.equal(useWebTabPip.getState().tabId, page.id);
     // A machine row is a row like the others: its name, and a click shows its card.
-    assert.equal(host.querySelector('[data-resource-kind="machine"] button').getAttribute('title'), 'http://192.168.64.2:5000');
+    assert.equal(host.querySelector('[data-resource-kind="machine"] button').getAttribute('data-resource-target'), 'http://192.168.64.2:5000');
     assert.match(host.querySelector('[data-resource-kind="machine"]').textContent, /Lab VM/);
     await act(async () => host.querySelector('[data-resource-kind="machine"] button').click());
     assert.equal(useWebTabPip.getState().tabId, null);

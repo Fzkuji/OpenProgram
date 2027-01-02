@@ -54,6 +54,7 @@ import {
   MENU_NOTE,
   MENU_PANEL,
   MENU_SEPARATOR,
+  MENU_TAG,
   itemCls,
 } from "@/components/ui/menu/menu-styles";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
@@ -84,7 +85,16 @@ import {
 } from "@/lib/models/provider-state";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { AUTO, autoDetail, autoLabel, isAuto, matchesAuto } from "@/lib/models/auto-model";
-import { ProviderKeys } from "./provider-keys";
+import {
+  groupUnifiedModels,
+  modelNeedsThirdLevel,
+  remotePinKey,
+  totalModelRoutes,
+  type UnifiedModelRow,
+  type UnifiedProviderGroup,
+} from "@/lib/models/unified-picker";
+import { ModelSourcesMenu, useProviderCredentials, useSessionCredentials } from "./provider-keys";
+import { credentialName } from "@/components/settings/providers/detail/credential-model";
 import { QuotaRing, QuotaRows, StateWord } from "./provider-quota";
 import {
   activeHarnessEffort,
@@ -272,16 +282,13 @@ export function AgentSelector({
     return () => ro.disconnect();
   }, [updateScrollFade, models?.length, harnessModels.length, trimmedSearch]);
 
-  const modelRows = (list: EnabledModel[]) =>
-    list.map((m) => (
-      <ModelRow key={m.id} model={m} active={isActive(m)} onPick={() => pick(m.provider, m.id)} />
-    ));
+  const unifiedGroups = groupUnifiedModels(models ?? [], providerName);
+  const { data: sessionCreds } = useSessionCredentials(currentSessionId || null);
+
   // The submenu header: the provider's state, quota rows and balance.
   const header = (id: string, withName: boolean) => (
     <ProviderHeader name={withName ? providerName(id) : null} id={id} state={states[id]} limits={limitsOf(id)} text={text} />
   );
-  // The provider's key row, for a saved conversation (a draft has nothing to pin).
-  const keys = (id: string) => <ProviderKeys provider={id} sessionId={currentSessionId || null} onClose={onClose} />;
 
   // A harness runs the model it is given, so it has no choice per message.
   const autoRow = !harness && models?.length && (!trimmedSearch || matchesAuto(trimmedSearch)) ? (
@@ -310,7 +317,9 @@ export function AgentSelector({
     ? (models ?? []).filter((m) =>
         (m.name || "").toLowerCase().includes(trimmedSearch)
         || m.id.toLowerCase().includes(trimmedSearch)
-        || providerName(m.provider).toLowerCase().includes(trimmedSearch),
+        || providerName(m.provider).toLowerCase().includes(trimmedSearch)
+        || (m.remoteMachine || "").toLowerCase().includes(trimmedSearch)
+        || (m.remoteProviderLabel || "").toLowerCase().includes(trimmedSearch),
       )
     : [];
 
@@ -336,18 +345,24 @@ export function AgentSelector({
         </a>
       </div>
     ) : null
-  ) : byProvider.length === 1 ? (
-    // One provider has nothing to choose between: its models directly.
+  ) : unifiedGroups.length === 1 ? (
+    // One canonical provider has nothing to choose between: its models directly.
     <SingleProvider
-      id={byProvider[0].provider}
-      name={providerName(byProvider[0].provider)}
-      state={states[byProvider[0].provider]}
-      header={header(byProvider[0].provider, false)}
+      id={unifiedGroups[0].provider}
+      name={unifiedGroups[0].label}
+      state={unifiedGroups[0].localProviderId ? states[unifiedGroups[0].localProviderId] : undefined}
+      header={unifiedGroups[0].localProviderId ? header(unifiedGroups[0].localProviderId, false) : null}
       text={text}
       onClose={onClose}
     >
-      {modelRows(byProvider[0].models)}
-      {keys(byProvider[0].provider)}
+      <UnifiedProviderModels
+        group={unifiedGroups[0]}
+        sessionId={currentSessionId || null}
+        session={sessionCreds}
+        isActive={isActive}
+        onPick={pick}
+        onClose={onClose}
+      />
     </SingleProvider>
   ) : (
     // One grid for every provider row: the model names start after the
@@ -356,22 +371,32 @@ export function AgentSelector({
     // never gives way: when the panel is at its widest, the provider name
     // is what shortens.
     <div className="grid grid-cols-[minmax(0,max-content)_auto_auto]">
-      {byProvider.map((group) => (
-        <ProviderRow
-          key={group.provider}
-          id={group.provider}
-          name={providerName(group.provider)}
-          state={states[group.provider]}
-          current={group.models.find(isActive)?.name}
-          count={group.models.length}
-          header={header(group.provider, true)}
-          text={text}
-          onClose={onClose}
-        >
-          {modelRows(group.models)}
-          {keys(group.provider)}
-        </ProviderRow>
-      ))}
+      {unifiedGroups.map((group) => {
+        const activeRow = group.models.find((r) => (r.localModel && isActive(r.localModel)) || r.remoteModels.some(isActive));
+        const localId = group.localProviderId;
+        return (
+          <ProviderRow
+            key={group.provider}
+            id={group.provider}
+            name={group.label}
+            state={localId ? states[localId] : undefined}
+            current={activeRow?.name}
+            count={group.models.length}
+            header={localId ? header(localId, true) : null}
+            text={text}
+            onClose={onClose}
+          >
+            <UnifiedProviderModels
+              group={group}
+              sessionId={currentSessionId || null}
+              session={sessionCreds}
+              isActive={isActive}
+              onPick={pick}
+              onClose={onClose}
+            />
+          </ProviderRow>
+        );
+      })}
     </div>
   );
 
@@ -408,10 +433,12 @@ export function AgentSelector({
                 onSelect={() => void pick(m.provider, m.id)}
                 className={cn(itemCls(false), MENU_ITEM_STATES)}
               >
-                <ModelMark provider={m.provider} className="shrink-0" />
+                <ModelMark provider={m.remoteOpenProgram ? (m.remoteProvider || m.provider) : m.provider} className="shrink-0" />
                 <span className="flex min-w-0 flex-1 items-center gap-[6px]">
                   <span className="truncate">{m.name}</span>
-                  <span className="shrink-0 truncate text-fs-2xs text-text-muted">{providerName(m.provider)}</span>
+                  <span className="shrink-0 truncate text-fs-2xs text-text-muted">
+                    {m.remoteOpenProgram ? (m.remoteMachine || providerName(m.provider)) : providerName(m.provider)}
+                  </span>
                 </span>
                 {isActive(m) ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
               </DropdownMenuItem>
@@ -858,7 +885,127 @@ function ProviderHeader({ name, id, state, limits, text }: {
   );
 }
 
-function ModelRow({ model: m, active, onPick }: { model: EnabledModel; active: boolean; onPick: () => void }) {
+/** Level-2 model list for one canonical provider: direct 1-click rows for
+ *  single-source/single-key models, and nested Level-3 DropdownMenuSub for
+ *  models with multiple local keys or remote computer routes. */
+function UnifiedProviderModels({
+  group,
+  sessionId,
+  session,
+  isActive,
+  onPick,
+  onClose,
+}: {
+  group: UnifiedProviderGroup;
+  sessionId: string | null;
+  session?: ReturnType<typeof useSessionCredentials>["data"];
+  isActive: (m: EnabledModel) => boolean;
+  onPick: (provider: string, modelId: string) => void | Promise<void>;
+  onClose: () => void;
+}) {
+  const { text } = useTranslation();
+  const { data: localCredList } = useProviderCredentials(
+    group.localProviderId,
+    Boolean(group.localProviderId && sessionId),
+  );
+  const localCreds = localCredList?.credentials ?? [];
+  const canPin = Boolean(sessionId);
+
+  return (
+    <>
+      {group.models.map((row) => {
+        const hasL3 = modelNeedsThirdLevel(row, localCreds.length, canPin);
+        const localActive = Boolean(row.localModel && isActive(row.localModel));
+        const activeRemote = row.remoteModels.find(isActive);
+        const active = localActive || Boolean(activeRemote);
+
+        if (!hasL3) {
+          const single = row.localModel ?? row.remoteModels[0];
+          if (!single) return null;
+          const remoteTag = !row.localModel ? (single.remoteMachine || single.providerLabel) : undefined;
+          return (
+            <ModelRow
+              key={row.canonicalId}
+              model={single}
+              active={active}
+              remoteTag={remoteTag}
+              onPick={() => void onPick(single.provider, single.id)}
+            />
+          );
+        }
+
+        // Compute concise current source/key trail on Level 2
+        let trail = "";
+        if (localActive && group.localProviderId && localCreds.length >= 2) {
+          const pin = session?.pin[group.localProviderId] ?? null;
+          const using = pin ?? session?.binding[group.localProviderId] ?? localCredList?.active;
+          const cur = localCreds.find((c) => c.id === using);
+          trail = cur ? credentialName(cur, text) : text("This computer", "本机");
+        } else if (localActive) {
+          trail = text("This computer", "本机");
+        } else if (activeRemote) {
+          const origProv = activeRemote.remoteProvider || activeRemote.id.split("/")[0] || "";
+          const rPin = origProv ? (session?.pin[remotePinKey(activeRemote.provider, origProv)] ?? null) : null;
+          const rCred = rPin ? activeRemote.remoteCredentials?.find((c) => c.id === rPin) : undefined;
+          const machine = activeRemote.remoteMachine || activeRemote.providerLabel || activeRemote.provider;
+          trail = rCred && (activeRemote.remoteCredentials?.length ?? 0) >= 2 ? `${machine} · ${rCred.label}` : machine;
+        } else {
+          const n = totalModelRoutes(row, localCreds.length, canPin);
+          trail = text(`${n} routes`, `${n} 路线`);
+        }
+
+        const defaultTarget = row.localModel ?? row.remoteModels[0];
+
+        return (
+          <DropdownMenuSub key={row.canonicalId}>
+            <DropdownMenuSubTrigger
+              className={cn(itemCls(false), MENU_ITEM_STATES)}
+              data-unified-model={row.canonicalId}
+              onClick={() => {
+                if (defaultTarget) void onPick(defaultTarget.provider, defaultTarget.id);
+              }}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-[6px]">
+                <span className="truncate">{row.name}</span>
+                <CapIcons caps={row.capabilities} />
+                {row.context ? (
+                  <span className="shrink-0 text-fs-2xs text-text-muted">
+                    {fmtCtx(row.context)}
+                  </span>
+                ) : null}
+              </span>
+              {trail ? (
+                <span className={cn("ms-3 shrink-0 truncate max-w-[140px] text-fs-xs", active ? "text-text-secondary" : "text-text-muted")}>
+                  {trail}
+                </span>
+              ) : null}
+              {active ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
+              <ChevronRight className="menu-row-chevron ml-1 size-4 shrink-0 text-text-muted" aria-hidden="true" />
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className={cn(MENU_PANEL, "max-w-[300px] text-text-primary")}>
+              <ModelSourcesMenu
+                row={row}
+                localCredList={localCredList}
+                session={session}
+                sessionId={sessionId}
+                isActive={isActive}
+                onPickModel={onPick}
+                onClose={onClose}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        );
+      })}
+    </>
+  );
+}
+
+function ModelRow({ model: m, active, remoteTag, onPick }: {
+  model: EnabledModel;
+  active: boolean;
+  remoteTag?: string;
+  onPick: () => void;
+}) {
   return (
     <DropdownMenuItem
       onSelect={onPick}
@@ -876,6 +1023,7 @@ function ModelRow({ model: m, active, onPick }: { model: EnabledModel; active: b
           </span>
         ) : null}
       </span>
+      {remoteTag ? <span className={cn(MENU_TAG, "ms-2")}>{remoteTag}</span> : null}
       {active ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
     </DropdownMenuItem>
   );

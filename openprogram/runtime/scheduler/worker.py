@@ -604,16 +604,14 @@ def _install_browser_bridge(requests: Any) -> Callable[[Any], None]:
 
 def _conversation_settings(session_id: str, branch_id: str | None = None) -> tuple[str, bool | None]:
     """The permission mode and Sandbox switch of the branch a run goes on,
-    as they are now: the task's own branch for a scheduled run (whatever
-    the person selected), else the selected one. Resolved through the one
-    resolver, so an unset value falls back to the project, then the
-    product default, as on every other entry."""
+    as they are now: the task's own branch (whatever the person selected),
+    or the selected one for a task that has no branch yet. Resolved through
+    the one resolver, so an unset value falls back to the project, then the
+    product default, as on every other entry. A named branch with no record
+    raises ``BranchConfigConflict``: the run fails and says so, and never
+    takes the selected branch's settings instead."""
     from openprogram.runtime.conversation.session_settings.session_config import resolve_branch_settings
-    from openprogram.state.store.session.branch_config import BranchConfigConflict
-    try:
-        values = resolve_branch_settings(session_id, branch_id).values
-    except BranchConfigConflict:
-        values = resolve_branch_settings(session_id).values
+    values = resolve_branch_settings(session_id, branch_id).values
     return values["permission_mode"], values["sandbox_enabled"]
 
 
@@ -631,10 +629,15 @@ def _task_trash(entry: dict[str, Any], spec: dict[str, Any], run: str):
                             title=str(entry.get("title") or ""), session_id=spec.get("session_id") or "")
 
 
-def _task_invocation(spec: dict[str, Any], command: str) -> tuple[Any, bool, Any, bool]:
-    """How to start a command of this task; it runs as a command in its conversation would."""
-    session_id = spec.get("session_id") or ""
-    with _sandbox.turn_policy(_conversation_settings(session_id)[1] if session_id else None):
+def _task_invocation(spec: dict[str, Any], command: str, task_id: str) -> tuple[Any, bool, Any, bool]:
+    """How to start a command of this task; it runs as a command on the task's branch would."""
+    from openprogram.runtime.scheduler import task_branch
+
+    session_id, sandbox_enabled = spec.get("session_id") or "", None
+    if session_id:
+        branch_id = task_branch.recorded_branch(session_id, task_id)
+        _mode, sandbox_enabled = _conversation_settings(session_id, branch_id)
+    with _sandbox.turn_policy(sandbox_enabled):
         return _invocation(command, cwd=spec["cwd"])
 
 
@@ -687,18 +690,15 @@ def _branch_held(session_id: str, task: dict[str, Any]) -> dict[str, Any] | None
     """The server operation holding the task's branch, read from the durable
     record every process shares (a scheduled run is admitted outside the
     server, so the server's claims are not visible here). A task
-    with no branch yet holds nothing anyone could be compacting."""
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        from openprogram.state.store.session.operations import branch_operation_held
-        row = default_db().get_session(session_id) or {}
-        branch_id = next((key for key, ref in (row.get("branch_refs") or {}).items()
-                          if isinstance(ref, dict) and ref.get("scheduled_task_id") == str(task.get("id"))
-                          and ref.get("status") != "aborted"), None)
-        return branch_operation_held(session_id, branch_id, selected=row.get("active_branch_id"))
-    except Exception:  # noqa: BLE001 - an unreadable record does not stop the run
-        _LOG.debug("operation records not read for %s", session_id, exc_info=True)
-        return None
+    with no branch yet holds nothing anyone could be compacting. Raises when
+    the record cannot be read."""
+    from openprogram.runtime.scheduler import task_branch
+    from openprogram.state.store.session.branch_config import task_branch_id
+    from openprogram.state.store.session.operations import branch_operation_held
+
+    row = task_branch._db().get_session(session_id) or {}
+    return branch_operation_held(session_id, task_branch_id(row, str(task.get("id"))),
+                                 selected=row.get("active_branch_id"))
 
 
 def _archived_run_outcome(session_id: str, task: dict[str, Any]) -> dict[str, Any]:
@@ -775,7 +775,12 @@ def _run_prompt_turn(
 
                 placement = None
                 placed: dict[str, Any] = {}
-                held = _branch_held(spec["session_id"], task) if task is not None else None
+                try:
+                    held = _branch_held(spec["session_id"], task) if task is not None else None
+                except Exception as exc:  # noqa: BLE001 - not knowing who has the branch is not "it is free"
+                    print(f"# skipped: who has the branch could not be read ({type(exc).__name__}: {exc})")  # noqa: T201 - task run log
+                    return {**_archived_run_outcome(spec["session_id"], task),
+                            "text": "could not read whether its branch was busy"}
                 if held is not None:
                     # A /compact or a rewind holds this task's branch in the
                     # server: the run waits for its next firing instead of
@@ -1028,7 +1033,7 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             output_at = os.path.getsize(log_path)
             try:
                 with _task_trash(entry, spec, f"run-{ts}"):
-                    args, use_shell, env, _sandboxed = _task_invocation(spec, body)
+                    args, use_shell, env, _sandboxed = _task_invocation(spec, body, str(entry.get("id") or ""))
             except _sandbox.SandboxUnavailable as exc:
                 log_fh.write(f"# refused: {exc}\n")
                 report_refusal(str(entry.get("id")), str(exc))
@@ -1072,7 +1077,7 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             _relay_delivery_notices(
                 proc, notices, answers=answers,
                 window_id=window_id, session_id=spec.get("session_id") or "",
-                caller={"session_id": spec.get("session_id") or "",
+                caller={"session_id": spec.get("session_id") or "", "task_id": str(entry.get("id") or ""),
                         "principal_id": spec["job_authority"].get("principal_id"),
                         "authority_tier": spec["job_authority"].get("authority_tier")},
             )
@@ -1128,10 +1133,10 @@ def _watch_state_path() -> str:
     return os.path.join(_schedule_dir(), "watch-state.json")
 
 
-def _run_watch(spec: dict[str, Any]) -> tuple[bool, str]:
-    """Run the frozen check command under the conversation's Sandbox switch: (succeeded, output)."""
+def _run_watch(spec: dict[str, Any], task_id: str) -> tuple[bool, str]:
+    """Run the frozen check command under the Sandbox switch of the task's branch: (succeeded, output)."""
     try:
-        args, use_shell, env, _sandboxed = _task_invocation(spec, spec["watch"])
+        args, use_shell, env, _sandboxed = _task_invocation(spec, spec["watch"], task_id)
         done = run_with_deadline(
             args, shell=use_shell, cwd=spec["cwd"], env=env,
             stdin=subprocess.DEVNULL, timeout=WATCH_TIMEOUT_S,
@@ -1215,7 +1220,7 @@ def _check_watch(entry: dict[str, Any], log_dir: str) -> Any | None:
         from openprogram.runtime.scheduler import task_runs
 
         with _task_trash(entry, spec, f"watch-{dt.datetime.now():%Y%m%dT%H%M%S}"):
-            ok, output = _run_watch(spec)
+            ok, output = _run_watch(spec, entry_id)
         if not ok:
             _LOG.warning("watch check failed %s: %s", entry_id, output)
             _record_run(entry, spec, task_runs.FAILED, output, failed_check=True)

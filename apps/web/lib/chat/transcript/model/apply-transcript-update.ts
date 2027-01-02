@@ -3,7 +3,7 @@
  *  Pure: it returns the view's next rows and says what the caller must do, so
  *  a test feeds it the same frames the server sends. No row is ever created
  *  from a change that names a row this view does not hold. */
-import { mergeAudioAttachmentLists } from "../audio-attachments.ts";
+import { mergeAudioAttachmentLists } from "./audio-attachments.ts";
 import type { WireTurn } from "./history-window.ts";
 import { isSettled, isUnsentUserRow } from "./row-status.ts";
 import type { ChatMsg } from "./rows.ts";

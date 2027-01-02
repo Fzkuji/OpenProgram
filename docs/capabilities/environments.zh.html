@@ -69,13 +69,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">会怎样</th></tr></thead>
 <tbody>
-<tr><th scope="row">那里没有安装或没有登录</th><td>它的行显示<strong>安装…</strong>或<strong>设置…</strong>，并给出命令：打开那里的终端、安装、登录。OpenProgram 不会执行这些命令。完成后选<strong>重新检查</strong>。在终端界面里，<code translate="no">/harness &lt;id&gt;</code> 输出同样的命令；在命令行里用 <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code>。</td></tr>
+<tr><th scope="row">那里没有安装</th><td>Harness 菜单不列出它。设置里列出它和安装命令。在终端界面里，<code translate="no">/harness &lt;id&gt;</code> 输出同样的命令；在命令行里用 <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code>。</td></tr>
+<tr><th scope="row">那里没有登录</th><td>它的行显示<strong>设置…</strong>，并给出命令：打开那里的终端并登录。OpenProgram 不会执行这些命令。完成后选<strong>重新检查</strong>。在终端界面里，<code translate="no">/harness &lt;id&gt;</code> 输出同样的命令；在命令行里用 <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code>。</td></tr>
 <tr><th scope="row">OpenProgram 的模型</th><td>在 WSL 里，Codex 和 Claude Code 可以运行任一已启用的模型，和在这台电脑上一样。SSH 主机无法访问 OpenProgram 的模型：Agent 在那里使用它自己的模型。</td></tr>
 <tr><th scope="row">停止</th><td>结束那里的 Agent 和它启动的程序。下一条消息继续同一个对话。</td></tr>
 <tr><th scope="row">附加的文件</th><td>在 SSH 主机上复制到 <code translate="no">~/.cache/openprogram/attachments</code>；在 WSL 里从这台电脑的磁盘读取</td></tr>
 <tr><th scope="row">私密对话</th><td>对话结束时，Agent 在那里为它保存的内容会删除，和在这台电脑上一样。机器没有响应时，OpenProgram 会再次尝试，重启后也会继续。</td></tr>
 <tr><th scope="row">更新</th><td>在那里的终端里更新 agent</td></tr>
-<tr><th scope="row">iPhone 应用</th><td>它的 Harness 列表显示安装在那里的 Agent。没有安装时要运行的命令，在网页、桌面应用、终端界面和命令行里查看。</td></tr>
+<tr><th scope="row">iPhone 应用</th><td>它的 Harness 列表显示安装在那里的 Agent。没有安装时要运行的命令，在设置、终端界面和命令行里查看。</td></tr>
 </tbody>
 </table>
 <h2 id="limits">限制</h2>

@@ -57,7 +57,7 @@ _log = logging.getLogger(__name__)
 #: Turn sources that are never a reply of the chat they run in.
 _NOT_REPLIES = frozenset({"agent_spawn"})
 
-_CHANNEL_LABELS = {
+CHANNEL_LABELS = {
     "wechat": "WeChat", "telegram": "Telegram", "discord": "Discord", "slack": "Slack",
     "feishu": "Feishu", "dingtalk": "DingTalk",
 }
@@ -398,7 +398,7 @@ class BoundReply:
 def failure_frame(*, session_id: str, assistant_msg_id: str, channel: str, account_id: str,
                   error_kind: str, error_detail: str = "") -> dict:
     """The ``channel_delivery_failed`` chat frame the App shows as a notice."""
-    label = _CHANNEL_LABELS.get(channel, channel)
+    label = CHANNEL_LABELS.get(channel, channel)
     return {"type": "chat_response", "data": {
         "type": FAILURE_FRAME,
         "session_id": session_id,

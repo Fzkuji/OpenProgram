@@ -51,7 +51,7 @@
 <tbody>
 <tr><th scope="row">冻结</th><td><code translate="no">watch</code> 与任务主体一起在签名规格里，改任务文件改变不了运行内容</td></tr>
 <tr><th scope="row">到期 tick</th><td><code translate="no">_tick</code> 调 <code translate="no">_check_watch</code> 而不是 <code translate="no">_spawn</code>；每分钟的认领与普通任务相同，所以一次 tick 只检查一次</td></tr>
-<tr><th scope="row">运行</th><td>先验证规格，再由守护线程经 <code translate="no">_task_invocation</code> 按会话的沙箱开关运行命令；超时 120 秒</td></tr>
+<tr><th scope="row">运行</th><td>先验证规格，再由守护线程经 <code translate="no">_task_invocation</code> 按任务所在分支的沙箱开关运行命令；超时 120 秒</td></tr>
 <tr><th scope="row">状态</th><td><code translate="no">&lt;schedule dir&gt;/watch-state.json</code>，在存储锁下，按任务保存命令和输出的 SHA-256，以及输出前 20,000 字符</td></tr>
 </tbody>
 </table>

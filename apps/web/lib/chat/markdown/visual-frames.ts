@@ -48,6 +48,12 @@ type Frame = { iframe: HTMLIFrameElement; source: string; ready: boolean };
 const frames = new Map<Window, Frame>();
 
 function themeScheme(): "light" | "dark" {
+  const mode = document.documentElement.getAttribute("data-theme-mode");
+  if (mode === "dark") return "dark";
+  if (mode === "light") return "light";
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
   return getComputedStyle(document.documentElement).colorScheme.includes("dark") ? "dark" : "light";
 }
 
@@ -128,11 +134,17 @@ function install(): void {
   if (installed) return;
   installed = true;
   window.addEventListener("message", onMessage);
-  new MutationObserver(broadcastTheme).observe(document.documentElement, {
+  new MutationObserver(() => {
+    if (frames.size === 0) return;
+    broadcastTheme();
+  }).observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["data-theme", "data-theme-mode", "data-custom-css", "class", "style"],
+    attributeFilter: ["data-theme", "data-theme-mode", "data-theme-style", "data-custom-css", "data-font"],
   });
-  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", broadcastTheme);
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    if (frames.size === 0) return;
+    broadcastTheme();
+  });
 }
 
 /** Mount every ```visual block under `root` that has no view yet. */
@@ -142,6 +154,7 @@ export function mountVisualsIn(root: ParentNode | null | undefined): void {
   if (!points.length) return;
   install();
   points.forEach((point) => {
+    point.closest(".bot-bubble")?.classList.add("bot-bubble-wide");
     const source = point.querySelector(".op-visual-source")?.textContent ?? "";
     point.dataset.visual = "loading";
     const iframe = document.createElement("iframe");

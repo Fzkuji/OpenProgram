@@ -94,7 +94,8 @@ test("the host places itself from the anchor and observes only while a toast sho
   assert.match(host, /host\.style\.left = `\$\{x\}px`/);
   assert.match(host, /if \(!host \|\| !newestId\) return;/);
   assert.match(host, /new ResizeObserver\(place\)/);
-  assert.match(host, /return \(\) => observer\.disconnect\(\);/);
+  assert.match(host, /onViewportMotionSettle/);
+  assert.match(host, /observer\.disconnect\(\);/);
   assert.doesNotMatch(host, /requestAnimationFrame/);
   assert.match(source("lib/format-utils/toast.ts"), /sessionId: opts\.sessionId/);
   const rename = source("lib/chat/session-auto-rename.ts");

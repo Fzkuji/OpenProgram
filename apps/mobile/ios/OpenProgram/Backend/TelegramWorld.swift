@@ -294,6 +294,9 @@ final class TelegramWorld {
         /// What was asked for of tool results, by `TelegramToolResult.key`:
         /// the turns read again keep it.
         var results: [String: TelegramToolResult] = [:]
+        /// The sub-agents whose conversation is opened, by `TelegramSubAgent.key`.
+        var agents: [String: TelegramSubAgent] = [:]
+        var agentsPending = false
         /// How many turns the chat has; nil until its newest turns are read.
         var total: Int?
         var reading: [(Bool) -> Void] = []
@@ -396,6 +399,8 @@ final class TelegramWorld {
                 }
             }
         }
+        /// What the computer said of its worktrees, those of all branches.
+        var worktrees: [String: Any] = [:]
         struct Last: Equatable {
             let text: String
             let isOut: Bool
@@ -445,6 +450,8 @@ final class TelegramWorld {
             var sandboxEnabled: Bool = false
             var sandboxAvailable: Bool = true
             var unattended: Bool = false
+            /// Nil while it is not read, and for a folder in no git repository.
+            var worktree: TelegramWorktree?
         }
 
         init(world: TelegramWorld, id: String, title: String, preview: String, updated: Int32, created: Int32, pinned: Bool, unread: Bool, agent: String, project: String) {
@@ -516,7 +523,7 @@ final class TelegramWorld {
     private var refreshes = Set<String>()
     private var waits = 0
     /// Counts the connections, to tell what belongs to an earlier one.
-    private var connections = 0
+    var connections = 0
     struct QueuedSend {
         let side: Side
         let text: String
@@ -629,6 +636,12 @@ final class TelegramWorld {
     private var waitCommands: [String: WaitCommand] = [:]
     /// The files of each folder the person was shown, with their texts: asked about once while the app runs.
     private var reviewedFolders: [String: String] = [:]
+    /// Cached computer defaults for new-chat composer controls (`/api/agent_settings`).
+    var defaultSettings = Chat.ChatSettings()
+    var defaultSettingsLoaded = false
+    var defaultSettingsReading = false
+    var defaultSettingsReloadPending = false
+    var defaultSettingsWaiters: [() -> Void] = []
     private(set) var connected = false
     /// A chat without a name and without a word in it.
     static var unnamed: String {
@@ -753,6 +766,7 @@ final class TelegramWorld {
     func end() {
         self.connected = false
         self.capabilities = nil
+        self.resetDefaultSettingsRead()
         for request in Array(self.sends.keys) {
             if self.sends[request]?.commandAnswer != nil {
                 self.ranCommand(request)
@@ -899,6 +913,7 @@ final class TelegramWorld {
         self.connected = open
         self.onScreen = false
         self.capabilities = nil
+        self.resetDefaultSettingsRead()
         self.projectsRead = false
         self.sessionsRead = false
         self.toldRead = []
@@ -928,6 +943,7 @@ final class TelegramWorld {
                 // What came meanwhile is read on the next connection.
                 chat.stale = chat.stale || chat.transcript.revision != nil || chat.runActive || chat.live != nil || !chat.waiting.isEmpty || self.hasSend(in: chat)
                 chat.transcript.leave()
+                self.leaveAgents(of: chat, closes: false)
                 chat.runSeq = 0
                 chat.execution = nil
                 self.catalogue.working?(chat, false)
@@ -959,6 +975,22 @@ final class TelegramWorld {
         }
         self.connections += 1
         self.readAgents()
+        if self.catalogue.hasOpenDraft(for: self) {
+            self.readDefaultSettings(force: true) { [weak self] in
+                if let self {
+                    self.catalogue.refreshDraftGlances(for: self)
+                }
+            }
+        }
+    }
+
+    private func resetDefaultSettingsRead() {
+        self.defaultSettingsLoaded = false
+        self.defaultSettingsReading = false
+        self.defaultSettingsReloadPending = false
+        let waiters = self.defaultSettingsWaiters
+        self.defaultSettingsWaiters = []
+        waiters.forEach { $0() }
     }
 
     /// Asks again while this connection lasts, at the pauses of a connection
@@ -1139,8 +1171,9 @@ final class TelegramWorld {
         "chat_ack", "chat_waiting", "waiting_messages", "chat_response:error", "chat_response:local_command", "chat_response:stream_event:text", "chat_response:stream_event:thinking", "chat_response:audio_transcription_updated",
         "transcript_update", "transcript_gap", "view_closed", "session_loaded", "session_history_page", "error", "action_error", "operation_error",
         "question.asked", "question.replied", "question.rejected", "execution.command.updated", "execution.updated",
-        "permission_changed", "sandbox_changed", "attended_changed", "provider_changed", "model_switched", "voice_policy_changed",
-        "project_updated", "models_list", "settings", "setting_result", "search_results",
+        "permission_changed", "sandbox_changed", "attended_changed", "provider_changed", "model_switched", "agent_settings_changed", "voice_policy_changed",
+        "project_updated", "settings", "setting_result", "search_results",
+        "session_worktrees", "worktree_status", "sub_agent_transcript",
         "my_devices", "my_devices_view", "machine_folder", "project_created",
     ]
 
@@ -1216,15 +1249,22 @@ final class TelegramWorld {
                 self.answered(data)
             }
         case "transcript_update":
-            // Another view of a chat is not one the phone has.
-            if let data = data as? [String: Any], let session = data["session_id"] as? String, data["view"] as? String ?? session == session, let chat = self.chats[session] {
-                self.show(chat, chat.transcript.take(update: data))
+            if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session] {
+                if data["view"] as? String ?? session == session {
+                    self.show(chat, chat.transcript.take(update: data))
+                } else if let agent = chat.agents.values.first(where: { $0.view == data["view"] as? String }) {
+                    self.take(agent.transcript.take(update: data), of: agent, in: chat)
+                }
             }
         case "view_closed":
-            if let session = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[session] {
-                // The computer sends the changes of so many chats at once and no more.
-                chat.transcript.leave()
-                chat.opened = chat.onScreen
+            // The computer sends the changes of so many views at once and no more.
+            if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session] {
+                if data["view"] as? String ?? session == session {
+                    chat.transcript.leave()
+                    chat.opened = chat.onScreen
+                } else {
+                    chat.agents.values.first(where: { $0.view == data["view"] as? String })?.transcript.leave()
+                }
             }
         case "chat_response":
             if let data = data as? [String: Any] {
@@ -1269,8 +1309,11 @@ final class TelegramWorld {
                 self.runState(data)
             }
         case "transcript_gap":
-            if let sid = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[sid], chat.transcript.revision != nil {
-                self.show(chat, .missed)
+            if let sid = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[sid] {
+                chat.agents.values.forEach { self.take(.missed, of: $0, in: chat) }
+                if chat.transcript.revision != nil {
+                    self.show(chat, .missed)
+                }
             }
         case "session_loaded":
             if let data = data as? [String: Any] {
@@ -1345,6 +1388,27 @@ final class TelegramWorld {
             if let dict = data as? [String: Any], let sid = dict["session_id"] as? String, let chat = self.chats[sid] {
                 self.applyProviderInfo(dict, to: chat)
                 self.showChoosing(in: chat)
+            }
+        case "worktree_status":
+            if let session = (data as? [String: Any])?["parent_session"] as? String, let chat = self.chats[session], chat.onScreen {
+                self.readWorktrees(of: chat)
+            }
+        case "agent_settings_changed":
+            let dict = data as? [String: Any]
+            if let sid = dict?["session_id"] as? String, !sid.isEmpty {
+                if let chat = self.chats[sid], !chat.local, chat.onScreen || chat.opened {
+                    self.readSettings(of: chat, changed: {})
+                }
+            } else {
+                self.defaultSettingsLoaded = false
+                self.readDefaultSettings(force: true) { [weak self] in
+                    if let self {
+                        self.catalogue.refreshDraftGlances(for: self)
+                    }
+                }
+                for chat in self.chats.values where !chat.local && (chat.onScreen || chat.opened) {
+                    self.readSettings(of: chat, changed: {})
+                }
             }
         default:
             break
@@ -2025,6 +2089,7 @@ final class TelegramWorld {
         chat.turns = [:]
         chat.changed = []
         chat.results = [:]
+        chat.agents = [:]
     }
 
     /// The phone is short of memory: only what is on the screen stays.
@@ -2076,6 +2141,7 @@ final class TelegramWorld {
             self.left.append(chat.id)
             self.release()
         }
+        self.leaveAgents(of: chat, closes: true)
         guard chat.transcript.revision != nil else {
             return
         }
@@ -2091,6 +2157,7 @@ final class TelegramWorld {
         if visible {
             chat.opened = true
             self.follow(chat)
+            self.readWorktrees(of: chat)
             if !chat.refreshing {
                 self.readBack(chat)
             }
@@ -2167,6 +2234,10 @@ final class TelegramWorld {
             chat.settings.harness = harness
         }
         self.showChoosing(in: chat)
+        self.showWorktree(of: chat)
+        if chat.onScreen {
+            self.readWorktrees(of: chat)
+        }
     }
 
     /// Keeps the chat as it is now for the next run of the app.
@@ -2270,6 +2341,7 @@ final class TelegramWorld {
                 self.finishReading(chat, nil)
             }
             self.readBack(chat)
+            self.followAgents(of: chat)
             if chat.refreshAgain {
                 chat.refreshAgain = false
                 self.refresh(chat)
@@ -2387,6 +2459,21 @@ final class TelegramWorld {
         }
     }
 
+    /// What an agent writes is shown as often as an eye follows.
+    func agentsChanged(in chat: Chat) {
+        guard !chat.agentsPending else {
+            return
+        }
+        chat.agentsPending = true
+        self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self, weak chat] in
+            if let self, let chat {
+                chat.agentsPending = false
+                self.showAgents(of: chat)
+                self.touch(chat)
+            }
+        }
+    }
+
     /// Learns the files of turns that are new before Telegram is given them.
     private func learnNew(_ chat: Chat, _ places: Set<Int>) {
         let files = places.flatMap { chat.turns[$0] ?? [] }.flatMap(\.files)
@@ -2477,7 +2564,7 @@ final class TelegramWorld {
 
     /// A row as Telegram is given it. The passage a reply is at is in its draft
     /// and not in its message, unless the person stopped the reply.
-    private func row(_ row: TelegramTranscript.Row, _ source: Row.Source, of chat: Chat) -> Row? {
+    func row(_ row: TelegramTranscript.Row, _ source: Row.Source, of chat: Chat) -> Row? {
         let kind = (row.fields["rowKind"] as? String) ?? row.role
         guard row.role == "user" || row.role == "assistant", kind == "user" || kind == "assistant" else {
             return nil
@@ -2501,6 +2588,7 @@ final class TelegramWorld {
             }
             return item
         }
+        shown = Self.withAgents(shown, of: row, runs: runs)
         var text = written.text
         // The computer says why a reply failed beside what it says.
         if row.role == "assistant", row.fields["status"] as? String == "error" {
@@ -3995,9 +4083,10 @@ final class TelegramWorld {
         }
     }
 
-    func declineWait(_ wait: TelegramWaitItem, in chat: Chat, summary: String) {
+    /// The agent reads `note` as the person's own words.
+    func declineWait(_ wait: TelegramWaitItem, in chat: Chat, note: String? = nil, summary: String) {
         self.submitWait(wait, in: chat, summary: summary) { commandId in
-            Wire.WaitDeclineCommand(commandId: commandId, executionId: wait.executionId, expectedVersion: wait.expectedVersion, payload: Wire.WaitDeclinePayload(waitId: wait.id, generation: wait.waitGeneration, reason: "declined")).json
+            Wire.WaitDeclineCommand(commandId: commandId, executionId: wait.executionId, expectedVersion: wait.expectedVersion, payload: Wire.WaitDeclinePayload(waitId: wait.id, generation: wait.waitGeneration, reason: note)).json
         }
     }
 
@@ -4210,6 +4299,7 @@ final class TelegramWorld {
         switch kind {
         case "stream_event":
             self.show(chat, chat.transcript.take(text: data))
+            chat.agents.values.forEach { self.take($0.transcript.take(text: data), of: $0, in: chat) }
         case "audio_transcription_updated":
             if let raw = data["attachment"] as? [String: Any], let updated = AudioAttachment(raw) {
                 self.applyAudioAttachmentUpdate(chat, msgId: data["msg_id"] as? String, attachment: updated)

@@ -3,8 +3,9 @@
    scrolls up and down; sideways, the track (.inner) moves by its transform,
    and every column in view is whole: --chart-col is the box's width over
    the number of columns it holds. */
-.cols { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; padding-bottom: 12px; }
+.cols { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; padding-bottom: 12px; container-type: inline-size; contain: layout style; }
 .cols::-webkit-scrollbar { display: none; }
+.inner { --chart-col: calc(100cqi / var(--chart-cols, 1)); }
 .ch { position: sticky; top: 0; z-index: 3; display: flex; gap: 6px; min-width: 0; height: 30px; box-sizing: border-box; padding: 8px 8px 4px; font-size: var(--fs-sm); line-height: 18.2px; color: var(--text-muted); background: var(--color-sidebar); }
 .ch > span { flex: none; }
 /* The way back: only on the column the view starts on, in place of its name. */
@@ -15,16 +16,19 @@
 .ch .crumb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .ch .crumb:not(:empty)::before { content: "›"; margin-right: 6px; color: var(--text-muted); }
 
-.block { position: absolute; left: 0; right: 0; box-sizing: border-box; display: grid; grid-template-columns: 44px 12px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); column-gap: 6px; padding: 0 8px; overflow: clip; font-size: var(--fs-base); line-height: 20px; color: var(--text-secondary); }
-.block[data-small="1"] { grid-template-columns: 58px 12px minmax(0, 1fr); }
+.block { position: absolute; left: 0; right: 0; box-sizing: border-box; display: grid; grid-template-columns: 44px 12px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); column-gap: 6px; padding: 0 8px; overflow: clip; contain: style; font-size: var(--fs-base); line-height: 20px; color: var(--text-secondary); }
+.block[data-small="1"] { grid-template-columns: 58px 12px minmax(0, 1fr); content-visibility: auto; contain-intrinsic-size: auto 44px; }
+.block[data-small="1"][role="button"]:hover, .block[data-small="1"][data-open="1"] { content-visibility: visible; }
 .block[role="button"] { cursor: pointer; }
 .block:focus-visible { outline: 1.5px solid var(--focus-ring); outline-offset: -1.5px; }
 /* The block's text sits in the same card as a row on the panel's first page:
    its radius, padding and hover lift. The card runs as far as the bar, and a
    hovered block lets the lift's shadow past its own edge. */
 .block[role="button"]:hover { overflow: visible; z-index: 2; }
-.card { min-width: 0; margin: 3px 0 3px -4px; border-radius: var(--ui-list-radius); transition: box-shadow var(--motion-medium), background-color var(--motion-medium); }
-.block[role="button"]:hover .card, .block[data-open="1"] .card { background: var(--row-raised-bg); box-shadow: var(--composer-shadow-focus); }
+.card { position: relative; min-width: 0; margin: 3px 0 3px -4px; border-radius: var(--ui-list-radius); transition: background-color var(--motion-medium); }
+.card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--composer-shadow-focus); opacity: 0; pointer-events: none; transition: opacity var(--motion-medium); }
+.block[role="button"]:hover .card, .block[data-open="1"] .card { background: var(--row-raised-bg); }
+.block[role="button"]:hover .card::after, .block[data-open="1"] .card::after { opacity: 1; }
 /* An opened block stays a card: its shadow needs room past the block's edge. */
 .block[data-open="1"] { overflow-clip-margin: 8px; z-index: 1; }
 /* Its line stays above its details instead of following the scroll over them. */
@@ -71,7 +75,7 @@
 .gap > .line { padding-left: 4px; }
 
 /* .cell is placed in agent-chart.tsx. */
-.cell[data-scrolls="1"] { overflow-x: hidden; overflow-y: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+.cell[data-scrolls="1"] { overflow-x: hidden; overflow-y: auto; scrollbar-width: none; contain: layout style; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
 .cell[data-scrolls="1"]::-webkit-scrollbar { display: none; }
 .cell .time { top: 0; }
 .cell .label { top: 3px; }

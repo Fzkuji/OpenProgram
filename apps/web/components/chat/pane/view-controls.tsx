@@ -27,7 +27,7 @@
  * the swap is a `display` change with no load.
  */
 
-import { memo, useEffect, useSyncExternalStore } from "react";
+import { memo, useEffect, useState, useSyncExternalStore } from "react";
 
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { PipDockSlot } from "@/components/center-tabs/pip/pip-dock-slot";
@@ -71,6 +71,7 @@ export const ViewControls = memo(function ViewControls({
   const setActive = useCenterTabs((s) => s.setActive);
   const setTabDagView = useCenterTabs((s) => s.setTabDagView);
   const full = useSyncExternalStore(subscribeCanvasFullscreen, canvasFullscreen, () => false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const sessionTab = tabSig !== "";
   // Full screen is the session pane's: another kind of tab coming to the
   // front, or every tab closing, ends it.
@@ -106,7 +107,7 @@ export const ViewControls = memo(function ViewControls({
         <PipDockSlot sessionId={sessionId} />
       </div>
     ) : null}
-    <div className="chat-view-controls">
+    <div className="chat-view-controls" data-menu-open={saved && menuOpen ? "true" : undefined}>
       {/* The context graph is for the full view; the way back out of it stays. */}
       <HoverTip label={toggleLabel} side="bottom">
         <button
@@ -150,7 +151,11 @@ export const ViewControls = memo(function ViewControls({
       </HoverTip>
 
       {saved ? (
-        <SessionActionsMenu tip={text("Session actions", "对话操作")} sessionId={boundTabId ? sessionId : undefined}>
+        <SessionActionsMenu
+          tip={text("Session actions", "对话操作")}
+          sessionId={boundTabId ? sessionId : undefined}
+          onOpenChange={setMenuOpen}
+        >
           <button
             type="button"
             className="chat-view-control-btn"

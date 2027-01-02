@@ -329,6 +329,15 @@ final class ComputerStore: ObservableObject {
         set(next)
     }
 
+    /// Renames a paired or linked computer locally on this phone; empty/nil restores its default name.
+    @discardableResult
+    func rename(_ id: String, to name: String?) -> String? {
+        var next = list
+        _ = next.rename(id, to: name)
+        set(next)
+        return list.computers.first(where: { $0.id == id })?.displayName
+    }
+
     /// The newest card of a computer names these ways to it.
     func move(_ key: String, to ways: [String], answering: String?) {
         var next = list
@@ -377,8 +386,63 @@ final class ComputerStore: ObservableObject {
 enum ThisPhone {
     /// The permanent id's own Keychain item, beside the credentials.
     private static let account = "this-phone"
+    private static let maxNameLength = 64
+    private static let nameLock = NSLock()
+    private static var nameLoaded = false
+    private static var heldCustomName: String?
 
-    static var name: String { return MTApiEnvironment(deviceModelName: nil).deviceModel ?? "iPhone" }
+    private static var nameFile: URL? {
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("this-phone-name.txt")
+    }
+
+    static var defaultName: String { return MTApiEnvironment(deviceModelName: nil).deviceModel ?? "iPhone" }
+
+    static var customName: String? {
+        self.nameLock.lock()
+        defer { self.nameLock.unlock() }
+        if !self.nameLoaded {
+            self.nameLoaded = true
+            let raw = self.nameFile.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            self.heldCustomName = Self.normalizeName(raw)
+        }
+        return self.heldCustomName
+    }
+
+    static var name: String { return self.customName ?? self.defaultName }
+
+    static func normalizeName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let singleLine = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !singleLine.isEmpty else { return nil }
+        return String(singleLine.prefix(self.maxNameLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Sets a custom display name for this phone; nil or empty restores the hardware model name.
+    @discardableResult
+    static func setName(_ raw: String?) -> Bool {
+        let before = self.name
+        let normalized = Self.normalizeName(raw)
+        let next = (normalized != nil && normalized != self.defaultName) ? normalized : nil
+        self.nameLock.lock()
+        self.nameLoaded = true
+        self.heldCustomName = next
+        self.nameLock.unlock()
+        if var file = self.nameFile {
+            if let next {
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data(next.utf8).write(to: file, options: .atomic)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? file.setResourceValues(values)
+            } else {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        return self.name != before
+    }
 
     /// The permanent id: made once and kept when the app is updated, deleted or paired again. It is random and
     /// not in a backup, so another phone has another. Nil while the Keychain cannot be read or does not take it:

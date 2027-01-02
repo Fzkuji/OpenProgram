@@ -24,6 +24,7 @@ import {
   serializeSessionDraftState,
   sessionDraftStorageKey,
 } from "@/lib/chat/send/session-draft-persistence";
+import { removeLocal, writeLocal } from "@/lib/storage/local-storage";
 import type { ChatTransferState, DesktopTransferPayload, SerializedWebViewBookkeeping, SessionTransferSnapshot, TabDropPlacement, TransferJournalEntry, TransferMainStatus, TransferRecoveryHandlers } from "@/lib/tabs/transfer/tab-transfer-journal";
 import { dragCoordinator } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import type { TabDragSubject, TabDropIntent } from "@/lib/tabs/transfer/tab-drag-coordinator";
@@ -541,11 +542,8 @@ export async function handleUndoDestination(
     // A typed draft still queued for this window must not rewrite the
     // state being discarded.
     cancelSessionDraftWrite(sessionDraftStorageKey(bridge.windowId));
-    try {
-      for (const key of keys) localStorage.removeItem(key);
-      cleaned = keys.every((key) => localStorage.getItem(key) === null);
-    } catch {
-      cleaned = false;
+    for (const key of keys) {
+      if (!removeLocal(key)) cleaned = false;
     }
   }
   await bridge.tabTransfer.destinationUndone(token, cleaned);
@@ -681,22 +679,21 @@ export function finalizeOrphanTransferJournal(
       sessionDraftStorageKey(ownerWindowId),
       transferJournalStorageKey(ownerWindowId),
     ];
-    try {
-      for (const key of keys) localStorage.removeItem(key);
-      return keys.every((key) => localStorage.getItem(key) === null);
-    } catch {
-      return false;
+    let removed = true;
+    for (const key of keys) {
+      if (!removeLocal(key)) removed = false;
     }
+    return removed;
   }
   const entry = readTransferJournal(ownerWindowId).entries[token];
   if (!entry) return true; // journal already cleaned — ack is idempotent
   const target = status === "committed" ? "after" : "before";
   const center = target === "after" ? entry.afterCenterTabs : entry.beforeCenterTabs;
   const session = target === "after" ? entry.afterSession : entry.beforeSession;
-  try {
-    localStorage.setItem(`centerTabs:${ownerWindowId}`, JSON.stringify(center));
-    localStorage.setItem(sessionDraftStorageKey(ownerWindowId), serializeSessionDraftState(session));
-  } catch {
+  if (
+    !writeLocal(`centerTabs:${ownerWindowId}`, JSON.stringify(center))
+    || !writeLocal(sessionDraftStorageKey(ownerWindowId), serializeSessionDraftState(session))
+  ) {
     return false;
   }
   return deleteTransferJournal(token, ownerWindowId);

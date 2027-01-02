@@ -386,7 +386,11 @@ test("file tree refresh preserves expanded paths and file sizes, and path copy u
     assert.equal(document.querySelector('[role="columnheader"][aria-label="Size"]').getAttribute("aria-sort"), "descending");
     await click('[role="columnheader"][aria-label="Size"] button');
     assert.ok(requests.some(p => p.sort === "size:asc:folders:hidden:ignored"));
+    const containerBefore = document.querySelector("file-tree-container");
+    assert.ok(containerBefore, "file-tree-container mounted before project switch");
     await act(async () => root.render(h(api.FileTree, { projectId: "other-project" })));
+    const containerAfter = document.querySelector("file-tree-container");
+    assert.equal(containerAfter, containerBefore, "switching projects keeps the same <file-tree-container> mounted (zero connectedCallback scrollbar probe)");
     assert.doesNotMatch(path(), /data.bin/);
     assert.equal(query('[data-item-path="src/data.bin"]'), null);
   } finally {

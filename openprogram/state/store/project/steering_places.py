@@ -16,6 +16,8 @@ INSTALLED = frozenset({
 #: Usually copies or output, and in some projects a part of the sources.
 COPIED = frozenset({"dist", "build", "out", "target", "vendor"})
 INSTRUCTIONS = ("AGENTS.md", "CLAUDE.md")
+#: OpenProgram's hooks of a project.
+HOOKS = ".openprogram/hooks.json"
 #: Read by OpenProgram in the project's folder: ``(folder or file, suffix, kind, also below)``.
 OWN_PLACES: tuple[tuple[str, str, str, bool], ...] = (
     (".openprogram/commands", ".md", "command", True),
@@ -27,7 +29,7 @@ OWN_PLACES: tuple[tuple[str, str, str, bool], ...] = (
     (".cursor/worktrees.json", "", "setup", False), ("conductor.json", "", "setup", False),
     (".codex/environments", ".toml", "setup", False),
     (".openprogram/rules", ".md", "instructions", True),
-    (".openprogram/hooks.json", "", "settings", False),
+    (HOOKS, "", "settings", False),
 )
 _CLAUDE = (
     (".claude/settings.json", "", "settings", False), (".claude/settings.local.json", "", "settings", False),

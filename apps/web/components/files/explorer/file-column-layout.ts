@@ -3,12 +3,20 @@
 // column's text are both 12px from the edge.
 export const fileColumnWidths = { size: 100, modified: 200, kind: 140, padding: 6, inset: 6 } as const;
 
-export const fileColumnGrid = "var(--op-files-name-width, 220px) var(--op-files-size-width, 100px) 200px 140px";
-export const nameAndSizeGrid = "var(--op-files-name-width, 220px) var(--op-files-size-width, 100px)";
+/** Viewport width threshold where Date Modified and Kind join Name and Size. */
+export const FILE_ALL_COLUMNS_MIN_WIDTH = 720;
+
+/** Fluid Size column width below 720px: matches
+ *  `min(100, max(72, (W - 12) - 120 - 6))` = `clamp(72px, 100cqi - 138px, 100px)`
+ *  purely in CSS with zero JS custom-property writes per resize pixel. */
+export const FILE_SIZE_COL_CSS = "clamp(72px, calc(100cqi - 138px), 100px)";
+
+export const fileColumnGrid = "minmax(120px, 1fr) 100px 200px 140px";
+export const nameAndSizeGrid = `minmax(48px, 1fr) ${FILE_SIZE_COL_CSS}`;
 
 // Below 720px only Name and Size fit, so the row ends after Size (Codex's
 // tree likewise keeps every row inside the panel; nothing scrolls sideways).
-export const fileColumnsWidth = "calc(var(--op-files-name-width, 220px) + var(--op-files-meta-width, 448px))";
+export const fileColumnsWidth = "calc(100% - 12px)";
 
 export interface FileColumnLayout {
   all: boolean;

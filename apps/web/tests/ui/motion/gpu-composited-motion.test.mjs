@@ -14,7 +14,7 @@ import { afterEach, test } from "node:test";
 import { parseHTML } from "linkedom";
 
 import { installLoader } from "../../_support/load.mjs";
-import { installDom, render } from "../../_support/dom.mjs";
+import { installDom, render, resizeObservers } from "../../_support/dom.mjs";
 
 installLoader({});
 const baseWindow = installDom();
@@ -476,10 +476,18 @@ test("ActivePill glides with GPU WAAPI spring (520/38/0.75), supports mid-flight
   try {
     const view = await render(h(List, { active: "a" }));
     assert.equal(animCalls.length, 0, "initial mount does not animate");
+    // Deliver post-layout ResizeObserver for pill A so its resting rect caches cleanly.
+    const pillA = view.container.querySelector("[data-active-pill]");
+    resizeObservers.trigger(pillA);
+    assert.equal(animCalls.length, 0, "initial resting rect capture does not animate");
 
     // Switch a -> b (same dimensions: pure translate3d spring, no scale).
+    // Incoming pill defers getBoundingClientRect + el.animate to one-shot post-layout RO (0 forced layout in useLayoutEffect).
     await view.rerender(h(List, { active: "b" }));
-    assert.equal(animCalls.length, 1, "spawns single GPU WAAPI spring flight");
+    assert.equal(animCalls.length, 0, "does not force synchronous layout inside useLayoutEffect");
+    const pillB = view.container.querySelector("[data-active-pill]");
+    resizeObservers.trigger(pillB);
+    assert.equal(animCalls.length, 1, "spawns single GPU WAAPI spring flight on post-layout pre-paint RO");
     const flightAB = animCalls[0];
     assert.equal(flightAB.options.duration, 340);
     assert.equal(flightAB.keyframes[0].transform, "translate3d(0px, -62px, 0)");
@@ -490,6 +498,8 @@ test("ActivePill glides with GPU WAAPI spring (520/38/0.75), supports mid-flight
     // Rapid switch b -> c mid-flight (different height 30 -> 48: cancels b and launches translate3d + scale).
     await view.rerender(h(List, { active: "c" }));
     assert.equal(flightAB.cancelled, true, "prior flight cancels on mid-flight retarget");
+    const pillC = view.container.querySelector("[data-active-pill]");
+    resizeObservers.trigger(pillC);
     assert.equal(animCalls.length, 2);
     const flightBC = animCalls[1];
     assert.match(flightBC.keyframes[0].transform, /^translate3d\([^)]+\) scale\(/, "resized flight includes GPU scale");
@@ -503,6 +513,7 @@ test("ActivePill glides with GPU WAAPI spring (520/38/0.75), supports mid-flight
     // Reduced motion suppresses animation.
     reduced = true;
     await view.rerender(h(List, { active: "a" }));
+    resizeObservers.trigger(view.container.querySelector("[data-active-pill]"));
     assert.equal(animCalls.length, 2, "prefers-reduced-motion suppresses flight");
     reduced = false;
 

@@ -54,12 +54,13 @@ READ_PATH_TOOLS = {"read", "grep", "glob", "list"}
 
 
 def unattended(req) -> bool:
-    """A turn someone other than the owner started: an outside MCP client, or
-    an agent or schedule someone else set up. The owner's own are not."""
+    """A turn someone other than the owner started: an outside MCP client, an
+    agent that signed in over A2A, or an agent or schedule someone else set up.
+    The owner's own are not."""
     tier = getattr(req, "authority_tier", None)
     if req.source == "mcp":
         return True
-    if req.source == "agent_spawn":
+    if req.source in {"agent_spawn", "a2a"}:
         return tier != "owner"
     return req.source in {"cron", "scheduler"} and tier == "paired"
 

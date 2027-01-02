@@ -189,7 +189,8 @@ def _cmd_skills_trust(name: str) -> int:
 
     from openprogram.extensions.skills.loader import all_skills, text_sha256
     from openprogram.extensions.skills.tool import _read_skill_text
-    from openprogram.extensions.skills.trust import trust
+    from openprogram.extensions.skills.trust import problem, trust
+    from openprogram.host._platform.language import said
     from openprogram.interfaces.cli.commands._trust import person_trusts
 
     s = next((s for s in reversed(all_skills(os.getcwd())) if s.name == name and not s.trusted), None)
@@ -200,6 +201,9 @@ def _cmd_skills_trust(name: str) -> int:
             return 1
         print(tr(f"Already trusted: {name}", f"已经信任：{name}"))
         return 0
+    if why := problem(s):
+        print(tr(f"Error: {said(why)}", f"错误：{said(why)}"), file=sys.stderr)
+        return 1
     text = _read_skill_text(s)
     if found := _found_in(s):
         print(found)
@@ -237,12 +241,14 @@ def _cmd_skills_remove(name: str) -> int:
 def _cmd_skills_list(override_dirs, as_json: bool) -> int:
     """Print the skills the runtime discovers.
 
-    Without ``--dir`` that is every source (builtin / remote-cache /
-    plugin / user / project), the project being the folder this command runs
+    Without ``--dir`` that is every source (builtin / remote-cache / plugin /
+    another OpenProgram's Library / user / project), the project being the folder this command runs
     in; a skill that is not trusted yet is marked. With ``--dir`` it is exactly
     the directories named, read by the same loader so the rows mean the
     same thing either way."""
     from openprogram.extensions.skills.loader import all_skills, load_skills, merged
+    from openprogram.extensions.skills.trust import problem
+    from openprogram.host._platform.language import said
     if override_dirs:
         skills = load_skills(override_dirs)
     else:
@@ -280,7 +286,9 @@ def _cmd_skills_list(override_dirs, as_json: bool) -> int:
                 desc = desc[:67] + "…"
             print(f"    {s.name:40s} {'' if s.trusted else tr('(not trusted) ', '（未信任）')}{desc}")
         print()
-    if waiting := [s.name for s in skills if not s.trusted]:
+    if why := next(filter(None, map(problem, (s for s in skills if not s.trusted))), ""):
+        print(said(why))
+    elif waiting := [s.name for s in skills if not s.trusted]:
         print(tr(f"{len(waiting)} skill(s) are offered to no conversation until you trust them: "
                  "openprogram skills trust <name>",
                  f"{len(waiting)} 个技能在你信任之前不会提供给任何对话：openprogram skills trust <名称>"))

@@ -33,8 +33,9 @@ import { WindowPin } from "./window-pin";
 import { MainMenu } from "./main-menu";
 import { PhoneDrawerButton } from "../../layout/phone-drawer-button";
 import { PhoneTitleMenu } from "../../layout/phone-title-menu";
+import { afterNextPaint } from "@/lib/nav/after-paint";
 import { dismissOverview, useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { SplitViewPicker } from "../canvas/split-view-picker";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
@@ -124,11 +125,14 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   const widthFrozenRef = useRef(false);
   const unfreezeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncStripLayoutRef = useRef<(remeasure?: boolean) => void>(() => {});
-  function releaseFrozenWidths() {
+  const clearUnfreeze = () => {
     if (unfreezeTimerRef.current !== null) {
       clearTimeout(unfreezeTimerRef.current);
       unfreezeTimerRef.current = null;
     }
+  };
+  function releaseFrozenWidths() {
+    clearUnfreeze();
     if (!widthFrozenRef.current) return;
     widthFrozenRef.current = false;
     releaseStripWidths(tabsFlowRef.current);
@@ -137,10 +141,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   /** Called by the lifecycle hook for MOUSE closes only — keyboard and
    *  programmatic closes (session deleted, tab dragged out) reflow at once. */
   function freezeWidthsForMouseClose(closeTarget?: EventTarget | null) {
-    if (unfreezeTimerRef.current !== null) {
-      clearTimeout(unfreezeTimerRef.current);
-      unfreezeTimerRef.current = null;
-    }
+    clearUnfreeze();
     // Mark the closing row entry before pinning: React stamps
     // data-tab-closing on the NEXT render, after freezeStripWidths has
     // already walked the row — so resolve the × click's row entry now and
@@ -302,6 +303,8 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
   const overflowEntryIdsRef = useRef<ReadonlySet<string>>(EMPTY_IDS);
   const stripGapRef = useRef(STRIP_GAP);
   const availableWidthRef = useRef<number | null>(null);
+  const overheadRef = useRef<number | null>(null);
+  const exactRef = useRef(false);
   const siblingCountRef = useRef<number>(-1);
   const lastPhoneRef = useRef(phone);
   const lastAppliedPlanKeyRef = useRef<string>("");
@@ -329,14 +332,25 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       remeasure
       || availableWidthRef.current === null
       || availableWidthRef.current <= 0
+      || overheadRef.current === null
       || siblingCountRef.current !== siblingCount
       || lastPhoneRef.current !== phone
     ) {
-      availableWidthRef.current = measureAvailableFlowWidth(strip, flow);
-      siblingCountRef.current = siblingCount;
-      lastPhoneRef.current = phone;
+      if (viewportMoving()) {
+        exactRef.current = true;
+        if (availableWidthRef.current === null || availableWidthRef.current <= 0) return;
+      } else {
+        const m = measureAvailableFlowWidth(strip, flow);
+        availableWidthRef.current = m;
+        const s = globalThis.getComputedStyle?.(strip);
+        const px = s ? (parseFloat(s.paddingLeft) || 0) + (parseFloat(s.paddingRight) || 0) : 0;
+        overheadRef.current = strip.clientWidth > 0 ? Math.max(0, strip.clientWidth - px - m) : null;
+        siblingCountRef.current = siblingCount;
+        lastPhoneRef.current = phone;
+        exactRef.current = false;
+      }
     }
-    const availableWidth = availableWidthRef.current;
+    const availableWidth = availableWidthRef.current ?? 0;
     const activeIndex = shownActiveId
       ? stripEntries.findIndex(e => e.kind === "group" ? e.group.memberIds.includes(shownActiveId) : e.tabId === shownActiveId)
       : -1;
@@ -444,42 +458,53 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     if (!strip || typeof ResizeObserver === "undefined") return;
     let lastWidth = -1;
     let dirtyWhileMoving = false;
-    let settleRaf = 0;
+    let cancelSettle: (() => void) | null = null;
     const observer = new ResizeObserver((entries) => {
       const w = entries?.[entries.length - 1]?.contentRect?.width;
       if (typeof w === "number" && lastWidth >= 0 && Math.abs(w - lastWidth) <= 0.5) return;
       const prevWidth = lastWidth;
       if (typeof w === "number") lastWidth = w;
-      if (railsMoving()) {
+      const validW = typeof w === "number" && w > 0;
+      if (viewportMoving()) {
         dirtyWhileMoving = true;
-        // Derive available flow width from the observer's contentRect delta
-        // instead of calling measureAvailableFlowWidth (which reads
-        // getComputedStyle + getBoundingClientRect on every sibling and forced
-        // 19-20ms full-document layouts mid-drag, traced). Live density and
-        // overflow decisions stay identical frame-for-frame; a single exact
-        // remeasure runs once the rail settles.
-        if (availableWidthRef.current !== null && prevWidth > 0 && typeof w === "number" && w > 0) {
+        if (availableWidthRef.current !== null && prevWidth > 0 && validW) {
           availableWidthRef.current = Math.max(0, availableWidthRef.current + (w - prevWidth));
           syncStripLayoutRef.current(false);
+        } else if (overheadRef.current !== null && validW) {
+          availableWidthRef.current = Math.max(0, w - overheadRef.current);
+          syncStripLayoutRef.current(false);
+        } else {
+          exactRef.current = true;
         }
+        return;
+      }
+      dirtyWhileMoving = false;
+      if (overheadRef.current !== null && !exactRef.current && validW) {
+        availableWidthRef.current = Math.max(0, w - overheadRef.current);
+        syncStripLayoutRef.current(false);
         return;
       }
       syncStripLayoutRef.current(true);
     });
     observer.observe(strip);
-    const offMotion = onRailMotionChange(() => {
-      if (railsMoving() || !dirtyWhileMoving) return;
+    const offMotion = onViewportMotionSettle(() => {
+      if (!dirtyWhileMoving && !exactRef.current) return;
       dirtyWhileMoving = false;
-      if (settleRaf) cancelAnimationFrame(settleRaf);
-      settleRaf = requestAnimationFrame(() => {
-        settleRaf = 0;
-        if (!railsMoving()) syncStripLayoutRef.current(true);
-        else dirtyWhileMoving = true;
+      if (!exactRef.current && overheadRef.current !== null && availableWidthRef.current !== null) {
+        syncStripLayoutRef.current(false);
+        return;
+      }
+      cancelSettle?.();
+      cancelSettle = afterNextPaint(() => {
+        cancelSettle = null;
+        if (viewportMoving()) return;
+        exactRef.current = false;
+        syncStripLayoutRef.current(true);
       });
     });
     return () => {
+      cancelSettle?.();
       offMotion();
-      if (settleRaf) cancelAnimationFrame(settleRaf);
       observer.disconnect();
     };
   }, []);
@@ -563,11 +588,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
           UNFREEZE_GRACE_MS,
         );
       }}
-      onMouseEnter={() => {
-        if (unfreezeTimerRef.current === null) return;
-        clearTimeout(unfreezeTimerRef.current);
-        unfreezeTimerRef.current = null;
-      }}
+      onMouseEnter={clearUnfreeze}
     >
       {/* Phone only: the sidebar drawer's button (layout/phone-shell.tsx). */}
       <PhoneDrawerButton />
@@ -629,19 +650,20 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
           );
         })}
       </div>
-      <button
-        ref={plusBtnRef}
-        type="button"
-        className={styles.plusBtn}
-        title={phone ? text("New chat", "新对话") : text("New tab", "新标签页")}
-        aria-label={phone ? text("New chat", "新对话") : text("New tab", "新标签页")}
-        // A phone shows one page at a time, so ＋ starts a chat in place.
-        onClick={phone ? () => openNewChat() : onOpenNewTab}
-        // ponytail: onOpenNewTab already releases (every new-tab path runs
-        // through it); this stays a plain click handler.
-      >
-        {phone ? <SquarePen size={20} strokeWidth={1.8} /> : <Plus size={16} />}
-      </button>
+      <HoverTip label={phone ? text("New chat", "新对话") : text("New tab", "新标签页")} side="bottom">
+        <button
+          ref={plusBtnRef}
+          type="button"
+          className={styles.plusBtn}
+          aria-label={phone ? text("New chat", "新对话") : text("New tab", "新标签页")}
+          // A phone shows one page at a time, so ＋ starts a chat in place.
+          onClick={phone ? () => openNewChat() : onOpenNewTab}
+          // ponytail: onOpenNewTab already releases (every new-tab path runs
+          // through it); this stays a plain click handler.
+        >
+          {phone ? <SquarePen size={20} strokeWidth={1.8} /> : <Plus size={16} />}
+        </button>
+      </HoverTip>
       {/* A narrow desktop window hides its tabs but keeps them, so it lists them when there are several. */}
       {!phone || (tabs.length > 1 && desktopBridge()) ? (
         <TabListMenu

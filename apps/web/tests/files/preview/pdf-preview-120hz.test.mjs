@@ -341,7 +341,7 @@ test("PdfPreview defers secondary page layer work during active wheel scroll and
   viewport.__opWhenScrollIdle(() => ran.push("page-4"));
   viewport.__opWhenScrollIdle(() => ran.push("page-5"));
   assert.deepEqual(ran, []);
-  await view.act(() => settle(160));
+  await view.act(() => settle(190));
   assert.equal(viewport.__opIsScrolling(), false);
   assert.deepEqual(ran, ["page-4", "page-5"]);
 
@@ -349,7 +349,7 @@ test("PdfPreview defers secondary page layer work during active wheel scroll and
   assert.equal(viewport.__opIsScrolling, undefined, "viewport scroll hooks cleaned up on unmount");
 });
 
-test("prepare-document-assets patches pdf.mjs and pdf_viewer.mjs hot spots without regressions", () => {
+test("prepare-document-assets patches pdf.mjs and pdf_viewer.mjs hot spots without regressions", async () => {
   const out = mkdtempSync(join(tmpdir(), "op-pdf-a11y-"));
   try {
     execFileSync(process.execPath, [join(web, "scripts/runtime/prepare-document-assets.mjs"), out], { cwd: web, stdio: "pipe" });
@@ -366,48 +366,105 @@ test("prepare-document-assets patches pdf.mjs and pdf_viewer.mjs hot spots witho
       "TextLayer.#getCtx must not append its measurement canvas to document.body",
     );
 
-    // 2. DrawLayer.#hasSelection must avoid touching selection.isCollapsed when empty or collapsed.
+    // 2. DrawLayer.#hasSelection tracks passive selectionchange state so idle scroll makes ZERO getSelection() calls.
     const hasSelStart = patchedCore.indexOf("static #hasSelection()");
     const hasSelEnd = patchedCore.indexOf("\n  }", hasSelStart) + 4;
     assert.ok(hasSelStart > 0 && hasSelEnd > hasSelStart, "DrawLayer.#hasSelection located in patched pdf.mjs");
     const hasSelMethod = patchedCore.slice(hasSelStart, hasSelEnd);
+    assert.match(patchedCore, /static #hasActiveSelection = false;/);
+    assert.match(patchedCore, /this\.#hasActiveSelection = false;\n\s+for \(const root of this\.#selections\)/);
+    assert.match(patchedCore, /this\.#hasActiveSelection = true;\n\s+const rotators = new WeakMap\(\);/);
+    assert.match(patchedCore, /DrawLayer\.#hasActiveSelection = false;/);
+
     const DrawLayerProbe = new Function("doc", `
       class Probe {
+        static #hasActiveSelection = false;
+        static #isSelecting = false;
         ${hasSelMethod.replace("document.getSelection()", "doc.getSelection()")}
+        static setState(active, selecting) { Probe.#hasActiveSelection = active; Probe.#isSelecting = selecting; }
         static check() { return Probe.#hasSelection(); }
       }
       return Probe;
     `);
 
-    let isCollapsedReads = 0;
-    const node = {};
-    const makeSelection = (opts) => ({
-      rangeCount: opts.rangeCount,
-      anchorNode: opts.anchorNode,
-      focusNode: opts.focusNode,
-      anchorOffset: opts.anchorOffset,
-      focusOffset: opts.focusOffset,
-      get isCollapsed() { isCollapsedReads++; return opts.isCollapsed; },
+    let getSelectionCalls = 0;
+    let collapsed = true;
+    const probe = DrawLayerProbe({
+      getSelection: () => {
+        getSelectionCalls++;
+        return { isCollapsed: collapsed };
+      },
     });
 
-    // Empty selection (rangeCount === 0): returns false with 0 isCollapsed reads.
-    assert.equal(DrawLayerProbe({ getSelection: () => makeSelection({ rangeCount: 0, anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0, isCollapsed: true }) }).check(), false);
-    assert.equal(isCollapsedReads, 0);
+    // Idle (no active selection and not dragging): returns false with ZERO getSelection() calls!
+    probe.setState(false, false);
+    assert.equal(probe.check(), false);
+    assert.equal(getSelectionCalls, 0, "idle scroll must not call document.getSelection() (avoids Blink UpdateStyleAndLayout)");
 
-    // Collapsed caret on same node/offset: returns false with 0 isCollapsed reads.
-    assert.equal(DrawLayerProbe({ getSelection: () => makeSelection({ rangeCount: 1, anchorNode: node, focusNode: node, anchorOffset: 4, focusOffset: 4, isCollapsed: true }) }).check(), false);
-    assert.equal(isCollapsedReads, 0);
+    // Active non-collapsed selection reported by selectionchange: checks selection and returns true.
+    collapsed = false;
+    probe.setState(true, false);
+    assert.equal(probe.check(), true);
+    assert.equal(getSelectionCalls, 1);
 
-    // Non-collapsed range: checks isCollapsed and returns true.
-    assert.equal(DrawLayerProbe({ getSelection: () => makeSelection({ rangeCount: 1, anchorNode: node, focusNode: node, anchorOffset: 0, focusOffset: 5, isCollapsed: false }) }).check(), true);
-    assert.equal(isCollapsedReads, 1);
+    // Active pointer drag selection (#isSelecting): checks selection even before selectionchange fires.
+    probe.setState(false, true);
+    assert.equal(probe.check(), true);
+    assert.equal(getSelectionCalls, 2);
 
-    // 3. PDFPageView.draw defers secondary layers during active wheel scroll with stale-canvas guard.
+    // 3. TextLayerBuilder pins --scale-factor/--total-scale-factor and scales via CSS `scale` without TextLayer.update().
+    assert.match(patched, /syncScale\(viewport\)\s*\{/);
+    assert.match(patched, /this\.div\.style\.setProperty\("--scale-factor", String\(viewport\.scale\)\)/);
+    assert.match(patched, /this\.div\.style\.setProperty\("--total-scale-factor", String\(viewport\.scale \* \(viewport\.userUnit \|\| 1\)\)\)/);
+    assert.match(patched, /this\.div\.style\.scale = Math\.abs\(ratio - 1\) < 1e-4 \? "" : String\(ratio\)/);
+    assert.match(patched, /this\.textLayer\?\.syncScale\?\.\(this\.viewport\)/);
+
+    const tlbStart = patched.indexOf("class TextLayerBuilder {");
+    const tlbEnd = patched.indexOf("  #bindMouse(", tlbStart);
+    assert.ok(tlbStart > 0 && tlbEnd > tlbStart, "TextLayerBuilder methods located in patched pdf_viewer.mjs");
+    let tlUpdateCalls = 0;
+    let tlRenderCalls = 0;
+    const MockTextLayer = class {
+      constructor() { this.textDivs = []; this.textContentItemsStr = []; }
+      async render() { tlRenderCalls++; }
+      update() { tlUpdateCalls++; }
+      cancel() {}
+    };
+    const TextLayerBuilder = new Function("TextLayer", `${patched.slice(tlbStart, tlbEnd)}\n  #bindMouse() {}\n  static #removeGlobalSelectionListener() {}\n}\nreturn TextLayerBuilder;`)(MockTextLayer);
+    const tlb = new TextLayerBuilder({ pdfPage: { streamTextContent: () => ({}) } });
+    // Initial render at scale 2.0, rotation 0 -> pins custom props & clears CSS scale.
+    await tlb.render({ viewport: { scale: 2, rotation: 0, userUnit: 1 } });
+    assert.equal(tlRenderCalls, 1);
+    assert.equal(tlUpdateCalls, 0);
+    assert.equal(tlb.div.style.getPropertyValue("--scale-factor"), "2");
+    assert.equal(tlb.div.style.getPropertyValue("--total-scale-factor"), "2");
+    assert.equal(tlb.div.style.scale, "");
+    // Scale-only zoom to 3.0 -> syncScale updates CSS `scale` to "1.5" with ZERO TextLayer.update() calls!
+    assert.equal(tlb.syncScale({ scale: 3, rotation: 0, userUnit: 1 }), true);
+    assert.equal(tlb.div.style.scale, "1.5");
+    await tlb.render({ viewport: { scale: 3, rotation: 0, userUnit: 1 } });
+    assert.equal(tlUpdateCalls, 0, "scale-only zoom must skip O(N) TextLayer.update() loop");
+    assert.equal(tlb.div.style.scale, "1.5");
+    // Rotation change (90 deg) -> re-pins base scale/rotation and falls back to TextLayer.update().
+    assert.equal(tlb.syncScale({ scale: 3, rotation: 90, userUnit: 1 }), false);
+    await tlb.render({ viewport: { scale: 3, rotation: 90, userUnit: 1 } });
+    assert.equal(tlUpdateCalls, 1, "rotation change falls back to TextLayer.update()");
+    assert.equal(tlb.div.style.getPropertyValue("--scale-factor"), "3");
+    assert.equal(tlb.div.style.scale, "");
+
+    // 4. PDFViewer.#setScaleUpdatePages reads #refreshLocation() BEFORE mutating --scale-factor.
+    const setScaleIdx = patched.indexOf("#setScaleUpdatePages(");
+    const setScaleSlice = patched.slice(setScaleIdx, setScaleIdx + 900);
+    const refreshLocPos = setScaleSlice.indexOf("this.#refreshLocation();");
+    const setPropPos = setScaleSlice.indexOf('this.viewer.style.setProperty("--scale-factor"');
+    assert.ok(refreshLocPos > 0 && setPropPos > refreshLocPos, "#refreshLocation() must run before setting --scale-factor");
+
+    // 5. PDFPageView.draw defers secondary layers during active wheel scroll with stale-canvas guard.
     assert.match(patched, /scrollHost\?\.__opIsScrolling\?\.\(\)/);
     assert.match(patched, /scrollHost\.__opWhenScrollIdle\(/);
     assert.match(patched, /this\.canvas !== canvas \|\| !canvasWrapper\.isConnected/);
 
-    // 4. TextAccessibilityManager lazy + single-pass O(N) rect-cached sorting.
+    // 6. TextAccessibilityManager lazy + single-pass O(N) rect-cached sorting + rAF waiting flush.
     const start = patched.indexOf("class TextAccessibilityManager {");
     const end = patched.indexOf(";// ./web/text_highlighter.js", start);
     assert.ok(start > 0 && end > start, "TextAccessibilityManager class located in patched pdf_viewer.mjs");
@@ -448,8 +505,27 @@ test("prepare-document-assets patches pdf.mjs and pdf_viewer.mjs hot spots witho
     mgr.enable();
     assert.equal(rectReads, 0, "enable() on a page without annotations performs ZERO getBoundingClientRect() calls");
 
-    // Now add an annotation pointer: #ensureSorted() runs ONCE with exactly N=100 single-pass rect reads
-    // (plus O(log N) binary search comparisons, far below the unpatched ~1,300+ comparator reads).
+    // Pre-queued waiting annotations also defer sorting until rAF (0 sync rect reads inside enable()).
+    const rafQueue = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+    try {
+      const mgr2 = new TextAccessibilityManager();
+      mgr2.setTextMapping(spans);
+      const queuedAnnot = { id: "annot-queued", getBoundingClientRect: () => ({ x: 10, y: 305, width: 40, height: 14 }) };
+      mgr2.addPointerInTextLayer(queuedAnnot, false);
+      mgr2.enable();
+      assert.equal(rectReads, 0, "enable() with queued annotations defers rect reads to rAF (0 sync forced layout)");
+      assert.equal(rafQueue.length, 1);
+      rafQueue.shift()();
+      assert.ok(rectReads >= 100 && rectReads <= 130, `rAF flush runs single-pass O(N) + O(log N) sort, got ${rectReads}`);
+      mgr2.disable();
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+    }
+
+    // Explicit addPointerInTextLayer after enable() runs single-pass O(N) + O(log N) immediately.
+    rectReads = 0;
     const annotation = {
       id: "annot-1",
       getBoundingClientRect: () => ({ x: 10, y: 505, width: 40, height: 14 }),

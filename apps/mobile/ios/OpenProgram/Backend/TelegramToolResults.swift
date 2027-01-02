@@ -36,9 +36,9 @@ struct TelegramToolResult {
         return (block[part.key] as? Int) ?? self.start
     }
 
-    /// More of the call than its start was asked for.
+    /// More of the call than its start was asked for, or what its agent said.
     static func isOpened(_ block: [String: Any]) -> Bool {
-        return block[Part.input.key] != nil || block[Part.result.key] != nil
+        return block["conversation"] != nil || block[Part.input.key] != nil || block[Part.result.key] != nil
     }
 
     static func text(of value: Any?) -> String {
@@ -53,21 +53,27 @@ struct TelegramToolResult {
 }
 
 extension TelegramWorld {
-    /// Rows as the computer gives them, with what was asked for of their results.
-    func withResults(_ rows: [Row], of chat: Chat) -> [Row] {
-        guard !chat.results.isEmpty else {
+    /// Rows as the computer gives them, with what was asked for of their
+    /// results and of the agents they began. `within`: the agents whose
+    /// conversation the rows are, which is not shown in itself.
+    func withResults(_ rows: [Row], of chat: Chat, within: Set<String> = []) -> [Row] {
+        guard !chat.results.isEmpty || !chat.agents.isEmpty || rows.contains(where: { $0.blocks.contains { $0["conversation"] != nil } }) else {
             return rows
         }
         return rows.map { row in
-            guard row.blocks.contains(where: { TelegramToolResult.key(row, $0).map { chat.results[$0] != nil } ?? false }) else {
+            guard row.blocks.contains(where: { block in
+                let agent = (block["agent"] as? [String: String])?["key"]
+                return block["conversation"] != nil || agent.map { chat.agents[$0] != nil } ?? false || TelegramToolResult.key(row, block).map { chat.results[$0] != nil } ?? false
+            }) else {
                 return row
             }
             var row = row
             row.blocks = row.blocks.map { block in
+                var block = block
+                block["conversation"] = self.conversation(block, in: chat, within: within)
                 guard let key = TelegramToolResult.key(row, block), let result = chat.results[key] else {
                     return block
                 }
-                var block = block
                 for (part, shown) in result.shown {
                     block[part.key] = shown
                 }

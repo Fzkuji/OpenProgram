@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -11,11 +11,12 @@ import { LlmNodeContent } from "../chat/messages/execution/llm-node-content";
 import type { TNode } from "../chat/messages/execution/tree-types";
 import { GuiToolDetail } from "./running/gui-tool-detail";
 import { guiToolView } from "../chat/messages/execution/gui-tool-view";
+import { useRailPanelActivity } from "./use-deferred-rail-active";
 
 export const VIEW_DETAIL = "detail";
 export const VIEW_CONTEXT = "context";
 
-export function SessionViewSwitch({ current }: { current: string }) {
+export const SessionViewSwitch = memo(function SessionViewSwitch({ current }: { current: string }) {
   const { text } = useTranslation();
   const selected = useSessionStore((state) => state.nodeSelected);
   const setRightDockView = useSessionStore((state) => state.setRightDockView);
@@ -48,7 +49,7 @@ export function SessionViewSwitch({ current }: { current: string }) {
       </div>
     </div>
   );
-}
+});
 
 function looksLikeMarkdown(value: string): boolean {
   return /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|>\s|\|)|```|\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*/.test(
@@ -111,9 +112,11 @@ function DetailBlock({
   );
 }
 
-export function DetailPanel() {
+export const DetailPanel = memo(function DetailPanel({ active = true }: { active?: boolean } = {}) {
   const { t, text } = useTranslation();
-  const node = useSessionStore((state) => state.detailNode);
+  const { keepRendered } = useRailPanelActivity(active);
+  const showNode = active || keepRendered;
+  const node = useSessionStore((state) => (showNode ? state.detailNode : null));
 
   if (!node) {
     return (
@@ -224,4 +227,4 @@ export function DetailPanel() {
       </div>
     </div>
   );
-}
+});

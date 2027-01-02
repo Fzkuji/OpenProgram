@@ -456,6 +456,10 @@ def test_an_agent_that_is_not_here_says_how_it_is_installed(own_config, monkeypa
     assert setup == {"machine": "", "connect": "", "install": install_opencode, "url": "https://opencode.ai",
                      "signIn": "opencode auth login", "then": ""}
     assert machine.setup_here("codex")["signIn"] == "codex login" and machine.setup_here("acp-qwen") is None
+    grok = machine.setup_here("grok")
+    assert grok["signIn"] == "grok login" and grok["url"] == "https://x.ai/cli"
+    assert grok["install"] == ("irm https://x.ai/cli/unified/install.ps1 | iex" if platform == "win32"
+                               else "curl -fsSL https://x.ai/cli/unified/install.sh | bash")
 
 
 def test_the_route_shows_no_value_of_an_environment_variable(own_config):

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { startTransition, useEffect, useState } from "react";
 
 /** The list's width from which the sidebar lays itself out in two dimensions:
  *  1.5× the 288px default sidebar width (432px) minus the 16px outer gutter
@@ -56,22 +56,42 @@ export const lineRoomFor = (width: number): number => lineLayoutFor(width, 0).pi
 let columns = 0;
 let lineRoom = 1;
 let fieldPinnedCap = -1;
-const listeners = new Set<() => void>();
+const columnListeners = new Set<() => void>();
+const roomListeners = new Set<() => void>();
+const fieldListeners = new Set<() => void>();
 let observer: ResizeObserver | null = null;
 
-/** Takes the figures of a list this wide; whether one of them is new.
- *  In narrow mode (`columns === 0`), `lineRoom` and `fieldPinnedCap` are
- *  clamped to idle constants so narrow drags emit zero subscriber wakes. */
-function take(listWidth: number): boolean {
+/** Takes the figures of a list this wide; returns a bitmask of changed slices
+ *  (1 = columns, 2 = room, 4 = field). In narrow mode (`columns === 0`),
+ *  `lineRoom` and `fieldPinnedCap` stay clamped to idle constants. */
+function take(listWidth: number): number {
   const width = listWidth - LIST_INSET_PX;
   const next = columnsFor(width);
   const room = next ? lineRoomFor(width) : 1;
   const cap = next ? fieldPinnedCapFor(width) : -1;
-  if (next === columns && room === lineRoom && cap === fieldPinnedCap) return false;
+  const mask = (next !== columns ? 1 : 0) | (room !== lineRoom ? 2 : 0) | (cap !== fieldPinnedCap ? 4 : 0);
+  if (!mask) return 0;
   columns = next;
   lineRoom = room;
   fieldPinnedCap = cap;
-  return true;
+  return mask;
+}
+
+function notify(mask: number): void {
+  // Schedule breakpoint fan-out inside a single React transition so crossing
+  // 400/674/896px during a fast sidebar drag NEVER forces SyncLane React work
+  // synchronously inside Blink's ResizeObserver delivery turn (which stacked
+  // Style#1 + Sync React commit + Style#2 + Moves.run() + Style#3 into one
+  // 53-70ms LoAF). All subscribers still commit atomically in ONE transition
+  // render (preserving Moves FLIP and exact 400/674/896px breakpoints with
+  // zero hysteresis or velocity delay).
+  startTransition(() => {
+    // Targeted fan-out: 32px wide-mode `lineRoom`/`fieldPinnedCap` ticks never
+    // wake `useListColumns`/`useWideList` subscribers across every ProjectGroup.
+    if (mask & 1) for (const each of columnListeners) each();
+    if (mask & 3) for (const each of roomListeners) each();
+    if (mask & 5) for (const each of fieldListeners) each();
+  });
 }
 
 /** The width the sidebar is about to be drawn with, told before anything in it
@@ -81,23 +101,49 @@ export function startListAt(railWidth: number): void {
   if (!observer) take(railWidth - RAIL_GUTTER_PX);
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
+function hasAnyListeners(): boolean {
+  return columnListeners.size > 0 || roomListeners.size > 0 || fieldListeners.size > 0;
+}
+
+function subscribeTo(bucket: Set<() => void>, listener: () => void): () => void {
+  bucket.add(listener);
   // The list's own box is skipped while the sidebar is closed (data-rail-hidden):
   // the one around it has its width then too, so the first opening draws one form.
   const box = document.getElementById("convSection");
   if (!observer && box && typeof ResizeObserver !== "undefined") {
     observer = new ResizeObserver(([entry]) => {
-      if (take(entry.contentRect.width)) for (const each of listeners) each();
+      const width = entry?.contentRect?.width ?? 0;
+      if (width <= 0) return;
+      const changed = take(width);
+      if (changed) notify(changed);
     });
     observer.observe(box);
   }
   return () => {
-    listeners.delete(listener);
-    if (listeners.size) return;
+    bucket.delete(listener);
+    if (hasAnyListeners()) return;
     observer?.disconnect();
     observer = null;
   };
+}
+
+function useSlice<T>(bucket: Set<() => void> | null, read: () => T, key: unknown): T {
+  const [state, setState] = useState(() => ({ key, value: read() }));
+  if (state.key !== key) setState({ key, value: read() });
+  useEffect(() => {
+    if (!bucket) return;
+    let cur = state.value;
+    const sync = () => {
+      const next = read();
+      if (next === cur) return;
+      cur = next;
+      setState({ key, value: next });
+    };
+    sync();
+    return subscribeTo(bucket, sync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bucket, key]);
+  return state.value;
 }
 
 /** The list's columns of cards. The layout follows this figure, not the width
@@ -105,25 +151,25 @@ function subscribe(listener: () => void): () => void {
  *  what stays can move there (moves.tsx). `#convSection` keeps the open
  *  sidebar's width while the rail is collapsed, so this does not change as the
  *  rail opens and closes. */
-export const useListColumns = (): number => useSyncExternalStore(subscribe, () => columns, () => 0);
+export const useListColumns = (): number => useSlice(columnListeners, () => columns, 0);
+
+/** Project-mode column subscription: returns `0` and skips subscribing while
+ *  `enabled` is false (Date / State / Flat modes). */
+export const useProjectColumns = (enabled: boolean): number =>
+  useSlice(enabled ? columnListeners : null, () => (enabled ? columns : 0), enabled);
 
 /** As `useListColumns`, of the line over the list: how many pinned programs it has room for.
  *  When `pinnedCount` is passed, the snapshot is capped at `max(1, pinnedCount)` so dragging
  *  a wide sidebar does not re-render `<FavoritesList />` when there are no extra items to reveal. */
 export const useLineRoom = (pinnedCount?: number): number =>
-  useSyncExternalStore(
-    subscribe,
-    () => columns ? Math.min(lineRoom, Math.max(1, pinnedCount ?? lineRoom)) : 1,
-    () => 1,
-  );
+  useSlice(roomListeners, () => (columns ? Math.min(lineRoom, Math.max(1, pinnedCount ?? lineRoom)) : 1), pinnedCount);
 
 /** Whether the wide sidebar's nav line has enough room to show Search as a bounded field
  *  instead of collapsing it to a 30px icon button. */
-export const useSearchField = (pinnedCount: number): boolean =>
-  useSyncExternalStore(
-    subscribe,
-    () => columns > 0 && fieldPinnedCap >= Math.max(0, pinnedCount),
-    () => false,
-  );
+export function useSearchField(pinnedCount: number): boolean {
+  const cap = Math.max(0, pinnedCount);
+  return useSlice(fieldListeners, () => columns > 0 && fieldPinnedCap >= cap, cap);
+}
 
-export const useWideList = (): boolean => useListColumns() > 0;
+/** Boolean wide-mode selector: stays `true` across 2 <-> 3 <-> 4 column crossings. */
+export const useWideList = (): boolean => useSlice(columnListeners, () => columns > 0, 0);

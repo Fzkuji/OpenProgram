@@ -54,6 +54,26 @@ def test_unknown_sender_blocked_and_gets_code() -> None:
         assert _access.access_path("telegram", "a1").stat().st_mode & 0o777 == 0o600
 
 
+def test_a_new_request_is_told_to_the_owner_once_until_it_expires(monkeypatch) -> None:
+    told = []
+    monkeypatch.setattr("openprogram.runtime.interface_link.tell_owner",
+                        lambda kind, key, body, **more: told.append((kind, key, body, more)))
+    for now in (1_000.0, 1_500.0, 9_000.0):  # a new one, the same one again, a new one after the hour
+        monkeypatch.setattr(_access.time, "time", lambda now=now: now)
+        _access.decide_inbound_sender("telegram", "a1", "999", "Eve\n[x]")
+    assert [kind for kind, *_ in told] == ["pairing", "pairing"] and told[0][1] != told[1][1]
+    _kind, key, body, more = told[0]
+    assert body.startswith("Eve ") and "Settings → Channels" in body and "消息渠道" in body.zh
+    assert more["title"] == "Telegram pairing request" and more["title"].zh and more["urgent"] is True
+    code = next(iter(_access.describe("telegram", "a1")["pending"].values()))["code"]
+    assert code not in key + body + body.zh
+
+    _access.approve("telegram", "a1", code)
+    _access.decide_inbound_sender("telegram", "a1", "999", "Eve")
+    _access.decide_inbound_sender("telegram", "a1", "")
+    assert len(told) == 2
+
+
 def test_repeat_messages_reuse_code_and_stay_silent_for_full_hour(monkeypatch) -> None:
     monkeypatch.setattr(_access.time, "time", lambda: 1_000.0)
     first = _access.decide_inbound_sender("telegram", "a1", "999", "Eve")

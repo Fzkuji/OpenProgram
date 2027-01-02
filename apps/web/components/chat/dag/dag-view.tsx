@@ -257,7 +257,7 @@ export const DagView = memo(function DagView({ visible }: { visible: boolean }) 
   // The composer floats over the canvas's foot, so the side panels stop
   // 16px above it rather than at the canvas's edge, where their last rows
   // would sit under the input box with nothing left to scroll.
-  useLayoutEffect(()=>{
+  useEffect(()=>{
     const root=rootRef.current;
     if(!visible || !root) return;
     // `#composer-mount` is a static anchor; the box is its absolutely

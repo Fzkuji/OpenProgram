@@ -39,6 +39,7 @@ export function SettingsDropdown<T extends string>({
   options,
   onChange,
   label,
+  className,
 }: {
   value: T;
   options: DropdownOption<T>[];
@@ -48,12 +49,14 @@ export function SettingsDropdown<T extends string>({
    *  same string here and the trigger announces "Font, Inter" instead of
    *  a bare value. */
   label?: string;
+  className?: string;
 }) {
   return (
     <SimpleSelect
       value={value}
       onValueChange={onChange}
       aria-label={label}
+      className={className}
       options={options.map((option) => ({
         value: option.value,
         label: option.style ? <span style={option.style}>{option.label}</span> : option.label,

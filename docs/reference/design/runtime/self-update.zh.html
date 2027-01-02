@@ -188,7 +188,7 @@ versions/&lt;id&gt;/
 <tr><th scope="row"><code translate="no">refs/heads/op/wt/&lt;task&gt;</code></th><td>每个任务；Sandbox 设为可写的命名空间</td></tr>
 <tr><th scope="row"><code translate="no">refs/openprogram/version/&lt;id&gt;</code></th><td>钉住每个保留版本的提交</td></tr>
 <tr><th scope="row"><code translate="no">refs/openprogram/undone/&lt;update&gt;</code></th><td>撤销前的旧 tip</td></tr>
-<tr><th scope="row">持久性</th><td><code translate="no">repo/</code> 是所有者提交的唯一存放处：<code translate="no">core.fsync=committed,loose-object</code>，每次成功切换后写 bundle，<code translate="no">operations/backup.py</code> 的 <code translate="no">INCLUDED</code> 列入 <code translate="no">runtime/repo-backups</code>。</td></tr>
+<tr><th scope="row">持久性</th><td><code translate="no">repo/</code> 是所有者提交的唯一存放处：<code translate="no">core.fsync=committed,loose-object</code>，每次成功切换后在 <code translate="no">repo-backups/</code> 里写 bundle。<a href="../../../server/backup.zh.html">备份</a>不包含这两者：<code translate="no">runtime/</code> 不在其中。</td></tr>
 </tbody>
 </table>
 </details>

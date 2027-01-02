@@ -874,7 +874,7 @@ def _add_trash_and_backup_commands(sub):
         "create", help="Write a tar.gz snapshot into <state>/backups/")
     p_bk_create.add_argument(
         "--include-credentials", action="store_true",
-        help="Also archive auth/ and mcp_tokens/ — plaintext secrets, "
+        help="Also archive API keys, sign-ins, tokens and other secrets as plain text; "
              "off by default")
     backup_sub.add_parser("list", help="List existing backups with size + contents")
     p_bk_restore = backup_sub.add_parser(

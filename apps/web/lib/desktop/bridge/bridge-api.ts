@@ -513,23 +513,61 @@ export interface NativeControl {
   companionState?: "idle" | "listening" | "thinking" | "working" | "confirming" | "paused" | "error" | "stopped";
 }
 
+interface PendingWindowMove {
+  dx: number;
+  dy: number;
+  raf: number;
+}
+
+type CoalescedMoveWindowBy = ((dx: number, dy: number) => void) & {
+  /** Flush any queued rAF delta together with `(dx, dy)` immediately.
+   *  Used by drag loops that already coalesce `pointermove` inside their own
+   *  `requestAnimationFrame` callback so lone-tab window drags incur one frame
+   *  of latency rather than two back-to-back rAF hops. */
+  immediate?: (dx: number, dy: number) => void;
+};
+
 const bridgedCache = new WeakMap<DesktopBridge, DesktopBridge>();
+const pendingWindowMoves = new WeakMap<DesktopBridge, PendingWindowMove>();
+
+function pendingMoveFor(raw: DesktopBridge): PendingWindowMove {
+  let state = pendingWindowMoves.get(raw);
+  if (!state) {
+    state = { dx: 0, dy: 0, raf: 0 };
+    pendingWindowMoves.set(raw, state);
+  }
+  return state;
+}
 
 function wrapDesktopBridge(raw: DesktopBridge): DesktopBridge {
   const cached = bridgedCache.get(raw);
   if (cached) return cached;
-  let dx = 0, dy = 0, raf = 0;
-  const moveWindowBy = (x: number, y: number) => {
+  const state = pendingMoveFor(raw);
+  const moveWindowBy: CoalescedMoveWindowBy = (x: number, y: number) => {
     const send = raw.moveWindowBy;
     if (typeof send !== "function") return;
     if (typeof requestAnimationFrame !== "function") { send(x, y); return; }
-    dx += x; dy += y;
-    if (!raf) raf = requestAnimationFrame(() => {
-      raf = 0;
-      const mx = dx, my = dy;
-      dx = dy = 0;
+    state.dx += x;
+    state.dy += y;
+    if (!state.raf) state.raf = requestAnimationFrame(() => {
+      state.raf = 0;
+      const mx = state.dx, my = state.dy;
+      state.dx = state.dy = 0;
       if (mx || my) raw.moveWindowBy?.(mx, my);
     });
+  };
+  moveWindowBy.immediate = (x: number, y: number) => {
+    const send = raw.moveWindowBy;
+    if (typeof send !== "function") return;
+    if (state.raf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(state.raf);
+      state.raf = 0;
+    }
+    const mx = state.dx + x;
+    const my = state.dy + y;
+    state.dx = 0;
+    state.dy = 0;
+    if (mx || my) send(mx, my);
   };
   const wrapped = Object.create(raw, {
     moveWindowBy: {

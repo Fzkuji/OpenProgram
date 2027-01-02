@@ -83,7 +83,9 @@ export function createEffortRenderer(canvas: HTMLCanvasElement, onAvailable: (re
     function colors() {
       const mode = win.getComputedStyle(canvas).colorScheme;
       const dark = mode.includes("dark") || (!mode.includes("light") && scheme.matches);
-      canvas.closest(".effort-field")?.setAttribute("data-mode", dark ? "dark" : "light");
+      const modeValue = dark ? "dark" : "light";
+      canvas.closest(".effort-field")?.setAttribute("data-mode", modeValue);
+      canvas.closest(".effort-card")?.setAttribute("data-field-mode", modeValue);
       const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i+2), 16) / 255);
       gl.uniform3fv(uniforms.cold, dark ? [1,1,1] : rgb("#c6c0f3"));
       gl.uniform3fv(uniforms.hot, dark ? rgb("#a096eb") : rgb("#fbedf1"));

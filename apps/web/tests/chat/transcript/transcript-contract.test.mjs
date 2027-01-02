@@ -65,7 +65,10 @@ test("only the store, fed by the reducer, writes rows", () => {
 });
 
 test("no client code builds a reply id from another id", () => {
-  assert.deepEqual(matches(ROW_CODE, /_reply[`"']|_user_reply|endsWith\(\s*["'`]_reply/g), []);
+  // The suffix alone or after a value; a longer word that ends so (`invalid_plugin_reply`) is no id.
+  const built = /[`"'}]_reply[`"']|_user_reply/g;
+  assert.deepEqual(['id + "_reply"', "`${id}_reply`", 'id.endsWith("_reply")', '"invalid_plugin_reply"'].map((line) => line.match(built)?.length ?? 0), [1, 1, 1, 0]);
+  assert.deepEqual(matches(ROW_CODE, built), []);
 });
 
 test("nothing in the web client asks for a whole conversation again", () => {

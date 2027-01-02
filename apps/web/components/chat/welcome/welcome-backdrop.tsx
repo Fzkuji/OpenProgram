@@ -163,14 +163,18 @@ function CodeRainCanvas({ density, stopping }: { density: number; stopping: bool
     const scene = codeRain(densityRef.current);
     sceneRef.current = scene;
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let width = 0, height = 0, frame = 0, raf = 0;
+    let width = 0, height = 0, raf = 0;
+    let lastPaletteAt = -Infinity;
     let palette = codeRainPalette();
 
     const render = (now: number) => {
       raf = 0;
       if (document.hidden) return;
-      // 主题切换后每秒重读一次 token，不必订阅主题事件。
-      if (frame++ % 60 === 0) palette = codeRainPalette();
+      // 主题切换后每秒重读一次 token，不必订阅主题事件（按墙钟时间节流，与刷新率无关）。
+      if (now - lastPaletteAt >= 1000) {
+        lastPaletteAt = now;
+        palette = codeRainPalette();
+      }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const dpr = window.devicePixelRatio || 1;

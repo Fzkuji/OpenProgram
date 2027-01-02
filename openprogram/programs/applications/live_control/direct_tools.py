@@ -60,7 +60,7 @@ def _available(conversation: str, msg_id: str, text: str):
         conversation, text, agent_id=agent, source="web", msg_id=msg_id, automation=LIVE_CONTROL,
         authority={**local_owner_authority(), "interaction": "non-interactive"},
         run_config=("tools_override", "additional_working_dirs"))
-    # Live Control never inherits a bypass grant. Explicit rules and plan mode still apply.
+    # The conversation's own mode and rules, which its Agent's own block can only narrow.
     profile = model_tools.load_agent_profile(agent)
     req.profile_snapshot = profile
     settings = intersect(vars(req), profile.get("permissions"))
@@ -70,8 +70,6 @@ def _available(conversation: str, msg_id: str, text: str):
     req.permission_mode = settings["permission_mode"]
     if in_plan_mode(req):
         req.permission_mode = "plan"
-    elif req.permission_mode == "bypass":
-        req.permission_mode = "auto"
     bindings = TurnBindings.bind(req=req, assistant_msg_id=f"{msg_id}_reply", db=db,
                                  snapshot_project_baseline=False)
     try:

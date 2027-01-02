@@ -666,3 +666,57 @@ def test_an_error_after_the_marks_are_committed_keeps_topics_and_receipts(memory
         assert RuntimeStateStore(root).load().local_batches == 1
     finally:
         reopened.close()
+
+
+def _say(db, sid, number, chars):
+    db.append_message(sid, {
+        "id": f"m{number}", "role": "user", "content": f"fact {number} " + "x" * chars,
+        "predecessor": "u1" if number == 1 else f"m{number - 1}",
+        **owner_authority("owner/install/0000000000000000"),
+    })
+
+
+def test_auto_writes_when_the_tokens_gather_before_the_turns_do(memory, monkeypatch):
+    from openprogram.state.memory import local_backend
+    from openprogram.state.memory.management.config import MemoryConfig
+
+    db, _ = memory
+    monkeypatch.setattr(local_backend, "load_memory_config", lambda: MemoryConfig(writer_trigger_tokens=8_000))
+    written = []
+    monkeypatch.setattr(writing, "extract_facts", lambda *_a, sessions, **_kw: written.append(sessions[0]["refs"]) or [])
+    backend = local_backend.LocalMemoryBackend()
+    writing._live_turns.reset("alpha")
+    try:
+        _say(db, "alpha", 1, 3_000)
+        assert backend.write(session_id="alpha") is None and written == []
+        # The second turn reaches memory.writer.trigger_tokens, long before trigger_turns.
+        _say(db, "alpha", 2, 6_000)
+        assert backend.write(session_id="alpha") is None
+        assert written == [["openprogram/alpha/u1", "openprogram/alpha/m1", "openprogram/alpha/m2"]]
+        # What was written no longer counts.
+        _say(db, "alpha", 3, 100)
+        assert backend.write(session_id="alpha") is None and len(written) == 1
+    finally:
+        writing._live_turns.reset("alpha")
+
+
+def test_looking_for_gathered_tokens_reads_no_more_than_the_unwritten_end(memory, monkeypatch):
+    db, _ = memory
+    monkeypatch.setattr(writing, "extract_facts", lambda *_a, **_kw: [])
+    for number in range(1, 21):
+        _say(db, "alpha", number, 10)
+    assert _write("alpha", db.get_branch("alpha"))
+    _say(db, "alpha", 21, 10)
+    read = []
+    back = db.iter_branch_back
+
+    def counted(session_id):
+        for row in back(session_id):
+            read.append(row["id"])
+            yield row
+
+    monkeypatch.setattr(db, "iter_branch_back", counted)
+    assert not writing.tokens_gathered("alpha", token_threshold=8_000)
+    assert read == ["m21", "m20"]
+    assert [row["id"] for row in back("alpha")] == [row["id"] for row in db.get_branch("alpha")][::-1]
+    assert not writing.tokens_gathered("unknown", token_threshold=8_000)

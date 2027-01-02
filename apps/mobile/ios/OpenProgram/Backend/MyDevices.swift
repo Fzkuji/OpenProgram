@@ -346,15 +346,44 @@ final class MyDevices {
         guard let label = ThisPhone.id else {
             return nil
         }
-        if let held = self.kept.cards[self.kept.me], let card = DeviceCard(held), card.label == label, card.name == ThisPhone.name {
+        let heldCard = self.kept.cards[self.kept.me].flatMap(DeviceCard.init)
+        if let held = self.kept.cards[self.kept.me], let card = heldCard, card.label == label, card.name == ThisPhone.name {
             return held
         }
+        let revision = max((heldCard?.revision ?? 0) + 1, Int(Date().timeIntervalSince1970))
         let made = DeviceEnvelope("card", [
-            "v": 1, "key": self.kept.me, "rev": Int(Date().timeIntervalSince1970), "label": label, "kind": "phone", "name": ThisPhone.name,
+            "v": 1, "key": self.kept.me, "rev": revision, "label": label, "kind": "phone", "name": ThisPhone.name,
             "system": "ios", "profile": "", "owner": "", "ways": [] as [Any],
         ])
         self.change { $0.cards[$0.me] = made }
         return made
+    }
+
+    /// Broadcasts this phone's updated display name to connected computers via its signed card and paired-device label.
+    func phoneNameChanged() {
+        let newName = ThisPhone.name
+        if self.load(), let card = self.card() {
+            for world in self.catalogue.worlds {
+                guard let peer = self.peers[world.computer.id] else {
+                    continue
+                }
+                world.connection.send(["action": "my_devices", "card": card.json, "list": ["id": self.kept.list]])
+                peer.told = self.kept.list
+                self.refresh(peer, world)
+            }
+        }
+        let segmentAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        for world in self.catalogue.worlds where world.isHere && !world.computer.isLinked && !world.isDemo {
+            guard let target = world.connection.target,
+                  target.through == nil,
+                  let deviceId = DeviceCredential(target.token)?.device,
+                  !deviceId.isEmpty, deviceId != ".", deviceId != "..", !deviceId.contains("/"), !deviceId.contains("\\"),
+                  let encoded = deviceId.addingPercentEncoding(withAllowedCharacters: segmentAllowed), !encoded.isEmpty else {
+                continue
+            }
+            world.connection.http("/api/auth/devices/\(encoded)", body: ["label": newName], method: "PATCH") { _ in }
+        }
+        self.catalogue.remark()
     }
 
     // MARK: What the computers say
@@ -1148,6 +1177,9 @@ final class MyDevices {
     private func name(of key: String, _ other: String = "") -> String {
         if key == self.kept.me {
             return ThisPhone.name
+        }
+        if let world = self.world(of: key), world.computer.customName != nil {
+            return self.catalogue.name(of: world)
         }
         let shown = self.peers.values.lazy.compactMap { $0.view?.first(where: { $0.key == key })?.name }.first(where: { !$0.isEmpty })
         let found = shown ?? self.kept.devices.first(where: { $0.key == key })?.name ?? self.kept.cards[key].flatMap(DeviceCard.init)?.name ?? other

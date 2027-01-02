@@ -1,9 +1,9 @@
 """Whether the owner is told that something happened, and where.
 
 A conversation has a question or an approval waiting, a reply is done, a turn
-failed, an Agent has a report, a reminder is due: every such notice comes
-through :func:`tell`, and nothing else in the Worker or a client decides about
-one. It goes to one place, the first of these that has the owner:
+failed, an Agent has a report, a reminder is due, someone in a chat app asks
+to be paired: every such notice comes through :func:`tell`, and nothing else in
+the Worker or a client decides about one. It goes to one place, the first of these that has the owner:
 
 1. a window that is not hidden and shows the conversation: nothing is sent
    (a reminder is shown there too);
@@ -177,8 +177,8 @@ def tell(
 ) -> None:
     """Tell the owner once per ``key``, in the background.
 
-    ``kind`` is ``attention``, ``replies``, ``failures``, ``report`` or ``reminder``. ``title`` is the
-    conversation's when left out. ``body`` may be a :class:`Both`. ``urgent``: also while they are looking.
+    ``kind`` is ``attention``, ``replies``, ``failures``, ``report``, ``reminder`` or ``pairing``. ``title`` is
+    the conversation's when left out. ``body`` may be a :class:`Both`. ``urgent``: also while they are looking.
     When ``allow_script_fallback`` is false, macOS delivery never falls back to ``osascript`` / Script Editor.
     When ``allow_phones`` is false, delivery stays on this computer instead of diverting to Web Push.
     """

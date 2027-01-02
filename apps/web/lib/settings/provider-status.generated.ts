@@ -287,9 +287,20 @@ export interface DetectedLocal {
   enabled: boolean;
 }
 
+export interface DetectedPaired {
+  machine_id: string;
+  label: string;
+  address: string;
+  online: boolean;
+  provider_id: string | null;
+  enabled: boolean;
+  model_scope: string;
+}
+
 export interface DetectedPayload {
   env: DetectedEnvKey[];
   local: DetectedLocal[];
+  paired: DetectedPaired[];
   popular: PopularProvider[];
   catalogue_count: number;
 }

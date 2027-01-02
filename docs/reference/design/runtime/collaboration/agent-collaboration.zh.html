@@ -58,7 +58,7 @@
 <thead><tr><th scope="col">调用</th><th scope="col">分支</th><th scope="col">执行</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">agent(prompt=..., description="scout")</code></th><td>新根；只看到 prompt</td><td>接纳一个 Job。前台返回结果；<code translate="no">run_in_background=True</code> 返回 <code translate="no">execution_id</code>。</td></tr>
-<tr><th scope="row"><code translate="no">agent(..., new_session=True, working_dir=...)</code></th><td>独立会话；继承父分支模型、推理强度和收窄后的权限</td><td>在新对话中接纳 Job；绝不把新会话的头部写入 <code translate="no">merged_heads</code></td></tr>
+<tr><th scope="row"><code translate="no">agent(..., new_session=True, working_dir=...)</code></th><td>独立会话；继承调用轮次所在分支的模型、推理强度和收窄后的权限</td><td>在新对话中接纳 Job；绝不把新会话的头部写入 <code translate="no">merged_heads</code></td></tr>
 <tr><th scope="row"><code translate="no">agent(..., start_from="fork")</code></th><td>复制调用方的历史，共用其缓存前缀</td><td>同上；分叉出的助手不能再启动自己的助手</td></tr>
 <tr><th scope="row"><code translate="no">agent(..., start_from="SID:MSG")</code></th><td>从那个节点分叉；外部会话末端绝不进入 <code translate="no">merged_heads</code></td><td>同上；<code translate="no">Job.parent_session_id</code> 保持为目标会话，<code translate="no">caller_session_id</code> 记录调用方</td></tr>
 <tr><th scope="row"><code translate="no">agent(..., agent="Explorer")</code></th><td>新分支，用该 Agent 的模型和工具</td><td>同上</td></tr>
@@ -152,7 +152,7 @@
 <tbody>
 <tr><th scope="row">人发起的回合的前台助手（全新或分叉）</th><td>调用方对话里现有的批准卡片。命令、屏幕和终端三种卡片的标题行用一枚徽章写出助手的名字（问题帧上的 <code translate="no">asked_by</code>）；CLI 提示和频道消息把名字写在标题后面。回答让助手继续；调用方的工具调用一直等着。“总是允许”照常为对话保存规则。</td></tr>
 <tr><th scope="row">分叉到另一个对话的前台助手（<code translate="no">start_from="SID:MSG"</code>）</th><td>调用方对话里的同一张卡片：<code translate="no">asked_in_session</code> 同时路由实时帧和 <code translate="no">GET /api/questions</code> 重新加载（通过 <code translate="no">conversation_session_id</code> 校验 <code translate="no">bound_session</code>）。“总是允许”把规则同时写入 <code translate="no">asked_in_session</code> 和助手的 <code translate="no">session_id</code>；调用方切到 <code translate="no">auto</code> 或 <code translate="no">bypass</code> 时立即放行挂起的等待。</td></tr>
-<tr><th scope="row">独立会话（<code translate="no">agent(new_session=True)</code>）</th><td>创建时把父级活动分支的模型、<code translate="no">thinking_effort</code> 与收窄后的权限写入新会话的分支配置；后台或无人值守调用仍拒绝交互式询问（<code translate="no">HELPER_CANNOT_ASK</code>）。</td></tr>
+<tr><th scope="row">独立会话（<code translate="no">agent(new_session=True)</code>）</th><td>创建时把调用轮次所在分支（不论选中的是哪个分支）的模型、<code translate="no">thinking_effort</code>、Sandbox 与收窄后的权限写入新会话的分支配置；该分支没有记录时不创建会话；后台或无人值守调用仍拒绝交互式询问（<code translate="no">HELPER_CANNOT_ASK</code>）。</td></tr>
 <tr><th scope="row">后台助手、送达的消息，或调用方背后没人回答</th><td>立即拒绝（<code translate="no">HELPER_CANNOT_ASK</code>）：工具结果让它不做这一步继续，并在最终回复里写明需要什么。不会有东西在等。</td></tr>
 </tbody>
 </table>
@@ -171,7 +171,15 @@
 </table>
 
 <h3 id="archiving">关闭和归档</h3>
-<p><code translate="no">close_agent(target, reason="", stop_only=False)</code> 接受 <code translate="no">execution_id</code>、分支地址或其他对话的 id 与标题（绝不归档调用方自己的活动分支或会话）。归属校验允许调用方、祖先调用链或 <code translate="no">session-manager</code> / 所有者编排器（<code translate="no">_ownership.py</code>）。对侧分支（<code translate="no">SID:SIDE_TIP</code>）传 <code translate="no">stop_only=True</code> 时，只取消该侧分支末端上未结束的 Job，既不归档也不打断目标会话的主分支。</p>
+<p><code translate="no">close_agent(target, reason="", stop_only=False)</code> 接受 <code translate="no">execution_id</code>、分支地址或其他对话的 id 与标题（绝不归档调用方自己的活动分支或会话）。</p>
+<p>它只作用于调用方对话启动的工作，直接启动的或经由它启动的对话启动的：</p>
+<ul>
+<li>Job；</li>
+<li>它分叉到另一个对话里的助手的分支；</li>
+<li>用 <code translate="no">agent(new_session=True)</code>、<code translate="no">manage_session(action="create")</code> 新建的整个对话，后者在 <code translate="no">spawned_from_session</code> 中记录由谁启动。</li>
+</ul>
+<p>所有者回合中的编排 Agent（<code translate="no">session-manager</code>、<code translate="no">planner</code>）可作用于任何对话（<code translate="no">_ownership.py</code>）。关闭发给另一个对话的消息的 Job 时，只停止该 Job，消息所到的分支仍留在列表中。</p>
+<p>对侧分支（<code translate="no">SID:SIDE_TIP</code>）传 <code translate="no">stop_only=True</code> 时，只取消该侧分支末端上未结束的 Job，既不归档也不打断目标会话的主分支。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">对已归档分支</th><th scope="col">结果</th></tr></thead>
 <tbody>
@@ -308,6 +316,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">Agent 往来与中途引导</th><td><code translate="no">readReceipt</code> 同时解析 <code translate="no">[message|task from SID:HEAD (sender)]</code> 与外部 <code translate="no">[From OpenProgram session ...]</code> 信封。<code translate="no">AgentNoticeRows</code> 区分渲染 <code translate="no">report</code>、<code translate="no">reply</code>、<code translate="no">idle</code>、<code translate="no">stalled</code> 与 <code translate="no">status="stopped"</code>（<code translate="no">user</code>、<code translate="no">timeout</code>、<code translate="no">spend cap</code>、<code translate="no">idle limit</code>），并提供跨会话快捷跳转按钮。中途 Agent 引导（<code translate="no">origin="agent_delivery"</code>）在 <code translate="no">AssistantBubble</code> 中渲染为可展开的 <code translate="no">MotionDrawer</code> Agent 事件行，绝不渲染为人类 <code translate="no">UserBubble</code>。</td></tr>
 <tr><th scope="row">引用卡片与分屏导航</th><td><code translate="no">openSessionAtBranch(targetSid, targetHead, { split })</code> 跨对话检出 <code translate="no">targetHead</code>，并在可安装桌面版 App 中支持并排分屏打开，统一用于 <code translate="no">AttachCard</code>（带独立分屏按钮与按需 <code translate="no">fetchBranches</code>）、<code translate="no">SpawnedFromCard</code>（<code translate="no">spawned_from_session</code>，忽略合成的 <code translate="no">"ROOT"</code>）、<code translate="no">AgentBranchBanner</code>（<code translate="no">caller_session_id</code>）、<code translate="no">SubAgentStep</code> 和 Activity <code translate="no">RunningPanel</code>（<a href="../../ui/chat/sub-agent-row.zh.html#the-reference-card">引用卡片</a>）。</td></tr>
 <tr><th scope="row">无人值守</th><td>拒绝副作用的策略会在 <code translate="no">send_message</code> 和子 Agent 行动前拦下它们</td></tr>
+<tr><th scope="row">另一个对话</th><td><code translate="no">list_agents(scope="all")</code>、<code translate="no">read_conversation</code>、<code translate="no">agent(start_from="SID:MSG")</code>、<code translate="no">send_message</code> 和 <code translate="no">manage_session</code> 可作用于每个对话，不论运行的是哪个 Agent。它们要求所有者回合：配对发言人或身份不明的发言人在工具运行前就被权限检查拒绝（<code translate="no">tool_authority.py</code>）。<code translate="no">manage_session(archived=True)</code> 可以撤销，也不停止工作；停止用 <a href="#archiving"><code translate="no">close_agent</code></a>，它只作用于调用方启动的工作。</td></tr>
 <tr><th scope="row">结果访问</th><td><code translate="no">read_conversation(execution_id)</code> 和 <code translate="no">close_agent</code> 要求是执行会话、调用会话或其祖先</td></tr>
 <tr><th scope="row">Activity 名单</th><td><code translate="no">GET /api/session/{id}/activity/roster</code> 报告运行中的 Job（<code translate="no">agent_status</code>、<code translate="no">queued</code>、子树 <code translate="no">usage</code>）、带 <code translate="no">to_head</code> 且在下游 <code translate="no">notices.json</code> 存在活动 <code translate="no">relay</code> 挂起时保持 <code translate="no">status="relaying"</code> 的 <code translate="no">outgoing</code> 发送项，以及跨助手实际运行对话汇总的分支 <code translate="no">costs</code>。分支含有无法计量的工作时，总成本标为未知。助手结束后，活动列表的缓存保留该状态。</td></tr>
 <tr><th scope="row">别处的同样事实</th><td>运行的事件带状态和用量，已结束的助手也有；Job 的资源视图加上 <code translate="no">budget.subtree</code>。来源是 <code translate="no">agent_roster_facts</code> 钩子（<code translate="no">runtime/jobs/agent_status.py</code>）。各行怎么画见 <a href="../../ui/chat/activity-panel.zh.html#agent-roster">Activity 面板</a>。</td></tr>
@@ -338,7 +347,6 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tbody>
 <tr><th scope="row">设置界面</th><td>Agent 的 <code translate="no">permissions</code> 和各项限制在 App 里还没有控件；可用 <code translate="no">PATCH /api/agents/{id}</code> 和设置文件设置</td></tr>
 <tr><th scope="row">排队消息行</th><td>目标正忙而等待的消息在工具结果和 Activity 的 <code translate="no">queued</code> 计数里告知发送方；送达前发送方对话记录中没有独立行</td></tr>
-<tr><th scope="row">历史可见性</th><td><code translate="no">read_conversation</code> 读取本地存储，不按 Agent 检查所有者</td></tr>
 <tr><th scope="row">按需再做</th><td>按 provider 的请求上限（替代固定并发池）和供程序使用的 <code translate="no">agent</code> <code translate="no">output_schema</code> 还没有做</td></tr>
 </tbody>
 </table>

@@ -19,6 +19,7 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
   const current = useRef(index);
   const [dragging, setDragging] = useState(false);
   const [hover, setHover] = useState(false);
+  const [thumbFocusVisible, setThumbFocusVisible] = useState(false);
   const maximum = options.length - 1;
   const ratio = maximum > 0 ? index / maximum : 0;
   function lean() {
@@ -39,6 +40,7 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
   return <SliderRoot ref={root} className="effort-slider" value={[index]} min={0} max={maximum} step={1}
     style={{ "--effort-position": ratio } as React.CSSProperties}
     data-dragging={dragging ? "true" : undefined} data-thumb-tip={hover || dragging ? "true" : undefined}
+    data-thumb-focus-visible={thumbFocusVisible ? "true" : undefined}
     onValueChange={([next]) => { if (next !== undefined) onPreview(next); }}
     onValueCommit={([next]) => { if (next !== undefined) onCommit(next); end(); }}
     onClick={event => event.stopPropagation()}
@@ -80,6 +82,16 @@ export function EffortSlider({ options, index, onPreview, onCommit, label }: {
     <span className="effort-handle-rail" aria-hidden="true"><span className="effort-handle-carriage">
       <span ref={handle} className="effort-handle"><span className="effort-thumb-tip">{formatEffortLabel(options[index]?.value ?? "")}</span></span>
     </span></span>
-    <SliderThumb className="effort-input-thumb" aria-label={label} aria-valuetext={formatEffortLabel(options[index]?.value ?? "")} />
+    <SliderThumb
+      className="effort-input-thumb"
+      aria-label={label}
+      aria-valuetext={formatEffortLabel(options[index]?.value ?? "")}
+      onFocus={(event) => {
+        let visible = false;
+        try { visible = event.currentTarget.matches(":focus-visible"); } catch { visible = true; }
+        setThumbFocusVisible(visible);
+      }}
+      onBlur={() => setThumbFocusVisible(false)}
+    />
   </SliderRoot>;
 }

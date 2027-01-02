@@ -176,6 +176,7 @@ export function MemorySettings() {
   const projectMemory = Boolean(draft["memory.layers.project"]);
   const dailyOrganizeTokens = String(draft["memory.organize.daily_tokens"] ?? 300000);
   const idleMinutes = String(draft["memory.writer.idle_minutes"] ?? 20);
+  const triggerTurns = String(draft["memory.writer.trigger_turns"] ?? 12);
   const coreMaxTokens = String(draft["memory.core.max_tokens"] ?? 2000);
   const recallLabel =
     retrieval === "auto"
@@ -235,7 +236,7 @@ export function MemorySettings() {
             <Switch aria-label={text("Automatic writing", "自动写入")} disabled={controlsDisabled} checked={Boolean(draft["memory.writer.enabled"])} onCheckedChange={(value) => update("memory.writer.enabled", value)} />
           </SettingsRow>
           <SettingsRow label={text("Write trigger", "写入时机")} description={text("Auto captures on compaction, turn threshold, or token threshold. Compaction waits strictly until context compaction.", "自动：在压缩、达到轮次或 Token 阈值时及时写入；仅压缩：等到上下文压缩时才写。") }>
-            <SimpleSelect aria-label={text("Write trigger", "写入时机")} disabled={controlsDisabled} value={writerTrigger} onValueChange={(value) => update("memory.writer.trigger", value)} options={[
+            <SimpleSelect aria-label={text("Write trigger", "写入时机")} className="w-auto min-w-48 max-w-64" disabled={controlsDisabled} value={writerTrigger} onValueChange={(value) => update("memory.writer.trigger", value)} options={[
               { value: "auto", label: text("Automatic · Prompt capture", "自动 · 及时捕获") },
               { value: "compaction", label: text("On compaction only", "仅上下文压缩时") },
               { value: "tokens", label: text("By token volume", "按对话 Token 量") },
@@ -246,6 +247,16 @@ export function MemorySettings() {
               { value: "8000", label: text("More often · 8K", "更频繁 · 8K") },
               { value: "16000", label: text("Balanced · 16K", "均衡 · 16K") },
               { value: "32000", label: text("Less often · 32K", "较少 · 32K") },
+            ]} />
+          </SettingsRow>
+          <SettingsRow label={text("Turns before live write", "自动写入轮次阈值")} description={text("With the Automatic trigger, a conversation is also written once this many unwritten messages gather, yours and the replies counted together.", "写入时机为“自动”时，未写入的消息达到这个数量也会写入，你的消息和回复合计。") }>
+            <SimpleSelect aria-label={text("Turns before live write", "自动写入轮次阈值")} disabled={controlsDisabled || writerTrigger !== "auto"} value={triggerTurns} onValueChange={(value) => update("memory.writer.trigger_turns", Number(value))} options={[
+              ...(!["0", "6", "12", "24", "48"].includes(triggerTurns) ? [{ value: triggerTurns, label: text(`${triggerTurns} messages`, `${triggerTurns} 条消息`) }] : []),
+              { value: "6", label: text("6 messages", "6 条消息") },
+              { value: "12", label: text("12 messages · Default", "12 条消息 · 默认") },
+              { value: "24", label: text("24 messages", "24 条消息") },
+              { value: "48", label: text("48 messages", "48 条消息") },
+              { value: "0", label: text("Off", "关闭") },
             ]} />
           </SettingsRow>
           <SettingsRow label={text("Idle delay before writing", "闲置多久后写入")} description={text("Minutes an untouched conversation waits before unwritten turns are flushed to memory.", "对话无人操作多少分钟后，把未写入的内容写入记忆。") }>
@@ -278,7 +289,7 @@ export function MemorySettings() {
 
         <SettingsSection title={text("Retrieval", "检索")}>
           <SettingsRow label={text("Recall method", "检索方法")} description={text("Use ranked automatic recall, or let the Agent inspect Memory only when needed.", "使用自动排序检索，或仅由 Agent 在需要时查看记忆。") }>
-            <SimpleSelect aria-label={text("Recall method", "检索方法")} disabled={controlsDisabled} value={retrieval} onValueChange={(value) => update("memory.retrieval.method", value)} options={[
+            <SimpleSelect aria-label={text("Recall method", "检索方法")} className="w-auto min-w-48 max-w-64" disabled={controlsDisabled} value={retrieval} onValueChange={(value) => update("memory.retrieval.method", value)} options={[
               { value: "auto", label: text("Auto · Hybrid when available", "自动 · 可用时混合") },
               { value: "agent", label: text("Agent · On demand", "Agent · 按需查看") },
               { value: "bm25", label: text("Keyword · BM25", "关键词 · BM25") },

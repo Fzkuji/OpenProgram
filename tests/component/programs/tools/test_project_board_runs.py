@@ -1,6 +1,7 @@
 """The board's work against real conversations, git worktrees and executions; only the model is a stub."""
 from __future__ import annotations
 
+import asyncio
 import shutil
 import subprocess
 import threading
@@ -352,6 +353,36 @@ def test_an_agent_starts_a_task_as_its_own_sub_agent(project, model, monkeypatch
         _until(lambda: not runs.Running().ids, "every run ended")
     finally:
         shutdown_runner(wait=True)
+
+
+def test_an_agent_that_accepts_tasks_merges_only_what_waits_to_be_accepted(project, model):
+    from openprogram.programs.tools.files.worktree import worktree_discard, worktree_merge
+    from openprogram.programs.tools.planning.work_board.work_board import _work_board_impl
+    from openprogram.state.worktree.manager import get_manager
+
+    model.work = lambda folder, text: folder and (folder / "b.txt").write_text("two\n", encoding="utf-8")
+    item = _add(project, "Write b")
+    service.act(project.id, "start", {"item_id": item})
+    _reach(project, item, "review")
+    worktree = runs._worktree(tasks.item_of(tasks.board_of(project.id), item))
+    _git(Path(worktree.worktree_path), "add", "-A")
+    _git(Path(worktree.worktree_path), "commit", "-q", "-m", "two")
+
+    def run(tool, **args) -> str:
+        return asyncio.run(tool.execute("c", {"worktree_id": worktree.id, **args}, None, None)).content[0].text
+
+    def call():
+        refused = run(worktree_merge)
+        service.act(project.id, "settings", {"agent_accepts": True})
+        discard = run(worktree_discard, force=True)
+        merged = run(worktree_merge)
+        return refused, discard, merged, _work_board_impl("accept", item_id=item)
+
+    refused, discard, merged, accepted = _from_a_turn(project, model, call)
+    assert "not_yours" in refused and "not_yours" in discard
+    assert get_manager().get_worktree(worktree.id).status.value == "merged", merged
+    assert (Path(project.path) / "b.txt").read_text(encoding="utf-8") == "two\n"
+    assert not accepted.is_error and _row(project, item)["state"] == "done"
 
 
 def test_an_agent_takes_a_task_itself_and_reports(project, model):

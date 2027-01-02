@@ -55,6 +55,26 @@
 </tbody>
 </table>
 <p>The editor takes no input while its selection is looked up and the request is written. Two page headers with the same words are two places here, although the content shows them once.</p>
+<h2 id="live-commands">Live AI commands in the open editor</h2>
+<p>When a Word, Excel or PowerPoint document is open in the local ONLYOFFICE editor, the deferred <code translate="no">office_live_edit</code> tool can apply allowlisted commands directly through the mounted <code translate="no">office_editor/selection/</code> system plugin instead of rewriting the file on disk.</p>
+<ol class="flow">
+  <li><strong>Register</strong><small>open tabs via <code translate="no">office_live_register</code></small></li>
+  <li><strong>Validate</strong><small>strict op and parameter allowlist</small></li>
+  <li><strong>Transact</strong><small>ONLYOFFICE builder action bracket</small></li>
+  <li class="flow-end"><strong>Reply</strong><small>result via <code translate="no">office_live_result</code>, Undo preserved</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Security</th><td>No arbitrary JavaScript, <code translate="no">eval</code> or macro strings are accepted. Every command name and parameter is validated in Python (<code translate="no">office_editor/live_commands.py</code>), in the browser bridge (<code translate="no">office-live-commands.ts</code>) and inside <code translate="no">selection.js</code></td></tr>
+<tr><th scope="row">Authority</th><td>Only an authenticated, unrestricted local owner WebSocket may register open editors or deliver replies. Project paths are resolved through the server path guard; attachments are always read-only</td></tr>
+<tr><th scope="row">Native Undo</th><td>Mutating commands run inside ONLYOFFICE's native builder transaction (<code translate="no">canRunBuilderScript</code>, <code translate="no">_beforeEvalCommand</code>, <code translate="no">_afterEvalCommand</code>, <code translate="no">onEndBuilderScript</code>), creating an atomic native Undo point, recalculating layout and spreadsheet formulas, and notifying the document controller to persist changes</td></tr>
+<tr><th scope="row">Word ops</th><td><code translate="no">read_snapshot</code>, <code translate="no">replace_selection</code>, <code translate="no">insert_text</code>, <code translate="no">insert_paragraph</code>, <code translate="no">search_replace</code>, <code translate="no">add_comment</code>, <code translate="no">set_track_changes</code></td></tr>
+<tr><th scope="row">Excel ops</th><td><code translate="no">read_range</code>, <code translate="no">set_range_values</code>, <code translate="no">set_formula</code>, <code translate="no">add_comment</code>, <code translate="no">format_range</code> (active cell editors are committed first; formulas recalculate natively)</td></tr>
+<tr><th scope="row">PowerPoint ops</th><td><code translate="no">read_slides</code>, <code translate="no">replace_selected_text</code>, <code translate="no">add_slide</code>, <code translate="no">add_text_box</code>, <code translate="no">update_slide_text</code></td></tr>
+<tr><th scope="row">Fallback</th><td>Read-only tabs accept only read operations; unopened files return <code translate="no">document_not_open</code> so the agent falls back to the offline <code translate="no">office-files</code> skill</td></tr>
+</tbody>
+</table>
 <h2 id="translation">Translation</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>

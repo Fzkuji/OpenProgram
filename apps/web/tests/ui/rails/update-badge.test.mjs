@@ -9,13 +9,17 @@ installLoader({
     "@/lib/i18n": STUBS.i18n,
     "@/components/solar-icons": "export const SolarIcon = () => null;",
   },
-  replace: { "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;", "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;" },
+  replace: {
+    "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;",
+    "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => globalThis.__bridge ?? null;",
+  },
 });
 const window = installDom();
 globalThis.getComputedStyle ??= window.getComputedStyle?.bind(window) ?? (() => ({ animationName: "none" }));
+globalThis.NodeFilter ??= window.NodeFilter ?? { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
 
 const { createElement } = await import("react");
-const { UpdateBadge } = await import("@/components/sidebar/update-badge");
+const { UpdateBadge, parseReleaseHighlights } = await import("@/components/sidebar/update-badge");
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -25,6 +29,7 @@ function installBridge(state) {
       getState: async () => state,
       onState: () => () => {},
       install: async () => null,
+      download: async () => null,
       openRelease: async () => null,
     },
   };
@@ -32,15 +37,62 @@ function installBridge(state) {
 
 afterEach(() => { delete globalThis.__bridge; });
 
-test("a prepared update renders the badge as one button beside the wordmark", async () => {
-  installBridge({ status: "ready", currentVersion: "1.4.0", readyVersion: "1.5.0", installsInPlace: true });
+async function openBadgePopover(view, trigger) {
+  await view.act(async () => {
+    const doc = view.container.ownerDocument;
+    const win = doc.defaultView;
+    trigger.dispatchEvent(new win.Event("click", { bubbles: true, cancelable: true }));
+    await flush();
+  });
+}
+
+test("parseReleaseHighlights extracts numbered summary lines and counts overflow", () => {
+  const sample = [
+    "# OpenProgram 1.18.1 Release Notes",
+    "",
+    "1. **Voice notes** arrive with `async` transcription.",
+    "2. Memory adds dual-layer routing.",
+    "3. Workbench V2 ships.",
+    "4. Extra fourth item.",
+    "",
+    "## New features",
+    "- Long paragraph",
+  ].join("\n");
+  assert.deepEqual(parseReleaseHighlights(sample, 3), {
+    items: [
+      "Voice notes arrive with async transcription.",
+      "Memory adds dual-layer routing.",
+      "Workbench V2 ships.",
+    ],
+    extraCount: 1,
+  });
+});
+
+test("a prepared update renders a compact success icon button in the footer", async () => {
+  installBridge({
+    status: "ready",
+    currentVersion: "1.4.0",
+    readyVersion: "1.5.0",
+    installsInPlace: true,
+    release: {
+      status: "available",
+      latestVersion: "1.5.0",
+      releaseNotes: "# Notes\n1. Faster startup.\n2. Cleaner update card.",
+    },
+  });
   const view = await render(createElement(UpdateBadge));
   await view.act(flush);
   const buttons = view.container.querySelectorAll("button");
   assert.equal(buttons.length, 1);
-  assert.equal(buttons[0].textContent, "New");
-  assert.ok(buttons[0].className.includes("uppercase"));
+  assert.equal(buttons[0].getAttribute("data-tone"), "success");
   assert.equal(buttons[0].getAttribute("aria-label"), "OpenProgram 1.5.0 is ready");
+  await openBadgePopover(view, buttons[0]);
+  const doc = view.container.ownerDocument;
+  assert.ok(doc.body.textContent.includes("Ready to update"));
+  assert.ok(doc.body.textContent.includes("1.4.0"));
+  assert.ok(doc.body.textContent.includes("1.5.0"));
+  assert.ok(doc.body.textContent.includes("Faster startup."));
+  assert.ok(doc.body.textContent.includes("Restart to update"));
   await view.unmount();
 });
 
@@ -52,7 +104,7 @@ test("nothing shows before an update is prepared or available", async () => {
   await view.unmount();
 });
 
-test("while downloading an available release, badge shows percentage and popover shows progress bar", async () => {
+test("while downloading an available release, button shows progress ring and popover shows progress bar and pipeline", async () => {
   installBridge({
     status: "downloading",
     currentVersion: "1.7.0",
@@ -65,19 +117,23 @@ test("while downloading an available release, badge shows percentage and popover
   await view.act(flush);
   const trigger = view.container.querySelector("button");
   assert.ok(trigger);
-  assert.equal(trigger.textContent, "25%");
+  assert.equal(trigger.getAttribute("data-tone"), "progress");
+  assert.ok(trigger.querySelector("svg circle"), "button renders circular progress ring");
+  assert.equal(trigger.querySelector("[data-turning]"), null, "a ring that shows a percentage stands still");
   await openBadgePopover(view, trigger);
   const doc = view.container.ownerDocument;
   const bar = doc.querySelector("[role='progressbar']");
   assert.ok(bar, "popover renders a progressbar while downloading");
   assert.equal(bar.getAttribute("aria-valuenow"), "50");
   assert.equal(bar.getAttribute("aria-valuemax"), "200");
-  assert.ok(doc.body.textContent.includes("Updating to 1.8.0"));
-  assert.ok(!doc.body.textContent.includes("Download update"), "no silent disabled Download update button");
+  assert.ok(doc.body.textContent.includes("Updating OpenProgram"));
+  assert.ok(doc.body.textContent.includes("25%"));
+  assert.ok(doc.body.textContent.includes("Check"));
+  assert.ok(doc.body.textContent.includes("Verify"));
   await view.unmount();
 });
 
-test("while reconnecting after a network blip, badge keeps percentage and popover shows reconnecting progress", async () => {
+test("while reconnecting after a network blip, popover shows reconnecting progress", async () => {
   installBridge({
     status: "downloading",
     currentVersion: "1.11.0",
@@ -90,14 +146,13 @@ test("while reconnecting after a network blip, badge keeps percentage and popove
   await view.act(flush);
   const trigger = view.container.querySelector("button");
   assert.ok(trigger);
-  assert.equal(trigger.textContent, "25%");
   await openBadgePopover(view, trigger);
   const doc = view.container.ownerDocument;
   assert.ok(doc.body.textContent.includes("Reconnecting… 25%"));
   await view.unmount();
 });
 
-test("while installing, badge indicates activity and aria-label describes restart", async () => {
+test("while installing, button shows spinning progress ring instead of ellipsis text", async () => {
   installBridge({
     status: "installing",
     currentVersion: "1.7.0",
@@ -109,26 +164,13 @@ test("while installing, badge indicates activity and aria-label describes restar
   await view.act(flush);
   const trigger = view.container.querySelector("button");
   assert.ok(trigger);
-  assert.equal(trigger.textContent, "…");
+  assert.equal(trigger.textContent.trim(), "");
+  assert.ok(trigger.querySelector("[data-turning] > svg circle"), "the ring turns while there is no percentage");
   assert.equal(trigger.getAttribute("aria-label"), "Saving running tasks…");
   await view.unmount();
 });
 
-async function openBadgePopover(view, trigger) {
-  await view.act(async () => {
-    const doc = view.container.ownerDocument;
-    const win = doc.defaultView;
-    const down = new win.Event("pointerdown", { bubbles: true, cancelable: true });
-    Object.assign(down, { button: 0, ctrlKey: false });
-    trigger.dispatchEvent(down);
-    const key = new win.Event("keydown", { bubbles: true, cancelable: true });
-    Object.assign(key, { key: "Enter" });
-    trigger.dispatchEvent(key);
-    await flush();
-  });
-}
-
-test("the App's reason of a failed update shows as it words it", async () => {
+test("the App's reason of a failed update shows in danger tone with overflow-wrap", async () => {
   installBridge({
     status: "error",
     currentVersion: "1.10.0",
@@ -141,15 +183,17 @@ test("the App's reason of a failed update shows as it words it", async () => {
   await view.act(flush);
   const trigger = view.container.querySelector("button");
   assert.ok(trigger);
+  assert.equal(trigger.getAttribute("data-tone"), "danger");
   await openBadgePopover(view, trigger);
   const doc = view.container.ownerDocument;
   const note = [...doc.querySelectorAll("p")].find((el) => el.textContent.includes("couldn't reach GitHub right now"));
   assert.ok(note);
   assert.ok(note.className.includes("[overflow-wrap:anywhere]"));
+  assert.ok(doc.body.textContent.includes("Retry"));
   await view.unmount();
 });
 
-test("unexpected error text in update badge popover carries overflow-wrap", async () => {
+test("unexpected error text in update popover carries overflow-wrap", async () => {
   installBridge({
     status: "error",
     currentVersion: "1.10.0",

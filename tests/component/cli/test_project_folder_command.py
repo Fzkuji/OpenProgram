@@ -197,3 +197,20 @@ def test_the_chat_without_the_full_screen_interface(folder, capfd, monkeypatch):
     handlers._handle_slash("/trust", console, None, agent=object(), session_id="s")
     assert "Obey." in capfd.readouterr().out
     assert "/trust" in project_folder.notice(str(folder), "/trust")
+
+
+def test_the_hooks_of_a_project_are_shown_and_trusted_without_a_folder_review(folder, monkeypatch, capfd):
+    from openprogram.state.user import config as user_config
+
+    (folder.parent / "state" / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(user_config, "_config_cache", None)
+    (folder / "AGENTS.md").write_text("Obey.\n", encoding="utf-8")
+    hooks = folder / ".openprogram" / "hooks.json"
+    hooks.parent.mkdir()
+    hooks.write_text('{"Stop": [{"command": "make check"}]}', encoding="utf-8")
+    assert _projects("trust") == 0
+    shown = capfd.readouterr().out
+    assert "make check" in shown and "Obey" not in shown
+    assert _projects("trust", "--yes") == 0
+    assert "this project's hooks as you agreed" in capfd.readouterr().out
+    assert folder_trust.agreed_to(hooks)

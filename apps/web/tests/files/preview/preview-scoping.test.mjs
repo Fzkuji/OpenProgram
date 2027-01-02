@@ -56,7 +56,7 @@ test("BROW-06 & BROW-21: browserFloat and media-player drop backdrop-filter blur
 });
 
 test("BROW-07 & BROW-12: split-pane top handle clearance and review narrow container / floating bar tokens", () => {
-  const canvasCss = readRel("components/center-tabs/canvas/canvas-controls.module.css");
+  const canvasCss = readRel("app/styles/base/layout.css");
   assert.match(canvasCss, /--split-handle-clearance:\s*22px/, "split panes reserve uniform 22px top clearance");
 
   const reviewTabCss = readRel("components/center-tabs/review/review-tab-pane.module.css");

@@ -8,6 +8,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from openprogram.models.usage import usage_scope
+from openprogram.models.usage.event import CALL_KIND_PERMISSION
+
 logger = logging.getLogger(__name__)
 
 # 除 ``tool_profiles.READ_ONLY_TOOLS`` 之外明显安全的工具——任何模式都不需要判定。
@@ -458,8 +461,6 @@ async def auto_classify_tool(
     try:
         import time
         from openprogram.models.providers.streaming.stream import complete_simple
-        from openprogram.models.usage import usage_scope
-        from openprogram.models.usage.event import CALL_KIND_PERMISSION
         from openprogram.models.providers.types import (
             Context, UserMessage, SimpleStreamOptions,
         )

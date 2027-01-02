@@ -280,16 +280,16 @@ test("long remote URLs stack below the device name as compact hosts so device na
     assert.match(nameEl.parentElement.className, /\bflex-col\b/, `${id} stacks address below name`);
     assert.match(nameEl.parentElement.className, /\bmin-w-0\b/);
     assert.equal(nameEl.textContent, expectedName);
-    assert.equal(nameEl.getAttribute("title"), expectedName);
+    assert.equal(nameEl.getAttribute("data-tip"), expectedName);
     assert.equal(whereEl.textContent, expectedHost);
-    assert.equal(whereEl.getAttribute("title"), rawUrl);
+    assert.equal(whereEl.getAttribute("data-tip"), rawUrl);
     assert.match(whereEl.className, /\btext-fs-xs\b/);
   }
 
   // SSH non-URL target stays intact on the second line.
   const boxWhere = draftView.container.querySelector('button[data-machine-choice="box"] [data-machine-where]');
   assert.equal(boxWhere?.textContent, "me@box");
-  assert.equal(boxWhere?.getAttribute("title"), "me@box");
+  assert.equal(boxWhere?.getAttribute("data-tip"), "me@box");
   await draftView.unmount();
 
   // Frozen remote session uses the exact same stacked layout and host compaction.
@@ -308,7 +308,7 @@ test("long remote URLs stack below the device name as compact hosts so device na
   assert.match(frozenName.parentElement.className, /\bflex-col\b/);
   assert.equal(frozenName.textContent, "Legion");
   assert.equal(frozenWhere.textContent, "openprogram-legion.taila8b168.ts.net");
-  assert.equal(frozenWhere.getAttribute("title"), LEGION.connection.where);
+  assert.equal(frozenWhere.getAttribute("data-tip"), LEGION.connection.where);
   await frozenRemote.unmount();
 
   // Frozen local session remains single-line without a subtitle.

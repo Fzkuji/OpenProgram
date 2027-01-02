@@ -143,7 +143,7 @@ assert.match(baseCss, /@media \(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?t
 // them, keyboard focus reveals them.
 assert.match(chatCss.match(/\.tl-step-act\s*\{([^}]*)\}/)?.[1] ?? "", /transition:\s*opacity var\(--motion-fast\) var\(--ease-standard\);/);
 assert.doesNotMatch(chatCss, /\.tl-step-head:focus-within\s+\.tl-step-act/);
-assert.match(chatCss, /\.tl-step-head:has\(:focus-visible\)\s+\.tl-step-act/);
+assert.match(chatCss, /\.tl-step-head\[data-focus-visible="true"\]\s+\.tl-step-act/);
 
 // ── Function summary row: avatar column, baseline-aligned 28px toggle, and
 // no vertical nudges anywhere in it (the chevron centres itself).

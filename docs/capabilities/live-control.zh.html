@@ -55,7 +55,7 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">在 Mac 上退出或重启应用</th><td>可以说“重启 Steam”“退出日历”或“打开这个应用的 Dock 右键菜单”。重启时，Live Control 会等待原进程结束，再核实新进程启动。如果应用原本就没运行，会直接打开。强制退出可能丢失未保存的工作，只有明确要求才会使用。</td></tr>
-<tr><th scope="row">操作程序</th><td>当前对话的<a href="permissions.zh.html">权限规则</a>有效。可以在<strong>设置 → 权限</strong>里禁止操作指定应用。需要额外审批而无法用语音完成时，实时控制会说明原因。</td></tr>
+<tr><th scope="row">操作程序</th><td>当前对话自己的<a href="permissions.zh.html">权限模式和规则</a>有效。Bypass 直接执行所有任务，Plan 不做任何改动；其他模式下，实时控制会说明哪个操作需要审批、因而没有执行。可以在<strong>设置 → 权限</strong>里禁止操作指定应用。</td></tr>
 <tr><th scope="row">删除、发送、购买、发布</th><td>你要求了就直接执行。你没有明确要求时，它以一个问题结束，你说出或输入回答即可</td></tr>
 <tr><th scope="row">拒绝操作的应用</th><td>你主动加入 <code translate="no">computer_use.refused_apps</code> 的应用不会出现在发给模型的画面里，也不会被操作。你也可以在<strong>设置 → 权限</strong>中为任意应用添加拒绝规则</td></tr>
 <tr><th scope="row">以管理员身份运行的程序（Windows）</th><td>Windows 会丢弃其他程序的输入，因此不发送操作，实时控制会说明这一步需要你自己完成</td></tr>

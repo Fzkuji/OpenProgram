@@ -1,14 +1,14 @@
 <title>Plugin runtime</title>
 <meta name="description" content="How an enabled plugin's contents are mounted inside the worker and taken back out.">
 <h1>Plugin runtime</h1>
-<p>A plugin is a manifest naming skills, commands, agents, hooks, MCP servers and provider directories. The host mounts them through one <code translate="no">ProgramContext</code>; no plugin code is imported and there is no plugin-only registry. Manifest forms, sources, trust: <a href="skills-and-plugins.html">Skills and plugins</a>. Model: <a href="../../function/program-model.html#4-plugins">Program Model</a>.</p>
+<p>A plugin is a manifest naming skills, commands, agents, hooks, MCP servers, language servers, output styles and provider directories. The host mounts them through one <code translate="no">ProgramContext</code>; no plugin code is imported and there is no plugin-only registry. Manifest forms, sources, trust: <a href="skills-and-plugins.html">Skills and plugins</a>. Model: <a href="../../function/program-model.html#4-plugins">Program Model</a>.</p>
 
 <h2 id="lifecycle">Lifecycle</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">rescan</code></th><td>Builds <code translate="no">Plugin</code> records, with any code refusal as the error. Keeps a loaded plugin at the same root; a changed root deactivates it first. Enabled set: <code translate="no">~/.openprogram/plugins-enabled.json</code></td></tr>
-<tr><th scope="row"><code translate="no">load_plugin</code> check</th><td>No code, trust, compatibility, <code translate="no">requires</code> (dependencies load first)</td></tr>
+<tr><th scope="row"><code translate="no">load_plugin</code> check</th><td>No code, readable pin and trust files, pin, trust, compatibility, <code translate="no">requires</code> (dependencies load first)</td></tr>
 <tr><th scope="row">Activate</th><td><code translate="no">ProgramContext(name, root, options)</code>, owner <code translate="no">plugin:&lt;name&gt;</code>; manifest keys become effects. Any exception: <code translate="no">ctx.dispose()</code>, error kept on the plugin</td></tr>
 <tr><th scope="row">After load</th><td>Emit <code translate="no">plugin.enable</code>, broadcast <code translate="no">plugins:changed</code></td></tr>
 <tr><th scope="row"><code translate="no">unload_plugin</code></th><td>Emit <code translate="no">plugin.disable</code>, then <code translate="no">ctx.dispose()</code></td></tr>
@@ -34,6 +34,8 @@
 <tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">ctx.command(name, prompt, description)</code></td><td><code translate="no">contrib["_commands"]</code>, read by the commands registry adapter</td><td>Cleared with the contributions</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td><code translate="no">ctx.gate</code>, <code translate="no">ctx.on</code> with a shell gate or notifier</td><td><code translate="no">EventBus.subscribe_gate</code>, <code translate="no">subscribe</code></td><td>The subscription's disposer</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td><code translate="no">ctx.mcp_server(name, config)</code></td><td><code translate="no">add_server</code> as <code translate="no">&lt;plugin&gt;_&lt;name&gt;</code> on the host loop; never in <code translate="no">mcp_servers.json</code></td><td><code translate="no">remove_server</code></td></tr>
+<tr><th scope="row"><code translate="no">lspServers</code></th><td><code translate="no">ctx.lsp_server(language, config)</code></td><td><code translate="no">host/lsp</code> server specs</td><td>Unregister the spec</td></tr>
+<tr><th scope="row"><code translate="no">outputStyles</code></th><td><code translate="no">ctx.output_style(name, text)</code></td><td><code translate="no">state/output_style.py</code> plugin styles</td><td>Unregister the style</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td><code translate="no">ctx.provider_root(dir)</code></td><td><code translate="no">models/providers/catalog/plugin_directories.py</code>, behind <code translate="no">provider.json</code> lookups. Shipped directories win a clash</td><td>Remove the root</td></tr>
 <tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">manager.create</code> as <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code> when missing</td><td>Agent registry</td><td>None: deleting an agent deletes its sessions</td></tr>
 </tbody>
@@ -60,8 +62,8 @@
 <tr><th scope="row">Substitution</th><td><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> is the plugin directory; <code translate="no">matcher</code> is a regular expression over the event's <code translate="no">tool</code></td></tr>
 <tr><th scope="row">Execution (<code translate="no">runtime/events/shell_hooks.py</code>)</th><td>Event as JSON on stdin. On a gate event, exit 2 denies with stderr as the reason; any other exit allows. The time limit ends the shell, on Windows its whole process tree. Credentials are removed from the environment. <code translate="no">verified</code> runs in the OS sandbox where there is one, otherwise in the host shell; <code translate="no">community</code> runs only in the sandbox</td></tr>
 <tr><th scope="row"><code translate="no">community</code> without a sandbox</th><td>On Windows, unless <code translate="no">sandbox.unavailable_policy</code> is <code translate="no">refuse</code>, <code translate="no">hooks.mount</code> leaves the hook out and the loaded plugin's <code translate="no">error</code> says why. Elsewhere the hook is mounted and a gate denies</td></tr>
-<tr><th scope="row">Other types (<code translate="no">runtime/events/hook_handlers.py</code>)</th><td><code translate="no">type: "http"</code> posts the event to <code translate="no">url</code>; a block decision or 403 denies. <code translate="no">type: "prompt"</code> has the background model answer <code translate="no">{ok, reason}</code> on gate events. Both fail open, as Claude Code's do</td></tr>
-<tr><th scope="row">Skipped</th><td>Unknown events, non-command hook types, transform events</td></tr>
+<tr><th scope="row">Other types (<code translate="no">runtime/events/hook_handlers.py</code>)</th><td><code translate="no">type: "http"</code> posts the event to <code translate="no">url</code>; a block decision or 403 denies. <code translate="no">type: "prompt"</code> has the background model answer <code translate="no">{ok, reason}</code> on gate events. <code translate="no">type: "agent"</code> has a read-only sub-agent answer it. All fail open, as Claude Code's do, unless the entry has <code translate="no">fail_closed</code></td></tr>
+<tr><th scope="row">Skipped</th><td>Unknown events, unknown hook types, transform events, <code translate="no">prompt</code> on notify events</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -86,4 +88,4 @@
 </table>
 
 <h2 id="status">Implementation status</h2>
-<p>Implemented as described, except: auto-discovery of Claude Code's default directories (<code translate="no">commands/</code>, <code translate="no">agents/</code>, <code translate="no">skills/</code>, <code translate="no">hooks/hooks.json</code>) when the manifest omits them; Claude Code's <code translate="no">prompt</code> hook type; <code translate="no">lspServers</code> and <code translate="no">outputStyles</code>, parsed and ignored.</p>
+<p>Implemented as described.</p>

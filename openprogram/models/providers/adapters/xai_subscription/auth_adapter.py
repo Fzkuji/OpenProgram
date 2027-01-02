@@ -3,7 +3,8 @@
 Uses the official public Grok CLI client (same id the Grok Build CLI
 stores under ``auth.x.ai::<client>``). Browser PKCE against
 ``https://auth.x.ai``; the access token is a bearer for
-``https://api.x.ai/v1`` chat completions.
+``https://cli-chat-proxy.grok.com/v1`` (see ``headers.py``), not for
+``https://api.x.ai/v1``.
 
 xAI quirks (verified against the official CLI):
 

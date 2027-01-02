@@ -23,7 +23,7 @@ function fixture(t, metrics = {}) {
     read:()=>page,subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
     load:(direction)=>new Promise((resolve,reject)=>{requests.push({resolve,reject,direction});}),
   });
-  const frame=()=>{const callbacks=[...frames.values()];frames.clear();callbacks.forEach(fn=>fn());};
+  const frame=()=>{const callbacks=[...frames.values()];frames.clear();callbacks.forEach(fn=>fn());t.mock.timers.tick(0);};
   const settle=async(patch={},reject=false)=>{update(patch); const req=requests.at(-1); if(reject)req.reject(new Error('offline'));else req.resolve(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();};
   t.after(()=>{stop();t.mock.timers.reset();for(const[key,desc]of old){if(desc)Object.defineProperty(globalThis,key,desc);else delete globalThis[key];}});
   return {area,doc,frame,requests,settle,update,stop,listeners,resize:()=>resize?.()};
@@ -208,4 +208,60 @@ test('skips scroll & resize layout reads during railsMoving()/canvasPanesMoving(
  setCanvasAnimating(false);
  f.frame();
  assert.ok(reads > 0, 'flushes cleanly after canvas motion settles');
+});
+
+test('skips eager and scroll/resize layout reads when page has no before/after cursors or pane is hidden', t => {
+ t.mock.timers.enable({ apis: ['setTimeout'] });
+ const old = new Map();
+ const put = (key, value) => { old.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { value, configurable: true, writable: true }); };
+ const frames = new Map(); let frameId = 0;
+ const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+ put('document', doc); put('window', new EventTarget());
+ put('requestAnimationFrame', fn => { frames.set(++frameId, fn); return frameId; });
+ put('cancelAnimationFrame', id => frames.delete(id));
+ let resizeCb;
+ put('ResizeObserver', class { constructor(fn) { resizeCb = fn; } observe() {} disconnect() { resizeCb = null; } });
+ let reads = 0;
+ let top = 100;
+ const hiddenPane = { style: { contentVisibility: '' }, parentElement: null };
+ const area = Object.assign(new EventTarget(), {
+  isConnected: true,
+  parentElement: hiddenPane,
+  closest: () => null,
+ });
+ Object.defineProperties(area, {
+  scrollTop: { configurable: true, get() { reads += 1; return top; }, set(v) { top = v; } },
+  scrollHeight: { configurable: true, get() { reads += 1; return 4000; } },
+  clientHeight: { configurable: true, get() { reads += 1; return 500; } },
+ });
+ let page = { before: null, after: null, head_id: 'head', generation: 1, loading: false, error: false };
+ const listeners = new Set(); const requests = [];
+ const stop = startHistoryAutoload(area, {
+  read: () => page, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+  load: (direction) => new Promise((resolve) => { requests.push(direction); resolve(); }),
+ });
+ const frame = () => { const cbs = [...frames.values()]; frames.clear(); cbs.forEach(fn => fn()); t.mock.timers.tick(0); };
+ t.after(() => { stop(); t.mock.timers.reset(); for (const [k, d] of old) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; } });
+
+ // 1. No before/after cursor: 0 layout reads on init, scroll, and resize!
+ assert.equal(reads, 0, 'init with no before/after cursors reads 0 layout metrics');
+ area.dispatchEvent(new Event('scroll'));
+ frame();
+ resizeCb?.([{ target: area, contentRect: { width: 800, height: 500 } }]);
+ assert.equal(reads, 0, 'scroll & resize with no before/after cursors read 0 layout metrics');
+
+ // 2. Hidden .center-pane-chat or 0px ResizeObserver entry: 0 layout reads even when before cursor exists!
+ page = { ...page, before: 'older' };
+ hiddenPane.style.contentVisibility = 'hidden';
+ for (const fn of listeners) fn();
+ frame();
+ resizeCb?.([{ target: area, contentRect: { width: 800, height: 0 } }]);
+ assert.equal(reads, 0, 'hidden pane reads 0 layout metrics even with older cursor');
+
+ // 3. Un-hiding and scrolling wakes cleanly and loads older history!
+ hiddenPane.style.contentVisibility = '';
+ area.dispatchEvent(new Event('scroll'));
+ frame();
+ assert.ok(reads > 0, 'visible pane with cursor checks cleanly');
+ assert.deepEqual(requests, ['older']);
 });

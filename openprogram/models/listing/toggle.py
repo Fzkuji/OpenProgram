@@ -52,8 +52,10 @@ def toggle_model(provider_id: str, model_id: str, enabled: bool) -> dict[str, An
 
         def toggle(cfg: dict[str, Any]) -> None:
             pcfg = cfg.setdefault(provider_id, {})
+            from openprogram.models.providers.catalog.remote_port import is_remote
             from openprogram.models.providers.catalog.subscription_catalog import SUBSCRIPTION_PROVIDERS
 
+            remote = is_remote(pcfg)
             # Retire this model from legacy state too, so startup migration
             # cannot restore a selection the user explicitly removed.
             if not enabled and "enabled_models" in pcfg:
@@ -62,6 +64,7 @@ def toggle_model(provider_id: str, model_id: str, enabled: bool) -> dict[str, An
                 ]
 
             disabled_models = set(pcfg.get("disabled_models") or [])
+            remote_enabled = set(pcfg.get("remote_enabled_models") or [])
             existing = next(
                 (
                     row
@@ -72,16 +75,20 @@ def toggle_model(provider_id: str, model_id: str, enabled: bool) -> dict[str, An
             )
             if enabled:
                 disabled_models.discard(model_id)
+                if remote:
+                    remote_enabled.add(model_id)
                 if existing is not None:
                     existing.pop("enabled", None)
                 elif spec is not None:
                     _upsert_spec_row(pcfg, spec)
             else:
-                if provider_id in SUBSCRIPTION_PROVIDERS:
+                if provider_id in SUBSCRIPTION_PROVIDERS or remote:
                     disabled_models.add(model_id)
+                if remote:
+                    remote_enabled.discard(model_id)
                 keep = existing is not None and (
                     existing.get("source") == "manual"
-                    or pcfg.get("source") == "custom"
+                    or (pcfg.get("source") == "custom" and not remote)
                 )
                 if keep:
                     existing["enabled"] = False
@@ -91,6 +98,10 @@ def toggle_model(provider_id: str, model_id: str, enabled: bool) -> dict[str, An
                 pcfg["disabled_models"] = sorted(disabled_models)
             else:
                 pcfg.pop("disabled_models", None)
+            if remote_enabled:
+                pcfg["remote_enabled_models"] = sorted(remote_enabled)
+            else:
+                pcfg.pop("remote_enabled_models", None)
 
         _update_providers_cfg(toggle)
     return {"provider": provider_id, "model": model_id, "enabled": bool(enabled)}

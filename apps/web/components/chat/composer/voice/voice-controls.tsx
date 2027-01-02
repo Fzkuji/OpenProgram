@@ -81,7 +81,7 @@ export function VoiceStrip({ state, levels, sending = false, modelProgress = nul
   if (state === "idle") return null;
   if (state === "finishing") {
     return (
-      <div className={styles.strip} role="status">
+      <div className={styles.strip} role="status" data-voice-strip="">
         <span className={styles.finishing}>
           {modelProgress !== null
             ? text(`Downloading ${Math.round(modelProgress * 100)}%`, `正在下载 ${Math.round(modelProgress * 100)}%`)
@@ -91,7 +91,7 @@ export function VoiceStrip({ state, levels, sending = false, modelProgress = nul
     );
   }
   return (
-    <div className={styles.strip} role="status" aria-label={text("Listening", "正在听")}>
+    <div className={styles.strip} role="status" data-voice-strip="" aria-label={text("Listening", "正在听")}>
       {levels.map((sample, index) =>
         sample.speaking ? (
           <i

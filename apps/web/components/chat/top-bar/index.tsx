@@ -90,7 +90,7 @@ function fmtAgentLabel(
  *  resolved to when one did, its display name, the provider whose mark it
  *  shows, a mark when that provider needs action, and the harness it runs
  *  in. Shared by the chip and the phone's settings sheet. */
-export function useChatModel(provider: string | undefined, model: string | undefined, harnessOpen = false) {
+export function useChatModel(rawProvider: string | undefined, rawModel: string | undefined, harnessOpen = false) {
   const { text } = useTranslation();
   const { sessionId, chatKey } = useBoundChat();
   const thinkingKey = sessionId || (chatKey && chatKey !== "__new__" ? chatKey : "");
@@ -98,10 +98,8 @@ export function useChatModel(provider: string | undefined, model: string | undef
     ? state.composerSettingsBySession[thinkingKey]?.thinking : "") || "");
   const invocation = useSessionStore((state) => chatKey
     ? state.composerSettingsBySession[chatKey]?.agentInvocation : undefined);
-  if (invocation?.resolvedModel) {
-    provider = invocation.resolvedModel.provider;
-    model = invocation.resolvedModel.id;
-  }
+  const provider = invocation?.resolvedModel?.provider ?? rawProvider;
+  const model = invocation?.resolvedModel?.id ?? rawModel;
   // Enabled-models list (shared cache with the AgentSelector dropdown —
   // same PICKER_QUERY_KEY, so the menu adds no extra fetch) → id-to-display-name map
   // so the chip shows "GPT-5.5" instead of "openai-codex:gpt-5.5". Keyed
@@ -140,7 +138,13 @@ export function useChatModel(provider: string | undefined, model: string | undef
   // or an OpenProgram model run through it, which shows as that model.
   const harness = useHarness(harnessOpen);
   const routed = harness.harness ? gatewayModel(model) : null;
-  const markProvider = routed?.provider ?? (harness.harness ? listedModelProvider(harness.entry, model, provider) : provider);
+  const activeRemote = !harness.harness && provider && model
+    ? enabledModels?.find((m) => m.remoteOpenProgram && m.provider === provider && m.id === model)
+    : undefined;
+  const markProvider = routed?.provider
+    ?? (harness.harness
+      ? listedModelProvider(harness.entry, model, provider)
+      : activeRemote?.remoteProvider || provider);
   const antigravityModel = harness.harness === "antigravity" && !routed
     ? listedModel(harness.entry, model)
     : undefined;
@@ -152,7 +156,7 @@ export function useChatModel(provider: string | undefined, model: string | undef
     ? (antigravityVariant
         ? (antigravityVariant.default ? text("App default", "沿用 App 设置") : antigravityVariant.label)
         : antigravityEffort ? antigravityEffortLabel(antigravityEffort) : "")
-    : "";
+    : activeRemote?.remoteMachine ?? "";
   const harnessLabel = harness.harness && !routed
     // Antigravity splits base label and effort/variant detail onto the same chip.
     ? (antigravityModel?.label ?? listedModelLabel(harness.entry, model) ?? (model ?? "").replace(/^[^:/]+:/, ""))

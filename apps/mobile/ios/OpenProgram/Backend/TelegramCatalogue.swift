@@ -235,10 +235,23 @@ final class TelegramCatalogue {
         self.adding = true
         self.computerNames = Self.displayNames(shown.map(\.computer))
         for world in self.worlds where !shown.contains(where: { $0.computer.id == world.computer.id }) {
+            let removedId = world.computer.id
+            let droppedDraftKeys = self.draftTurnChoices.filter { $0.value.computerId == removedId }.map(\.key)
             world.end()
             self.worlds.removeAll(where: { $0 === world })
+            self.draftTurnChoices = self.draftTurnChoices.filter { $0.value.computerId != removedId }
             self.agentsChanged()
             self.projectsChanged()
+            for key in droppedDraftKeys {
+                if let openRow = self.openedRows[key] {
+                    self.refreshDraftGlance(for: openRow)
+                } else {
+                    TelegramGlance.sayDraft(key, nil)
+                }
+            }
+            for row in self.openedRows.values {
+                self.refreshDraftGlance(for: row)
+            }
         }
         TelegramKept.drop(except: Set(shown.map(\.computer.id)))
         for item in shown {
@@ -247,6 +260,9 @@ final class TelegramCatalogue {
                 world.computer = item.computer
                 // It may have another name now.
                 self.projectsChanged()
+                if self.worlds.count > 1 {
+                    self.agentsChanged()
+                }
             }
         }
         self.adding = false
@@ -404,6 +420,11 @@ final class TelegramCatalogue {
             }
         }
         return forums[world.computer.id] ?? [:]
+    }
+
+    /// This phone's custom name changed: re-sign its device card and notify connected computers.
+    func phoneRenamed() {
+        self.devices.phoneNameChanged()
     }
 
     /// A computer's projects changed: the rows they are in follow.
@@ -616,7 +637,15 @@ final class TelegramCatalogue {
     }
 
     func agentsChanged() {
-        TelegramAgentSnapshots.update(self.agents)
+        let all = self.agents
+        TelegramAgentSnapshots.update(all)
+        if self.ready && !all.isEmpty {
+            let nowSec = Int32(Date().timeIntervalSince1970)
+            let statusUpdates: [Api.Update] = all.map { agent in
+                return .updateUserStatus(.init(userId: agent.user, status: .userStatusEmpty))
+            }
+            self.changed?(.updates(.init(updates: statusUpdates, users: self.users, chats: [], date: nowSec, seq: 0)))
+        }
         self.remark()
     }
 
@@ -634,9 +663,12 @@ final class TelegramCatalogue {
     /// By the row it is begun in (a forum, or the chat with an agent): the
     /// computer the person wrote on last, or chose.
     private(set) var chosen: [String: String] = TelegramCatalogue.keptChoices()
+    /// Pending turn choices made on a New Chat tab before the first message creates the chat.
+    private var draftTurnChoices: [String: (computerId: String, choices: [TelegramChoice])] = [:]
     /// What a row the person has open goes by meanwhile. It does not change
     /// by itself, also not as computers fall asleep and wake up.
     private var opened: [String: String] = [:]
+    private var openedRows: [String: Row] = [:]
 
     private static var choicesFile: URL? {
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("telegram-choices.json")
@@ -688,11 +720,94 @@ final class TelegramCatalogue {
             return
         }
         self.chosen[named.key] = computer
+        if self.draftTurnChoices[named.key]?.computerId != computer {
+            self.draftTurnChoices.removeValue(forKey: named.key)
+        }
         if let url = Self.choicesFile, let data = try? JSONEncoder().encode(self.chosen) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
+        self.ensureDraftSettings(for: named)
         self.remark()
+    }
+
+    // MARK: New-chat draft turn choices
+
+    func draftChoices(for row: Row) -> [TelegramChoice] {
+        guard let home = self.home(of: row),
+              let held = self.draftTurnChoices[row.key],
+              held.computerId == home.world.computer.id else {
+            return []
+        }
+        return held.choices
+    }
+
+    func draftState(for row: Row) -> (world: TelegramWorld, settings: TelegramWorld.Chat.ChatSettings, agentId: String)? {
+        guard let home = self.home(of: row) else {
+            return nil
+        }
+        var agent = ""
+        if case let .agent(user) = row {
+            agent = home.world.agent(user: user)?.id ?? ""
+        }
+        let choices = self.draftChoices(for: row)
+        let effective = TelegramChoice.Settings.apply(choices, to: home.world.defaultSettings, agent: &agent)
+        return (home.world, effective, agent)
+    }
+
+    func chooseDraft(_ choice: TelegramChoice, for row: Row) {
+        guard let home = self.home(of: row) else {
+            return
+        }
+        let computerId = home.world.computer.id
+        var choices = self.draftChoices(for: row)
+        choices.removeAll { $0.kind == choice.kind }
+        choices.append(choice)
+        self.draftTurnChoices[row.key] = (computerId: computerId, choices: choices)
+        self.refreshDraftGlance(for: row)
+    }
+
+    func takeDraftChoices(for row: Row, on computerId: String) -> [TelegramChoice] {
+        guard let held = self.draftTurnChoices.removeValue(forKey: row.key) else {
+            return []
+        }
+        self.refreshDraftGlance(for: row)
+        return held.computerId == computerId ? held.choices : []
+    }
+
+    func refreshDraftGlance(for row: Row) {
+        if let state = self.draftState(for: row) {
+            TelegramGlance.sayDraft(row.key, state.settings)
+        } else {
+            TelegramGlance.sayDraft(row.key, nil)
+        }
+    }
+
+    func hasOpenDraft(for world: TelegramWorld) -> Bool {
+        return self.openedRows.values.contains { self.home(of: $0)?.world === world }
+    }
+
+    func refreshDraftGlances(for world: TelegramWorld) {
+        var rows = Set(self.openedRows.values)
+        for project in self.projects {
+            rows.insert(.forum(project.channel))
+        }
+        for agent in self.agents {
+            rows.insert(.agent(agent.user))
+        }
+        for row in rows where self.home(of: row)?.world === world {
+            self.refreshDraftGlance(for: row)
+        }
+    }
+
+    func ensureDraftSettings(for row: Row) {
+        self.refreshDraftGlance(for: row)
+        guard let home = self.home(of: row) else {
+            return
+        }
+        home.world.readDefaultSettings { [weak self] in
+            self?.refreshDraftGlance(for: row)
+        }
     }
 
     /// The person opened a row or a chat of it, or left it.
@@ -707,14 +822,22 @@ final class TelegramCatalogue {
         if visible {
             if let chat {
                 self.seen?(chat, named)
+                if !chat.local && chat.settings.model.isEmpty && chat.world.isHere {
+                    chat.world.readSettings(of: chat, changed: {})
+                }
             }
             chat?.world.connection.wanted()
-            if chat == nil, self.opened[named.key] == nil, let home = self.home(of: named) {
-                self.opened[named.key] = home.world.computer.id
-                home.world.connection.wanted()
+            if chat == nil {
+                self.openedRows[named.key] = named
+                if self.opened[named.key] == nil, let home = self.home(of: named) {
+                    self.opened[named.key] = home.world.computer.id
+                    home.world.connection.wanted()
+                }
+                self.ensureDraftSettings(for: named)
             }
         } else {
             self.opened[named.key] = nil
+            self.openedRows[named.key] = nil
             chat?.world.leftChat()
         }
     }

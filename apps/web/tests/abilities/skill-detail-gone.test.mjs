@@ -230,3 +230,14 @@ test("a skill the check found something in says what, with the file and line", a
   assert.doesNotMatch(note, /differs from the version/);
   await view.unmount();
 });
+
+test("a skill held because its trust cannot be read says so", async () => {
+  forgetKept();
+  const detail = { name: "demo/held", description: "", source: "registry", enabled: true, trusted: false, held: [], sha256: "a1",
+    problem: "/state/extension-pins.json cannot be read.", text: "x", body: "x", resources: [], category: "", optional: false };
+  globalThis.fetch = async (url) => url.endsWith("/invoke-trace") ? answer(200, []) : answer(200, detail);
+  const view = await render(createElement(SkillDetailPage, { name: "demo/held" }));
+  await flush(view);
+  assert.ok(view.container.textContent.includes(detail.problem));
+  await view.unmount();
+});

@@ -366,9 +366,12 @@
 .linksRoom { height: calc(29px + var(--links) * (var(--ui-list-h) + 1px)); pointer-events: none; }
 
 /* A pinned program's ⋯, its right edge 4px in from the row's; where the row
-   is its icon alone, it is not there. */
+   is its icon alone, it is not there. Avoid toggling inherited `visibility` on
+   Frame 0 of `.collapsed` so Blink does not restyle descendants mid-toggle;
+   fade opacity on `.collapsed` and apply `visibility: hidden` once settled. */
 .programMenu { right: calc(var(--ui-list-action-inset) - 9px); }
-:is(.navLine, :global(.sidebar.collapsed)) .programMenu { visibility: hidden; }
+.navLine .programMenu, :global(.sidebar[data-rail-closed]) .programMenu { visibility: hidden; }
+:global(.sidebar.collapsed) .programMenu { opacity: 0; }
 
 /* A count on an icon's corner, where the row is its icon alone. It stands as
    far in as the row's own round corner is deep, which would cut it off. */
@@ -419,7 +422,8 @@
   transition: opacity var(--rail-fade-duration, 150ms) var(--rail-move-easing, ease);
   pointer-events: none;
 }
-:global(.sidebar.collapsed) .railSummary { opacity: 1; pointer-events: auto; }
+:global(.sidebar.collapsed) .railSummary { opacity: 1; }
+:global(.sidebar[data-rail-closed]) .railSummary { pointer-events: auto; }
 
 /* A project's chats as squares, coloured like a row's own mark. As many in a line as fit, shared out over the whole of it: both ends stand
    under the ends of the project's own line. */

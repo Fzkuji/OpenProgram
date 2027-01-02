@@ -64,9 +64,9 @@ def run_model_section() -> int:
     if not enabled:
         print(tr("No enabled models yet. Enable a provider in "
                  "`openprogram providers setup`, then rerun "
-                 "`openprogram config model`.",
+                 "`openprogram setup model`.",
                  "还没有启用的模型。请先用 `openprogram providers setup` 启用一个服务商，"
-                 "再运行 `openprogram config model`。"))
+                 "再运行 `openprogram setup model`。"))
         return 1
 
     last = read_last_used_model()

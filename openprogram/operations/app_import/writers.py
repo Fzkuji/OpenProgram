@@ -492,6 +492,8 @@ class Plugins(Copies):
         if place.exists() and not replace:
             raise NotImported("plugin_taken", f"another plugin named {target} is installed; uninstall it first",
                               f"已安装另一个名为 {target} 的插件，请先卸载它", name=target)
+        if problem := trust.problem():
+            raise OSError(problem)
         staged = Path(make_staging_directory(place.parent.parent, ".plugin-import-"))
         try:
             plugin_packages.copy_into(item.payload["folder"], staged / "plugin", item.payload["manifest"])
@@ -509,7 +511,7 @@ class Plugins(Copies):
         digest = compute_directory_sha256(place)
         get_extension_supply_chain_store().record_pin("plugin", target, digest, source="import")
         # One that ran its hooks in the other app was trusted there, and is chosen by name here.
-        trusted = target not in trust._load()
+        trusted = target not in trust.known()
         if trusted:
             trust.set_trust(target, "verified" if item.payload["enabled"] else "community")
         options = plugin_paths.options_dir() / f"{target}.json"
@@ -532,6 +534,8 @@ class Plugins(Copies):
             return GONE
         if compute_directory_sha256(place) != undo["after"] or (place / ".git").exists():
             return KEPT
+        if problem := trust.problem():
+            raise OSError(problem)
         was_on = name in loader._load_enabled()
         _unload(name)
         remove_tree(place)

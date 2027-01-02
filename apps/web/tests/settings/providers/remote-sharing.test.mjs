@@ -188,3 +188,13 @@ test("switching providers drops address drafts and ignores late writes from the 
   assert.equal(button(view.container, "Skills").getAttribute("aria-checked"), "false");
   assert.equal(button(view.container, "Remove backup address " + status.addresses[1]), undefined);
 });
+
+test("model scope selector switches between Local only, Smart, and All", async (t) => {
+  const { view, calls } = await mount(t, studio, statefulRoutes({ ...status, model_scope: "smart" }));
+  const localBtn = button(view.container, "Local only");
+  const allBtn = button(view.container, "All");
+  assert.ok(localBtn && allBtn);
+  await click(view, "Local only");
+  await click(view, "All");
+  assert.deepEqual(puts(calls), [{ model_scope: "local" }, { model_scope: "all" }]);
+});

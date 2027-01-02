@@ -14,6 +14,7 @@
 </table>
 <p>写入器等待模型响应时，用户可以继续发消息。同一会话的写入任务按顺序执行。队列已满或 Worker 重启时，空闲监视器可从会话存储中找回待处理消息。</p>
 <p>默认批次目标为 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000 或 32,000），上下文压缩后的积压按 32,000 token 分批。在 <code translate="no">auto</code> 和 <code translate="no">tokens</code> 模式下，若检查时非寒暄批次的最新消息已闲置满 <code translate="no">memory.writer.idle_minutes</code>（默认 20 分钟），未达到阈值也可处理。</p>
+<p>在 <code translate="no">auto</code> 模式下，未满 <code translate="no">memory.writer.trigger_turns</code> 时，每轮从分支末尾向前读到最近一条已写入的消息，token 足够就停止；足够时才进入写入流程。</p>
 <p class="note">写入器通过 <code translate="no">get_branch</code> 读取符合条件的用户消息和助手回复，跳过空消息、工具调用与结果、自动触发的轮次，包括使用所有者权限的提醒。写入导入的消息需要开启 <code translate="no">memory.writer.imported_sessions</code>，默认关闭。</p>
 
 <h2 id="steps">写入五步</h2>

@@ -7,10 +7,11 @@
  * - Subagents: label + status, clicking opens its row in the conversation.
  * - Sources: files read + URLs from web_search/fetch, deduplicated.
  */
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { ExternalLink, FileCode2, FileText, GitBranch, Globe, RefreshCw } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { useSessionStore } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -21,6 +22,8 @@ import {
   mergeLiveSessionArtifacts,
   resolveOverviewFileTarget,
   safeHttpUrl,
+  type OverviewOutput,
+  type OverviewSource,
   type OverviewSubagent,
   type SessionArtifacts,
 } from "@/lib/chat/session-overview";
@@ -34,6 +37,8 @@ import { Button } from "@/components/ui/button";
 import { Turning } from "@/components/ui/spinner";
 import { HoverTip } from "@/components/ui/tooltip";
 import { SidebarNotice } from "../sidebar-notice";
+import { useRailPanelActivity } from "../use-deferred-rail-active";
+import styles from "./session-overview-panel.module.css";
 
 const NO_ROWS: Record<string, ChatMsg> = {};
 const NO_ORDER: string[] = [];
@@ -64,7 +69,156 @@ function statusLabel(status: string, text: (en: string, zh: string) => string): 
   }
 }
 
-export function SessionOverviewPanel({
+type ProjectRef = { id: string; path: string } | null;
+
+const ROW_BASE_CLASS = cn(styles.row, "ui-list-item w-full text-left");
+const FILE_ROW_CLASS = cn(ROW_BASE_CLASS, "disabled:cursor-default disabled:opacity-60");
+const URL_ROW_CLASS = cn(ROW_BASE_CLASS, "no-underline");
+
+// Memoized section lists keep collapsing one section or refreshing loading state
+// from re-rendering hundreds of unchanged rows. Row tooltips delegate to the
+// app-wide singleton ControlTips via `data-tip` instead of mounting one Radix
+// HoverTip + Slot + 6 hooks per row.
+const OverviewOutputsList = memo(function OverviewOutputsList({
+  items,
+  effectiveProject,
+  onOpenFile,
+  emptyLabel,
+}: {
+  items: readonly OverviewOutput[];
+  effectiveProject: ProjectRef;
+  onOpenFile: (rawPath: string) => void;
+  emptyLabel: string;
+}) {
+  if (items.length === 0) {
+    return <p className="px-2 py-1.5 text-fs-xs text-text-muted">{emptyLabel}</p>;
+  }
+  return (
+    <div className={cn("flex flex-col gap-px", styles.sectionList)}>
+      {items.map((item) => {
+        const target = resolveOverviewFileTarget(item.path, effectiveProject);
+        return (
+          <button
+            key={item.path}
+            type="button"
+            disabled={!target}
+            data-tip={item.path}
+            onClick={() => onOpenFile(item.path)}
+            className={FILE_ROW_CLASS}
+          >
+            <FileCode2 size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
+              {item.name}
+            </span>
+            <span className="shrink-0 text-fs-xs text-text-muted">
+              {item.tool}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+});
+
+const OverviewSubagentsList = memo(function OverviewSubagentsList({
+  items,
+  onFocusSubagent,
+  text,
+  emptyLabel,
+}: {
+  items: readonly OverviewSubagent[];
+  onFocusSubagent: (item: OverviewSubagent, event: MouseEvent) => void;
+  text: (en: string, zh: string) => string;
+  emptyLabel: string;
+}) {
+  if (items.length === 0) {
+    return <p className="px-2 py-1.5 text-fs-xs text-text-muted">{emptyLabel}</p>;
+  }
+  return (
+    <div className={cn("flex flex-col gap-px", styles.sectionList)}>
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          data-tip={item.label}
+          onClick={(event) => onFocusSubagent(item, event)}
+          className={ROW_BASE_CLASS}
+        >
+          <GitBranch size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
+            {item.label}
+          </span>
+          <Badge variant={statusVariant(item.status)} dot>
+            {statusLabel(item.status, text)}
+          </Badge>
+        </button>
+      ))}
+    </div>
+  );
+});
+
+const OverviewSourcesList = memo(function OverviewSourcesList({
+  items,
+  effectiveProject,
+  onOpenFile,
+  emptyLabel,
+}: {
+  items: readonly OverviewSource[];
+  effectiveProject: ProjectRef;
+  onOpenFile: (rawPath: string) => void;
+  emptyLabel: string;
+}) {
+  if (items.length === 0) {
+    return <p className="px-2 py-1.5 text-fs-xs text-text-muted">{emptyLabel}</p>;
+  }
+  return (
+    <div className={cn("flex flex-col gap-px", styles.sectionList)}>
+      {items.map((item) => {
+        if (item.kind === "url") {
+          const url = safeHttpUrl(item.target);
+          if (!url) return null;
+          return (
+            <a
+              key={`url:${url}`}
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tip={url}
+              className={URL_ROW_CLASS}
+            >
+              <Globe size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
+                {item.label}
+              </span>
+              <ExternalLink size={12} className="shrink-0 text-text-muted" aria-hidden="true" />
+            </a>
+          );
+        }
+        const target = resolveOverviewFileTarget(item.target, effectiveProject);
+        return (
+          <button
+            key={`file:${item.target}`}
+            type="button"
+            disabled={!target}
+            data-tip={item.target}
+            onClick={() => onOpenFile(item.target)}
+            className={FILE_ROW_CLASS}
+          >
+            <FileText size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
+              {item.label}
+            </span>
+            <span className="shrink-0 text-fs-xs text-text-muted">
+              {item.tool}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+});
+
+export const SessionOverviewPanel = memo(function SessionOverviewPanel({
   sessionId,
   active,
 }: {
@@ -72,16 +226,18 @@ export function SessionOverviewPanel({
   active: boolean;
 }) {
   const { text } = useTranslation();
-  const currentProject = useCurrentProject(sessionId ? { sessionId, chatKey: sessionId } : undefined);
+  const { live, keepRendered } = useRailPanelActivity(active);
+  const currentProject = useCurrentProject(keepRendered && sessionId ? { sessionId, chatKey: sessionId } : undefined);
   const [snapshot, setSnapshot] = useState<SessionArtifacts | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
-  // Subscribe to live transcript rows only while the panel is visible.
-  const rowMap = useSessionStore((s) => (active && sessionId ? s.rowsByView[sessionId] ?? NO_ROWS : NO_ROWS));
-  const rowOrder = useSessionStore((s) => (active && sessionId ? s.messageOrder[sessionId] ?? NO_ORDER : NO_ORDER));
-  const isRunning = useSessionStore((s) => Boolean(sessionId && s.runningTasks[sessionId]));
+  // Subscribe to live transcript rows only while the panel is visible (and
+  // defer Frame-0 open/tab-switch scans until rail motion settles).
+  const rowMap = useSessionStore((s) => (keepRendered && sessionId ? s.rowsByView[sessionId] ?? NO_ROWS : NO_ROWS));
+  const rowOrder = useSessionStore((s) => (keepRendered && sessionId ? s.messageOrder[sessionId] ?? NO_ORDER : NO_ORDER));
+  const isRunning = useSessionStore((s) => Boolean(live && sessionId && s.runningTasks[sessionId]));
 
   const fetchArtifacts = useCallback(async (signal?: AbortSignal) => {
     if (!sessionId) {
@@ -111,7 +267,7 @@ export function SessionOverviewPanel({
   }, [sessionId]);
 
   useEffect(() => {
-    if (!active || !sessionId) return;
+    if (!live || !sessionId) return;
     const controller = new AbortController();
     void Promise.resolve().then(() => {
       if (!controller.signal.aborted) void fetchArtifacts(controller.signal);
@@ -123,11 +279,11 @@ export function SessionOverviewPanel({
       controller.abort();
       offReconnect();
     };
-  }, [active, sessionId, fetchArtifacts]);
+  }, [live, sessionId, fetchArtifacts]);
 
   // Refresh once a running turn finishes so persisted tool outputs/subagents settle.
   useEffect(() => {
-    if (!active || !sessionId || isRunning) return;
+    if (!live || !sessionId || isRunning) return;
     if (snapshot?.session_id !== sessionId) return;
     let cancelled = false;
     void Promise.resolve().then(() => {
@@ -140,16 +296,18 @@ export function SessionOverviewPanel({
   }, [isRunning]);
 
   const liveRows = useMemo<ChatMsg[]>(() => {
-    if (!active || !sessionId) return [];
+    if (!keepRendered || !sessionId) return [];
     if (rowOrder.length) return rowOrder.map((id) => rowMap[id]).filter(Boolean);
     return Object.values(rowMap);
-  }, [active, sessionId, rowMap, rowOrder]);
+  }, [keepRendered, sessionId, rowMap, rowOrder]);
+  const deferredLiveRows = useDeferredValue(liveRows);
 
   const data = useMemo(() => {
     if (!sessionId) return EMPTY_SESSION_ARTIFACTS;
     const base = snapshot?.session_id === sessionId ? snapshot : null;
-    return mergeLiveSessionArtifacts(base, liveRows);
-  }, [sessionId, snapshot, liveRows]);
+    if (!keepRendered) return base ?? EMPTY_SESSION_ARTIFACTS;
+    return mergeLiveSessionArtifacts(base, deferredLiveRows);
+  }, [sessionId, keepRendered, snapshot, deferredLiveRows]);
 
   const effectiveProject = useMemo(() => {
     if (currentProject?.id && currentProject.path) {
@@ -180,7 +338,12 @@ export function SessionOverviewPanel({
     }, sessionId, event);
   }, [sessionId]);
 
-  const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggle = useCallback((key: string) => {
+    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+  const toggleOutputs = useCallback(() => toggle("outputs"), [toggle]);
+  const toggleSubagents = useCallback(() => toggle("subagents"), [toggle]);
+  const toggleSources = useCallback(() => toggle("sources"), [toggle]);
 
   if (!sessionId) {
     return (
@@ -192,31 +355,30 @@ export function SessionOverviewPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3 pb-1">
-        <span className="text-fs-sm font-medium text-text-secondary">
-          {text("Overview", "概览")}
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          onClick={() => void fetchArtifacts()}
-          disabled={loading}
-          aria-label={text("Refresh overview", "刷新概览")}
-        >
-          <Turning active={loading}>
-            <RefreshCw size={14} aria-hidden="true" />
-          </Turning>
-        </Button>
+      <div className="flex shrink-0 items-center justify-end px-2 pb-1">
+        <HoverTip label={text("Refresh overview", "刷新概览")}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => void fetchArtifacts()}
+            disabled={loading}
+            aria-label={text("Refresh overview", "刷新概览")}
+          >
+            <Turning active={loading}>
+              <RefreshCw size={14} aria-hidden="true" />
+            </Turning>
+          </Button>
+        </HoverTip>
       </div>
 
       {error && (
-        <div role="alert" className="px-3 py-1 text-fs-xs text-accent-orange">
+        <div role="alert" className="px-4 py-1 text-fs-xs text-accent-orange">
           {error}
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 pb-4">
+      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-4", styles.scroller)}>
         {loading && !snapshot && !liveRows.length ? (
           <DelayedLoading loading rows={4} compact className="px-2 py-2" />
         ) : (
@@ -227,38 +389,15 @@ export function SessionOverviewPanel({
                 name={<>{text("Outputs", "输出")} <span className="text-text-muted">{data.outputs.length}</span></>}
                 collapsible
                 collapsed={Boolean(collapsed.outputs)}
-                onToggle={() => toggle("outputs")}
+                onToggle={toggleOutputs}
               />
               <MotionDrawer open={!collapsed.outputs}>
-                {data.outputs.length === 0 ? (
-                  <p className="px-3 py-1.5 text-fs-xs text-text-muted">
-                    {text("No files written or edited yet.", "暂无写入或编辑的文件。")}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-px px-1">
-                    {data.outputs.map((item) => {
-                      const target = resolveOverviewFileTarget(item.path, effectiveProject);
-                      return (
-                        <HoverTip key={item.path} label={item.path}>
-                          <button
-                            type="button"
-                            disabled={!target}
-                            onClick={() => openFile(item.path)}
-                            className="ui-list-item w-full text-left disabled:cursor-default disabled:opacity-60"
-                          >
-                            <FileCode2 size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-                            <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
-                              {item.name}
-                            </span>
-                            <span className="shrink-0 text-fs-xs text-text-muted">
-                              {item.tool}
-                            </span>
-                          </button>
-                        </HoverTip>
-                      );
-                    })}
-                  </div>
-                )}
+                <OverviewOutputsList
+                  items={data.outputs}
+                  effectiveProject={effectiveProject}
+                  onOpenFile={openFile}
+                  emptyLabel={text("No files written or edited yet.", "暂无写入或编辑的文件。")}
+                />
               </MotionDrawer>
             </section>
 
@@ -268,36 +407,15 @@ export function SessionOverviewPanel({
                 name={<>{text("Subagents", "子 Agent")} <span className="text-text-muted">{data.subagents.length}</span></>}
                 collapsible
                 collapsed={Boolean(collapsed.subagents)}
-                onToggle={() => toggle("subagents")}
+                onToggle={toggleSubagents}
               />
               <MotionDrawer open={!collapsed.subagents}>
-                {data.subagents.length === 0 ? (
-                  <p className="px-3 py-1.5 text-fs-xs text-text-muted">
-                    {text("No subagents in this conversation.", "此对话暂无子 Agent。")}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-px px-1">
-                    {data.subagents.map((item) => {
-                      return (
-                        <HoverTip key={item.id} label={item.label}>
-                          <button
-                            type="button"
-                            onClick={(event) => focusSubagent(item, event)}
-                            className="ui-list-item w-full text-left"
-                          >
-                            <GitBranch size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-                            <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
-                              {item.label}
-                            </span>
-                            <Badge variant={statusVariant(item.status)} dot>
-                              {statusLabel(item.status, text)}
-                            </Badge>
-                          </button>
-                        </HoverTip>
-                      );
-                    })}
-                  </div>
-                )}
+                <OverviewSubagentsList
+                  items={data.subagents}
+                  onFocusSubagent={focusSubagent}
+                  text={text}
+                  emptyLabel={text("No subagents in this conversation.", "此对话暂无子 Agent。")}
+                />
               </MotionDrawer>
             </section>
 
@@ -307,58 +425,15 @@ export function SessionOverviewPanel({
                 name={<>{text("Sources", "来源")} <span className="text-text-muted">{data.sources.length}</span></>}
                 collapsible
                 collapsed={Boolean(collapsed.sources)}
-                onToggle={() => toggle("sources")}
+                onToggle={toggleSources}
               />
               <MotionDrawer open={!collapsed.sources}>
-                {data.sources.length === 0 ? (
-                  <p className="px-3 py-1.5 text-fs-xs text-text-muted">
-                    {text("No files read or web URLs yet.", "暂无读取的文件或网页来源。")}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-px px-1">
-                    {data.sources.map((item) => {
-                      if (item.kind === "url") {
-                        const url = safeHttpUrl(item.target);
-                        if (!url) return null;
-                        return (
-                          <HoverTip key={`url:${url}`} label={url}>
-                            <a
-                              href={url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="ui-list-item w-full text-left no-underline"
-                            >
-                              <Globe size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-                              <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
-                                {item.label}
-                              </span>
-                              <ExternalLink size={12} className="shrink-0 text-text-muted" aria-hidden="true" />
-                            </a>
-                          </HoverTip>
-                        );
-                      }
-                      const target = resolveOverviewFileTarget(item.target, effectiveProject);
-                      return (
-                        <HoverTip key={`file:${item.target}`} label={item.target}>
-                          <button
-                            type="button"
-                            disabled={!target}
-                            onClick={() => openFile(item.target)}
-                            className="ui-list-item w-full text-left disabled:cursor-default disabled:opacity-60"
-                          >
-                            <FileText size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-                            <span className="min-w-0 flex-1 truncate text-fs-sm text-text-primary">
-                              {item.label}
-                            </span>
-                            <span className="shrink-0 text-fs-xs text-text-muted">
-                              {item.tool}
-                            </span>
-                          </button>
-                        </HoverTip>
-                      );
-                    })}
-                  </div>
-                )}
+                <OverviewSourcesList
+                  items={data.sources}
+                  effectiveProject={effectiveProject}
+                  onOpenFile={openFile}
+                  emptyLabel={text("No files read or web URLs yet.", "暂无读取的文件或网页来源。")}
+                />
               </MotionDrawer>
             </section>
           </>
@@ -366,4 +441,4 @@ export function SessionOverviewPanel({
       </div>
     </div>
   );
-}
+});

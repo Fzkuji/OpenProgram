@@ -196,7 +196,7 @@ def register(app):
             from openprogram.extensions.plugins.manifest import PluginContainsCode
             # "trust" is what the owner's answer settles; other refusals stay after it.
             code = ("contains_code" if isinstance(e, PluginContainsCode)
-                    else "trust" if trust.get_trust(name) == "untrusted" else "refused")
+                    else "trust" if trust.get_trust(name) == "untrusted" and not trust.problem() else "refused")
             return JSONResponse(content={"error": said(e), "code": code}, status_code=403)
         except Exception as e:
             return JSONResponse(content={"error": str(e)}, status_code=500)
@@ -232,7 +232,7 @@ def register(app):
         mf = p.manifest
         checks.append({"name": "manifest", "ok": True, "detail": mf.manifest_form})
         checks.append({"name": "declarative", "ok": not mf.code,
-                       "detail": mfmod.code_refusal(mf) or "skills, commands, agents, hooks, MCP servers, providers"})
+                       "detail": mfmod.code_refusal(mf) or ", ".join(mfmod.DECLARATIVE_KEYS)})
         ok, reason = mfmod.check_compatibility(mf.compatibility, "0.1.0")
         checks.append({"name": "compatibility", "ok": ok, "detail": reason})
         # 入口文件存在性
@@ -287,4 +287,6 @@ def register(app):
             trust.set_trust(name, level)
         except ValueError as e:
             return JSONResponse(content={"error": str(e)}, status_code=400)
+        except OSError as e:
+            return JSONResponse(content={"error": said(e)}, status_code=503)
         return JSONResponse(content={"ok": True, "level": level})

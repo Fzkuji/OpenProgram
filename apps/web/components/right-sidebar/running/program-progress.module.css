@@ -4,12 +4,12 @@
 .withNote { display: flex; align-items: center; gap: 8px; }
 .withNote .bar { flex: 1; min-width: 0; }
 .note { flex: none; color: var(--text-muted); font-size: var(--fs-2xs); line-height: 1; }
-.fill { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: inherit; background: var(--accent-blue); transition: width .6s var(--ease-standard); }
+.fill { position: absolute; inset: 0; width: 100%; border-radius: inherit; background: var(--accent-blue); transform-origin: left center; transform: scaleX(0); transition: transform .6s var(--ease-standard); }
 .bar[data-tone="ok"] .fill { background: var(--accent-green); }
 .bar[data-tone="err"] .fill { background: var(--accent-red); }
 .bar[data-tone="muted"] .fill { background: var(--text-muted); }
 /* No amount: a short segment sweeps across. */
-.bar[data-indeterminate] .fill { width: 32%; animation: sweep 1.4s ease-in-out infinite; }
+.bar[data-indeterminate] .fill { inset: 0 auto 0 0; width: 32%; transform: none; animation: sweep 1.4s ease-in-out infinite; }
 @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(312.5%); } }
 @media (prefers-reduced-motion: reduce) {
   .bar[data-indeterminate] .fill { animation: none; width: 100%; opacity: .35; }

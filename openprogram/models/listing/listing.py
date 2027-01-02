@@ -625,9 +625,18 @@ def list_enabled_models() -> list[dict[str, Any]]:
     from openprogram.models.providers.catalog.enabled_models import ENABLED_MODELS
 
     from openprogram.models.providers.catalog.metadata import label_for, prettify_provider_id
+    from openprogram.models.providers.catalog.remote_port import is_remote, transport_kind
     from openprogram.models.providers.settings.storage import _read_providers_cfg
 
     cfg = _read_providers_cfg()
+    spec_by_provider: dict[str, dict[str, dict[str, Any]]] = {}
+    for pid, pcfg in cfg.items():
+        if isinstance(pcfg, dict) and is_remote(pcfg):
+            spec_by_provider[pid] = {
+                str(r.get("id")): r
+                for r in (pcfg.get("models") or [])
+                if isinstance(r, dict) and r.get("id")
+            }
     out: list[dict[str, Any]] = []
     for key, model in ENABLED_MODELS.items():
         provider = getattr(model, "provider", None) or (
@@ -647,6 +656,22 @@ def list_enabled_models() -> list[dict[str, Any]]:
             (pcfg.get("label") or prettify_provider_id(provider))
             if pcfg.get("source") == "custom" else label_for(provider)
         )
+        if is_remote(pcfg):
+            spec = spec_by_provider.get(provider, {}).get(str(row.get("id") or "")) or {}
+            orig_provider, _, orig_model = str(row.get("id") or "").partition("/")
+            row["remote_openprogram"] = True
+            row["remote_machine"] = row["provider_label"]
+            row["remote_provider"] = str(spec.get("remote_provider") or orig_provider or provider)
+            row["remote_provider_label"] = str(
+                spec.get("remote_provider_label") or label_for(row["remote_provider"])
+            )
+            row["remote_model_id"] = str(spec.get("remote_model_id") or orig_model or row.get("id") or "")
+            row["remote_local"] = bool(spec.get("remote_local"))
+            row["remote_credentials"] = list(spec.get("remote_credentials") or [])
+            row["remote_credential_strategy"] = str(spec.get("remote_credential_strategy") or "in_order")
+            kind = transport_kind(pcfg)
+            if kind:
+                row["remote_transport"] = kind
         out.append(row)
     return out
 

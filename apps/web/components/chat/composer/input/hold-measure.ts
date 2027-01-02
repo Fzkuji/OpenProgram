@@ -1,6 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { onViewportMotionChange, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 
 type MeasureRequest = Parameters<EditorView["requestMeasure"]>[0];
 
@@ -10,15 +9,11 @@ export interface PaneMotion {
   onChange(listener: () => void): () => void;
 }
 
-/** The panes resize while a rail moves (rail-motion.ts) or the canvas moves
- *  or drags them (canvas-motion.ts). */
+/** The panes resize while a rail moves, the canvas moves or drags them, or
+ *  the window is resizing (rail-motion.ts). */
 export const paneMotion: PaneMotion = {
-  moving: () => railsMoving() || canvasPanesMoving(),
-  onChange(listener) {
-    const offRails = onRailMotionChange(listener);
-    const offCanvas = onCanvasMotionChange(listener);
-    return () => { offRails(); offCanvas(); };
-  },
+  moving: () => viewportMoving(),
+  onChange: (listener) => onViewportMotionChange(() => listener()),
 };
 
 /** Holds an editor's measurements while the panes resize, and measures once

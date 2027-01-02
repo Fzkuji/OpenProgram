@@ -1,5 +1,5 @@
 /** Pure helpers for structured audio attachments on transcript user rows. */
-import type { AudioAttachment } from "./model/wire-types.generated.ts";
+import type { AudioAttachment } from "./wire-types.generated.ts";
 
 const NON_TERMINAL_STATUSES = new Set(["pending", "transcribing"]);
 

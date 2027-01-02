@@ -1,10 +1,12 @@
 """Turn conversation into memory, once there is enough of it.
 
 Folding turns into topic files costs a model call, so it waits until a
-batch has gathered rather than a call per turn. By default a live
-conversation is written when its context is compacted, and an idle one
-after ``memory.writer.idle_minutes``; ``memory.writer.trigger`` at
-``tokens`` writes each time ``memory.writer.trigger_tokens`` gather.
+batch has gathered rather than a call per turn. By default (``auto``) a
+live conversation is written when its context is compacted, after
+``memory.writer.trigger_turns`` messages or once
+``memory.writer.trigger_tokens`` gather, and an idle one after
+``memory.writer.idle_minutes``. ``memory.writer.trigger`` at
+``compaction`` waits for the first of these, at ``tokens`` for the third.
 
 The conversation is read back from the session store rather than
 accumulated in memory. That store is durable and ordered, the nodes
@@ -138,6 +140,30 @@ def live_turn_due(session_id: str, *, turn_threshold: int) -> bool:
         return True
     cadence = max(1, (turn_threshold + 1) // 2)
     return _live_turns.hit(session_id, cadence)
+
+
+def tokens_gathered(session_id: str, *, token_threshold: int) -> bool:
+    """Whether the messages since the last written one can reach ``token_threshold``.
+
+    Read from the branch's end and only as far as that takes, so it holds
+    after a restart and costs what is unwritten. It lets the write count
+    exactly: tool digests, which add at most ``_TOOL_DIGEST_BATCH_CHARS``,
+    are allowed for here and not read.
+    """
+    from openprogram.state.store.current import current_store
+
+    imported = load_memory_config().writer_imported_sessions
+    counter = _counter()
+    missing = token_threshold - _TOOL_DIGEST_BATCH_CHARS
+    for row in current_store().iter_branch_back(session_id):
+        if row.get(WRITTEN_NODE_MARKER) or (not imported and row.get("source") == IMPORTED_SOURCE):
+            return False
+        source = turn_source(row)
+        if source is not None:
+            missing -= counter(source.text)
+        if missing <= 0:
+            return True
+    return False
 
 
 def is_trivial_batch(batch: Sequence[ChatTurn]) -> bool:

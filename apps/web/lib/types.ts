@@ -1,5 +1,13 @@
 export type Capability = "vision" | "video" | "tools" | "reasoning" | "ctx";
 
+export interface RemoteCredentialMeta {
+  id: string;
+  label: string;
+  email?: string;
+  key_tail?: string;
+  usable?: boolean;
+}
+
 export interface Model {
   id: string;
   name: string;
@@ -10,6 +18,16 @@ export interface Model {
   capabilities: Capability[];
   context?: number;
   custom?: boolean;
+  /** True when this model is served via another paired computer's OpenProgram gateway. */
+  remoteOpenProgram?: boolean;
+  remoteMachine?: string;
+  remoteProvider?: string;
+  remoteProviderLabel?: string;
+  remoteModelId?: string;
+  remoteLocal?: boolean;
+  remoteCredentials?: RemoteCredentialMeta[];
+  remoteCredentialStrategy?: string;
+  remoteTransport?: string;
 }
 
 export interface Provider {

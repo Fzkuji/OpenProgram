@@ -11,7 +11,7 @@ dsh-mobile's Web Push: generic, localized text with no conversation content,
 per-category switches, and a subscription that ends with its device.
 
 State lives in ``<state dir>/web_push/``: ``vapid.pem`` (the private key)
-and ``subscriptions.json``; both are the owner's only.
+and ``web_push.db`` (the subscriptions); only the owner can read them.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
 
-from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file, restrict_to_user
 
 _log = logging.getLogger(__name__)
 
@@ -38,10 +38,11 @@ _TEXT = {
     "failures": ("A conversation stopped with an error", "有对话出错停下了"),
     "report": ("A new report is ready", "有新的报告"),
     "reminder": ("A reminder is due", "提醒到了"),
+    "pairing": ("Someone in a chat app asks to reach your Agent", "聊天软件里有人请求联系你的 Agent"),
     "test": ("Notifications are on", "通知已打开"),
 }
 # The switch a notice without one of its own goes by.
-_SWITCH = {"report": "replies", "reminder": "attention"}
+_SWITCH = {"report": "replies", "reminder": "attention", "pairing": "attention"}
 # Push services browsers subscribe to. A subscription naming any other host is
 # refused, so a page cannot make this computer post to an address it chose.
 _PUSH_HOSTS = ("push.apple.com", "fcm.googleapis.com", "push.services.mozilla.com", "notify.windows.com")
@@ -165,6 +166,14 @@ def subscription_id(endpoint: str) -> str:
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:24]
 
 
+def _make_private(database: Path) -> None:
+    """Only the owner reads the database, its ``-wal`` and its ``-shm``, also one made before this was so.
+    SQLite gives the two files it adds the mode of the database."""
+    os.close(os.open(database, os.O_RDWR | os.O_CREAT, 0o600))
+    for suffix in ("", "-wal", "-shm"):
+        restrict_to_user(f"{database}{suffix}")
+
+
 def _get_store():
     from openprogram.state.relational import open_relational_store
 
@@ -174,7 +183,9 @@ def _get_store():
         store = _stores.get(cache_key)
         if store is not None:
             return store
-    created = open_relational_store("web_push", push_dir / "web_push.db")
+    database = push_dir / "web_push.db"
+    _make_private(database)
+    created = open_relational_store("web_push", database)
     with created.transaction():
         created.execute(
             """
@@ -440,7 +451,7 @@ def _post(record: dict[str, Any], kind: str, session_id: str | None, tag: str) -
         "Content-Encoding": "aes128gcm",
         "Content-Type": "application/octet-stream",
         "TTL": str(_TTL_SECONDS),
-        "Urgency": "high" if kind in {"attention", "failures", "reminder"} else "normal",
+        "Urgency": "high" if kind in {"attention", "failures", "reminder", "pairing"} else "normal",
         "Topic": hashlib.sha256(tag.encode()).hexdigest()[:32],
     }
     with httpx.Client(trust_env=False, timeout=10.0, follow_redirects=False) as client:

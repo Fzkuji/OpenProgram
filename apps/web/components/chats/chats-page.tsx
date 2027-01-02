@@ -106,6 +106,8 @@ type FilterId = "all" | "today" | "past7" | "older";
 
 /** An open group lists this many chats, then "Show all N". */
 const GROUP_PREVIEW = 8;
+/** Initial and incremental page size for flat/ungrouped chat lists. */
+export const FLAT_PAGE_SIZE = 60;
 const GROUP_CHOICE_KEY = "chatsGroupsOpen";
 
 function readGroupChoice(): Record<string, boolean> {
@@ -477,6 +479,40 @@ export function ChatsPage({
   });
   const visibleGroups = grouped?.filter(([, rows]) => rows.length) ?? [];
   const anyGroupClosed = visibleGroups.some(([b], index) => !isGroupOpen(b, index));
+
+  // Progressive windowing for flat/ungrouped lists: render FLAT_PAGE_SIZE rows
+  // initially and auto-load more on scroll (or click), resetting whenever
+  // filter, sort, status, source, or search query changes.
+  const flatResetKey = `${filter}\0${sort}\0${statusFilter}\0${sourceFilter}\0${activeSearchQuery}`;
+  const [flatPage, setFlatPage] = useState<{ key: string; limit: number }>({
+    key: flatResetKey,
+    limit: FLAT_PAGE_SIZE,
+  });
+  if (flatPage.key !== flatResetKey) {
+    setFlatPage({ key: flatResetKey, limit: FLAT_PAGE_SIZE });
+  }
+  const flatLimit = flatPage.key === flatResetKey ? flatPage.limit : FLAT_PAGE_SIZE;
+  const flatItems = grouped ? items : items.slice(0, flatLimit);
+  const flatHasMore = !grouped && flatItems.length < items.length;
+  const flatSentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!flatHasMore) return;
+    const sentinel = flatSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        setFlatPage((prev) => ({
+          key: flatResetKey,
+          limit: (prev.key === flatResetKey ? prev.limit : FLAT_PAGE_SIZE) + FLAT_PAGE_SIZE,
+        }));
+      },
+      { root: contentRef.current, rootMargin: "240px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [flatHasMore, flatResetKey]);
 
   // Same open path as the sidebar's switchTo: focus-or-create the
   // session's center tab, THEN navigate. When a server content hit matched
@@ -933,7 +969,7 @@ export function ChatsPage({
               </>
             ) : (
               <ChatCard>
-                {items.map((c) => (
+                {flatItems.map((c) => (
                   <ChatRow
                     key={c.id}
                     conv={c}
@@ -952,6 +988,28 @@ export function ChatsPage({
                     onDelete={() => setPendingDeleteChat(c)}
                   />
                 ))}
+                {flatHasMore ? (
+                  <div ref={flatSentinelRef} data-flat-chats-more="">
+                    <button
+                      type="button"
+                      onClick={() => setFlatPage((prev) => ({
+                        key: flatResetKey,
+                        limit: (prev.key === flatResetKey ? prev.limit : FLAT_PAGE_SIZE) + FLAT_PAGE_SIZE,
+                      }))}
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-fs-base text-text-muted outline-none hover:bg-muted/60 hover:text-text-primary focus-visible:bg-muted/60"
+                    >
+                      <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+                        <ChevronDown className="size-4" />
+                      </span>
+                      <span>
+                        {text(
+                          `Show more (${items.length - flatItems.length} remaining)`,
+                          `显示更多（剩余 ${items.length - flatItems.length} 个）`,
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                ) : null}
               </ChatCard>
             )}
             {indexPending ? (

@@ -340,11 +340,13 @@ def test_explicit_cloud_engine_still_requires_consent_under_ask_before_cloud_for
         with pytest.raises(stt.VoiceError) as stt_err:
             stt.transcribe(_make_wav(0.2))
         assert stt_err.value.code == "cloud_consent_required"
+        assert "Voice input in a chat asks" in str(stt_err.value)
 
         with pytest.raises(tts.SpeechError) as tts_err:
             tts.audio("hello")
         assert tts_err.value.code == "cloud_consent_required"
         assert tts_err.value.service == "ElevenLabs"
+        assert "Reading a reply aloud in a chat asks" in str(tts_err.value)
 
     # Approving elevenlabs via approve_cloud_provider succeeds and unblocks TTS.
     stored_cfg = {"voice": {"cloud_policy": "ask_before_cloud"}, "tts": {"provider": "elevenlabs"}}

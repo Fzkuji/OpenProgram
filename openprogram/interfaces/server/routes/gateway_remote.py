@@ -137,8 +137,8 @@ def register(app) -> None:
 
     @app.put("/api/providers/{name}/remote")
     def api_remote_set(name: str, body: Any = Body(default=None)):
-        if not isinstance(body, dict) or set(body) - {"keep_self", "library", "connect_agents", "mcp", "addresses"}:
-            return JSONResponse({"error": "body takes keep_self, library, connect_agents, mcp and addresses"},
+        if not isinstance(body, dict) or set(body) - {"keep_self", "library", "connect_agents", "mcp", "addresses", "model_scope"}:
+            return JSONResponse({"error": "body takes keep_self, library, connect_agents, mcp, addresses and model_scope"},
                                 status_code=400)
         switches = {key: body[key] for key in ("keep_self", "library", "connect_agents", "mcp") if key in body}
         if any(not isinstance(value, bool) for value in switches.values()):
@@ -147,11 +147,14 @@ def register(app) -> None:
         other = body.get("addresses")
         if other is not None and (not isinstance(other, list) or not all(isinstance(a, str) for a in other)):
             return JSONResponse({"error": "addresses is a list of addresses"}, status_code=400)
-        result = remote_openprogram.set_options(name, other=other, **switches)
+        scope = body.get("model_scope")
+        if scope is not None and not isinstance(scope, str):
+            return JSONResponse({"error": "model_scope must be local, smart, or all"}, status_code=400)
+        result = remote_openprogram.set_options(name, other=other, model_scope=scope, **switches)
         if not result.get("ok"):
             return JSONResponse(result, status_code=400)
-        if switches.get("keep_self") is not None or switches.get("mcp"):
-            # read again now: kept or left out, or asked whether its hub has servers
+        if switches.get("keep_self") is not None or switches.get("mcp") or scope is not None:
+            # read again now: kept or left out, scope changed, or asked whether its hub has servers
             from openprogram.models.listing.fetchers import fetch_models_remote
             fetch_models_remote(name)
         return JSONResponse(remote_openprogram.status(name))

@@ -426,9 +426,9 @@
 <tr><th scope="row">私密对话</th><td>对话结束时，<code translate="no">project_snapshots.forget</code> 从每个存储中删除它的改动、标记和快照，以及没有其他记录指向的内容。完成之前在 <code translate="no">forget/</code> 中留有记录，因此存储正在使用或 Worker 中途结束时，会在一天内补做。其他对话在同一文件夹中记录的改动保留，其中的文件内容是当时的状态</td></tr>
 <tr><th scope="row">同时进行</th><td>每个存储一把锁，让所有对话和进程的快照依次进行。两条命令都看到的改动记录在两个对话里，并各自注明另一个对话</td></tr>
 <tr><th scope="row">保留时间</th><td>30 天；仍有对话的某一轮用到它时更久。所有项目合计 5 GB，超过后先清理最大的存储里最早的改动。文件夹消失满一周的存储先于其他存储清理，工作树的存储随工作树一起删除。每天检查一次，一个项目里每有 512 MB 的文件改动也检查一次。清理旧快照期间开始的命令由扫描覆盖</td></tr>
-<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、不计被忽略的大文件夹仍超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 关闭了它。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
+<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、不计被忽略的大文件夹仍超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 选了 <code translate="no">scan</code>。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
 <tr><th scope="row">向用户说明</th><td>提示的检查点里的 <code translate="no">no_snapshots</code> 保存一轮没有快照的原因。回退计划和 Review 的轮次或分支列表返回这些原因、<code translate="no">snapshot_limits</code> 和 <code translate="no">beside</code>，后者是工作时间重叠的其他对话。私密、已删除或属于其他项目的对话只计数，不写名称</td></tr>
-<tr><th scope="row">说明的位置</th><td>Web 对话框、Review 和终端里的 <code translate="no">/rewind</code>。用户自己的选择（<code translate="no">off</code>，或聊天没有项目）不会单独打开对话框</td></tr>
+<tr><th scope="row">说明的位置</th><td>Web 对话框、Review 和终端里的 <code translate="no">/rewind</code>。用户自己的选择（<code translate="no">off</code>，即设置为 <code translate="no">scan</code>，或聊天没有项目）不会单独打开对话框</td></tr>
 <tr><th scope="row">设置</th><td><code translate="no">GET /api/project-snapshots</code> 列出每个项目占用的空间，<code translate="no">DELETE /api/project-snapshots/&lt;id&gt;</code> 删除一个存储，只对所有者开放。有命令正在运行，或外部智能体仍在工作时拒绝删除。对话保留自己的记录，其中的文件此后为 <code translate="no">no_backup</code></td></tr>
 </tbody>
 </table>

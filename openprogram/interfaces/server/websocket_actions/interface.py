@@ -63,10 +63,28 @@ async def application_windows(ws, cmd: dict):
     (service.shown_by if service is not None else windows.show)(ws, named)
 
 
+def _load_office_live():
+    from .files import office_live
+
+    return office_live
+
+
+async def office_live_register(ws, cmd: dict):
+    office_live = await asyncio.to_thread(_load_office_live)
+    await office_live.handle_office_live_register(ws, cmd)
+
+
+async def office_live_result(ws, cmd: dict):
+    office_live = await asyncio.to_thread(_load_office_live)
+    await office_live.handle_office_live_result(ws, cmd)
+
+
 ACTIONS = {
     'application_windows': application_windows,
     'changes_since': changes_since,
     'client_language': client_language.changed,
     'framework_interface_register': register_window,
     'framework_interface_result': result,
+    'office_live_register': office_live_register,
+    'office_live_result': office_live_result,
 }

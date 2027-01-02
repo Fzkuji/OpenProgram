@@ -13,6 +13,7 @@ import { terminalText, terminalUpdate, type ProgramOutputText, type ShownOutput 
 import styles from "./terminal-resources.module.css";
 import { Button } from "@/components/ui/button";
 import { confirmAction } from "@/components/ui/confirm-dialog";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 
 /** How soon a view that could not be drawn, or whose input may have been
  *  lost, connects again; and the longest wait between failed reads. Output
@@ -33,48 +34,181 @@ export function loadXterm() {
   return xtermChunks;
 }
 
-export function terminalTheme(): ITheme {
-  const probe = document.createElement("span");
-  probe.hidden = true; document.body.append(probe);
-  const keys = { background: "bg", foreground: "fg", cursor: "cursor", cursorAccent: "bg",
-    selectionBackground: "selection", black: "black", red: "red", green: "green", yellow: "yellow",
-    blue: "blue", magenta: "magenta", cyan: "cyan", white: "white", brightBlack: "bright-black",
-    brightRed: "bright-red", brightGreen: "bright-green", brightYellow: "bright-yellow",
-    brightBlue: "bright-blue", brightMagenta: "bright-magenta", brightCyan: "bright-cyan", brightWhite: "bright-white" };
-  const theme: ITheme = {};
-  // ITheme also contains array-valued fields (extendedAnsi). Only the exact
-  // scalar color keys above may receive a computed CSS color string.
-  for (const key of Object.keys(keys) as Array<keyof typeof keys>) {
-    const token = keys[key];
-    probe.style.color = `var(--terminal-${token})`;
-    theme[key] = getComputedStyle(probe).color;
-  }
-  probe.remove(); return theme;
+const TERMINAL_THEME_KEYS = {
+  background: "bg", foreground: "fg", cursor: "cursor", cursorAccent: "bg",
+  selectionBackground: "selection", black: "black", red: "red", green: "green", yellow: "yellow",
+  blue: "blue", magenta: "magenta", cyan: "cyan", white: "white", brightBlack: "bright-black",
+  brightRed: "bright-red", brightGreen: "bright-green", brightYellow: "bright-yellow",
+  brightBlue: "bright-blue", brightMagenta: "bright-magenta", brightCyan: "bright-cyan", brightWhite: "bright-white",
+} as const;
+
+type CachedTerminalStyle = {
+  signature: string;
+  theme: ITheme;
+  fontFamily: string;
+};
+
+let cachedTerminalStyle: CachedTerminalStyle | null = null;
+let stylesheetRevision = 0;
+
+function terminalStyleSignature(): string {
+  const root = document.documentElement;
+  return [
+    stylesheetRevision,
+    document.styleSheets?.length ?? 0,
+    root.className,
+    root.getAttribute("data-theme") ?? "",
+    root.getAttribute("data-theme-mode") ?? "",
+    root.getAttribute("data-theme-style") ?? "",
+    root.getAttribute("data-font") ?? "",
+    root.getAttribute("data-custom-css") ?? "",
+    root.getAttribute("style") ?? "",
+  ].join("\0");
 }
 
 function readTerminalFontFamily(): string {
   return getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace";
 }
 
-function observeTerminalTheme(
+function resolveTerminalStyle(): CachedTerminalStyle {
+  const signature = terminalStyleSignature();
+  if (cachedTerminalStyle && cachedTerminalStyle.signature === signature) {
+    return cachedTerminalStyle;
+  }
+  // Batch all 20 color-token probes under a single detached-style container mount
+  // so resolving CSS custom properties / color-mix() triggers 1 style pass
+  // instead of 20 interleaved write-then-read forced style recalculations.
+  const host = document.createElement("div");
+  host.hidden = true;
+  const keys = Object.keys(TERMINAL_THEME_KEYS) as Array<keyof typeof TERMINAL_THEME_KEYS>;
+  const probes = keys.map((key) => {
+    const span = document.createElement("span");
+    span.style.color = `var(--terminal-${TERMINAL_THEME_KEYS[key]})`;
+    host.append(span);
+    return [key, span] as const;
+  });
+  document.body.append(host);
+  const theme: ITheme = {};
+  for (const [key, span] of probes) {
+    theme[key] = getComputedStyle(span).color;
+  }
+  host.remove();
+  const fontFamily = readTerminalFontFamily();
+  cachedTerminalStyle = { signature, theme, fontFamily };
+  return cachedTerminalStyle;
+}
+
+export function terminalTheme(): ITheme {
+  return resolveTerminalStyle().theme;
+}
+
+function isStylesheetMutation(mutations: readonly MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    if (mutation.type !== "childList") continue;
+    for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
+      if (!(node instanceof Element)) continue;
+      const tag = node.tagName;
+      if (tag === "STYLE" || (tag === "LINK" && node.getAttribute("rel") === "stylesheet")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Observe theme/stylesheet changes without reacting to unrelated `<head>`
+ *  metadata or `<title>` updates; coalesce bursts into a single rAF pass and
+ *  skip xterm option writes when the cached theme signature is unchanged. */
+export function observeTerminalTheme(
   getTerminal: () => Terminal | undefined,
   isDisposed: () => boolean,
-): MutationObserver {
-  const apply = () => {
-    const terminal = getTerminal();
-    if (!terminal || isDisposed()) return;
-    terminal.options.theme = terminalTheme();
-    terminal.options.fontFamily = readTerminalFontFamily();
+): () => void {
+  let lastApplied = cachedTerminalStyle?.signature ?? "";
+  let rafId = 0;
+  const schedule = () => {
+    if (rafId || isDisposed()) return;
+    const run = () => {
+      rafId = 0;
+      const terminal = getTerminal();
+      if (!terminal || isDisposed()) return;
+      const resolved = resolveTerminalStyle();
+      if (resolved.signature === lastApplied) return;
+      lastApplied = resolved.signature;
+      terminal.options.theme = resolved.theme;
+      terminal.options.fontFamily = resolved.fontFamily;
+    };
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(run);
+    } else {
+      run();
+    }
   };
-  const observer = new MutationObserver(apply);
-  observer.observe(document.documentElement, {
+  const rootObserver = new MutationObserver(schedule);
+  rootObserver.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["class", "style", "data-theme", "data-theme-mode"],
+    attributeFilter: ["class", "style", "data-theme", "data-theme-mode", "data-theme-style", "data-font", "data-custom-css"],
   });
+  let headObserver: MutationObserver | null = null;
   if (document.head) {
-    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
+    headObserver = new MutationObserver((mutations) => {
+      if (!isStylesheetMutation(mutations)) return;
+      stylesheetRevision += 1;
+      schedule();
+    });
+    headObserver.observe(document.head, { childList: true });
   }
-  return observer;
+  return () => {
+    if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+    rafId = 0;
+    rootObserver.disconnect();
+    headObserver?.disconnect();
+  };
+}
+
+/** Gate xterm `fit.fit()` + PTY resize IPC on `viewportMoving()` so continuous
+ *  sidebar/divider/window drags perform zero per-pixel terminal reflows or IPC
+ *  bursts, flushing cleanly once on `onViewportMotionSettle`. Also ignores
+ *  hidden `0×0` boxes and unchanged pixel sizes. */
+export function observeTerminalFit(
+  host: HTMLElement,
+  onFit: () => void,
+  isDisposed: () => boolean,
+): () => void {
+  let lastSize = "";
+  let deferred = false;
+  const runFit = () => {
+    if (isDisposed()) return;
+    onFit();
+  };
+  const offSettle = onViewportMotionSettle(() => {
+    if (!deferred || viewportMoving() || isDisposed()) return;
+    deferred = false;
+    runFit();
+  });
+  const observer = typeof ResizeObserver !== "undefined"
+    ? new ResizeObserver((entries) => {
+      if (isDisposed()) return;
+      const rect = entries[entries.length - 1]?.contentRect;
+      if (rect) {
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const size = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+        if (size === lastSize) return;
+        lastSize = size;
+      }
+      if (viewportMoving()) {
+        deferred = true;
+        return;
+      }
+      deferred = false;
+      runFit();
+    })
+    : null;
+  observer?.observe(host);
+  return () => {
+    deferred = false;
+    observer?.disconnect();
+    offSettle();
+  };
 }
 
 function formatTerminalResourceStatus(status: string, text: (en: string, zh: string) => string): string {
@@ -166,7 +300,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
     setViewReady(false);
     let disposed = false, terminal: Terminal | undefined, inputBlocked = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let resize: ResizeObserver | undefined, theme: MutationObserver | undefined;
+    let stopResize: (() => void) | undefined, stopTheme: (() => void) | undefined;
     let follower: OutputFollower | undefined, stopPush: (() => void) | undefined;
     let cursor = 0, initialRead = true;
     const input = (data: string) => {
@@ -181,19 +315,25 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
     void (async () => {
       const [{ Terminal: XTerm }, { FitAddon }] = await loadXterm();
       if (disposed || !host.current) return;
+      const initialStyle = resolveTerminalStyle();
       terminal = new XTerm({ allowProposedApi: false, disableStdin: true, cursorBlink: true,
-        fontFamily: readTerminalFontFamily(), fontSize: 13, scrollback: 5000, theme: terminalTheme() });
-      const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
+        fontFamily: initialStyle.fontFamily, fontSize: 13, scrollback: 5000, theme: initialStyle.theme });
+      const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current);
       xterm.current = terminal;
       terminal.onData(input);
       terminal.focus();
+      let lastCols = -1, lastRows = -1;
       const fitView = () => {
         if (disposed || !terminal) return;
         fit.fit();
+        if (terminal.cols === lastCols && terminal.rows === lastRows) return;
+        lastCols = terminal.cols;
+        lastRows = terminal.rows;
         void api.resource("resize", { ...identity, cols: terminal.cols, rows: terminal.rows }).catch(() => {});
       };
-      resize = new ResizeObserver(fitView); resize.observe(host.current); fitView();
-      theme = observeTerminalTheme(() => terminal, () => disposed);
+      stopResize = observeTerminalFit(host.current, fitView, () => disposed);
+      fitView();
+      stopTheme = observeTerminalTheme(() => terminal, () => disposed);
       // A read that fails is tried again a little later each time, without a
       // word; input waits until output flows again. A terminal that became
       // another instance is redrawn by its row, so this view stops reading.
@@ -244,7 +384,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
     });
     return () => {
       disposed = true; clearTimeout(timer); follower?.dispose(); stopPush?.();
-      resize?.disconnect(); theme?.disconnect(); terminal?.dispose();
+      stopResize?.(); stopTheme?.(); terminal?.dispose();
       xterm.current = null;
       parked.current = null;
       // Hide only detaches this viewer, never closes/releases the native terminal.
@@ -297,17 +437,18 @@ export function TerminalMirror({ resource, interactive = false }: { resource: Te
     const identity = { terminal_id: resource.terminal_id, generation: resource.generation };
     let disposed = false, terminal: Terminal | undefined, cursor = 0, typing = Promise.resolve();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let resize: ResizeObserver | undefined;
-    let theme: MutationObserver | undefined;
+    let stopResize: (() => void) | undefined;
+    let stopTheme: (() => void) | undefined;
     let follower: OutputFollower | undefined, stopPush: (() => void) | undefined;
     void (async () => {
       const [{ Terminal: XTerm }, { FitAddon }] = await loadXterm();
       if (disposed || !host.current) return;
+      const initialStyle = resolveTerminalStyle();
       terminal = new XTerm({ allowProposedApi: false, disableStdin: !interactive, cursorBlink: interactive,
-        fontFamily: readTerminalFontFamily(), fontSize: 11, scrollback: 1000, theme: terminalTheme() });
+        fontFamily: initialStyle.fontFamily, fontSize: 11, scrollback: 1000, theme: initialStyle.theme });
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
-      resize = new ResizeObserver(() => { if (!disposed) fit.fit(); }); resize.observe(host.current);
-      theme = observeTerminalTheme(() => terminal, () => disposed);
+      stopResize = observeTerminalFit(host.current, () => { if (!disposed) fit.fit(); }, () => disposed);
+      stopTheme = observeTerminalTheme(() => terminal, () => disposed);
       xterm.current = terminal;
       if (interactive) terminal.onData((data) => {
         // One at a time, so keys reach the terminal in the order typed.
@@ -354,7 +495,7 @@ export function TerminalMirror({ resource, interactive = false }: { resource: Te
     });
     return () => {
       disposed = true; clearTimeout(timer); follower?.dispose(); stopPush?.();
-      resize?.disconnect(); theme?.disconnect(); terminal?.dispose(); xterm.current = null;
+      stopResize?.(); stopTheme?.(); terminal?.dispose(); xterm.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, resource.terminal_id, resource.generation, interactive, attempt]);
@@ -383,15 +524,16 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
 
   useEffect(() => {
     if (!host.current) return;
-    let disposed = false, resize: ResizeObserver | undefined, theme: MutationObserver | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false, stopResize: (() => void) | undefined, stopTheme: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
       const [{ Terminal: XTerm }, { FitAddon }] = await loadXterm();
       if (disposed || !host.current) return;
+      const initialStyle = resolveTerminalStyle();
       const terminal = new XTerm({ allowProposedApi: false, disableStdin: true, cursorBlink: false,
-        convertEol: !process.tty, fontFamily: readTerminalFontFamily(), fontSize: 13, scrollback: 5000, theme: terminalTheme() });
+        convertEol: !process.tty, fontFamily: initialStyle.fontFamily, fontSize: 13, scrollback: 5000, theme: initialStyle.theme });
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
-      resize = new ResizeObserver(() => { if (!disposed) fit.fit(); }); resize.observe(host.current);
-      theme = observeTerminalTheme(() => view.current?.terminal, () => disposed);
+      stopResize = observeTerminalFit(host.current, () => { if (!disposed) fit.fit(); }, () => disposed);
+      stopTheme = observeTerminalTheme(() => view.current?.terminal, () => disposed);
       view.current = { terminal, shown: null };
       setDrawn(value => value + 1);
     })().catch(reason => {
@@ -399,7 +541,7 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
       console.warn("Terminal: could not draw the view", reason);
       timer = setTimeout(() => setAttempt(value => value + 1), RECONNECT_MS);
     });
-    return () => { disposed = true; clearTimeout(timer); resize?.disconnect(); theme?.disconnect(); view.current?.terminal.dispose(); view.current = null; };
+    return () => { disposed = true; clearTimeout(timer); stopResize?.(); stopTheme?.(); view.current?.terminal.dispose(); view.current = null; };
     // One view per command; the output is written into it below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [process.id, attempt]);

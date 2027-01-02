@@ -251,7 +251,8 @@ def test_tool_result_rewriters_change_only_the_text():
 def test_inspect_lists_the_declarative_keys_and_the_tiers():
     from openprogram.extensions.plugins.inspect import describe
     facts = describe()
-    assert set(facts["manifest"]) >= {"skills", "commands", "hooks", "mcpServers"}
+    from openprogram.extensions.plugins.manifest import DECLARATIVE_KEYS
+    assert set(facts["manifest"]) == {*DECLARATIVE_KEYS, "requires", "options"}
     assert "python" not in facts["manifest"] and "client_slots" not in facts
     assert set(facts["tiers"]) == {"resident", "deferred", "hidden"}
     by_name = {row["name"]: row for row in facts["entries"]}

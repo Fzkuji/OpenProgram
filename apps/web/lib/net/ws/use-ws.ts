@@ -65,6 +65,19 @@ export function useWS(): void {
     let releaseConnection: (() => boolean) | undefined;
 
     // The Worker's sentences follow the page when its language is changed.
+    // Lazily load the ONLYOFFICE live command bridge only when an Office editor is
+    // actually mounted or a live command arrives, keeping shell bundles at zero overhead.
+    const onOfficeLiveCommand = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string; data?: unknown }>).detail;
+      if (detail?.type !== "office.live_command") return;
+      window.removeEventListener("op:ws-message", onOfficeLiveCommand);
+      void import("@/lib/documents/office-live-commands").then((mod) => {
+        if (mod.installOfficeLiveCommandBridge()) {
+          return mod.handleOfficeLiveCommandFrame(detail.data, getSocket());
+        }
+      });
+    };
+    window.addEventListener("op:ws-message", onOfficeLiveCommand);
     const stopLanguage = onLocaleChange((language) => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ action: "client_language", language }));
     });
@@ -147,7 +160,7 @@ export function useWS(): void {
       }
       if (stopped || generation !== connectGeneration) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const FRAME_BUDGET_MS = 6;
+      const FRAME_BUDGET_MS = 3;
       const MIN_SYNC_FRAMES_PER_SLICE = 8;
       const pendingFrames: WsFrame[] = [];
       let drainRafId = 0;
@@ -246,7 +259,7 @@ export function useWS(): void {
         }
         const canDefer = typeof globalThis.requestAnimationFrame === "function";
         const t0 = receivedAt;
-        if (t0 - sliceWindowStart >= 8) {
+        if (t0 - sliceWindowStart >= 4) {
           sliceWindowStart = t0;
           sliceSpentMs = 0;
           sliceFrameCount = 0;
@@ -297,6 +310,15 @@ export function useWS(): void {
         hasConnectedOnce = true;
         authNoticeShown = false;
         socket?.send(JSON.stringify({ action: "framework_interface_register", window_id: interfaceWindowId(), language: pageLocale() }));
+        const activeOffice = (globalThis as Record<symbol, { list?: () => unknown[] } | undefined>)[
+          Symbol.for("openprogram.office.activeEditors")
+        ];
+        if (activeOffice?.list && activeOffice.list().length > 0) {
+          void import("@/lib/documents/office-live-commands").then((mod) => {
+            mod.installOfficeLiveCommandBridge();
+            mod.syncLiveOfficeEditors(connection, true);
+          });
+        }
         invalidateChannelAccountsCache();
         showConnection();
         window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
@@ -511,6 +533,7 @@ export function useWS(): void {
       stopped = true;
       if (disposeOwner === dispose) disposeOwner = undefined;
       stopLanguage();
+      window.removeEventListener("op:ws-message", onOfficeLiveCommand);
       connectionAbort?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearInterval(keepalive);

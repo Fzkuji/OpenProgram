@@ -10,8 +10,7 @@ import { appearProgress } from "@/lib/session-store/messages/message-arrivals";
 import { holdViewBelow } from "@/lib/chat/history/history-viewport";
 import { ROW_ESTIMATE_PX, getRowHeight, setRowHeight } from "@/lib/chat/history/message-window";
 import { afterNextPaint } from "@/lib/nav/after-paint";
-import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { onViewportMotionChange, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { AgentNoticeRows, ReceivedMessageRow } from "../../cards/agent-event-row";
 import { AssistantBubble } from "../../bubbles/assistant-bubble";
 import { AttachCard } from "../../cards/attach-card";
@@ -52,7 +51,7 @@ let sharedRowObserver: ResizeObserver | null = null;
 let rowMotionSubscribed = false;
 let cancelRowMotionFlush: (() => void) | null = null;
 
-const moving = () => railsMoving() || canvasPanesMoving();
+const moving = () => viewportMoving();
 
 function recordRowHeight(
   row: ObservedRow,
@@ -100,8 +99,7 @@ function ensureRowMotionListeners(): void {
     if (dirtyRows.size === 0 || cancelRowMotionFlush) return;
     cancelRowMotionFlush = afterNextPaint(flushDirtyRows);
   };
-  onRailMotionChange(onMotion);
-  onCanvasMotionChange(onMotion);
+  onViewportMotionChange(onMotion);
 }
 
 function getSharedRowObserver(): ResizeObserver | null {
@@ -144,6 +142,21 @@ function getSharedRowObserver(): ResizeObserver | null {
 /** msgAppear, part of it already played by the indicator this row replaces. */
 function appearStyle(played: number | null): CSSProperties | undefined {
   return played ? { "--appear-delay": `-${played}ms` } as CSSProperties : undefined;
+}
+
+/** msgAppear delay + cached intrinsic block-size fallback so an off-screen
+ *  live slot skipped under `content-visibility: auto` never falls back to 0px
+ *  before its first layout. */
+function liveSlotStyle(
+  played: number | null,
+  cachedHeight: number | undefined,
+): CSSProperties | undefined {
+  const hasHeight = cachedHeight != null && cachedHeight > 0;
+  if (!played && !hasHeight) return undefined;
+  const style: CSSProperties & { "--appear-delay"?: string } = {};
+  if (played) style["--appear-delay"] = `-${played}ms`;
+  if (hasHeight) style.containIntrinsicBlockSize = `auto ${cachedHeight}px`;
+  return style;
 }
 
 /** The receipt a delivered message shows. The server decided the row is
@@ -321,6 +334,7 @@ export const RecyclableRow = memo(function RecyclableRow({
   // A row the window does not draw (off screen, or still to come while its
   // conversation opens) holds its place at its measured height.
   const heldHeight = live ? null : getRowHeight(chatKey, id) ?? ROW_ESTIMATE_PX;
+  const liveCachedHeight = live ? getRowHeight(chatKey, id) : undefined;
   useLayoutEffect(() => {
     const el = slotRef.current;
     if (!el) return;
@@ -359,7 +373,7 @@ export const RecyclableRow = memo(function RecyclableRow({
       data-appear={appear ? "" : undefined}
       data-held={live ? undefined : ""}
       className="msg-slot"
-      style={heldHeight != null ? { height: heldHeight } : appearStyle(played)}
+      style={heldHeight != null ? { height: heldHeight } : liveSlotStyle(played, liveCachedHeight)}
     >
       {live ? (
         <div style={{ display: "contents" }}>

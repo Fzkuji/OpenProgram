@@ -49,7 +49,7 @@ class InterfaceLink(Protocol):
         """Whether a connected client shows the session in a window that is not hidden."""
 
     def tell_owner(self, kind: str, key: str, body: str, *, title: str, session_id: str, urgent: bool) -> None:
-        """Tell the owner of a report or a reminder, once per key, where they are."""
+        """Tell the owner of a report, a reminder or a pairing request, once per key, where they are."""
 
     def document_file(self, page: str) -> str:
         """The installed file of one product documentation page, or ``""``."""
@@ -127,7 +127,7 @@ def session_on_screen(session_id: str) -> bool:
 def tell_owner(kind: str, key: str, body: str, *, title: str, session_id: str = "", urgent: bool = False) -> None:
     """Tell the owner where they are, once per ``key``; ``urgent`` also while they are looking.
 
-    ``kind`` is ``report``, ``reminder`` or ``attention``; the title and the body may be a ``Both``."""
+    ``kind`` is ``report``, ``reminder``, ``attention`` or ``pairing``; the title and the body may be a ``Both``."""
     if _link is not None:
         _link.tell_owner(kind, key, body, title=title, session_id=session_id, urgent=urgent)
 

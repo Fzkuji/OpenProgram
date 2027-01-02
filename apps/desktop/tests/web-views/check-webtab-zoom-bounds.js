@@ -257,7 +257,7 @@ assert.deepEqual(plain(cornerSyncCalls), [[{
 
 assert.match(
   paneSource,
-  /window\.addEventListener\("resize", report(AndFollow)?\)/,
+  /const reportResize = \(\) => \{[^}]*\breportAndFollow\(\);\s*\};[\s\S]*window\.addEventListener\("resize", reportResize\)/,
   "shell zoom and window resize must trigger a fresh DOM bounds report",
 );
 

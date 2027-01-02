@@ -536,6 +536,7 @@ final class TelegramWaitItem {
             content.rows.append([Content.Button(title: Self.scopeTitle(scope, zh: zh), payload: "opw:\(self.id):approve:\(scope)")])
         }
         content.rows.append([Content.Button(title: zh ? "拒绝" : "Decline", payload: "opw:\(self.id):decline")])
+        content.rows.append([Content.Button(title: zh ? "拒绝并说明" : "Decline with a Note", payload: "opw:\(self.id):note")])
     }
 
     private func questionTitle(zh: Bool) -> String {

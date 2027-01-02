@@ -388,7 +388,7 @@
 /* 只在鼠标压着的那一行显示动作（:hover 挂 head 而非 .tl-step——
    嵌套树里子行悬停会同时命中所有祖先 .tl-step，一排 Copy 全冒出来）。 */
 .tl-step-head:hover .tl-step-act,
-.tl-step-head:has(:focus-visible) .tl-step-act { opacity: 1; }
+.tl-step-head[data-focus-visible="true"] .tl-step-act { opacity: 1; }
 /* Shared `<Button variant="ghost" size="xs">` owns height, radius and padding;
    this rule only supplies the hairline frame and resting muted ink. */
 .tl-btn {
@@ -672,7 +672,7 @@ button.tl-step-link:focus-visible {
 /* An MCP tool's own view in its call's card (mcp-app-view.tsx): the view's
    HTML is the content, so the card keeps only its border, and a view that
    asks for none (prefersBorder: false) gets none. Its height is what it reports. */
-.tl-step-body:has(> .tl-mcp-app) {
+.tl-step-body.is-mcp-app {
   margin: 4px 0 8px;
   padding: 0;
   overflow: hidden;
@@ -680,7 +680,7 @@ button.tl-step-link:focus-visible {
   border: 0.5px solid color-mix(in srgb, var(--text-bright) 10%, transparent);
   border-radius: var(--radius-lg);
 }
-.tl-step-body:has(> .tl-mcp-app.is-borderless) { border-color: transparent; border-radius: 0; }
+.tl-step-body.is-mcp-app.is-borderless { border-color: transparent; border-radius: 0; }
 .tl-mcp-app {
   display: block;
   width: 100%;
@@ -695,8 +695,7 @@ button.tl-step-link:focus-visible {
   flex: none;
   align-self: center;
 }
-.tl-step-body:has(> .tl-inline-diff),
-.tl-step-body:has(> .tl-inline-diff-loading) {
+.tl-step-body.is-inline-diff {
   margin: 4px 0 8px;
   padding: 0;
   max-height: none;

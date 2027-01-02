@@ -951,16 +951,18 @@ class ExecutionOperations:
         if choices is None:
             return _output_value(prep, reply)
 
-        from openprogram.runtime.agent.decision import resolve_decision
+        def resolve():
+            from openprogram.runtime.agent.decision import resolve_decision
 
-        return await asyncio.to_thread(
-            resolve_decision,
-            reply,
-            prep["decision_menu"],
-            prep["decision_values"],
-            self,
-            max_retries=0 if opts.execution_kind == "llm" else 1,
-            timeout_s=self._remaining_choice_timeout(prep),
-            on_retry=opts.on_retry,
-        )
+            return resolve_decision(
+                reply,
+                prep["decision_menu"],
+                prep["decision_values"],
+                self,
+                max_retries=0 if opts.execution_kind == "llm" else 1,
+                timeout_s=self._remaining_choice_timeout(prep),
+                on_retry=opts.on_retry,
+            )
+
+        return await asyncio.to_thread(resolve)
 

@@ -1,5 +1,8 @@
 """SessionStore branches operations."""
 from __future__ import annotations
+
+from collections.abc import Iterator
+
 from ..nodes import with_texts
 from . import shared
 from .node_deletion import note_deletion, numbers_of
@@ -349,6 +352,28 @@ class BranchesOperations:
             and n.id not in hidden
         ]
 
+    def iter_branch_back(
+        self, session_id: str, head_msg_id: shared.Optional[str] = None,
+    ) -> Iterator[dict[str, shared.Any]]:
+        """``get_branch`` from its last message backwards, each read when it is asked for.
+
+        A reader that stops early pays for the messages it took, never for
+        the conversation's length.
+        """
+        pair = self._open(session_id)
+        if pair is None:
+            return
+        idx = pair[1]
+        current, hidden = _shown_head(idx, head_msg_id)
+        seen: set[str] = set()
+        while current and current not in seen:
+            seen.add(current)
+            node = idx.nodes_by_id.get(current)
+            if node is None:
+                return
+            if node.id not in hidden and not _is_root(node):
+                yield shared._node_to_msg(node, session_id)
+            current = shared._node_conv_predecessor(node)
 
     def spawn_branch(
         self,

@@ -278,7 +278,8 @@ describe("company cards", () => {
       ["company:opencode", "opencode", "opencode-go", "deepseek"]);
     assert.match(tr[0].textContent, /OpenCode/);
     assert.match(tr[1].textContent, /^Zen/);
-    assert.equal(tr[2].querySelector("button").title, "Go · monthly subscription", "the whole title on hover");
+    assert.equal(tr[2].querySelector("button").closest("[data-tip]").dataset.tip, "Go · monthly subscription", "the whole title on hover");
+    assert.equal(tr[2].querySelector("button").hasAttribute("title"), false);
     assert.ok(button(tr[2], "Go").className.includes("pl-[30px]"));
     await view.unmount();
   });
@@ -324,7 +325,8 @@ describe("rows fit the pane", () => {
     await view.act(() => button(view.container, "Rows").click());
     const label = view.container.querySelector('tr[data-provider="custom-long"] td button .truncate');
     assert.equal(label.textContent, long);
-    assert.equal(label.closest("button").getAttribute("title"), long, "the whole name stays on hover");
+    assert.equal(label.closest("button").closest("[data-tip]").dataset.tip, long, "the whole name stays on hover");
+    assert.equal(label.closest("button").hasAttribute("title"), false);
     const wide = [...view.container.querySelectorAll("thead th")].filter((th) => th.className.includes("wide")).map((th) => th.textContent);
     assert.deepEqual(wide, ["Tokens", "Cache"]);
     await view.unmount();

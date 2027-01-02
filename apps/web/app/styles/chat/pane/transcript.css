@@ -5,6 +5,7 @@
 .chat-area {
   position: relative;
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 0;
   display: flex;
@@ -26,14 +27,20 @@
    rest. use-message-viewport.ts sets the attribute and keeps the reader's
    place when it clears. */
 .chat-messages > .msg-slot,
+.chat-messages > #messages-mount > .msg-slot,
+.chat-messages > div[style*="contents"] > .msg-slot,
 .chat-messages > .message,
 .chat-messages > div[style*="contents"] > .message {
-  contain-intrinsic-size: auto none;
+  contain-intrinsic-inline-size: auto none;
+  contain-intrinsic-block-size: auto 120px;
 }
 .chat-area[data-width-settling] .chat-messages > .msg-slot,
+.chat-area[data-width-settling] .chat-messages > #messages-mount > .msg-slot,
+.chat-area[data-width-settling] .chat-messages > div[style*="contents"] > .msg-slot,
 .chat-area[data-width-settling] .chat-messages > .message,
 .chat-area[data-width-settling] .chat-messages > div[style*="contents"] > .message {
   content-visibility: auto;
+  overflow-clip-margin: 50vw;
 }
 /* The rows in view still re-wrap, and the ones partly above the top
    edge move what is shown each frame. Mid-resize no row is expanding,
@@ -88,6 +95,14 @@
   display: flex;
   flex-direction: column;
   gap: 0;
+}
+/* Below 640px pane width, .chat-view-controls tucks horizontally into the top
+   clearance band (top: 6px, height: 24px), so give the first message 36px of
+   top clearance to avoid any overlap. */
+@container chat-pane (width < 640px) {
+  .chat-messages {
+    padding-top: 36px;
+  }
 }
 /* 会话切换：数据未到时的骨架占位（claude.ai 式）——右上一个用户气泡
    占位块 + 若干渐短灰条脉冲；capture 到达后 #chatMessages 整体淡入
@@ -153,6 +168,7 @@
    can be hundreds, and an animation on each is a layer each. */
 .msg-slot[data-held] {
   contain: layout style paint;
+  content-visibility: auto;
   background-image: repeating-linear-gradient(
     to bottom,
     transparent 0 20px,

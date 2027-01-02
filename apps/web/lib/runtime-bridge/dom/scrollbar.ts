@@ -26,14 +26,14 @@
  */
 
 import { afterNextPaint } from "../../nav/after-paint.ts";
-import { canvasPanesMoving, onCanvasMotionChange } from "../../tabs/canvas/canvas-motion.ts";
-import { onRailMotionChange, railsMoving } from "../../tabs/canvas/rail-motion.ts";
+import { onViewportMotionSettle, viewportMoving } from "../../tabs/canvas/rail-motion.ts";
 
 const FADE_DELAY = 900;
 const MIN_THUMB = 32;
-// A scroll this soon after the box changed size is the content settling at
-// its new size, not someone scrolling.
+// A scroll this soon after resize, warm reveal, or DOM swap (without recent user input)
+// is content settling, not someone scrolling.
 const RESIZE_SCROLL_MS = 200;
+const INPUT_EVENTS = ["wheel", "touchstart", "touchmove", "pointerdown"] as const;
 
 type Axis = "y" | "x";
 
@@ -41,20 +41,52 @@ const installed = new Map<Element, () => void>();
 const pausedForMotion = new Set<() => void>();
 let motionSubscribed = false;
 let sweepDeferredForMotion = false;
+let resizeMeasureDeferred = false;
 let scheduleSweepFn: (() => void) | null = null;
 
-const layoutMoving = (): boolean => railsMoving() || canvasPanesMoving();
+const layoutMoving = (): boolean => viewportMoving();
 
-/** Zero-layout-cost check for disconnected or hidden/content-visibility:hidden
- *  panes so background tabs never force Blink to lay out skipped subtrees. */
-function isHiddenBox(el: HTMLElement): boolean {
-  if (!el.isConnected) return true;
-  if (el.closest?.('[data-file-pane-hidden], [data-rail-hidden], [hidden], [aria-hidden="true"], [inert]')) {
-    return true;
+function flushResizeMeasures(): void {
+  installed.forEach((_dispose, el) => {
+    if (el instanceof HTMLElement && !isHiddenBox(el)) {
+      el.dispatchEvent(new Event("overlay-scrollbar:measure"));
+    }
+  });
+}
+
+function parentAcrossShadow(node: Node): HTMLElement | null {
+  if (node.parentElement) return node.parentElement;
+  const parent = node.parentNode;
+  if (parent && typeof parent === "object" && "host" in parent) {
+    const host = (parent as ShadowRoot).host;
+    if (host && host.nodeType === 1) return host as HTMLElement;
   }
-  for (let node: HTMLElement | null = el; node && node !== document.body; node = node.parentElement) {
+  return null;
+}
+
+/** Zero-layout-cost check for disconnected, shadow-hosted, or hidden /
+ *  `content-visibility: hidden` panes (including collapsed rails and inactive
+ *  `.right-view` tabs) so background tabs never force Blink to lay out skipped
+ *  subtrees. */
+export function isHiddenBox(el: HTMLElement): boolean {
+  if ("isConnected" in el && !el.isConnected) return true;
+  let rightView: string | null = null;
+  for (let node: HTMLElement | null = el; node && node !== document.body; node = parentAcrossShadow(node)) {
+    const has = (a: string) => node!.hasAttribute?.(a);
+    if (has("data-file-pane-hidden") || has("data-rail-hidden") || (has("data-hidden") && node.getAttribute?.("data-hidden") !== "false") || has("hidden") || has("inert") || node.getAttribute?.("aria-hidden") === "true") {
+      return true;
+    }
     const s = node.style;
     if (s && (s.display === "none" || s.contentVisibility === "hidden")) return true;
+    const classes = node.classList;
+    if (classes) {
+      if (rightView === null && classes.contains("right-view")) {
+        rightView = node.getAttribute?.("data-view") ?? null;
+      } else if (rightView !== null && classes.contains("right-sidebar")) {
+        const activeView = node.getAttribute?.("data-view");
+        if (activeView && activeView !== rightView) return true;
+      }
+    }
   }
   return false;
 }
@@ -62,39 +94,47 @@ function isHiddenBox(el: HTMLElement): boolean {
 function ensureMotionFlush(): void {
   if (motionSubscribed) return;
   motionSubscribed = true;
-  const onMotionEnd = () => {
+  onViewportMotionSettle(() => {
     if (layoutMoving()) return;
     if (pausedForMotion.size > 0) {
       const due = [...pausedForMotion];
       pausedForMotion.clear();
       for (const flush of due) flush();
     }
+    if (resizeMeasureDeferred) {
+      resizeMeasureDeferred = false;
+      flushResizeMeasures();
+    }
     if (sweepDeferredForMotion) {
       sweepDeferredForMotion = false;
       scheduleSweepFn?.();
     }
-  };
-  onRailMotionChange(onMotionEnd);
-  onCanvasMotionChange(onMotionEnd);
+  });
 }
+
+interface TrackCache { top: number; bottom: number; right: number; topInset: number; bottomInset: number }
 
 /** The vertical thumb runs down the container's right edge. When that edge
  *  is a rounded card's (a canvas pane, the centre column), the track stops
  *  short of the card's corners, so the thumb never pokes out past them. */
-function track(el: HTMLElement, rect: DOMRect): { top: number; height: number } {
+function track(el: HTMLElement, r: DOMRect, cache?: { current: TrackCache | null }): { top: number; height: number } {
+  const c = cache?.current;
+  if (c && c.top === r.top && c.bottom === r.bottom && c.right === r.right) {
+    return { top: r.top + c.topInset, height: Math.max(0, r.height - c.topInset - c.bottomInset) };
+  }
   let topInset = 0, bottomInset = 0;
-  for (let node = el.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth++) {
-    const style = getComputedStyle(node);
-    const tr = parseFloat(style.borderTopRightRadius) || 0;
-    const br = parseFloat(style.borderBottomRightRadius) || 0;
+  for (let node = parentAcrossShadow(el), d = 0; node && d < 6; node = parentAcrossShadow(node), d++) {
+    const s = getComputedStyle(node);
+    const tr = parseFloat(s.borderTopRightRadius) || 0, br = parseFloat(s.borderBottomRightRadius) || 0;
     if (!tr && !br) continue;
     const box = node.getBoundingClientRect();
-    if (Math.abs(box.right - rect.right) > 8) break;
-    topInset = Math.max(0, tr - (rect.top - box.top));
-    bottomInset = Math.max(0, br - (box.bottom - rect.bottom));
+    if (Math.abs(box.right - r.right) > 8) break;
+    topInset = Math.max(0, tr - (r.top - box.top));
+    bottomInset = Math.max(0, br - (box.bottom - r.bottom));
     break;
   }
-  return { top: rect.top + topInset, height: Math.max(0, rect.height - topInset - bottomInset) };
+  if (cache) cache.current = { top: r.top, bottom: r.bottom, right: r.right, topInset, bottomInset };
+  return { top: r.top + topInset, height: Math.max(0, r.height - topInset - bottomInset) };
 }
 
 /** The z-index of the root-level layer ``el`` sits in: that of its
@@ -102,75 +142,77 @@ function track(el: HTMLElement, rect: DOMRect): { top: number; height: number } 
  *  item), or null for a box in the page itself. */
 export function layerOf(el: HTMLElement): number | null {
   let layer: number | null = null;
-  for (let node: HTMLElement | null = el; node && node !== document.body; node = node.parentElement) {
+  for (let node: HTMLElement | null = el; node && node !== document.body; node = parentAcrossShadow(node)) {
     const style = getComputedStyle(node);
     const z = parseInt(style.zIndex, 10);
     if (Number.isNaN(z)) continue;
-    const parent = node.parentElement ? getComputedStyle(node.parentElement).display : "";
+    const parentEl = parentAcrossShadow(node);
+    const parent = parentEl ? getComputedStyle(parentEl).display : "";
     const applies = style.position !== "static" || /flex|grid/.test(parent);
     if (applies) layer = z;
   }
   return layer;
 }
 
+interface ScrollMetrics {
+  client: number;
+  full: number;
+  scroll: number;
+}
+
 /** One axis's thumb: where it sits, how long it is, and how a drag along
  *  it maps to the box's scroll offset. */
 interface AxisModel {
-  overflows(): boolean;
+  readMetrics(): ScrollMetrics;
+  overflows(getRect?: () => DOMRect, metrics?: ScrollMetrics): boolean;
   /** Track start, length, thumb length and distance on the other axis. */
-  lane(): { start: number; length: number; thumb: number; cross: number };
+  lane(getRect?: () => DOMRect, metrics?: ScrollMetrics): { start: number; length: number; thumb: number; cross: number };
   scroll: number;
-  maxScroll(): number;
+  maxScroll(metrics?: ScrollMetrics): number;
   place(thumb: HTMLDivElement, start: number, length: number, cross: number): void;
   pointer(e: MouseEvent): number;
 }
 
-function axisModel(el: HTMLElement, axis: Axis): AxisModel {
-  const size = (lane: number, client: number, scroll: number) =>
-    Math.min(lane, Math.max(MIN_THUMB, lane * (client / scroll)));
-  if (axis === "y") {
-    return {
-      overflows: () => el.scrollHeight > el.clientHeight + 1 && el.getBoundingClientRect().height > 0,
-      lane() {
-        const rect = el.getBoundingClientRect();
-        const t = track(el, rect);
-        return { start: t.top, length: t.height, thumb: size(t.height, el.clientHeight, el.scrollHeight),
-          cross: window.innerWidth - rect.right + 2 };
-      },
-      get scroll() { return el.scrollTop; },
-      set scroll(v: number) { el.scrollTop = v; },
-      maxScroll: () => el.scrollHeight - el.clientHeight,
-      place(thumb, start, length, cross) {
-        const scale = length / MIN_THUMB;
-        thumb.style.transform = `translate(${-cross}px, ${start}px) scaleY(${scale})`;
-        thumb.style.borderRadius = `var(--radius-sm) / calc(var(--radius-sm) / ${scale || 1})`;
-      },
-      pointer: (e) => e.clientY,
-    };
-  }
+function axisModel(el: HTMLElement, axis: Axis, trackCache?: { current: TrackCache | null }): AxisModel {
+  const isY = axis === "y";
+  const size = (lane: number, c: number, s: number) => Math.min(lane, Math.max(MIN_THUMB, lane * (c / s)));
+  const rectOf = (g?: () => DOMRect) => g?.() ?? el.getBoundingClientRect();
+  const readMetrics = (): ScrollMetrics => ({
+    client: isY ? el.clientHeight : el.clientWidth,
+    full: isY ? el.scrollHeight : el.scrollWidth,
+    scroll: isY ? el.scrollTop : el.scrollLeft,
+  });
   return {
-    overflows: () => el.scrollWidth > el.clientWidth + 1 && el.getBoundingClientRect().width > 0,
-    lane() {
-      const rect = el.getBoundingClientRect();
-      return { start: rect.left + 2, length: Math.max(0, rect.width - 4),
-        thumb: size(Math.max(0, rect.width - 4), el.clientWidth, el.scrollWidth), cross: rect.bottom - 8 };
+    readMetrics,
+    overflows: (g, m = readMetrics()) => m.full > m.client + 1 && (isY ? rectOf(g).height : rectOf(g).width) > 0,
+    lane(g, m = readMetrics()) {
+      const r = rectOf(g);
+      if (isY) {
+        const t = track(el, r, trackCache);
+        return { start: t.top, length: t.height, thumb: size(t.height, m.client, m.full), cross: window.innerWidth - r.right + 2 };
+      }
+      const len = Math.max(0, r.width - 4);
+      return { start: r.left + 2, length: len, thumb: size(len, m.client, m.full), cross: r.bottom - 8 };
     },
-    get scroll() { return el.scrollLeft; },
-    set scroll(v: number) { el.scrollLeft = v; },
-    maxScroll: () => el.scrollWidth - el.clientWidth,
+    get scroll() { return isY ? el.scrollTop : el.scrollLeft; },
+    set scroll(v: number) { if (isY) el.scrollTop = v; else el.scrollLeft = v; },
+    maxScroll: (m = readMetrics()) => m.full - m.client,
     place(thumb, start, length, cross) {
       const scale = length / MIN_THUMB;
-      thumb.style.transform = `translate(${start}px, ${cross}px) scaleX(${scale})`;
-      thumb.style.borderRadius = `calc(var(--radius-sm) / ${scale || 1}) / var(--radius-sm)`;
+      const rad = `calc(var(--radius-sm) / ${scale || 1})`;
+      thumb.style.transform = isY
+        ? `translate(${-cross}px, ${start}px) scaleY(${scale})`
+        : `translate(${start}px, ${cross}px) scaleX(${scale})`;
+      thumb.style.borderRadius = isY ? `var(--radius-sm) / ${rad}` : `${rad} / var(--radius-sm)`;
     },
-    pointer: (e) => e.clientX,
+    pointer: (e) => (isY ? e.clientY : e.clientX),
   };
 }
 
 /** A thumb for one axis of ``el``. The element is made on first need, so a
  *  box that never overflows sideways carries no horizontal thumb. */
-function axisThumb(el: HTMLElement, axis: Axis, eager: boolean) {
-  const model = axisModel(el, axis);
+function axisThumb(el: HTMLElement, axis: Axis, eager: boolean, trackCache: { current: TrackCache | null }) {
+  const model = axisModel(el, axis, trackCache);
   let thumb: HTMLDivElement | null = null;
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let dragging = false;
@@ -239,13 +281,14 @@ function axisThumb(el: HTMLElement, axis: Axis, eager: boolean) {
         thumb.style.display = "none";
       }
     },
-    measure(): (reveal: boolean) => void {
-      if (!model.overflows()) {
+    measure(getRect?: () => DOMRect): (reveal: boolean) => void {
+      const metrics = model.readMetrics();
+      if (!model.overflows(getRect, metrics)) {
         return () => { if (thumb) thumb.style.display = "none"; };
       }
-      const lane = model.lane();
-      const max = model.maxScroll();
-      const ratio = max > 0 ? model.scroll / max : 0;
+      const lane = model.lane(getRect, metrics);
+      const max = model.maxScroll(metrics);
+      const ratio = max > 0 ? metrics.scroll / max : 0;
       // The layer is read when the thumb is placed hidden or comes back
       // into view, not on every frame of a scroll: walking the ancestors'
       // computed styles per frame is wasted work for a box that stays put.
@@ -287,89 +330,59 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
   if (existing) return existing;
   el.classList.add("scroll-overlay");
 
-  const thumbs = axes.map((axis, i) => axisThumb(el, axis, i === 0));
-  let rafPending = false;
+  const trackCache: { current: TrackCache | null } = { current: null };
+  const thumbs = axes.map((axis, i) => axisThumb(el, axis, i === 0, trackCache));
   let reveal = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let cancelPostPaint: (() => void) | null = null;
-  let frameId = 0;
   let boxZero = false;
+  let wasHidden = false;
   let disposed = false;
 
   const clearPending = () => {
     if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-    if (rafPending) { cancelAnimationFrame(frameId); rafPending = false; }
     if (cancelPostPaint) { cancelPostPaint(); cancelPostPaint = null; }
   };
 
   const hideThumbs = () => {
     clearPending();
     reveal = false;
+    wasHidden = true;
+    trackCache.current = null;
     thumbs.forEach((t) => t.hideNow());
   };
 
   function measureNow(shown: boolean): void {
     if (disposed) return;
     if (boxZero || isHiddenBox(el)) {
-      thumbs.forEach((t) => t.hideNow());
+      hideThumbs();
       return;
     }
-    if (layoutMoving()) {
-      resizedAt = performance.now();
-      ensureMotionFlush();
-      pausedForMotion.add(flushMotion);
-      return;
-    }
-    // Moving one thumb dirties layout for the next axis's overflow check.
-    const placements = thumbs.map((t) => t.measure());
+    if (layoutMoving()) { resizedAt = performance.now(); ensureMotionFlush(); pausedForMotion.add(flushMotion); return; }
+    if (!thumbs.some((t) => t.visible)) trackCache.current = null;
+    let rect: DOMRect | null = null;
+    const getRect = () => (rect ??= el.getBoundingClientRect());
+    const placements = thumbs.map((t) => t.measure(getRect));
     for (const place of placements) place(shown);
   }
 
+  const runMeasure = () => { const shown = reveal; reveal = false; measureNow(shown); };
   function frame(show: boolean): void {
     reveal = reveal || show;
     if (disposed) return;
-    if (boxZero || isHiddenBox(el)) {
-      hideThumbs();
-      return;
-    }
-    const active = reveal || thumbs.some((t) => t.visible);
-    if (!active) {
-      // Hidden thumb (opacity: 0, pointer-events: none): run post-paint once
-      // Blink's layout tree is already clean so tab switches incur 0 forced layout.
-      if (rafPending || cancelPostPaint) return;
-      cancelPostPaint = afterNextPaint(() => {
-        cancelPostPaint = null;
-        const shown = reveal;
-        reveal = false;
-        measureNow(shown);
-      });
-      return;
-    }
-    if (cancelPostPaint) { cancelPostPaint(); cancelPostPaint = null; }
-    if (rafPending) return;
-    rafPending = true;
-    frameId = requestAnimationFrame(() => {
-      rafPending = false;
-      const shown = reveal;
-      reveal = false;
-      measureNow(shown);
-    });
+    if (boxZero || isHiddenBox(el)) { hideThumbs(); return; }
+    // Schedule measurements post-paint (afterNextPaint) rather than pre-paint
+    // rAF so virtualized scrollers (e.g. @pierre/trees Shadow DOM) finish their
+    // scroll-driven DOM updates and normal Blink layout before we read
+    // scrollHeight/clientHeight/getBoundingClientRect (0ms forced layout).
+    if (cancelPostPaint) return;
+    cancelPostPaint = afterNextPaint(() => { cancelPostPaint = null; runMeasure(); });
   }
 
-  const flushMotion = () => {
-    if (disposed) return;
-    schedule(false);
-  };
+  const flushMotion = () => { if (!disposed) schedule(false); };
 
   function schedule(show: boolean): void {
-    if (boxZero || isHiddenBox(el)) {
-      hideThumbs();
-      return;
-    }
-    // While a sidebar or canvas pane is opening, closing, or being dragged,
-    // every frame resizes/reflows scrollers; measuring thumbs per frame forces
-    // synchronous layouts (27x per collapse, 45x per split drag, traced).
-    // Defer until motion ends.
+    if (boxZero || isHiddenBox(el)) { hideThumbs(); return; }
     if (layoutMoving()) {
       resizedAt = performance.now();
       clearPending();
@@ -382,13 +395,8 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
       frame(show);
       return;
     }
-    // A hidden thumb only needs its place once things settle. Measuring it
-    // every frame of a pane drag or resize forces a layout per frame.
     if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      idleTimer = null;
-      frame(false);
-    }, 120);
+    idleTimer = setTimeout(() => { idleTimer = null; frame(false); }, 120);
   }
 
   // Only a scroll reveals the thumb (macOS style): entering the box,
@@ -398,41 +406,40 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
   let size = "";
   let boxSize = "";
   let resizedAt = -Infinity;
-  const onScroll = () => schedule(performance.now() - resizedAt > RESIZE_SCROLL_MS);
+  let mutatedAt = -Infinity;
+  let userInputAt = -Infinity;
+  const markUserInput = () => { userInputAt = performance.now(); };
+  const onScroll = () => {
+    const now = performance.now();
+    schedule(now - userInputAt <= 300 || (now - resizedAt > RESIZE_SCROLL_MS && now - mutatedAt > 120));
+  };
   const onMeasure = () => schedule(false);
   const onMutation = () => {
-    // Hidden thumbs are invisible and non-interactive; skip DOM-mutation
-    // re-measurements during tab switches / streaming until a thumb is visible.
-    if (boxZero || !thumbs.some((t) => t.visible)) return;
+    if (boxZero || !thumbs.some((t) => t.visible)) { mutatedAt = performance.now(); return; }
+    if (cancelPostPaint) return;
     schedule(false);
   };
   const onResize = (entries?: ResizeObserverEntry[]) => {
-    if (isHiddenBox(el)) {
-      hideThumbs();
-      return;
-    }
+    trackCache.current = null;
+    if (isHiddenBox(el)) { hideThumbs(); return; }
     const rect = entries?.[entries.length - 1]?.contentRect;
     if (typeof rect?.width === "number" && typeof rect?.height === "number") {
-      if (rect.width <= 0 || rect.height <= 0) {
-        boxZero = true;
-        hideThumbs();
-        return;
-      }
+      if (rect.width <= 0 || rect.height <= 0) { boxZero = true; hideThumbs(); return; }
       boxZero = false;
       const next = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+      if (wasHidden) { wasHidden = false; resizedAt = performance.now(); }
       if (boxSize === next) return;
       if (boxSize) resizedAt = performance.now();
       boxSize = next;
     } else if (!layoutMoving()) {
+      wasHidden = false;
       const next = `${el.clientWidth}x${el.clientHeight}`;
-      if (next !== size) {
-        size = next;
-        resizedAt = performance.now();
-      }
+      if (next !== size) { size = next; resizedAt = performance.now(); }
     }
     onMeasure();
   };
   el.addEventListener("scroll", onScroll, { passive: true });
+  for (const ev of INPUT_EVENTS) el.addEventListener(ev, markUserInput, { passive: true });
   el.addEventListener("overlay-scrollbar:measure", onMeasure);
 
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
@@ -454,6 +461,7 @@ function install(el: HTMLElement, axes: Axis[], scrolling = false): () => void {
     installed.delete(el);
     el.classList.remove("scroll-overlay");
     el.removeEventListener("scroll", onScroll);
+    for (const ev of INPUT_EVENTS) el.removeEventListener(ev, markUserInput);
     el.removeEventListener("overlay-scrollbar:measure", onMeasure);
     resize?.disconnect();
     mutations?.disconnect();
@@ -481,17 +489,7 @@ export function initOverlayScrollbars(): void {
   // the first real scroll of any box installs its thumbs and shows them.
   document.addEventListener("scroll", (e) => {
     const el = e.target;
-    if (!(el instanceof HTMLElement) || installed.has(el) || isHiddenBox(el)) return;
-    // A canvas ghost is a still copy of a leaving pane, gone in a moment.
-    if (el.closest("[data-canvas-ghost]")) return;
-    // A box that asks for none gets none: the message rail, whose ticks
-    // are its position.
-    if (el.dataset.scrollbar === "none") return;
-    // The phone app's lists scroll with iOS's own indicator
-    // (base/phone-app.css): a page set to its place mid-transition is
-    // no scroll to show.
-    if (el.closest(".phone-app")) return;
-    // A box whose first scroll comes from a rail or split-pane move/drag is no scroll either.
+    if (!(el instanceof HTMLElement) || installed.has(el) || isHiddenBox(el) || el.dataset.scrollbar === "none" || el.closest("[data-canvas-ghost], .phone-app")) return;
     install(el, ["y", "x"], !layoutMoving() && !document.querySelector('.rail-resize-handle[data-resizing="true"]'));
   }, { capture: true, passive: true });
   // A box that left the DOM takes its thumbs with it. rAF-coalesced so a
@@ -517,11 +515,15 @@ export function initOverlayScrollbars(): void {
       scheduleSweep();
     }).observe(document.documentElement, { childList: true, subtree: true });
   }
+  // Subscribe before adding our window resize listener so rail-motion marks
+  // windowResizing() true first and mid-resize dispatches defer until settle.
+  ensureMotionFlush();
   window.addEventListener("resize", () => {
-    installed.forEach((_dispose, el) => {
-      if (el instanceof HTMLElement && !isHiddenBox(el)) {
-        el.dispatchEvent(new Event("overlay-scrollbar:measure"));
-      }
-    });
-  });
+    if (installed.size === 0) return;
+    if (layoutMoving()) {
+      resizeMeasureDeferred = true;
+      return;
+    }
+    flushResizeMeasures();
+  }, { passive: true });
 }

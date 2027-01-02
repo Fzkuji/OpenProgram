@@ -172,7 +172,7 @@
 <tbody>
 <tr><th scope="row">删除消息、轮次文件历史操作</th><td>线上含有该节点的每个分支；公共祖先碰到它下面的每个分支</td></tr>
 <tr><th scope="row">切换 Agent</th><td>自己的分支</td></tr>
-<tr><th scope="row">定时运行</th><td>自己的分支。有记录在案的操作占用它时跳过这次；另一个轮次占用它时等待</td></tr>
+<tr><th scope="row">定时运行</th><td>自己的分支。有记录在案的操作占用它，或这份记录读不出来时，跳过这次；另一个轮次占用它时等待</td></tr>
 <tr><th scope="row">命令、技能、Agent 调用</th><td>消息指定的分支。只有 <code translate="no">/clear</code>、<code translate="no">/rename</code> 和开始 Goal 改变整个会话，留在选中分支</td></tr>
 </tbody>
 </table>

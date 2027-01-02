@@ -75,7 +75,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">工具</th><td>只读：读取和搜索文件、网页搜索和抓取、读取对话和记忆、待办、开放工作和 Goal 的读取。你为对话或 Agent 关闭网页搜索后，检查也不会使用它。不能运行命令、改文件或调用 MCP server。<code translate="no">~/.ssh</code>、<code translate="no">.env</code> 这类凭据和配置，以及私有网络地址，一律拒绝。</td></tr>
+<tr><th scope="row">工具</th><td>只读：读取和搜索文件、网页搜索和抓取、读取对话和记忆、搜索知识库、待办、开放工作和 Goal 的读取。你为对话或 Agent 关闭网页搜索后，检查也不会使用它。不能运行命令、改文件或调用 MCP server。<code translate="no">~/.ssh</code>、<code translate="no">.env</code> 这类凭据和配置，以及私有网络地址，一律拒绝。</td></tr>
 <tr><th scope="row"><strong>只报告发现</strong>（默认）</th><td>在报告里提议工作，由你决定</td></tr>
 <tr><th scope="row"><strong>可自行开始目标</strong></th><td>可以把发现变成 Goal，或交给负责这类工作的对话。Goal 作为对话的普通轮次运行，使用正常工具和权限，但其中以及交接轮次里的页面脚本和破坏性删除会被拒绝；它会说明原因，由你自己操作。巡检不能等待批准：权限模式需要询问时，它改为在报告里提议这项工作</td></tr>
 <tr><th scope="row"><strong>没有目标时进行巡检</strong></th><td>关闭后只为常驻目标唤醒</td></tr>

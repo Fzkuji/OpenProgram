@@ -19,6 +19,7 @@ import { Switch } from "@/components/ui/switch";
 import { currentReturnPath, openPermissionsSettings } from "@/lib/access/open-permissions-settings";
 import { useTranslation } from "@/lib/i18n";
 import { startRecording, type RecordingStartError } from "@/lib/recording/recording-store";
+import { unapprovedServices, type VoiceStatus } from "@/lib/voice/speech-service";
 
 const MIC_PREF = "openprogram.recording.mic";
 
@@ -39,15 +40,17 @@ export function useRecordSetup(composer: string, onStarted: () => void, onNaviga
   const [mic, setMic] = useState(readMicPref);
   const [devices, setDevices] = useState<{ value: string; label: string }[]>([]);
   const [deviceId, setDeviceId] = useState("");
-  const [engine, setEngine] = useState<boolean | null>(null);
+  // null until the Worker has answered, or when it could not.
+  const [voice, setVoice] = useState<VoiceStatus | null>(null);
+  const engine = voice && !!voice.resolved_engine;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RecordingStartError | null>(null);
 
   useEffect(() => {
     let live = true;
-    fetch("/api/voice/status").then(async (r) => await r.json() as { resolved_engine?: unknown } | null)
-      .then((status) => { if (live) setEngine(!!status?.resolved_engine); })
-      .catch(() => { if (live) setEngine(null); });
+    fetch("/api/voice/status").then(async (r) => await r.json() as VoiceStatus | null)
+      .then((status) => { if (live) setVoice(status ?? {}); })
+      .catch(() => { if (live) setVoice(null); });
     navigator.mediaDevices?.enumerateDevices?.().then((list) => {
       if (!live) return;
       const inputs = list.filter((d) => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default");
@@ -66,7 +69,11 @@ export function useRecordSetup(composer: string, onStarted: () => void, onNaviga
     } catch {
       /* the choice is only a convenience */
     }
-    const failed = await startRecording(composer, { mic: narration, deviceId: deviceId || undefined, browser });
+    // Asked here: the floating bar that records the microphone has no room for a question.
+    const unapproved = narration ? unapprovedServices(voice, voice?.resolved_engine) : [];
+    const allowed = !unapproved.length
+      || await (await import("@/lib/voice/cloud-consent")).askForCloud(unapproved, text);
+    const failed = await startRecording(composer, { mic: narration && allowed, deviceId: deviceId || undefined, browser });
     setBusy(false);
     if (failed) {
       setError(failed);

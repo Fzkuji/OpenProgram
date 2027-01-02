@@ -26,6 +26,7 @@ const mocks = {
     export const pauseReading = () => { t().sounding = false; t().log.push('pause'); };
     export const resumeReading = () => { t().sounding = true; t().log.push('resume'); };
     export const stopReading = () => { t().sounding = false; t().reading = null; t().log.push('stop'); };`,
+  './cloud-consent': 'export const askForCloud = async (ids) => { globalThis.talk.asked.push(ids); return globalThis.talk.allowed; };',
   './on-demand': `export { NOT_TALKING, useVoiceConversation } from ${JSON.stringify(new URL('../../lib/voice/on-demand.ts', import.meta.url).href)};
     export const useReadAloud = { getState: () => ({ sounding: globalThis.talk.sounding, id: globalThis.talk.reading }) };`,
 };
@@ -53,9 +54,9 @@ function status(over = {}) {
     speech: { provider: 'none', engines: [] }, ...over };
 }
 
-async function fixture(fn, { voiceStatus = status(), voices = true, micError = null } = {}) {
+async function fixture(fn, { voiceStatus = status(), voices = true, micError = null, allowed = true } = {}) {
   const talk = globalThis.talk = {
-    toasts: [], log: [], readers: new Set(), sent: [], drafts: [], said: [], sounding: false, reading: null, voices, micError,
+    toasts: [], asked: [], allowed, log: [], readers: new Set(), sent: [], drafts: [], said: [], sounding: false, reading: null, voices, micError,
     accept: true, running: false, stops: 0, answers: [], picks: [], confirm: true,
     store: { messageOrder: {}, rowsByView: {}, runningTasks: {} },
   };
@@ -403,6 +404,20 @@ test('nothing is downloaded: a missing local model is named', () =>
     assert.equal(talk.toasts[0][1].link.href, '/settings/features');
     assert.equal(useVoiceConversation.getState().chat, null);
   }, { voiceStatus: status({ resolved_engine: 'local' }) }));
+
+test('the recognizer and the reader are asked about in one question before the microphone opens', async () => {
+  const voiceStatus = status({ cloud_policy: 'ask_before_cloud', cloud_approved_providers: [],
+    speech: { provider: 'elevenlabs', engines: [{ id: 'elevenlabs', available: true }] } });
+  await fixture(async (talk) => {
+    assert.deepEqual(talk.asked, [['openai', 'elevenlabs']]);
+    assert.equal(phase(), 'listening');
+  }, { voiceStatus });
+  await fixture(async (talk) => {
+    assert.equal(talk.recorder, undefined);
+    assert.equal(useVoiceConversation.getState().chat, null);
+    assert.deepEqual(talk.toasts, []);
+  }, { voiceStatus, allowed: false });
+});
 
 test('a browser without voices and a refused microphone end it with the reason', async () => {
   await fixture(async (talk) => {

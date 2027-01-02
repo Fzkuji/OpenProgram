@@ -178,7 +178,7 @@ def prepare_made_worktree(folder: str, *, follow_output: bool) -> dict[str, Any]
 
 _KINDS = {"instructions": ("instructions to the agent", "给 Agent 的指令"), "command": ("slash command", "斜杠命令"),
           "agent": ("agent", "Agent"), "plugins": ("plugins to load", "要加载的插件"),
-          "settings": ("settings of an outside agent; can hold hooks", "外部 Agent 的设置；可能包含钩子"),
+          "settings": ("settings; can hold hooks", "设置；可能包含钩子"),
           "servers": ("MCP servers to start", "要启动的 MCP 服务器"), "script": ("script that is run", "会运行的脚本"),
           "skill": ("skill", "技能"), "setup": ("command that prepares a new worktree", "准备新 worktree 的命令")}
 
@@ -188,14 +188,17 @@ _PARTIAL = ("The folder is too large to be looked through completely: the agent 
 
 
 #: Whatever holds for the others: ``state.safeguards.project_files``.
-_EXCEPT = (" Skills, commands, agents and output styles are used once you trust them.",
-           "技能、命令、Agent 和输出风格在你信任之后才会使用。")
+_EXCEPT = (" Skills, commands, agents, output styles and OpenProgram's hooks are used once you trust them.",
+           "技能、命令、Agent、输出风格和 OpenProgram 的钩子在你信任之后才会使用。")
 
 
 def _standing(review) -> str:
     if review.by == "setting":
-        return tr("New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used.",
-                  "不审查新文件夹（设置 tools.review_new_folders）；会使用每个文件夹中的文件。") + tr(*_EXCEPT)
+        # The project's hooks alone wait for an answer then.
+        hooks = (tr(", except this project's hooks, as you chose.", "；按你的选择，不使用这个项目的钩子。") if review.declined else
+                 tr(", this project's hooks as you agreed.", "；按你的同意使用这个项目的钩子。") if review.agreed else tr(".", "。"))
+        return tr("New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used",
+                  "不审查新文件夹（设置 tools.review_new_folders）；会使用每个文件夹中的文件") + hooks
     if review.state == "all":
         if review.by == "update":
             return tr("The files of this folder are used; it was in use before files were reviewed.",

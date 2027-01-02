@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.host._platform.language import Both
+from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch, task_branch_id
 from openprogram.state.store.session.reading.parts import parts_of, responses_of
 
 TASK_FIELD = "scheduled_task_id"
@@ -58,6 +60,29 @@ def bound_tip(session_id: str, task_id: str, db: Any = None) -> str | None:
     """The tip of the branch this task works on, if it has one yet."""
     heads = _entries(db or _db(), session_id, task_id)
     return heads[0] if heads else None
+
+
+def recorded_branch(session_id: str, task_id: str, db: Any = None) -> str | None:
+    """The branch record whose settings this task runs with; ``None`` before its first run.
+
+    A task that has a branch whose record or settings are missing raises
+    ``BranchConfigConflict``: the permission mode and Sandbox it may run with
+    are not known, and those of the selected branch are another branch's."""
+    db = db or _db()
+    session = db.get_session(session_id) or {}
+    branch_id = task_branch_id(session, task_id)
+    if branch_id is None and bound_tip(session_id, task_id, db) is None:
+        return None
+    try:
+        if branch_id is not None:
+            config_for_branch(session, branch_id)
+            return branch_id
+    except BranchConfigConflict:
+        pass
+    raise BranchConfigConflict(Both(
+        "The settings of this task's branch are missing, so its permission mode and Sandbox are not known. "
+        "Create the task again.",
+        "此任务所在分支的设置记录缺失，无法确定它的权限模式和 Sandbox。请重新创建任务。"), code="branch_gone")
 
 
 def is_quiet(text: str | None) -> bool:
@@ -121,8 +146,10 @@ def prepare(session_id: str, task: dict[str, Any], db: Any = None, *,
     The branch also has its own settings record (``reserve_task_branch``):
     the first run copies the selected branch's settings with the task's
     Agent, and the run is admitted with that record's Agent, model and
-    permission whatever branch the user has selected."""
+    permission whatever branch the user has selected. A later run whose
+    record is missing raises (``recorded_branch``) and changes nothing."""
     db = db or _db()
+    recorded_branch(session_id, str(task["id"]), db)
     tip = bound_tip(session_id, str(task["id"]), db)
     session = db.get_session(session_id) or {}
     parent = tip or session.get("head_id") or None

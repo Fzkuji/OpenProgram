@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { CircleHelp, ExternalLink, MoreVertical, X } from "lucide-react";
 
@@ -341,7 +341,9 @@ export function PipMoreMenu({
   useEffect(() => {
     if (open && opened.current) overlay?.updateItems?.(JSON.parse(serializedItems));
   }, [open, overlay, serializedItems]);
-  dispatch.current = id => items.find(item => item.id === id)?.onSelect?.();
+  useLayoutEffect(() => {
+    dispatch.current = id => items.find(item => item.id === id)?.onSelect?.();
+  });
   useEffect(() => {
     if (!overlay) return;
     const action = overlay.onAction(id => {
@@ -633,7 +635,13 @@ export function WebTabPip() {
   const resource = tabId ? resourceForTab(tabId) : undefined;
   const control = resource ? controlResourceFromSession(resource) : null;
   const rootRef = useRef<HTMLDivElement>(null);
-  const shotRef = useRef<HTMLImageElement>(null);
+  const shotRef = useRef<HTMLImageElement | null>(null);
+  const [shotHost, setShotHost] = useState<HTMLElement | null>(null);
+  const [shotSize, setShotSize] = useState<{ tabId: string | null; width: number; height: number }>({
+    tabId: null,
+    width: 0,
+    height: 0,
+  });
   const captureGenRef = useRef(0);
   const captureLoopRef = useRef<WebTabCaptureLoop | null>(null);
   const [freshness, setFreshness] = useState<"live" | "last-frame" | "unavailable">("unavailable");
@@ -647,6 +655,20 @@ export function WebTabPip() {
   const marker = resource?.resourceId
     ? liveOperationMarker(resource.resourceId, { generation: resource.generation || 0 })
     : null;
+  const motion = useWebTabPip((s) => s.motion);
+
+  const { dragRef, endActiveDragRef, onDragPointerDown, onDragPointerMove, onDragPointerUp, onDragPointerCancel } = usePipGestures({
+    rootRef, presentedRef, live, expanded, dockedHere,
+    subject: JSON.stringify([ownerSessionId, ownerTabId, branchId, tabId]), busy: !!motion,
+    onGestureStart: () => captureLoopRef.current?.pause(),
+    onGestureEnd: () => captureLoopRef.current?.resume(),
+  });
+
+  const bindShotRef = useCallback((img: HTMLImageElement | null) => {
+    shotRef.current = img;
+    const host = img?.parentElement ?? null;
+    setShotHost((prev) => (prev === host ? prev : host));
+  }, []);
 
   const showShot = (dataUrl: string | null) => {
     const img = shotRef.current;
@@ -675,10 +697,7 @@ export function WebTabPip() {
     const gen = ++captureGenRef.current;
     const capture = bridge?.webTab.capture;
     showShot(getSnapshot(tabId) ?? null);
-    if (typeof capture !== "function") {
-      setFreshness(getSnapshot(tabId) ? "last-frame" : "unavailable");
-      return;
-    }
+    if (typeof capture !== "function") return;
     const loop = startWebTabCaptureLoop({
       tabId,
       generation: gen,
@@ -708,9 +727,8 @@ export function WebTabPip() {
       endActiveDragRef.current(false);
       if (captureGenRef.current === gen) captureGenRef.current += 1;
     };
-  }, [bridge, tabId, live, ownerSessionId, interactive]);
+  }, [bridge, tabId, live, ownerSessionId, interactive, dragRef, endActiveDragRef]);
 
-  const motion = useWebTabPip((s) => s.motion);
   // The frame folds into the composer's web page chip before it closes,
   // and unfolds out of it as it opens (web-tab-pip-motion.ts); its page
   // shows as a still picture meanwhile (the surface's `motion` hold).
@@ -774,12 +792,6 @@ export function WebTabPip() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [motion]);
 
-  const { dragRef, endActiveDragRef, onDragPointerDown, onDragPointerMove, onDragPointerUp, onDragPointerCancel } = usePipGestures({
-    rootRef, presentedRef, live, expanded, dockedHere,
-    subject: JSON.stringify([ownerSessionId, ownerTabId, branchId, tabId]), busy: !!motion,
-    onGestureStart: () => captureLoopRef.current?.pause(),
-    onGestureEnd: () => captureLoopRef.current?.resume(),
-  });
   if (!tabId || !tab || !live) return null;
 
   // A record names the page it last saw; once the tab has navigated away
@@ -806,7 +818,12 @@ export function WebTabPip() {
   const controlState = control ? presentedControlState(control) : null;
   const stateText = controlState ? statusLabel(controlState, text) : "";
   const resumeError = control ? resumeErrorFor(control.resourceId) : undefined;
-  const frameState = !connected && freshness === "live" ? "last-frame" : freshness;
+  const hasSnapshot = Boolean(getSnapshot(tabId));
+  const activeShotSize = hasSnapshot && shotSize.tabId === tabId ? shotSize : { width: 0, height: 0 };
+  const effectiveFreshness = !interactive && typeof bridge?.webTab.capture !== "function"
+    ? (hasSnapshot ? "last-frame" : "unavailable")
+    : freshness;
+  const frameState = !connected && effectiveFreshness === "live" ? "last-frame" : effectiveFreshness;
   const freshLabel = frameState === "live"
     ? text("Read-only image mirror", "只读图像镜像")
     : frameState === "last-frame"
@@ -928,17 +945,25 @@ export function WebTabPip() {
       <div className={cn("overflow-hidden relative flex-1 min-h-0 flex flex-col", PIP_STAGE)}>
         {interactive ? <WebTabPipSurface key={tabId} tabId={tabId} url={url} native={nativeSurface} holdOnMount={motion === "unfolding"} /> : <>
         <div className={styles.webPipBody}>
-          <img ref={shotRef} className={styles.webPipShot} alt="" />
+          <img
+            ref={bindShotRef}
+            className={styles.webPipShot}
+            alt=""
+            onLoad={(event) => {
+              const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+              setShotSize((prev) => (prev.tabId === tabId && prev.width === width && prev.height === height ? prev : { tabId, width, height }));
+            }}
+          />
           {frameState !== "live" && (
             <div className={cn(styles.webPipFallback, "text-fs-2xs text-text-muted")}>{freshLabel}</div>
           )}
           {marker?.point && resource?.resourceId ? (
             <PipActionMark
               point={marker.point}
-              body={shotRef.current?.parentElement ?? null}
+              body={shotHost}
               image={{
-                width: shotRef.current?.naturalWidth || marker.point.width || 0,
-                height: shotRef.current?.naturalHeight || marker.point.height || 0,
+                width: activeShotSize.width || marker.point.width || 0,
+                height: activeShotSize.height || marker.point.height || 0,
               }}
               resourceId={resource.resourceId}
               generation={resource.generation || 0}
@@ -1001,9 +1026,11 @@ export function usePipGestures({
   const endActiveDragRef = useRef<(persist: boolean) => void>(() => {});
   const pointerUpRef = useRef<(event: PipPointer) => void>(() => {});
   const subjectRef = useRef(subject);
-  subjectRef.current = subject;
   const gestureRef = useRef({ start: onGestureStart, end: onGestureEnd });
-  gestureRef.current = { start: onGestureStart, end: onGestureEnd };
+  useLayoutEffect(() => {
+    subjectRef.current = subject;
+    gestureRef.current = { start: onGestureStart, end: onGestureEnd };
+  });
 
   useEffect(() => () => {
     endActiveDragRef.current(false);
@@ -1142,7 +1169,9 @@ export function usePipGestures({
     gestureRef.current.end?.();
     dragFinishingRef.current = false;
   };
-  endActiveDragRef.current = finishDrag;
+  useLayoutEffect(() => {
+    endActiveDragRef.current = finishDrag;
+  });
 
   const onDragPointerDown = (
     kind: "move" | "resize",

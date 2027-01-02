@@ -7,8 +7,9 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import type { ActivityPageFrameProps, ActivityPageTarget, ActivityPanelContext, Translate } from "./activity-page-types";
-import { computeActivityGeometry, geometryVariables } from "./activity-page-geometry";
+import { computeActivityGeometry } from "./activity-page-geometry";
 import { GAP, LINE, ActivityCell, ActivityDetail, ActivityNote, ActivityPanelReact, ActivityRowStoreReact, createActivityRowStore, useActivityPanel } from "./activity-page-row";
 import { useActivityPageKeys } from "./use-activity-page-keys";
 import { observeSwipe } from "../sideways";
@@ -45,20 +46,60 @@ export function ActivityPageFrame({ kind, title, backLabel, status, tone, headEx
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
-    const apply = () => {
-      const width = element.clientWidth;
+    let dirtyTimeline = false;
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncTimeline();
+      });
+    };
+    const apply = (measuredWidth?: number) => {
+      const width = measuredWidth ?? element.clientWidth;
       if (width <= 0) return;
       const computed = computeActivityGeometry(width);
-      const geometry = hasAxis ? computed : { ...computed, L: computed.V, R: 0, track: computed.V, P: 0, both: false };
-      for (const [name, value] of Object.entries(geometryVariables(geometry))) element.style.setProperty(name, value);
-      element.dataset.both = geometry.both ? "1" : "0";
-      syncTimeline();
+      const both = hasAxis && computed.both;
+      const nextBoth = both ? "1" : "0";
+      if (element.dataset.both !== nextBoth) element.dataset.both = nextBoth;
+      const shown = hasAxis && !both && computed.track - computed.V >= 48;
+      if (!shown) {
+        dirtyTimeline = false;
+        setTimeline(previous => !previous.shown && !previous.atEnd ? previous : { shown: false, atEnd: false });
+        return;
+      }
+      if (viewportMoving()) {
+        dirtyTimeline = true;
+        setTimeline(previous => previous.shown === shown ? previous : { shown, atEnd: previous.atEnd });
+        return;
+      }
+      dirtyTimeline = false;
+      scheduleSync();
     };
     apply();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(apply);
-    observer.observe(element);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver((entries) => {
+          // .root has box-sizing: border-box and 0 8px padding; borderBoxSize
+          // reports the full card width matching clientWidth (unlike contentRect
+          // which already subtracts 16px).
+          const borderBox = entries[0]?.borderBoxSize?.[0];
+          const width = typeof borderBox?.inlineSize === "number" && borderBox.inlineSize > 0
+            ? borderBox.inlineSize
+            : entries[0]?.contentRect?.width;
+          apply(typeof width === "number" && width > 0 ? width : undefined);
+        });
+    observer?.observe(element, { box: "border-box" });
+    const offSettle = onViewportMotionSettle(() => {
+      if (!dirtyTimeline) return;
+      dirtyTimeline = false;
+      syncTimeline();
+    });
+    return () => {
+      observer?.disconnect();
+      offSettle();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [hasAxis, syncTimeline]);
 
   useLayoutEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
@@ -82,7 +123,7 @@ export function ActivityPageFrame({ kind, title, backLabel, status, tone, headEx
     list.scrollTo({ left: list.scrollLeft > max / 2 ? 0 : max, behavior: motion() });
   };
   const glyph = typeof kind === "string" ? null : kind;
-  const trackStyle = axis ? { "--g": `calc(var(--P) / ${axis.divisions})` } as CSSProperties : undefined;
+  const trackStyle = axis ? { "--axis-divisions": String(axis.divisions) } as CSSProperties : undefined;
 
   return <ActivityRowStoreReact.Provider value={store}>
       <div ref={root} className={`${styles.root} ${styles.fade}`} data-timeline={hasAxis ? "1" : "0"} data-both="0">
@@ -95,8 +136,8 @@ export function ActivityPageFrame({ kind, title, backLabel, status, tone, headEx
             {timeline.atEnd ? <><ChevronLeft size={14} strokeWidth={1.8} aria-hidden="true" />{text("List", "列表")}</> : <>{text("Timeline", "时间线")}<ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" /></>}
           </Button> : null}
         </div>
-        <div ref={scroller} className={styles.sc} onScroll={syncTimeline}>
-          <div className="w-[var(--track)]" style={trackStyle}>
+        <div ref={scroller} className={styles.sc} data-scrollbar="none" onScroll={syncTimeline}>
+          <div className={styles.track} style={trackStyle}>
             {title != null ? <div className={`${styles.ln} ${LINE} ${styles.nor}`}>
               <div className={`${styles.lc} ${styles.snap}`}>
                 <ActivityCell glyph={glyph} title={title} status={status} tone={shownTone} extra={headExtra} />

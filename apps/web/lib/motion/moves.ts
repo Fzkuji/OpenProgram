@@ -118,6 +118,9 @@ interface UnseenEntry {
 interface LookResult {
   seen: Map<string, Seen>;
   unseen: Map<string, UnseenEntry>;
+  whole?: DOMRect;
+  view?: DOMRect;
+  scroller?: Element | null;
 }
 interface Picture {
   seen: Map<string, Seen>;
@@ -234,6 +237,10 @@ export class Moves {
   play(pace: Pace = MOVE): void {
     const root = this.config.root();
     if (!this.before || !root) return;
+    if (!this.before.seen.size && !this.before.unseen.size) {
+      this.before = null;
+      return;
+    }
     // Deduplicate overlapping same-frame <MovesOn> plays: animations are already
     // cancelled and a single ResizeObserver flush is already armed for this frame.
     if (this.waiting) {
@@ -317,6 +324,7 @@ export class Moves {
     const configSkip = this.config.skip(root);
     const scroller = root.querySelector(this.config.view);
     const whole = root.getBoundingClientRect();
+    if (whole.width < 2 || whole.height < 2) return { seen, unseen, whole, view: whole, scroller };
     const view = scroller?.getBoundingClientRect() ?? whole;
 
     if (only) {
@@ -337,7 +345,7 @@ export class Moves {
           host: el.parentElement?.className ?? "",
         });
       }
-      return { seen, unseen };
+      return { seen, unseen, whole, view, scroller };
     }
 
     // Track whether any element in `was` was visible so off-screen subtrees can
@@ -381,6 +389,11 @@ export class Moves {
     };
 
     const walk = (parent: Element, within: Seen | null, inView: boolean): void => {
+      // For monotonic vertical conversation-row lists (`[data-conv-row]`), once
+      // a row falls below `clip.bottom` every subsequent sibling row is also
+      // off-screen — skip O(N) `getBoundingClientRect()` calls on hundreds of
+      // rows below the scroll fold unless a specific row was formerly shown.
+      let pastConvRowsBottom: Seen | null = null;
       for (let node = parent.firstElementChild as HTMLElement | null; node; node = node.nextElementSibling as HTMLElement | null) {
         if (node.hasAttribute(GHOSTS)) continue;
         if (configSkip && node.matches(configSkip)) continue;
@@ -388,6 +401,15 @@ export class Moves {
         const key = node.getAttribute("data-flip");
         if (key === null) {
           if (node.firstElementChild) walk(node, within, childInView);
+          continue;
+        }
+        const isConvRow = node.hasAttribute("data-conv-row");
+        if (pastConvRowsBottom && isConvRow && !(hasWasShown && was!.get(key)?.shown)) {
+          unseen.set(key, {
+            root: pastConvRowsBottom,
+            withinKey: within?.key ?? "",
+            mark: node.getAttribute("data-flip-mark"),
+          });
           continue;
         }
         if (within && !within.shown && !(hasWasShown && was!.get(key)?.shown)) {
@@ -407,6 +429,9 @@ export class Moves {
           host: node.parentElement?.className ?? "",
         };
         seen.set(key, one);
+        if (isConvRow && childInView && rect.top >= clip.bottom) {
+          pastConvRowsBottom = one;
+        }
         if (node.firstElementChild) {
           if (shown) walk(node, one, childInView);
           else walkUnseen(node, one, key);
@@ -415,7 +440,7 @@ export class Moves {
     };
 
     walk(root, null, false);
-    return { seen, unseen };
+    return { seen, unseen, whole, view, scroller };
   }
 
   private run(): void {
@@ -426,11 +451,14 @@ export class Moves {
     const was = before.seen;
     const wasUnseen = before.unseen;
     const configSkip = this.config.skip(root);
-    const { seen: now, unseen: nowUnseen } = this.look(root, before.only, was);
-    const reach = root.clientHeight;
-    const edges = (el: Element | null): Span => { const { top, bottom } = (el ?? root).getBoundingClientRect(); return { top, bottom }; };
-    const scroller = root.querySelector(this.config.view);
-    const clips = { view: edges(scroller), whole: edges(root) };
+    const { seen: now, unseen: nowUnseen, whole: wholeRect, view: viewRect, scroller } = this.look(root, before.only, was);
+    if (!wholeRect || wholeRect.width < 2 || wholeRect.height < 2) return;
+    const reach = wholeRect.height;
+    const clips = {
+      view: { top: (viewRect ?? wholeRect).top, bottom: (viewRect ?? wholeRect).bottom },
+      whole: { top: wholeRect.top, bottom: wholeRect.bottom },
+    };
+    let needsOrigins = false;
     const clipOf = (one: Seen) => one.inView ? clips.view : clips.whole;
     const pace = before.only ? PICK : this.pace;
     this.layers.clear();
@@ -557,6 +585,7 @@ export class Moves {
         ways.set(one.key, way);
         // Only read computed borderRadius when the carried box resizes (avoids O(N) style reads).
         const borderRadius = sized ? getComputedStyle(el).borderRadius : null;
+        needsOrigins = true;
         starts.push(() => this.carry(one, old.el, root, before, way, borderRadius));
         continue;
       }
@@ -602,11 +631,16 @@ export class Moves {
       // inner data-flip-wipe, clip its expanding edges with overflow:clip + counter-translate
       // so newly revealed list text and icons never extend outside the card box.
       const lift = childLift.get(el);
-      const hasCard = !!old && !lifted.has(el) && !crossed.has(one.key)
-        && [...el.children].some((child) => (child as HTMLElement).dataset?.flip?.startsWith("card:"));
-      const inChild = hasCard
-        ? [...el.children].find((child) => (child as HTMLElement).dataset?.flip?.startsWith("in:")) as HTMLElement | undefined
-        : undefined;
+      let hasCard = false;
+      let inChild: HTMLElement | undefined;
+      if (old && !lifted.has(el) && !crossed.has(one.key)) {
+        for (let child = el.firstElementChild as HTMLElement | null; child; child = child.nextElementSibling as HTMLElement | null) {
+          const childFlip = child.dataset?.flip;
+          if (!childFlip) continue;
+          if (childFlip.startsWith("card:")) hasCard = true;
+          else if (!inChild && childFlip.startsWith("in:")) inChild = child;
+        }
+      }
       const inWiped = !!inChild && inChild.dataset.flipWipe !== undefined
         && !crossed.has(inChild.dataset.flip!) && !shuffled.has(inChild.dataset.flip!);
       const growW = hasCard && way.w < -0.5 ? -way.w : 0;
@@ -709,8 +743,10 @@ export class Moves {
       if (others) others.gone.push(old);
       else fading.set(group, { gone: [old], by: { x: -(along?.x ?? 0), y: -(along?.y ?? 0) }, hideGlyph: left });
     }
+    if (fading.size) needsOrigins = true;
     for (const { gone, by, hideGlyph } of fading.values()) starts.push(() => this.fly(gone, root, before, now, by, false, hideGlyph));
 
+    if (covered.size) needsOrigins = true;
     for (const [held, gone] of covered) {
       const stays = now.get(held.key);
       const section = stays ?? now.get(held.within!.key)!;
@@ -720,11 +756,16 @@ export class Moves {
       starts.push(() => this.cover(held, gone, root, before, now, folds, along, { from: end - folds.h, to: end }));
     }
 
-    // The last reads: from here on the page changes.
+    // The last reads: from here on the page changes. Only read container
+    // origins when ghost copies (carry/fade/cover) are actually spawned.
     this.origins.clear();
-    for (const host of [root, root.querySelector(this.config.list)]) {
-      const at = host?.getBoundingClientRect();
-      if (host && at) this.origins.set(host, { x: at.left + host.clientLeft, y: at.top + host.clientTop });
+    if (needsOrigins) {
+      this.origins.set(root, { x: wholeRect.left + root.clientLeft, y: wholeRect.top + root.clientTop });
+      const listHost = root.querySelector<HTMLElement>(this.config.list);
+      if (listHost && listHost !== root) {
+        const at = listHost.getBoundingClientRect();
+        this.origins.set(listHost, { x: at.left + listHost.clientLeft, y: at.top + listHost.clientTop });
+      }
     }
     const course: Course = { seen: now, unseen: nowUnseen, ways, only: before.only, skip: configSkip, ...clips };
     for (const start of starts) start();

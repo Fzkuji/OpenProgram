@@ -143,7 +143,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Permissions</th><td>A turn runs in <code translate="no">auto</code> mode with the rules of the conversation, its deny rules too, and <code translate="no">computer_use</code> allowed. Nobody can answer a card, so a step that needs one is refused with a reason the Agent reads</td></tr>
+<tr><th scope="row">Permissions</th><td>A turn, and a tool the voice model calls directly, run in the conversation's own mode as its input box shows it, Bypass included, with its rules, deny rules too. A turn also has <code translate="no">computer_use</code> allowed. Nobody can answer a card, so a step that needs one is refused with a reason the Agent reads. A mode changed meanwhile applies from the next task</td></tr>
 <tr><th scope="row">The user speaks while it works</th><td>No new step is sent until the words are known, for 6 seconds at most. If they are for the work, a step planned before is not sent</td></tr>
 <tr><th scope="row">Interrupted input</th><td>A delayed stop addresses only tasks that were active when the user started speaking. An interrupted page read leaves the previous tab and text in place. Direct Mac background keys stay bound to the selected window and are refused if it closes. An interruption while waiting for an application lock cancels unsent input.</td></tr>
 <tr><th scope="row">Stop</th><td>“Stop” ends the work, and the session goes on. <kbd>Esc</kbd> twice, closing the bar and <code translate="no">POST /api/live-control/sessions/{id}/stop</code> end the session as well</td></tr>

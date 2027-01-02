@@ -4,14 +4,17 @@
  * One group of the schema-driven settings — the SAME settings the TUI panel
  * and `openprogram config` edit, read from /api/settings (backed by
  * openprogram.state.settings), one SettingSpec server-side → one row here.
- * The web shows only the groups with no page of their own, each on the page
- * it belongs to: "Models" on Model Services → Behavior, "Ports" on General.
+ * The web shows only the settings no page has controls of its own for, each on
+ * the page it belongs to: "Models" on Model Services → Behavior, "Ports" on
+ * General, single "Computer use" rows on Permissions and Browser.
  */
 import { useState, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
+import { SecretInput } from "@/components/ui/secret-input";
 import { SimpleSelect } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { renderInlineCode } from "@/lib/format-utils/inline-text";
@@ -28,6 +31,8 @@ import { SettingsRow, SettingsSection } from "../settings-ui";
 interface SaveReply {
   applied?: string;
   value?: unknown;
+  /** Of a secret: whether one is stored. Its value never comes back. */
+  set?: boolean;
   note?: string;
   error?: unknown;
 }
@@ -69,7 +74,7 @@ export function SchemaSettings({
     }
     setCachedSettings<SettingsReply>(SETTINGS_URL, (prev) => prev && {
       ...prev,
-      settings: (prev.settings ?? []).map((r) => (r.key === key ? { ...r, value: res.value } : r)),
+      settings: (prev.settings ?? []).map((r) => (r.key === key ? { ...r, value: res.value, set: res.set } : r)),
     });
     const when = res.applied === "next_start"
       ? text("Saved · takes effect on next start", "已保存 · 下次启动后生效")
@@ -142,6 +147,41 @@ function Description({ row, status }: { row: SettingRow; status?: string }) {
   );
 }
 
+/** A stored secret shows only that it is there: typing replaces it, Remove deletes it. */
+function SecretControl({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unknown) => void | Promise<void> }) {
+  const { text } = useTranslation();
+  const [typed, setTyped] = useState("");
+  const label = text(row.label, row.label_zh || row.label);
+  return (
+    <>
+      <div
+        className="w-48 max-[520px]:w-full"
+        onBlur={(e) => {
+          // Showing what was typed is no end of typing.
+          if (e.currentTarget.contains(e.relatedTarget) || !typed.trim()) return;
+          setTyped("");
+          void onSave(row.key, typed.trim());
+        }}
+      >
+        <SecretInput
+          aria-label={label}
+          value={typed}
+          placeholder={row.set ? text("Stored; type to replace", "已保存；输入以替换") : text("Not set", "未设置")}
+          onChange={(e) => setTyped(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+        />
+      </div>
+      {row.set ? (
+        <Button type="button" variant="ghost" aria-label={text(`Remove ${label}`, `移除${label}`)} onClick={() => void onSave(row.key, "")}>
+          {text("Remove", "移除")}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unknown) => void | Promise<void> }) {
   const { text } = useTranslation();
   if (row.widget === "status") {
@@ -152,6 +192,7 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
       <span className="text-fs-xs text-text-muted">{text("Not configured", "未配置")}</span>
     );
   }
+  if (row.set !== undefined) return <SecretControl row={row} onSave={onSave} />;
   if (row.widget === "toggle") {
     return (
       <Switch

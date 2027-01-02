@@ -153,3 +153,31 @@ test("a rule is not saved for an event that reads no answer, and refusing goes w
   assert.deepEqual(state.hooks["turn.failed"], [{ command: "guard" }]);
   await view.unmount();
 });
+
+test("a check by a sub-agent keeps its own fields, and a changed file is named by its matcher", async () => {
+  const check = { type: "agent", prompt: "no secrets", max_turns: 3, model: "openai/small", async: true };
+  const state = server({ "tool.before": [check], "session.context": [{ command: "rules", fail_closed: true }] });
+  const view = await render(h(HooksSettings));
+  await view.act(settle);
+  const save = () => view.act(async () => {
+    view.container.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await settle(); await settle(); await settle();
+  });
+  await press(view, "Edit no secrets");
+  await type(view, "#hook-seconds", "90");
+  await save();
+  assert.deepEqual(state.hooks["tool.before"], [{ ...check, timeout: 90 }]);
+  await press(view, "Edit no secrets");
+  await press(view, "A command on this computer");
+  await press(view, "After a file was changed (FileChanged)");
+  assert.match(view.container.querySelector('label[for="hook-matcher"]').textContent, /File names/);
+  assert.equal(view.container.querySelector("#hook-if"), null);
+  await type(view, "#hook-matcher", "package.json");
+  await save();
+  assert.deepEqual(state.hooks["file.changed"], [{ command: "no secrets", async: true, timeout: 90, matcher: "package.json" }]);
+  await press(view, "Edit rules");
+  assert.doesNotMatch(view.container.querySelector('[role="dialog"]').textContent, /Refuse when it cannot run/);
+  await save();
+  assert.deepEqual(state.hooks["session.context"], [{ command: "rules" }]);
+  await view.unmount();
+});

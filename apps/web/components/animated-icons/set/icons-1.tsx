@@ -2,11 +2,11 @@
 
 import type { Transition, Variants } from "framer-motion";
 import { motion, useAnimation } from "framer-motion";
-import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
+import { forwardRef, memo, useCallback, useImperativeHandle, useRef } from "react";
 
 import { cn } from "@/lib/utils";
 
-import type { AnimatedNavIconHandle, AnimatedNavIconProps } from "../_shared";
+import { useWaapiIcon, WaapiIconBox, type AnimatedNavIconHandle, type AnimatedNavIconProps } from "../_shared";
 
 // ─── workflow (Functions — runnable programs / pipelines) ────────────
 const WORKFLOW_TRANSITION: Transition = {
@@ -460,201 +460,76 @@ MessageCircleIcon.displayName = "MessageCircleIcon";
 
 // ─── panel-left-close / -open (sidebar collapse toggle) ──────────────
 // State-aware in the sidebar: "close" (chevron ‹) shows when the rail is
-// open, "open" (chevron ›) when collapsed. Hover nudges the chevron.
-const PANEL_TRANSITION: Transition = { times: [0, 0.4, 1], duration: 0.5 };
-const PANEL_CLOSE_VARIANTS: Variants = {
-  normal: { x: 0 },
-  animate: { x: [0, -1.5, 0] },
-};
-const PANEL_OPEN_VARIANTS: Variants = {
-  normal: { x: 0 },
-  animate: { x: [0, 1.5, 0] },
-};
-
-export const PanelLeftCloseIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
-  ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
-    const controls = useAnimation();
-    const isControlledRef = useRef(false);
-
-    useImperativeHandle(ref, () => {
-      isControlledRef.current = true;
-      return {
-        startAnimation: () => controls.start("animate"),
-        stopAnimation: () => controls.start("normal"),
-      };
-    });
-
-    const handleMouseEnter = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseEnter?.(e);
-        else controls.start("animate");
-      },
-      [controls, onMouseEnter],
-    );
-    const handleMouseLeave = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseLeave?.(e);
-        else controls.start("normal");
-      },
-      [controls, onMouseLeave],
-    );
-
-    return (
-      <div
-        className={cn("inline-flex", className)}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        {...props}
-      >
-        <svg
-          fill="none"
-          height={size}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          viewBox="0 0 24 24"
-          width={size}
-          xmlns="http://www.w3.org/2000/svg"
-        >
+// open, "open" (chevron ›) when collapsed. Hover nudges the chevron via WAAPI
+// (zero Framer frameloop, zero resting inline styles, cancelled during rail motion).
+const PANEL_WAAPI_OPTIONS: KeyframeAnimationOptions = { duration: 500, easing: "ease-in-out" };
+const makePanelLeftIcon = (chevronPath: string, dx: number, displayName: string) => {
+  const keyframes: Keyframe[] = [
+    { transform: "translateX(0px)", offset: 0 },
+    { transform: `translateX(${dx}px)`, offset: 0.4 },
+    { transform: "translateX(0px)", offset: 1 },
+  ];
+  const Icon = memo(forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
+    ({ onMouseEnter, onMouseLeave, ...props }, ref) => {
+      const chevronRef = useRef<SVGPathElement>(null);
+      const { handleMouseEnter, handleMouseLeave } = useWaapiIcon({
+        ref,
+        onMouseEnter,
+        onMouseLeave,
+        enterTracks: () => [{ el: chevronRef.current, keyframes, options: PANEL_WAAPI_OPTIONS }],
+      });
+      return (
+        <WaapiIconBox {...props} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
           <rect height="18" rx="2" width="18" x="3" y="3" />
           <path d="M9 3v18" />
-          <motion.path animate={controls} d="m16 15-3-3 3-3" transition={PANEL_TRANSITION} variants={PANEL_CLOSE_VARIANTS} />
-        </svg>
-      </div>
-    );
-  },
-);
-PanelLeftCloseIcon.displayName = "PanelLeftCloseIcon";
+          <path ref={chevronRef} d={chevronPath} />
+        </WaapiIconBox>
+      );
+    },
+  ));
+  Icon.displayName = displayName;
+  return Icon;
+};
 
-export const PanelLeftOpenIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
-  ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
-    const controls = useAnimation();
-    const isControlledRef = useRef(false);
-
-    useImperativeHandle(ref, () => {
-      isControlledRef.current = true;
-      return {
-        startAnimation: () => controls.start("animate"),
-        stopAnimation: () => controls.start("normal"),
-      };
-    });
-
-    const handleMouseEnter = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseEnter?.(e);
-        else controls.start("animate");
-      },
-      [controls, onMouseEnter],
-    );
-    const handleMouseLeave = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseLeave?.(e);
-        else controls.start("normal");
-      },
-      [controls, onMouseLeave],
-    );
-
-    return (
-      <div
-        className={cn("inline-flex", className)}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        {...props}
-      >
-        <svg
-          fill="none"
-          height={size}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          viewBox="0 0 24 24"
-          width={size}
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <rect height="18" rx="2" width="18" x="3" y="3" />
-          <path d="M9 3v18" />
-          <motion.path animate={controls} d="m14 9 3 3-3 3" transition={PANEL_TRANSITION} variants={PANEL_OPEN_VARIANTS} />
-        </svg>
-      </div>
-    );
-  },
-);
-PanelLeftOpenIcon.displayName = "PanelLeftOpenIcon";
+export const PanelLeftCloseIcon = makePanelLeftIcon("m16 15-3-3 3-3", -1.5, "PanelLeftCloseIcon");
+export const PanelLeftOpenIcon = makePanelLeftIcon("m14 9 3 3-3 3", 1.5, "PanelLeftOpenIcon");
 
 // ─── activity (RIGHT: Execution Detail — the pulse line) ─────────────
-const ACTIVITY_VARIANTS: Variants = {
-  normal: {
-    opacity: 1,
-    pathLength: 1,
-    pathOffset: 0,
-    transition: { duration: 0.4, opacity: { duration: 0.1 } },
-  },
-  animate: {
-    opacity: [0, 1],
-    pathLength: [0, 1],
-    pathOffset: [1, 0],
-    transition: { duration: 0.6, ease: "linear", opacity: { duration: 0.1 } },
-  },
-};
+// Matches upstream `pathLength: [0, 1], pathOffset: [1, 0]` (600ms linear,
+// 100ms opacity fade-in) via standard SVG `pathLength={1}` + WAAPI
+// `strokeDashoffset` (-1 -> 0), eliminating Framer `frameloop` and per-frame
+// JS inline-style mutations.
+const ACTIVITY_KEYFRAMES: Keyframe[] = [
+  { opacity: 0, strokeDashoffset: -1, offset: 0 },
+  { opacity: 1, strokeDashoffset: -5 / 6, offset: 1 / 6 },
+  { opacity: 1, strokeDashoffset: 0, offset: 1 },
+];
+const ACTIVITY_WAAPI_OPTIONS: KeyframeAnimationOptions = { duration: 600, easing: "linear" };
 
-export const ActivityIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
-  ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
-    const controls = useAnimation();
-    const isControlledRef = useRef(false);
-
-    useImperativeHandle(ref, () => {
-      isControlledRef.current = true;
-      return {
-        startAnimation: () => controls.start("animate"),
-        stopAnimation: () => controls.start("normal"),
-      };
+export const ActivityIcon = memo(forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
+  ({ onMouseEnter, onMouseLeave, ...props }, ref) => {
+    const pathRef = useRef<SVGPathElement>(null);
+    const { handleMouseEnter, handleMouseLeave } = useWaapiIcon({
+      ref,
+      onMouseEnter,
+      onMouseLeave,
+      enterTracks: () => [{
+        el: pathRef.current,
+        keyframes: ACTIVITY_KEYFRAMES,
+        options: ACTIVITY_WAAPI_OPTIONS,
+        strokeDasharray: "1 1",
+      }],
     });
-
-    const handleMouseEnter = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseEnter?.(e);
-        else controls.start("animate");
-      },
-      [controls, onMouseEnter],
-    );
-    const handleMouseLeave = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseLeave?.(e);
-        else controls.start("normal");
-      },
-      [controls, onMouseLeave],
-    );
-
     return (
-      <div
-        className={cn("inline-flex", className)}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        {...props}
-      >
-        <svg
-          fill="none"
-          height={size}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          viewBox="0 0 24 24"
-          width={size}
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <motion.path
-            animate={controls}
-            d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
-            initial="normal"
-            variants={ACTIVITY_VARIANTS}
-          />
-        </svg>
-      </div>
+      <WaapiIconBox {...props} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
+        <path
+          ref={pathRef}
+          pathLength={1}
+          d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
+        />
+      </WaapiIconBox>
     );
   },
-);
+));
 ActivityIcon.displayName = "ActivityIcon";
 

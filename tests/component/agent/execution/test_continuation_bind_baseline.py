@@ -34,7 +34,7 @@ def _bind_nonrepo_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         project_commit, "_project_for",
         lambda _sid: SimpleNamespace(id="proj-1", path=str(proj_dir), is_default=False),
     )
-    monkeypatch.setattr(project_commit, "_has_active_worktree", lambda _sid: False)
+    monkeypatch.setattr(project_commit, "_has_active_worktree", lambda _sid, _branch=None: False)
     return proj_dir
 
 

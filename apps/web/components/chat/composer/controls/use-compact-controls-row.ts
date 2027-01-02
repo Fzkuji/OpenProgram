@@ -3,7 +3,7 @@
 import { useLayoutEffect, type RefObject } from "react";
 
 import { subscribeInterfaceView } from "@/lib/interface-view/store";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const COMPACT_HYSTERESIS = 12;
 
@@ -179,7 +179,7 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
       const available = observedWidth ?? row.clientWidth;
       if (available <= 0) return;
       if (stale) {
-        if (railsMoving()) {
+        if (viewportMoving()) {
           dirtyWhileMoving = true;
           return;
         }
@@ -205,9 +205,9 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
         next = 0;
       } else {
         if (!tierNeeds) {
-          // Never clone the row DOM and run 5 synchronous forced layouts mid-rail
-          // motion; defer measurement until the rail settles.
-          if (railsMoving()) {
+          // Never clone the row DOM and run 5 synchronous forced layouts mid-
+          // viewport motion; defer measurement until motion settles post-paint.
+          if (viewportMoving()) {
             dirtyWhileMoving = true;
             return;
           }
@@ -218,6 +218,7 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
         }
         next = pickCompactTier(available, tierNeeds, tier);
       }
+      dirtyWhileMoving = false;
       if (
         next === tier
         && (next >= MAX_COMPACT_TIER) === (row.dataset.compact === "true")
@@ -233,7 +234,7 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     // a burst of them; a resize alone compares in the observer. A need not
     // yet measured (the row had no width) is measured in a frame.
     const later = () => {
-      if (railsMoving()) {
+      if (viewportMoving()) {
         dirtyWhileMoving = true;
         return;
       }
@@ -283,10 +284,11 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     measure();
     // The simple view leaves chips out by style alone.
     const stopFollowingView = subscribeInterfaceView(measure);
-    const offMotion = onRailMotionChange(() => {
-      if (railsMoving() || !dirtyWhileMoving) return;
+    const offMotion = onViewportMotionSettle(() => {
+      if (!dirtyWhileMoving) return;
       dirtyWhileMoving = false;
-      later();
+      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      apply();
     });
     return () => {
       offMotion();

@@ -81,6 +81,18 @@ def _install(**hooks) -> None:
     reload_config_hooks(hooks_config={CLAUDE_EVENTS[name]: [entry] for name, entry in hooks.items()})
 
 
+def test_a_turn_reads_the_hooks_of_its_project_before_they_are_asked(conversation, monkeypatch):
+    seen: list[str] = []
+
+    def install(session_id, *, bus=None):
+        seen.append(session_id)
+        _install(UserPromptSubmit=_hook("print('from the project')"))
+
+    monkeypatch.setattr("openprogram.runtime.events.install_hooks_of_conversation", install)
+    conversation.send("one")
+    assert seen == ["s"] and "from the project" in conversation.requests[0][-1]
+
+
 def test_what_the_hooks_print_goes_beside_the_message_and_stays_there(conversation):
     _install(SessionStart=_hook("import json,sys; print('house rules, ' + json.load(sys.stdin)['source'])"),
              UserPromptSubmit=_hook("import json,sys; print('asked: ' + json.load(sys.stdin)['prompt'])"))

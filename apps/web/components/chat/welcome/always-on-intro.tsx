@@ -14,7 +14,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { CODE_RAIN_FONT } from "@/lib/chat/code-rain";
+import { CODE_RAIN_FONT, swapChance } from "@/lib/chat/code-rain";
 
 const WORD = "ALWAYS-ON";
 const GLYPHS = "0123456789:=+*#%<>|-";
@@ -113,9 +113,14 @@ export function AlwaysOnIntro() {
     const font = `${light ? 700 : 400} ${Math.max(7, step + 2)}px ${CODE_RAIN_FONT}`;
     let raf = 0;
     const start = performance.now();
+    let last = start;
     const draw = (now: number) => {
       raf = 0;
       if (document.hidden) return;
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+      last = now;
+      const settledSwapProb = swapChance(0.02, dt);
+      const activeSwapProb = swapChance(0.2, dt);
       const t = (now - start) / 1000;
       ctx.clearRect(0, 0, width, height);
       if (t >= OUT_END) {
@@ -144,7 +149,7 @@ export function AlwaysOnIntro() {
           y = glyph.ty + (glyph.ey - glyph.ty) * k;
           alpha = 1 - k;
         }
-        if (!still && Math.random() < (settled ? 0.02 : 0.2)) glyph.ch = settled ? pick(SETTLED) : pick(GLYPHS);
+        if (!still && Math.random() < (settled ? settledSwapProb : activeSwapProb)) glyph.ch = settled ? pick(SETTLED) : pick(GLYPHS);
         ctx.globalAlpha = Math.max(0, alpha) * (light ? 1 : 0.55 + 0.45 * (1 - Math.abs(glyph.mix - 0.5)));
         ctx.fillStyle = glyph.mix < 0.5 ? from : to;
         if (glyph.mix > 0.35 && glyph.mix < 0.65 && Math.random() < 0.5) ctx.fillStyle = glyph.mix < 0.5 ? to : from;
@@ -157,6 +162,7 @@ export function AlwaysOnIntro() {
       if (document.hidden) {
         if (raf) { cancelAnimationFrame(raf); raf = 0; }
       } else if (!raf) {
+        last = performance.now();
         raf = requestAnimationFrame(draw);
       }
     };

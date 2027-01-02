@@ -454,7 +454,7 @@
 <tr><th scope="row">命令改过的文件</th><td>列在对话框里，不勾选就保持原样。被删除的文件连同所在文件夹一起恢复。勾选被移动文件的新路径，会删除那里的文件并把它恢复到原来的路径。</td></tr>
 <tr><th scope="row"><strong>回退到这里</strong>的可用性</th><td>每条已发送的用户消息都有；所在分支运行中或上传文件时不可用，提示里写明原因。消息和附件放回输入框，排在草稿之前。</td></tr>
 <tr><th scope="row">回退恢复什么</th><td>恢复编辑工具的改动。Shell 命令或外部 Agent（例如 Claude Code）运行期间发生变化的文件可能是你自己改的，对话框会列出它们，不勾选就保持原样。在项目里，10 MB 以内的这类文件都可以恢复，Git 跟踪的文件不限大小；在其他位置只有小文件可以恢复。提交保留。之后被另一段对话改过的文件不动，并会列出。命令或外部 Agent 在<a href="../capabilities/environments.zh.html#limits">另一台机器</a>上改过的文件不会恢复，对话框会说明。</td></tr>
-<tr><th scope="row">对话框对项目的说明</th><td>项目为什么没有<a href="../server/backup.zh.html#project-snapshots">快照</a>、因而只能恢复小文件：项目太大、没有找到 Git、快照已关闭，或聊天没有项目。同一时间还有哪段对话在这个文件夹里工作，因为其中一些改动可能是它做的。<strong>审阅改动</strong>对一轮的改动也会说明这两项。哪个链接或文件占用了文件夹的位置：移走它或给它改名，然后重新回退。</td></tr>
+<tr><th scope="row">对话框对项目的说明</th><td>项目为什么没有<a href="../server/backup.zh.html#project-snapshots">快照</a>、因而只能恢复小文件：项目太大、没有找到 Git、设置为只扫描小文件，或聊天没有项目。同一时间还有哪段对话在这个文件夹里工作，因为其中一些改动可能是它做的。<strong>审阅改动</strong>对一轮的改动也会说明这两项。哪个链接或文件占用了文件夹的位置：移走它或给它改名，然后重新回退。</td></tr>
 <tr><th scope="row"><strong>已回退到这里</strong>、<strong>撤销回退</strong>、<strong>重做回退</strong></th><td>回退的轮次保留，这一行标出位置。再次发送在旁边新增版本。撤销和重做只移动对话。</td></tr>
 <tr><th scope="row"><strong>从这里分叉</strong></th><td>新对话，含到这条消息及其回复为止的历史；这段对话不变。新对话顶部的<strong>分支自</strong>横幅引用这条消息，<strong>回到原对话</strong>回到它所在的位置。它和回退也在右键菜单里。</td></tr>
 <tr><th scope="row">‹ N / M ›</th><td>切换版本；不删除</td></tr>

@@ -21,14 +21,22 @@ enum TelegramGlance {
         let hasChoice: Bool
     }
 
-    /// How a chat's next turn runs, as its info says it.
+    /// How a chat's next turn runs, as its info and composer chip say it.
     struct Settings: Equatable {
+        let harness: String
+        let provider: String
         let model: String
+        let effort: String
         let permission: String
+        let worktree: TelegramWorktree?
 
         init(_ settings: TelegramWorld.Chat.ChatSettings) {
+            self.harness = settings.harness
+            self.provider = settings.provider
             self.model = settings.model
+            self.effort = settings.thinkingEffort
             self.permission = settings.permissionMode
+            self.worktree = settings.worktree
         }
     }
 
@@ -41,6 +49,14 @@ enum TelegramGlance {
     private static var lost: Set<Int64> = []
     /// By where the chat's topic is counted, then by topic.
     private static var heldSettings: [Int64: [Int32: Settings]] = [:]
+    /// New-chat turn settings, keyed by `TelegramCatalogue.Row.key`.
+    private static var heldDraftSettings: [String: Settings] = [:]
+    /// Notified outside `lock` whenever any chat or new-chat turn settings change.
+    private static var heldOnSettingsChanged: (() -> Void)?
+    static var onSettingsChanged: (() -> Void)? {
+        get { self.locked { self.heldOnSettingsChanged } }
+        set { self.locked { self.heldOnSettingsChanged = newValue } }
+    }
 
     private static func locked<Value>(_ body: () -> Value) -> Value {
         self.lock.lock()
@@ -59,6 +75,10 @@ enum TelegramGlance {
 
     static func settings(in space: Int64, topic: Int32) -> Settings? {
         return self.locked { self.heldSettings[space]?[topic] }
+    }
+
+    static func draftSettings(for rowKey: String) -> Settings? {
+        return self.locked { self.heldDraftSettings[rowKey] }
     }
 
     static var devices: [Int64: String] {
@@ -90,16 +110,38 @@ enum TelegramGlance {
 
     static func say(_ chat: TelegramWorld.Chat) {
         let settings = Settings(chat.settings)
-        self.locked {
+        let (changed, callback): (Bool, (() -> Void)?) = self.locked {
+            let beforeForum = self.heldSettings[chat.channel]?[chat.topic]
+            let beforeDirect = self.heldSettings[TelegramIdentity.account]?[chat.direct]
             self.heldSettings[chat.channel, default: [:]][chat.topic] = settings
             self.heldSettings[TelegramIdentity.account, default: [:]][chat.direct] = settings
+            return (beforeForum != settings || beforeDirect != settings, self.heldOnSettingsChanged)
+        }
+        if changed {
+            callback?()
+        }
+    }
+
+    static func sayDraft(_ rowKey: String, _ settings: TelegramWorld.Chat.ChatSettings?) {
+        let next = settings.map(Settings.init)
+        let (changed, callback): (Bool, (() -> Void)?) = self.locked {
+            let before = self.heldDraftSettings[rowKey]
+            self.heldDraftSettings[rowKey] = next
+            return (before != next, self.heldOnSettingsChanged)
+        }
+        if changed {
+            callback?()
         }
     }
 
     static func drop(_ chat: TelegramWorld.Chat) {
-        self.locked {
-            self.heldSettings[chat.channel]?[chat.topic] = nil
-            self.heldSettings[TelegramIdentity.account]?[chat.direct] = nil
+        let (changed, callback): (Bool, (() -> Void)?) = self.locked {
+            let removedForum = self.heldSettings[chat.channel]?.removeValue(forKey: chat.topic) != nil
+            let removedDirect = self.heldSettings[TelegramIdentity.account]?.removeValue(forKey: chat.direct) != nil
+            return (removedForum || removedDirect, self.heldOnSettingsChanged)
+        }
+        if changed {
+            callback?()
         }
     }
 }

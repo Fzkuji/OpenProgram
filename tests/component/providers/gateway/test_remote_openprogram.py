@@ -814,3 +814,228 @@ def test_the_user_server_at_its_hub_is_the_one(fake):
     assert [c.name for c in remote_hub.plan(want)["added"]] == ["studio-remote"]
     assert {c.name for c in load_configs()} == {"studio", "studio-remote"}
     assert remote_hub.plan({})["removed"] == ["studio-remote"]
+
+
+# Cross-device local GPU model sharing: tagging, scopes, LAN-first routes, one-click connect
+
+def test_remote_share_tags_local_vs_cloud_models(monkeypatch):
+    from openprogram.models.gateway import remote_share
+    monkeypatch.setattr(
+        "openprogram.models.gateway.conversion.enabled_model_refs",
+        lambda: [
+            {"id": "ollama/qwen4:35b", "name": "Qwen4 35B", "api": "openai-completions", "context_window": 32768},
+            {"id": "anthropic/claude-sonnet-4-6", "name": "Sonnet 4.6", "api": "anthropic-messages", "context_window": 200000},
+        ],
+    )
+    rows = {row["id"]: row for row in remote_share.models()["data"]}
+    assert rows["ollama/qwen4:35b"]["local"] is True
+    assert rows["anthropic/claude-sonnet-4-6"]["local"] is False
+
+
+def test_model_scope_local_smart_and_all_avoid_duplicates(fake):
+    from openprogram.models.listing.fetchers import fetch_models_remote
+    from openprogram.models.listing.toggle import toggle_model
+    from openprogram.models.providers.settings.storage import _read_providers_cfg, _update_providers_cfg
+
+    # This computer already has anthropic/claude-sonnet-4-6 enabled locally.
+    def seed_local_cloud(cfg):
+        cfg["anthropic"] = {
+            "enabled": True,
+            "models": [{"id": "claude-sonnet-4-6", "name": "Sonnet 4.6"}],
+        }
+    _update_providers_cfg(seed_local_cloud)
+
+    local_gpu = {
+        "id": "ollama/qwen4:35b", "name": "Qwen4 35B", "api": "openai-completions",
+        "local": True, "context_window": 32768, "max_tokens": 8192, "reasoning": True,
+        "input": ["text"], "via": ["studio-id"],
+    }
+    dup_cloud = {
+        "id": "anthropic/claude-sonnet-4-6", "name": "Sonnet 4.6", "api": "anthropic-messages",
+        "local": False, "context_window": 200000, "max_tokens": 8192, "input": ["text"], "via": ["studio-id"],
+    }
+    unique_cloud = {
+        "id": "openai/gpt-5.4", "name": "GPT-5.4", "api": "openai-responses",
+        "local": False, "context_window": 200000, "max_tokens": 8192, "input": ["text"], "via": ["studio-id"],
+    }
+    pid = add_studio(fake)
+    fake.on("GET", ADDRESS + remote.MODELS_PATH, lambda u, h: (200, {"data": [local_gpu, dup_cloud, unique_cloud]}, {}))
+
+    # Default ("all") brings in all three for backward compatibility.
+    fetch_models_remote(pid)
+    ids = lambda: {row["id"] for row in (_read_providers_cfg().get(pid, {}).get("models") or [])}
+    assert ids() == {"ollama/qwen4:35b", "anthropic/claude-sonnet-4-6", "openai/gpt-5.4"}
+
+    # Switching to "smart" drops the duplicate cloud model already enabled on this computer,
+    # while keeping Studio's local GPU model and the cloud model this computer lacks.
+    assert remote.set_options(pid, model_scope="smart")["ok"]
+    fetch_models_remote(pid)
+    assert ids() == {"ollama/qwen4:35b", "openai/gpt-5.4"}
+
+    # Explicitly enabling the duplicate cloud model overrides smart deduplication across refreshes.
+    toggle_model(pid, "anthropic/claude-sonnet-4-6", True)
+    fetch_models_remote(pid)
+    assert "anthropic/claude-sonnet-4-6" in ids()
+
+    # Switching to "local" keeps ONLY Studio's local GPU model.
+    assert remote.set_options(pid, model_scope="local")["ok"]
+    fetch_models_remote(pid)
+    assert ids() == {"ollama/qwen4:35b"}
+    assert remote.status(pid)["model_scope"] == "local"
+
+    # Invalid scope is rejected.
+    assert not remote.set_options(pid, model_scope="bogus")["ok"]
+
+
+def test_sort_routes_lan_first_and_live_paired_routes_merge():
+    from openprogram.host.machines import save_machine
+    ordered = remote.sort_routes_lan_first([
+        "https://gpu-box.tail1234.ts.net",
+        "http://100.88.1.5:18100",
+        "http://192.168.1.50:18100",
+        "http://studio.local:18100",
+    ])
+    assert ordered == [
+        "http://192.168.1.50:18100",
+        "http://studio.local:18100",
+        "https://gpu-box.tail1234.ts.net",
+        "http://100.88.1.5:18100",
+    ]
+    save_machine({
+        "id": "gpu-box",
+        "name": "GPU Box",
+        "connection": {
+            "kind": "openprogram",
+            "url": "https://gpu-box.tail1234.ts.net",
+            "routes": ["http://192.168.1.50:18100"],
+            "token": "opd1.aaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+    })
+    merged = remote.addresses({
+        "base_url": "http://192.168.1.40:18100/gateway/openai/v1",
+        "machine_id": "gpu-box",
+    })
+    assert merged == [
+        "http://192.168.1.40:18100",
+        "http://192.168.1.50:18100",
+        "https://gpu-box.tail1234.ts.net",
+    ]
+
+
+def test_connect_paired_machine_creates_lan_first_remote_provider(fake):
+    from openprogram.host.machines import save_machine
+    from openprogram.models.providers.settings.storage import _read_providers_cfg
+
+    lan = "http://192.168.1.50:18100"
+    ts = "https://gpu-box.tail1234.ts.net"
+    token = "opd1.bbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    save_machine({
+        "id": "gpu-box",
+        "name": "GPU Box",
+        "connection": {"kind": "openprogram", "url": ts, "routes": [lan], "token": token},
+    })
+    gpu_model = {
+        "id": "ollama/qwen4:35b", "name": "Qwen4 35B", "api": "openai-completions",
+        "local": True, "context_window": 32768, "max_tokens": 8192, "input": ["text"], "via": ["gpu-id"],
+    }
+    fake.on("GET", lan + remote.MODELS_PATH, lambda u, h: (200, {"data": [gpu_model]}, {}))
+
+    listed = remote.paired_computers()
+    assert len(listed) == 1
+    assert listed[0]["machine_id"] == "gpu-box"
+    assert listed[0]["address"] == lan
+    assert listed[0]["provider_id"] is None
+
+    res = remote.connect_paired_machine("gpu-box", scope="local")
+    assert res["ok"] is True and res["created"] is True and res["model_scope"] == "local"
+    assert res["fetched"] == 1
+    pid = res["id"]
+    pcfg = _read_providers_cfg()[pid]
+    assert pcfg["base_url"] == lan + "/gateway/openai/v1"
+    assert pcfg["addresses"] == [ts]
+    assert pcfg["machine_id"] == "gpu-box"
+    assert remote.key_of(pid) == token
+
+    # Calling again is idempotent and does not duplicate the provider.
+    again = remote.connect_paired_machine("gpu-box")
+    assert again["ok"] is True and again["created"] is False and again["id"] == pid
+    listed_after = remote.paired_computers()
+    assert listed_after[0]["provider_id"] == pid and listed_after[0]["enabled"] is True
+
+
+def test_remote_route_put_accepts_model_scope(fake):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openprogram.interfaces.server.routes import gateway_remote
+
+    pid = add_studio(fake)
+    local_gpu = {
+        "id": "ollama/qwen4:35b", "name": "Qwen4 35B", "api": "openai-completions",
+        "local": True, "context_window": 32768, "max_tokens": 8192, "input": ["text"], "via": ["studio-id"],
+    }
+    fake.on("GET", ADDRESS + remote.MODELS_PATH, lambda u, h: (200, {"data": [local_gpu, SONNET]}, {}))
+    app = FastAPI()
+    gateway_remote.register(app)
+    client = TestClient(app)
+
+    resp = client.put(f"/api/providers/{pid}/remote", json={"model_scope": "local"})
+    assert resp.status_code == 200
+    assert resp.json()["model_scope"] == "local"
+
+    bad = client.put(f"/api/providers/{pid}/remote", json={"model_scope": "invalid"})
+    assert bad.status_code == 400
+
+
+def test_remote_share_exposes_sanitized_credentials_never_raw_secrets(monkeypatch):
+    from openprogram.models.gateway import remote_share
+    from openprogram.models.listing.manage import add_api_key
+
+    secret = "sk-ant-super-secret-value-9f2a"
+    add_api_key("anthropic", secret, label="Studio Team", validate=False)
+    monkeypatch.setattr(
+        "openprogram.models.gateway.conversion.enabled_model_refs",
+        lambda: [
+            {"id": "anthropic/claude-opus-4-6", "name": "Claude Opus 4.6", "api": "anthropic-messages", "context_window": 200000},
+        ],
+    )
+    payload = remote_share.models()
+    serialized = str(payload)
+    assert secret not in serialized, "raw API key must never leave the remote gateway"
+    row = payload["data"][0]
+    assert row["credential_strategy"] == "in_order"
+    assert len(row["credentials"]) >= 1
+    first = next(c for c in row["credentials"] if c["label"] == "Studio Team")
+    assert first["id"] and first["key_tail"].endswith("9f2a") and first["usable"] is True
+
+
+def test_remote_credential_pin_roundtrip_and_gateway_hold(fake, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.models.auth import held_accounts, selection
+    from openprogram.models.gateway import agent_accounts
+    from openprogram.models.listing.manage import add_api_key
+
+    # On computer A: add two Anthropic keys and verify agent_accounts.hold pins the requested one.
+    r1 = add_api_key("anthropic", "sk-ant-key-one-1111", label="Key One", validate=False)
+    r2 = add_api_key("anthropic", "sk-ant-key-two-2222", label="Key Two", validate=False)
+    cid2 = r2["credential"]["id"]
+    with agent_accounts.hold("remote", pin_provider="anthropic", pin_credential=cid2):
+        _who, held_id = held_accounts.held("anthropic")
+        assert held_id == cid2
+
+    # On computer B: composite remote pin "studio/anthropic" persists in session metadata
+    # and pinned_credential() resolves it for a model served through studio's gateway.
+    pid = add_studio(fake)
+    stored: dict[str, dict[str, str]] = {}
+    monkeypatch.setattr(
+        selection,
+        "_write_session_map",
+        lambda sid, key, prov, val: (stored.setdefault(sid, {}).__setitem__(prov, val) if val else stored.setdefault(sid, {}).pop(prov, None), True)[1],
+    )
+    monkeypatch.setattr(selection, "_session_meta", lambda sid: {selection.PIN_KEY: dict(stored.get(sid) or {})})
+
+    assert selection.set_pin("s1", f"{pid}/anthropic", cid2) is True
+    model = SimpleNamespace(provider=pid, id="anthropic/claude-opus-4-6", base_url=ADDRESS + "/gateway/anthropic")
+    opts = SimpleNamespace(session_id="s1")
+    assert remote.pinned_credential(model, opts) == cid2
+    assert selection.set_pin("s1", f"{pid}/anthropic", None) is True
+    assert remote.pinned_credential(model, opts) == ""

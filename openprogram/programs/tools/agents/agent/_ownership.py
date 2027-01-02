@@ -1,4 +1,4 @@
-"""Ownership checks for background execution resource tools."""
+"""Which executions and conversations the current agent may manage."""
 from __future__ import annotations
 
 import logging
@@ -70,28 +70,62 @@ def _session_in_ancestors(sid: str, ancestors) -> bool:
     return False
 
 
-def _spawned_by_session(caller_sid: str, target_sid: str | None) -> bool:
-    if not caller_sid or not target_sid:
-        return False
-    if caller_sid == target_sid:
-        return True
+def _starter_of(session_id: str) -> str | None:
+    """The conversation that started ``session_id``, or None when a person did.
+
+    It is recorded when the conversation is created. One from before that was
+    recorded is known by its first Job: a new agent, without earlier context,
+    that answers to another conversation. A fork into an existing conversation
+    and a message sent to it start neither."""
     try:
         from openprogram.runtime.context.session_database import default_db
-        db = default_db()
-        getter = getattr(db, "get_session_meta", None)
-        meta = (getter(target_sid) if callable(getter) else None) or {}
-        if meta.get("spawned_from_session") == caller_sid:
-            return True
+        getter = getattr(default_db(), "get_session_meta", None)
+        meta = (getter(session_id) if callable(getter) else None) or {}
+        if meta.get("spawned_from_session"):
+            return str(meta["spawned_from_session"])
     except Exception:
-        _log.debug("failed reading spawned_from_session for %s", target_sid, exc_info=True)
+        _log.debug("failed reading spawned_from_session for %s", session_id, exc_info=True)
     try:
         from openprogram.runtime.jobs.store import stored_jobs
-        for j in stored_jobs(caller_sid).jobs:
-            if j.creates_agent and j.parent_session_id == target_sid:
-                return True
+        for job in reversed(stored_jobs(session_id).jobs):
+            if (job.creates_agent and job.context_mode == "clean" and job.parent_session_id == session_id
+                    and job.caller_session_id and job.caller_session_id != session_id):
+                return str(job.caller_session_id)
     except Exception:
-        _log.debug("failed scanning stored_jobs for %s", caller_sid, exc_info=True)
+        _log.debug("failed scanning stored_jobs for %s", session_id, exc_info=True)
+    return None
+
+
+def _session_started_by(caller_sid: str, target_sid: str | None) -> bool:
+    """Whether ``target_sid`` is ``caller_sid``, or was started by it or by a
+    conversation it started."""
+    node = target_sid
+    seen: set[str] = set()
+    while caller_sid and node and node not in seen and len(seen) < 64:
+        if node == caller_sid:
+            return True
+        seen.add(node)
+        node = _starter_of(node)
     return False
+
+
+def check_session_ownership(session_id: str, tool: str) -> Optional[str]:
+    """Return an error when the current agent may not stop or archive the
+    conversation ``session_id``: it did not start it and is no orchestrator."""
+    try:
+        from openprogram.runtime.execution.run_control.binding import (
+            _current_session_id,
+        )
+        sid = _current_session_id.get(None)
+    except Exception:
+        sid = None
+    if not sid or _session_started_by(sid, session_id) or _caller_is_owner_orchestrator(sid):
+        return None
+    return (
+        f"[{tool} error] {session_id} was not started by this conversation. {tool} reaches what this "
+        "conversation started; an orchestrator Agent such as Session Manager reaches any. Otherwise "
+        "ask the user to do it in the App."
+    )
 
 
 def _lookup_parent_job(runner, pid: str, candidate_sessions: tuple[str | None, ...]):
@@ -140,7 +174,7 @@ def check_job_ownership(job_id: str, tool: str) -> Optional[str]:
             return None
         if _session_in_ancestors(sid, getattr(node, "chain_ancestors", None)):
             return None
-        if _spawned_by_session(sid, node.parent_session_id) or _spawned_by_session(sid, node.caller_session_id):
+        if _session_started_by(sid, node.parent_session_id) or _session_started_by(sid, node.caller_session_id):
             return None
         pid = node.parent_job_id
         if not pid or pid in seen:
@@ -159,4 +193,4 @@ def check_job_ownership(job_id: str, tool: str) -> Optional[str]:
     return f"[{tool} error] job {job_id} was not dispatched by this session"
 
 
-__all__ = ["check_job_ownership"]
+__all__ = ["check_job_ownership", "check_session_ownership"]

@@ -40,19 +40,6 @@
 .edgeActive {
   stroke: var(--accent-blue);
   stroke-dasharray: 5 4;
-  animation: runDash 0.9s linear infinite;
-}
-
-@keyframes runDash {
-  to {
-    stroke-dashoffset: -18;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .edgeActive {
-    animation: none;
-  }
 }
 
 .nodeCard {

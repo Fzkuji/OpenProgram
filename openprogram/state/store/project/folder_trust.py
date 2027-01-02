@@ -24,6 +24,10 @@ question existed.
 A script that such a file names (``named_files``) is asked about in the same way:
 the file takes effect while the person has agreed to the script as it is.
 
+OpenProgram's own hooks (``.openprogram/hooks.json``) run programs by
+themselves and wait for the person also while folder review is off: the review
+then has that file alone, with the scripts it names, and ``by`` is ``setting``.
+
 Skills, slash commands and agents are in the review, and whether one counts is
 decided in ``state.safeguards.project_files``. When folder review is off they
 take effect without pins; when enabled they wait for an answer of the person
@@ -56,7 +60,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 from openprogram.state.store.project import folder_look, named_files
 from openprogram.state.store.project.kept_document import KeptDocument
 from openprogram.state.store.project.steering_places import (
-    INSTALLED, INSTRUCTIONS, OWN_PLACES, engine_below, engine_places, holding_folder, named, only_ours,
+    HOOKS, INSTALLED, INSTRUCTIONS, OWN_PLACES, engine_below, engine_places, holding_folder, named, only_ours,
     own_kind, takes_effect,
 )
 
@@ -688,6 +692,44 @@ def sort_out(rows: Iterable[Row], names: Callable[[Row], Iterable[Row]], record:
     return list(waiting.values()), list(others.values())
 
 
+def _row(path: Path, kind: str, base: Path, most: int = MAX_HASHED) -> Optional[Row]:
+    """The file at ``path`` as the record of the folder ``base`` knows it, when it lies there."""
+    place = main_place(path.parent) / path.name
+    there = _read(path, most) if place.is_relative_to(base) else None
+    return (place.relative_to(base).as_posix(), kind, there, path) if there is not None else None
+
+
+def _review_of_hooks(here: Path, root: Path, engine: str) -> Review:
+    """:func:`review` while new folders are not reviewed: every file is used but the project's hooks, which
+    wait for the person (:func:`agreed_to`)."""
+    from openprogram.state.standalone import is_standalone_run
+
+    at, kind = main_place(here) / HOOKS, "settings"
+    used = Review(str(root), "all", "setting", engine=engine)
+    if _all_are_the_owners() or is_standalone_run() or not at.is_file():
+        return used
+    above, record = _record(root)
+    base, state, by = above or root, str((record or {}).get("state") or "ask"), (record or {}).get("by")
+    if state == "all" and by == "person":
+        return replace(used, folder=str(base), by="person")
+    there = _row(at, kind, base)
+    if there is None or there[2].empty:
+        return used
+
+    def scripts(of: Row) -> Iterator[Row]:
+        for path, _text in _named_by(of[3], of[2], of[1], _top_of(at)):
+            if (found := _row(path, "script", base, MAX_BYTES)) is not None:
+                yield found
+
+    pending, declined = sort_out([there], scripts, record)
+    asked = {item.path for item in (*pending, *declined)}
+    agreed = tuple(sorted(name for name in {there[0], *(of[0] for of in scripts(there))} - asked))
+    if state == "off":
+        pending, declined, agreed = [], [*pending, *declined], ()
+    return replace(used, folder=str(base), state="off" if state == "off" else "ask", pending=tuple(pending),
+                   agreed=agreed, declined=tuple(declined))
+
+
 def review(folder: str | os.PathLike, engine: str = "", extra: Iterable[Path] = ()) -> Review:
     """What is in ``folder`` that takes effect by itself, and what the person said about it.
 
@@ -697,8 +739,10 @@ def review(folder: str | os.PathLike, engine: str = "", extra: Iterable[Path] = 
     """
     here = _resolved(folder)
     root = root_of(here)
-    if not asks() or here == _home():
-        return Review(str(root), "all", "setting" if here != _home() else "person")
+    if here == _home():
+        return Review(str(root), "all", "person")
+    if not asks():
+        return _review_of_hooks(here, root, engine)
     at, record = _record(root)
     state = str((record or {}).get("state") or "ask")
     agreed = _texts(record)
@@ -714,26 +758,21 @@ def review(folder: str | os.PathLike, engine: str = "", extra: Iterable[Path] = 
     below = engine_below(engine)
     look = folder_look.look(here, below)
 
-    def row(path: Path, kind: str, most: int = MAX_HASHED) -> Optional[Row]:
-        place = main_place(path.parent) / path.name
-        there = _read(path, most) if place.is_relative_to(base) else None
-        return (place.relative_to(base).as_posix(), kind, there, path) if there is not None else None
-
     def names(of: Row) -> Iterator[Row]:
         _relative_there, kind, there, path = of
         for named_file, text in _named_by(path, there, kind, top, here, imports=engine not in ("", "codex-harness")):
-            if (found := row(named_file, "instructions" if text else "script", MAX_BYTES)) is not None:
+            if (found := _row(named_file, "instructions" if text else "script", base, MAX_BYTES)) is not None:
                 yield found
 
     found = ((path, kind) for some in (_found(here, engine, look), ((path, "instructions") for path in (*noted, *extra)))
              for path, kind in some)
-    pending, declined = sort_out((of for path, kind in found if (of := row(path, kind)) is not None), names,
+    pending, declined = sort_out((of for path, kind in found if (of := _row(path, kind, base)) is not None), names,
                                  record if state == "ask" else None)
     if state == "off":
         pending, declined = [], pending
     asked = {item.path for item in (*pending, *declined)}
     used = [path for path in (look.installed if any(INSTALLED.intersection(name.split("/")) for name in agreed) else ())
-            if (of := row(path, "instructions")) is not None and of[2].sha256 in agreed.get(of[0], ())]
+            if (of := _row(path, "instructions", base)) is not None and of[2].sha256 in agreed.get(of[0], ())]
     claude, place = engine == "claude-code-harness", main_place(here)
     found = Review(
         str(base), state, str((record or {}).get("by") or ""), tuple(pending),
@@ -783,7 +822,8 @@ def keep_answer(key: str, path: str, answer: str, files: Mapping[str, str] | Non
         elif answer != "always":
             record["files"] = {}
             record["forgotten"] = time.time()
-        record.update(state={"always": "all", "off": "off"}.get(answer, "ask"), by="person", at=time.time())
+        if answer != "files" or record.get("state") != "all":  # where all are used, some agreed to change nothing else
+            record.update(state={"always": "all", "off": "off"}.get(answer, "ask"), by="person", at=time.time())
         if answer != "files":
             record.pop("noted", None)
             record.pop("declined", None)

@@ -55,16 +55,40 @@ export function isModifierOnly(event: Pick<KeyboardEvent, "key">): boolean {
   return MODIFIER_KEYS.has(event.key);
 }
 
-/** Whether `event` is `stroke`. */
-export function strokeMatches(stroke: KeyStroke, event: KeyEventLike): boolean {
-  if (stroke.ctrl !== Boolean(event.ctrlKey) || stroke.alt !== Boolean(event.altKey) || stroke.cmd !== Boolean(event.metaKey)) return false;
+export interface NormalizedKeyEvent {
+  readonly mask: number;
+  readonly place: string;
+  readonly typed: string;
+  readonly shiftedPunct: boolean;
+}
+
+export const strokeModifierMask = (s: Pick<KeyStroke, "ctrl" | "alt" | "shift" | "cmd">): number =>
+  (s.ctrl ? 1 : 0) | (s.alt ? 2 : 0) | (s.shift ? 4 : 0) | (s.cmd ? 8 : 0);
+
+/** Pre-normalize a keyboard event once per keydown so registry matching avoids
+ *  repeating regex and Unicode code-point checks across every action. */
+export function normalizeKeyEvent(event: KeyEventLike): NormalizedKeyEvent {
+  const shift = Boolean(event.shiftKey);
+  const mask = (event.ctrlKey ? 1 : 0) | (event.altKey ? 2 : 0) | (shift ? 4 : 0) | (event.metaKey ? 8 : 0);
   const place = codeName(event.code);
   const typed = keyName(event.key);
-  if (stroke.key !== place && stroke.key !== typed) return false;
-  if (stroke.shift) return Boolean(event.shiftKey);
-  if (!event.shiftKey) return true;
+  const shiftedPunct = shift && typed !== "" && typed !== place && [...typed].length === 1 && !/^[a-z0-9]$/.test(typed);
+  return { mask, place, typed, shiftedPunct };
+}
+
+export function strokeMatchesNormalized(stroke: KeyStroke, norm: NormalizedKeyEvent): boolean {
+  const m = strokeModifierMask(stroke);
+  if ((m & 11) !== (norm.mask & 11)) return false;
+  if (stroke.key !== norm.place && stroke.key !== norm.typed) return false;
+  if (m & 4) return Boolean(norm.mask & 4);
+  if (!(norm.mask & 4)) return true;
   // "?" or "+" is the shifted character itself: Shift was how it was typed.
-  return stroke.key === typed && typed !== place && [...typed].length === 1 && !/^[a-z0-9]$/.test(typed);
+  return norm.shiftedPunct && stroke.key === norm.typed;
+}
+
+/** Whether `event` is `stroke`. */
+export function strokeMatches(stroke: KeyStroke, event: KeyEventLike): boolean {
+  return strokeMatchesNormalized(stroke, normalizeKeyEvent(event));
 }
 
 /** The stroke a recorder takes from a press; null for a lone modifier. */

@@ -7,7 +7,7 @@ import { topLevelTabs } from "@/lib/browser/web-tab/web-page-management";
 import { canvasGeometry, canvasViewport, leaves, removePane, rowLayout, type LayoutNode } from "@/lib/tabs/canvas/canvas-layout";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { commitCanvasDrop, type CanvasDrop } from "@/lib/tabs/canvas/canvas-drag";
-import { canvasPanesMoving } from "@/lib/tabs/canvas/canvas-motion";
+import { onViewportMotionChange, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { captureVisiblePanes, captureWebTabs, forgetSnapshots, pruneSnapshots, restoreSnapshots, useWindowSnapshots } from "@/lib/tabs/canvas/window-snapshots";
 import { browseOverview, closeOverview, dismissOverview, holdOverviewLanding, openOverview, overviewDropAt, overviewLandingFrom, setOverviewZoomOut, useCanvasOverview, type OverviewSide } from "@/lib/tabs/canvas/canvas-overview";
 import { centerTabStripEntries } from "@/lib/tabs/center-tab-groups";
@@ -85,18 +85,11 @@ function isPinch(e: WheelEvent) {
 }
 
 /** Every window in the strip as a card that keeps its split, over the
- *  center area. See lib/tabs/canvas/canvas-overview.ts for when it opens. */
+ *  center area. See lib/tabs/canvas/canvas-overview.ts for when it opens.
+ *  Keeps zero subscriptions to `tabs`/`groups`/`activeId` while closed so
+ *  tab switches and split divider drags never re-render the closed overlay. */
 export function CanvasOverview() {
-  const { t, text } = useTranslation();
-  const { mode, sourceIds, hover, label, landing, landed, slot } = useCanvasOverview();
-  const tabs = useCenterTabs(s => s.tabs), groups = useCenterTabs(s => s.groups), activeId = useCenterTabs(s => s.activeId);
-  const rootRef = useRef<HTMLDivElement>(null);
-  // How this overview opened, kept until it closes.
-  const openedAs = useRef<"drag" | "browse" | null>(null);
-  const openedAt = useRef(0);
-  if (!mode) openedAs.current = null;
-  else if (!openedAs.current) { openedAs.current = mode; openedAt.current = performance.now(); }
-  const [area, setArea] = useState({ width: 0, height: 0, canvasWidth: 0, canvasHeight: 0 });
+  const mode = useCanvasOverview(s => s.mode);
 
   // Pinch in on the center area (or the strip) opens the overview, pinch
   // out closes it, as in Safari. Content that zooms itself on a pinch
@@ -144,7 +137,7 @@ export function CanvasOverview() {
       }
     };
     const captureNow = () => {
-      if (!canvasPanesMoving()) void captureVisiblePanes([], 260, { background: true });
+      if (!viewportMoving()) void captureVisiblePanes([], 260, { background: true });
     };
     const scheduleIdleCapture = () => {
       clearScheduled();
@@ -186,6 +179,22 @@ export function CanvasOverview() {
     };
   }, []);
 
+  if (!mode) return null;
+  return <CanvasOverviewOpen />;
+}
+
+function CanvasOverviewOpen() {
+  const { t, text } = useTranslation();
+  const { mode, sourceIds, hover, label, landing, landed, slot } = useCanvasOverview();
+  const tabs = useCenterTabs(s => s.tabs), groups = useCenterTabs(s => s.groups), activeId = useCenterTabs(s => s.activeId);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // How this overview opened, kept until it closes.
+  const openedAs = useRef<"drag" | "browse" | null>(null);
+  const openedAt = useRef(0);
+  if (!mode) openedAs.current = null;
+  else if (!openedAs.current) { openedAs.current = mode; openedAt.current = performance.now(); }
+  const [area, setArea] = useState({ width: 0, height: 0, canvasWidth: 0, canvasHeight: 0 });
+
   useEffect(() => {
     if (mode !== "browse") return;
     // Escape here must not also stop a running reply in the chat below.
@@ -206,13 +215,61 @@ export function CanvasOverview() {
   useLayoutEffect(() => {
     const el = rootRef.current, canvas = el?.parentElement;
     if (!el || !canvas) return;
+    let frame = 0;
+    let pendingSettle = false;
     // Both modes keep the hint's room, so cards keep their size and place
     // when a drag turns into browsing and back.
-    const measure = () => setArea({ width: el.clientWidth - 64, height: el.clientHeight - 112, canvasWidth: canvas.clientWidth, canvasHeight: canvas.clientHeight });
-    measure();
-    const ro = new ResizeObserver(measure);
+    const commitMeasure = () => {
+      const next = {
+        width: el.clientWidth - 64,
+        height: el.clientHeight - 112,
+        canvasWidth: canvas.clientWidth,
+        canvasHeight: canvas.clientHeight,
+      };
+      setArea((prev) =>
+        prev.width === next.width && prev.height === next.height
+        && prev.canvasWidth === next.canvasWidth && prev.canvasHeight === next.canvasHeight
+          ? prev
+          : next,
+      );
+    };
+    const scheduleMeasure = () => {
+      if (viewportMoving()) {
+        pendingSettle = true;
+        return;
+      }
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (viewportMoving()) {
+          pendingSettle = true;
+          return;
+        }
+        commitMeasure();
+      });
+    };
+    const onMotionChange = (moving: boolean) => {
+      if (moving) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+          pendingSettle = true;
+        }
+        return;
+      }
+      if (!pendingSettle) return;
+      pendingSettle = false;
+      scheduleMeasure();
+    };
+    commitMeasure();
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
-    return () => ro.disconnect();
+    const offViewport = onViewportMotionChange(onMotionChange);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+      offViewport();
+    };
   }, [mode]);
 
   const shots = useWindowSnapshots(s => s.shots);

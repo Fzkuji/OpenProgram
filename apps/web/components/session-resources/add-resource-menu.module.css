@@ -20,7 +20,8 @@
   background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; font: inherit;
   transition: background .12s ease;
 }
-.option:hover:not(:disabled), .option:focus-visible { background: var(--bg-hover); outline: none; }
+.option:hover:not(:disabled) { background: var(--bg-hover); }
+.option:focus-visible { background: var(--bg-hover); outline: 1.5px solid var(--focus-ring); outline-offset: -1.5px; }
 .option:hover:not(:disabled) .tile { background: color-mix(in srgb, var(--tone) 24%, transparent); }
 .option:disabled { cursor: default; }
 .option:disabled .tile { filter: grayscale(1); opacity: .5; }
@@ -53,7 +54,8 @@
   padding: 6px 8px; border: 0; border-radius: var(--radius-sm);
   background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; font: inherit; min-width: 0;
 }
-.result:hover:not(:disabled), .result:focus-visible { background: var(--bg-hover); color: var(--text-primary); outline: none; }
+.result:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.result:focus-visible { background: var(--bg-hover); color: var(--text-primary); outline: 1.5px solid var(--focus-ring); outline-offset: -1.5px; }
 .result > svg { flex-shrink: 0; }
 .result strong { font-size: var(--fs-sm); font-weight: 500; color: var(--text-primary); }
 .result small { font-size: var(--fs-xs); color: var(--text-muted); }
@@ -61,13 +63,15 @@
 .hint { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 .error { margin: 0; font-size: var(--fs-xs); color: var(--destructive); }
 
-/* The panel before anything is listed: the choices themselves. */
+/* The panel before anything is listed: the choices themselves.
+   8px side/bottom inset around 8px-radius option rows = 16px concentric corner. */
 .empty {
-  margin: 4px 0; padding: 14px 10px 10px;
-  border: 1px dashed var(--border-light); border-radius: var(--radius-xl);
+  margin: 4px 0; padding: 12px 8px 8px;
+  border: 1px dashed var(--border-light); border-radius: var(--radius-2xl);
   background: color-mix(in srgb, var(--bg-secondary) 60%, transparent);
 }
-.emptyTitle { margin: 0 0 2px; padding: 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
-.emptyText { margin: 0; padding: 0 6px; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-muted); }
+.empty .option small { white-space: normal; line-height: 1.35; }
+.emptyTitle { margin: 0 0 2px; padding: 0 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
+.emptyText { margin: 0; padding: 0 8px; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-muted); }
 
 .stepHead { color: var(--text-primary); }

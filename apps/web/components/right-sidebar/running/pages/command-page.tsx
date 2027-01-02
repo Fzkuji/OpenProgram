@@ -2,7 +2,7 @@
 
 /** A command the agent is running, or one a restart cut short. Once it has
  *  returned the page stays and shows what it printed. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { presentTool } from "@/components/chat/messages/execution/tool-presentation";
 import { getActivityRunEvents, type ActivityStepEvent } from "@/lib/net/execution/activity-runs-client";
 import type { ActiveToolCall } from "@/lib/net/execution/process-client";
@@ -56,9 +56,9 @@ function useReturnedStep(sessionId: string, call: ActiveToolCall | null, returne
 export function CommandPage({ target, context }: ActivityPageProps<"command">) {
   const { text, now, processes } = context;
   const listed = (processes.calls ?? []).find(entry => entry.id === target.callId) ?? null;
-  const held = useRef<ActiveToolCall | null>(null);
-  if (listed) held.current = listed;
-  const call = listed ?? held.current;
+  const [held, setHeld] = useState<ActiveToolCall | null>(listed);
+  if (listed && held !== listed) setHeld(listed);
+  const call = listed ?? held;
   const returned = !listed && call !== null && !processes.stale;
   const step = useReturnedStep(context.sessionId, call, returned);
   if (!call) return activityGoneFrame(text);

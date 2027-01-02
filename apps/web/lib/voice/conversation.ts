@@ -40,7 +40,7 @@ import { dictating, onConversationElsewhere, reportConversation } from "./microp
 import { FRAME_MS, VoiceRecorder } from "./recorder";
 import { joinPhrase } from "./segmenter";
 import { SpeechFeed } from "./speech-feed";
-import { recognizerOf, recognizerProblem, transcribePhrase, VOICE_SETTINGS, type VoiceStatus } from "./speech-service";
+import { recognizerOf, recognizerProblem, transcribePhrase, unapprovedServices, VOICE_SETTINGS, type VoiceStatus } from "./speech-service";
 import { spokenCommand } from "./spoken-commands";
 import { SpokenRequest, type RequestInfo, type SpokenPick } from "./spoken-request";
 
@@ -208,6 +208,12 @@ class Conversation {
           "这台电脑没有可供页面使用的语音，请在 设置 → 语音 里选择朗读服务。")
         : translateText("The voice service chosen in Settings → Voice is not usable here.",
           "设置 → 语音 里选择的朗读服务在这里无法使用。"), VOICE_SETTINGS);
+    }
+    const unapproved = unapprovedServices(status, status.resolved_engine, reader);
+    if (unapproved.length) {
+      const allowed = await (await import("./cloud-consent")).askForCloud(unapproved, translateText);
+      if (current !== this) return;
+      if (!allowed) return endVoiceConversation();
     }
     const recorder = new VoiceRecorder({
       onLevel: (level, speaking) => this.frame(level, speaking),

@@ -241,8 +241,13 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
                 entry[cap_key] = it[cap_key]
         if remote:
             # a remote OpenProgram's model: the API and address it is asked
-            # on, and the gateways it came through (remote_openprogram.py)
-            for remote_key in ("api", "base_url", "remote_via"):
+            # on, whether it is a local model there, sanitized remote key
+            # metadata, and the gateways it came through (remote_openprogram.py)
+            for remote_key in (
+                "api", "base_url", "remote_via", "remote_local",
+                "remote_provider", "remote_provider_label", "remote_model_id",
+                "remote_credentials", "remote_credential_strategy",
+            ):
                 if remote_key in it:
                     entry[remote_key] = it[remote_key]
         # Community enrichment: ask models.dev (and any other source
@@ -372,9 +377,37 @@ def fetch_models_remote(provider_id: str, timeout: float = 15.0) -> dict[str, An
             if auto_catalog:
                 # The subscription endpoint is authoritative. New ids become
                 # usable automatically; explicit user disables remain tombstoned.
+                remote_scope = str(pcfg.get("model_scope") or "all").strip().lower() if remote else "all"
+                explicit_enabled = set(pcfg.get("remote_enabled_models") or []) if remote else set()
+                local_enabled_refs: set[str] = set()
+                if remote and remote_scope == "smart":
+                    for other_pid, other_cfg in cfg.items():
+                        if other_pid == provider_id or not isinstance(other_cfg, dict):
+                            continue
+                        if not other_cfg.get("enabled") or is_remote(other_cfg):
+                            continue
+                        for other_row in (other_cfg.get("models") or []):
+                            if isinstance(other_row, dict) and other_row.get("id") and other_row.get("enabled") is not False:
+                                local_enabled_refs.add(f"{other_pid}/{other_row['id']}")
+                        for other_mid in (other_cfg.get("enabled_models") or []):
+                            if other_mid:
+                                local_enabled_refs.add(f"{other_pid}/{other_mid}")
+
+                kept_remote_ids: set[str] = set()
                 for mid, fresh in by_id.items():
                     if mid in disabled:
                         continue
+                    if remote and remote_scope == "local" and not fresh.get("remote_local"):
+                        continue
+                    if (
+                        remote
+                        and remote_scope == "smart"
+                        and not fresh.get("remote_local")
+                        and mid in local_enabled_refs
+                        and mid not in explicit_enabled
+                    ):
+                        continue
+                    kept_remote_ids.add(mid)
                     spec = {
                         key: value for key, value in fresh.items()
                         if key != "enabled"
@@ -383,11 +416,12 @@ def fetch_models_remote(provider_id: str, timeout: float = 15.0) -> dict[str, An
                     _upsert_spec_row(pcfg, spec)
                     (refreshed if mid in existing_rows else added).append(mid)
                     changed = True
-                # Retire models removed from a successful official catalogue,
-                # while preserving manual/custom rows.
+                # Retire models removed from a successful official catalogue
+                # (or filtered out by a remote's model_scope), while preserving
+                # manual/custom rows.
                 pcfg["models"] = [
                     row for row in (pcfg.get("models") or [])
-                    if row.get("id") in by_id
+                    if (row.get("id") in kept_remote_ids if remote else row.get("id") in by_id)
                     or row.get("source") == "manual"
                     or (pcfg.get("source") == "custom" and not remote)
                 ]

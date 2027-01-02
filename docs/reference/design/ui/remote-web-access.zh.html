@@ -206,7 +206,7 @@
 <thead><tr><th scope="col">同类</th><th scope="col">其他设备怎么登录</th><th scope="col">采用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="https://github.com/pingdotgg/t3code">T3 Code</a></th><td><code translate="no">t3 pair</code> 打印一次性链接的二维码，密钥在片段里；设备保留一个会话，在 Sharing &amp; access 里列出、可吊销；30 天不用就要重新配对。局域网、Tailscale HTTPS、SSH，或它托管的 T3 Connect 中继</td><td>片段链接、一次性码、30 天闲置过期、吊销列表。不采用托管中继和分范围授权</td></tr>
-<tr><th scope="row">DSH Mobile（DeepSeek Harness 插件）</th><td>二维码、链接或密钥配对；设备令牌只发往原 origin；局域网固定私有 CA；远程走 Tailscale Funnel 或隧道；主屏 PWA 用 Web Push</td><td>凭据绑定单个 origin（仅限主机的 cookie）。局域网 TLS 和推送放到后面</td></tr>
+<tr><th scope="row">DSH Mobile（DeepSeek Harness 插件）</th><td>二维码、链接或密钥配对；设备令牌只发往原 origin；局域网固定私有 CA；远程走 Tailscale Funnel 或隧道；主屏 PWA 用 Web Push</td><td>凭据绑定单个 origin（仅限主机的 cookie）。由这台电脑发 Web Push，同样采用。局域网 TLS 放到后面</td></tr>
 <tr><th scope="row">pi 远程扩展</th><td>二维码连到局域网或 tailnet 的 WebSocket，或自建端到端加密中继</td><td>印证局域网和 tailnet 作为默认路径</td></tr>
 <tr><th scope="row">Claude Code Remote Control、Codex 远程控制</th><td>厂商服务在电脑和手机之间中转</td><td>不采用：OpenProgram 不运行服务</td></tr>
 </tbody>
@@ -415,7 +415,7 @@ server {
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">已实现</th><td>以上全部，除下面几项</td></tr>
-<tr><th scope="row">未开始</th><td>给配对手机的 Web Push；桌面 App 把另一台电脑的服务器作为自己的窗口打开。设置 → 设备（与已配对手机同一个列表、带配对二维码的添加设备、改名、吊销、同一 Wi-Fi 和任何地方）已实现：<a href="../integrations/remote-openprogram.zh.html#ways-in">远程 OpenProgram 机器</a></td></tr>
+<tr><th scope="row">未开始</th><td>桌面 App 把另一台电脑的服务器作为自己的窗口打开。设置 → 设备（与已配对手机同一个列表、带配对二维码的添加设备、改名、吊销、同一 Wi-Fi 和任何地方）已实现：<a href="../integrations/remote-openprogram.zh.html#ways-in">远程 OpenProgram 机器</a></td></tr>
 <tr><th scope="row">部分实现</th><td>浏览器驱动的审计，证明导出资源和导航路径都不嵌入动态数据；服务端测试已覆盖响应和渲染后的 HTML</td></tr>
 <tr><th scope="row">部分实现</th><td>nginx 和 Caddy 的 HTTPS、WebSocket、SSE 冒烟部署；真实监听的 origin 矩阵已覆盖 <code translate="no">X-Forwarded-Proto</code> 和 <code translate="no">X-Forwarded-Host</code></td></tr>
 </tbody>

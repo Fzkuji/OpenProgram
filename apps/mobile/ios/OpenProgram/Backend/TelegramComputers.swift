@@ -74,10 +74,10 @@ extension TelegramServer {
             return .authorization(.init(flags: bits(3, 4), hash: hash(computer), deviceModel: standing.name ?? computer.displayName, platform: computer.system ?? "", systemVersion: "", apiId: 0, appName: computer.appLabel, appVersion: computer.version ?? "", dateCreated: now, dateActive: now, ip: standing.note, country: standing.way, region: standing.state))
         }
         @MainActor func phone(now: Int32) -> Api.Authorization {
-            // The device and system as Telegram's own client names them.
+            // The device and system as Telegram's own client names them, with any user-chosen phone name.
             let environment = MTApiEnvironment(deviceModelName: nil)
             let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
-            return .authorization(.init(flags: bits(0, 3, 4), hash: 0, deviceModel: environment.deviceModel ?? "iPhone", platform: "iOS", systemVersion: environment.systemVersion ?? "", apiId: 0, appName: "OpenProgram iOS", appVersion: version, dateCreated: now, dateActive: now, ip: "", country: "", region: ""))
+            return .authorization(.init(flags: bits(0, 3, 4), hash: 0, deviceModel: ThisPhone.name, platform: "iOS", systemVersion: environment.systemVersion ?? "", apiId: 0, appName: "OpenProgram iOS", appVersion: version, dateCreated: now, dateActive: now, ip: "", country: "", region: ""))
         }
         func session(_ other: MyDevices.Other, now: Int32) -> Api.Authorization {
             let device = other.device

@@ -17,6 +17,7 @@ import {
   replaceSessionDraftState,
   updateSessionDraftState,
 } from "@/lib/chat/send/session-draft-persistence";
+import { writeLocal } from "@/lib/storage/local-storage";
 import {
   draftChannelChoiceHost,
   type DraftChannelChoiceHost,
@@ -467,7 +468,7 @@ function isNarrowViewport(): boolean {
 // to a center perspective, and "worktrees" was removed outright, so
 // none of them is a sidebar view any more. A stale persisted value
 // falls back to the default view.
-const VALID_VIEWS = new Set(["context", "detail", "files", "running", "resources"]);
+const VALID_VIEWS = new Set(["context", "detail", "files", "overview", "running", "resources"]);
 
 function readRightDock(): { open: boolean; view: string } {
   if (typeof window === "undefined") return { open: false, view: "files" };
@@ -498,15 +499,11 @@ function readRightDock(): { open: boolean; view: string } {
 
 function persistRightDock(state: { open: boolean; view: string }) {
   if (typeof window === "undefined") return;
-  try {
-    // On a phone or narrow floating-rail viewport the panel opens
-    // transiently as a drawer; a wider window keeps the stored choice.
-    if (!isPhoneViewport() && !isNarrowViewport()) localStorage.setItem(RIGHT_LS_OPEN, state.open ? "1" : "0");
-    if (VALID_VIEWS.has(state.view)) {
-      localStorage.setItem(RIGHT_LS_VIEW, state.view);
-    }
-  } catch {
-    /* ignore */
+  // On a phone or narrow floating-rail viewport the panel opens
+  // transiently as a drawer; a wider window keeps the stored choice.
+  if (!isPhoneViewport() && !isNarrowViewport()) writeLocal(RIGHT_LS_OPEN, state.open ? "1" : "0");
+  if (VALID_VIEWS.has(state.view)) {
+    writeLocal(RIGHT_LS_VIEW, state.view);
   }
 }
 
@@ -530,11 +527,7 @@ function readLlmContentOpen(): Record<string, boolean> {
 
 function persistLlmContentOpen(state: Record<string, boolean>) {
   if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(LLM_CONTENT_OPEN_LS, JSON.stringify(state));
-  } catch {
-    /* ignore unavailable storage */
-  }
+  writeLocal(LLM_CONTENT_OPEN_LS, JSON.stringify(state));
 }
 
 // Composer drafts — persist per-session unsent input across refresh and
@@ -613,7 +606,6 @@ function switchChat(
     }
     delete drafts[COMPOSER_NEW_KEY];
   }
-  persistComposerDrafts(drafts);
 
   const settingsMap = { ...state.composerSettingsBySession };
   if (promoting) {
@@ -622,7 +614,13 @@ function switchChat(
     }
     delete settingsMap[COMPOSER_NEW_KEY];
   }
-  persistComposerSettingsMap(settingsMap);
+  // Flush any queued typing draft for the outgoing chat and persist promoted
+  // draft/settings together in one storage write.
+  updateSessionDraftState((prev) => ({
+    ...prev,
+    composerDrafts: drafts,
+    composerSettingsBySession: settingsMap,
+  }));
 
   return { ...shown, composerDrafts: drafts, composerSettingsBySession: settingsMap };
 }
@@ -1013,10 +1011,10 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       delete settings[key];
       delete pendingProjects[key];
       dropSessionStore(key);
-      persistComposerDrafts(drafts);
-      persistComposerSettingsMap(settings);
       updateSessionDraftState((state) => ({
         ...state,
+        composerDrafts: drafts,
+        composerSettingsBySession: settings,
         pendingProjectsByChat: pendingProjects,
       }));
       return {

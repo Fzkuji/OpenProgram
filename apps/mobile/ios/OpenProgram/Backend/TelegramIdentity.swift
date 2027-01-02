@@ -545,7 +545,9 @@ final class TelegramIdentity {
             if let line, line.count == 2, line[0] == second, line[1] > after {
                 return line[1]
             }
-            id = self.free(in: space, at: second, after: max(after, opening))
+            // Messages written within one second have numbers ahead of the clock: a later line is above the one before.
+            let before = line.flatMap { $0.count == 2 && $0[0] < second ? $0[1] : nil } ?? 0
+            id = self.free(in: space, at: second, after: max(after, opening, before))
             self.change(.line(space, chat, second: second, id: id))
         case let .found(message):
             if let id = self.found(in: space, chat: chat, message: message) {

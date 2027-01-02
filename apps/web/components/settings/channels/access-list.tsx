@@ -114,7 +114,9 @@ export function AccessList({ access, onChange }: Props) {
                   return (
                     <tr key={key}>
                       <td data-label={text("Bot account", "Bot 账号")}>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
-                      <td data-label={text("Sender", "发送者")}>{sender.display || sender.user_id} · <code>{sender.user_id}</code></td>
+                      <td data-label={text("Sender", "发送者")}>
+                        {sender.display && sender.display !== sender.user_id ? <>{sender.display} · <code>{sender.user_id}</code></> : <code>{sender.user_id}</code>}
+                      </td>
                       <td data-label={text("State", "状态")}><Badge variant="warning" dot>{sender.code}</Badge></td>
                       <td className={styles.actionCell}>
                         <Button
@@ -135,7 +137,9 @@ export function AccessList({ access, onChange }: Props) {
                   return (
                     <tr key={key}>
                       <td data-label={text("Bot account", "Bot 账号")}>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
-                      <td data-label={text("Sender", "发送者")}>{sender.display || sender.user_id} · <code>{sender.user_id}</code></td>
+                      <td data-label={text("Sender", "发送者")}>
+                        {sender.display && sender.display !== sender.user_id ? <>{sender.display} · <code>{sender.user_id}</code></> : <code>{sender.user_id}</code>}
+                      </td>
                       <td data-label={text("State", "状态")}><Badge variant="success" dot>{text("Paired", "已配对")}</Badge></td>
                       <td className={styles.actionCell}>
                         <Button

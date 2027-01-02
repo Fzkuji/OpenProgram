@@ -97,7 +97,11 @@ func turnChoice(_ kind: String, _ value: Any) -> TelegramChoice {
     let parts = value as? [String] ?? []
     switch kind {
     case "model": return .model(provider: parts[0], id: parts[1], efforts: Array(parts.dropFirst(2)))
-    case "harness": return .harness(id: value as! String, provider: "", model: "", efforts: [])
+    case "harness":
+        if let arr = value as? [String], !arr.isEmpty {
+            return .harness(id: arr[0], provider: arr.count > 1 ? arr[1] : "", model: arr.count > 2 ? arr[2] : "", efforts: Array(arr.dropFirst(3)))
+        }
+        return .harness(id: value as! String, provider: "", model: "", efforts: [])
     case "agent": return .agent(value as! String)
     case "effort": return .effort(value as! String)
     case "permission": return .permission(value as! String)
@@ -260,6 +264,29 @@ func run(_ command: [String: Any]) {
     switch command["do"] as! String {
     case "list":
         return change(command)
+    case "list rename":
+        let id = command["id"] as! String
+        let changed = list.rename(id, to: command["name"] as? String)
+        let kept = try! JSONDecoder().decode([Computer].self, from: JSONEncoder().encode(list.computers))
+        let updated = kept.first(where: { $0.id == id })?.displayName ?? ""
+        return say(["event": "list rename", "changed": changed, "updated": updated, "computers": kept.map {
+            ["id": $0.id, "name": $0.name, "displayName": $0.displayName, "customName": $0.customName ?? ""] as [String: Any]
+        }])
+    case "rename phone":
+        let name = command["name"] as! String
+        _ = ThisPhone.setName(name)
+        catalogue.phoneRenamed()
+        return say(["event": "renamed phone", "name": ThisPhone.name, "default": ThisPhone.defaultName, "custom": ThisPhone.customName ?? ""])
+    case "rename computer":
+        let id = command["id"] as! String
+        let name = command["name"] as! String
+        DispatchQueue.main.async {
+            let updated = ComputerStore.shared.rename(id, to: name) ?? ""
+            queue.async {
+                say(["event": "renamed computer", "id": id, "name": updated])
+            }
+        }
+        return
     case "gone with":
         return say(["event": "gone with", "ids": list.gone(with: command["id"] as! String, refused: command["refused"] as? Bool == true)])
     case "pairing link":
@@ -338,6 +365,13 @@ func run(_ command: [String: Any]) {
         world.readModels(for: chat!) { models, complete in
             say(["event": "models", "complete": complete, "models": models.map(\.key), "efforts": Dictionary(uniqueKeysWithValues: models.map { ($0.key, $0.efforts) })])
         }
+    case "worktree":
+        let worktree = TelegramGlance.settings(in: chat!.channel, topic: chat!.topic)?.worktree
+        say(["event": "worktree", "worktree": worktree.map { [$0.name, $0.path, $0.branch, $0.repository] } ?? []])
+    case "permission modes":
+        let (current, harness) = (command["current"] as! String, command["harness"] as! String)
+        say(["event": "permission modes", "shown": TelegramPermissionModes.name(of: current, harness: harness, zh: false),
+             "names": TelegramPermissionModes.offered(current: current, harness: harness, zh: false).map(\.name)])
     case "efforts":
         world.readEfforts(of: chat!) { say(["event": "efforts", "levels": $0 ?? ["unknown"]]) }
     case "begin topic":
@@ -388,6 +422,8 @@ func run(_ command: [String: Any]) {
         FolderTrustAlert.answer!(command["body"] as! [String: Any]) { next in
             say(["event": "decided", "state": next?["state"] ?? "", "files": (next?["pending"] as? [Any])?.count ?? -1])
         }
+    case "note":
+        DeclineNoteAlert.decline!(command["text"] as! String)
     case "wait frames":
         say(["event": "wait frames", "frames": world.connection.waitFrames, "load": world.connection.loadId ?? ""])
     case "press saved":
@@ -414,6 +450,25 @@ func run(_ command: [String: Any]) {
             }
         }
         say(["event": "no button"])
+    case "agent":
+        // The button under the call that began a sub-agent.
+        let entry = world.messages(of: chat!, .forum).last!
+        server.call("messages.getBotCallbackAnswer", ["peer": peer(chat!), "msg_id": entry.id, "data": Data("ops:\(command["agent"] as! String)".utf8)]) { answer in
+            if case let .value(told) = answer, case let .botCallbackAnswer(data)? = told as? Api.messages.BotCallbackAnswer {
+                say(["event": "pressed", "message": data.message ?? ""])
+            }
+        }
+    case "agents":
+        // What is shown of the sub-agents, each in the steps of the one that began it.
+        func steps(_ blocks: [[String: Any]]) -> [Any] {
+            return blocks.filter { $0["type"] as? String == "tool" }.map { block -> [String: Any] in
+                let said = (block["conversation"] as? [[String: Any]])?.map { entry in
+                    [entry["prompt"] as? String ?? entry["text"] as? String ?? "", steps(entry["blocks"] as? [[String: Any]] ?? [])] as [Any]
+                }
+                return ["tool": block["tool"] as? String ?? "", "agent": (block["agent"] as? [String: String])?["key"] ?? "", "said": said ?? "closed"]
+            }
+        }
+        say(["event": "agents", "steps": chat!.turns[command["turn"] as? Int ?? 0]!.flatMap { steps($0.blocks) }, "mark": world.messages(of: chat!, .forum).last!.mark])
     case "edit":
         var arguments: [String: Any] = ["peer": peer(chat!), "id": said(command["of"] as! String, in: chat!), "message": command["text"]!]
         if command["file"] as? Bool == true {
@@ -564,6 +619,42 @@ func run(_ command: [String: Any]) {
         catalogue.shown(.forum(chat!.channel), chat: chat, true)
     case "close":
         catalogue.shown(.forum(chat!.channel), chat: chat, false)
+    case "draft open":
+        let channel = (command["channel"] as? NSNumber)?.int64Value ?? world.projects[0].channel
+        catalogue.shown(.forum(channel), chat: nil, true)
+        say(["event": "draft opened", "channel": channel])
+    case "draft set":
+        let channel = (command["channel"] as? NSNumber)?.int64Value ?? world.projects[0].channel
+        let row = TelegramCatalogue.Row.forum(channel)
+        let kind = command["kind"] as! String
+        catalogue.chooseDraft(turnChoice(kind, command["value"]!), for: row)
+        let state = catalogue.draftState(for: row)
+        let glance = TelegramGlance.draftSettings(for: row.key)
+        say(["event": "draft state", "model": [state?.settings.provider ?? "", state?.settings.model ?? ""],
+             "harness": state?.settings.harness ?? "", "agent": state?.agentId ?? "",
+             "effort": state?.settings.thinkingEffort ?? "", "permission": state?.settings.permissionMode ?? "",
+             "web": state?.settings.webSearch ?? false, "fast": state?.settings.fastMode ?? false,
+             "sandbox": state?.settings.sandboxEnabled ?? false,
+             "glance": ["harness": glance?.harness ?? "", "provider": glance?.provider ?? "", "model": glance?.model ?? "",
+                        "effort": glance?.effort ?? "", "permission": glance?.permission ?? ""]])
+    case "draft state":
+        let channel = (command["channel"] as? NSNumber)?.int64Value ?? world.projects[0].channel
+        let row = TelegramCatalogue.Row.forum(channel)
+        let state = catalogue.draftState(for: row)
+        let glance = TelegramGlance.draftSettings(for: row.key)
+        say(["event": "draft state", "model": [state?.settings.provider ?? "", state?.settings.model ?? ""],
+             "harness": state?.settings.harness ?? "", "agent": state?.agentId ?? "",
+             "effort": state?.settings.thinkingEffort ?? "", "permission": state?.settings.permissionMode ?? "",
+             "web": state?.settings.webSearch ?? false, "fast": state?.settings.fastMode ?? false,
+             "sandbox": state?.settings.sandboxEnabled ?? false,
+             "glance": ["harness": glance?.harness ?? "", "provider": glance?.provider ?? "", "model": glance?.model ?? "",
+                        "effort": glance?.effort ?? "", "permission": glance?.permission ?? ""]])
+    case "draft efforts":
+        let channel = (command["channel"] as? NSNumber)?.int64Value ?? world.projects[0].channel
+        let row = TelegramCatalogue.Row.forum(channel)
+        world.readEfforts(sessionId: nil, choices: catalogue.draftChoices(for: row)) { levels in
+            say(["event": "draft efforts", "levels": levels ?? ["unknown"]])
+        }
     case "mark read":
         world.markRead(chat!)
     case "free":
@@ -750,6 +841,13 @@ catalogue.changed = { updates in
         }
         if case .updateDialogFilters = update {
             tabsAgain += 1
+        }
+        if case .updateUserStatus = update {
+            let names = batch.users.compactMap { user -> String? in
+                if case let .user(data) = user { return data.firstName }
+                return nil
+            }
+            say(["event": "users updated", "names": names])
         }
     }
 }

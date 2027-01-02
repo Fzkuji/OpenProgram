@@ -18,7 +18,8 @@ A pin names one text by its SHA-256. Three kinds of source have them:
 ``OPENPROGRAM_EXTENSION_PIN_MODE`` defaults to ``warn``, logging a warning and
 still opening the last two kinds on mismatch. Setting
 ``OPENPROGRAM_EXTENSION_PIN_MODE=strict`` refuses a text that differs from its
-pin.
+pin. While the file of the pins cannot be read, no text of a pinned source is
+opened in any mode: it may be one that waits for the person.
 
 What an install or an update of the last two brings is checked once
 (``state.safeguards.skill_scanner``). The findings are kept with the pin, and
@@ -34,14 +35,9 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.state.safeguards import project_files
+from openprogram.state.safeguards.extension_supply_chain import PinsUnreadable, get_extension_supply_chain_store
 
 _log = logging.getLogger(__name__)
-
-
-def _store():
-    from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
-
-    return get_extension_supply_chain_store()
 
 
 def pinned(source: str) -> bool:
@@ -60,13 +56,13 @@ def pin_installed(source: str, name: str, path: Path, held: Iterable[dict[str, A
     ``held``, what the check of its files found, it waits for the person."""
     from .loader import skill_text, text_sha256
 
-    _store().record_pin("skill", f"{source}:{name}", text_sha256(skill_text(path)), source=source, held=held)
+    get_extension_supply_chain_store().record_pin("skill", f"{source}:{name}", text_sha256(skill_text(path)), source=source, held=held)
 
 
 def installed_same(source: str, name: str, folder: Path, files: Mapping[str, bytes]) -> bool:
     """Whether ``files`` are what is installed in ``folder`` already: such a
     skill is not checked again, and keeps the person's answer about it."""
-    if _store().get_pin("skill", f"{source}:{name}") is None:
+    if get_extension_supply_chain_store().get_pin("skill", f"{source}:{name}") is None:
         return False
     try:
         return all((folder / rel).read_bytes() == data for rel, data in files.items())
@@ -78,8 +74,16 @@ def held(skill: Any) -> tuple[dict[str, Any], ...]:
     """What the check of an installed skill found while the person has not trusted it."""
     if skill.source == "project" or not pinned(skill.source):
         return ()
-    pin = _store().get_pin("skill", pin_key(skill))
+    try:
+        pin = get_extension_supply_chain_store().get_pin("skill", pin_key(skill))
+    except PinsUnreadable:
+        return ()  # :func:`problem` says so
     return pin.held if pin is not None else ()
+
+
+def problem(skill: Any) -> str:
+    """Why the trust in ``skill`` can be neither read nor given, ``""`` when it can."""
+    return get_extension_supply_chain_store().problem() if pinned(skill.source) else ""
 
 
 def refusal(skill: Any, sha256: str, *, first_opening: bool = False) -> str | None:
@@ -89,6 +93,8 @@ def refusal(skill: Any, sha256: str, *, first_opening: bool = False) -> str | No
         return None
     if skill.source == "project":
         return project_files.refusal("skill", skill.name, skill.path, sha256)
+    if why := problem(skill):
+        return f"skill {skill.name!r} is not opened: {why}"
     if found := held(skill):
         from openprogram.state.safeguards.skill_scanner import found_text
 
@@ -97,7 +103,7 @@ def refusal(skill: Any, sha256: str, *, first_opening: bool = False) -> str | No
     mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "warn").strip().lower() or "warn"
     if mode == "off":
         return None
-    ok, reason = _store().verify_pin(
+    ok, reason = get_extension_supply_chain_store().verify_pin(
         "skill", pin_key(skill), sha256,
         auto_pin_missing=first_opening and skill.source == "remote-cache",
         source=skill.source,
@@ -120,7 +126,7 @@ def trust(skill: Any) -> None:
     if skill.source == "project":
         project_files.trust("skill", skill.path, skill.sha256)
     elif pinned(skill.source):
-        _store().record_pin("skill", pin_key(skill), skill.sha256, source=skill.source)
+        get_extension_supply_chain_store().record_pin("skill", pin_key(skill), skill.sha256, source=skill.source)
 
 
 def withdraw(skill: Any) -> bool:
@@ -130,7 +136,12 @@ def withdraw(skill: Any) -> bool:
 
 def forget(skill: Any) -> None:
     """Drop the pin of a skill whose files were deleted."""
-    _store().remove_pin("skill", pin_key(skill))
+    if not pinned(skill.source):
+        return
+    try:
+        get_extension_supply_chain_store().remove_pin("skill", pin_key(skill))
+    except PinsUnreadable as exc:
+        _log.warning("the pin of the deleted skill %s is kept: %s", skill.name, exc)
 
 
-__all__ = ["forget", "held", "installed_same", "may_open", "pin_installed", "pin_key", "pinned", "refusal", "trust", "withdraw"]
+__all__ = ["forget", "held", "installed_same", "may_open", "pin_installed", "pin_key", "pinned", "problem", "refusal", "trust", "withdraw"]

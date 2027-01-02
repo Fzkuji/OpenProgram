@@ -68,6 +68,8 @@ export class ListWindow {
   private metricsDirty = true;
   /** Coalesces N child `reshaped()` calls within one React commit into a single settle pass. */
   private layoutDirty = false;
+  /** Defers mid-drag wide -> narrow settle out of useLayoutEffect onto post-layout ResizeObserver. */
+  deferred = false;
   private microtaskPending = false;
 
   /** Ref for the element (display: contents) around the list. */
@@ -115,35 +117,28 @@ export class ListWindow {
     const last = this.metrics;
     const scope = this.scope;
     if (!scope) return last;
-    // Row/header/footer heights do not change while scrolling; only probe
-    // selectors that have not been measured yet, or after resize / mode change.
-    const force = this.metricsDirty || mode === "resize";
-    let row = last.row;
-    let header = last.header;
-    let footer = last.footer;
-    if (force || !this.metricsMeasured.row) {
-      const h = scope.querySelector("[data-conv-row]:not([data-dragging])")?.getBoundingClientRect().height;
-      if (h) { row = h; this.metricsMeasured.row = true; }
-    }
-    if (force || !this.metricsMeasured.header) {
-      const h = scope.querySelector("[data-project-header]")?.getBoundingClientRect().height;
-      if (h) { header = h; this.metricsMeasured.header = true; }
-    }
-    if (force || !this.metricsMeasured.footer) {
-      const h = scope.querySelector("[data-project-more]")?.getBoundingClientRect().height;
-      if (h) { footer = h; this.metricsMeasured.footer = true; }
+    const force = this.metricsDirty || (mode === "resize" && !railsSizing());
+    const next = { ...last };
+    for (const [key, sel] of [
+      ["row", "[data-conv-row]:not([data-dragging])"],
+      ["header", "[data-project-header]"],
+      ["footer", "[data-project-more]"],
+    ] as const) {
+      if (force || !this.metricsMeasured[key]) {
+        const h = scope.querySelector(sel)?.getBoundingClientRect().height;
+        if (h) { next[key] = h; this.metricsMeasured[key] = true; }
+      }
     }
     this.metricsDirty = false;
-    return last.row === row && last.header === header && last.footer === footer ? last : { row, header, footer };
+    return last.row === next.row && last.header === next.header && last.footer === next.footer ? last : next;
   }
 
   /** Flush any coalesced layout invalidation once per commit before paint. */
   flushLayout(): void {
-    if (!this.layoutDirty || !this.on) {
-      this.layoutDirty = false;
-      return;
-    }
+    if (!this.layoutDirty || !this.on) { this.layoutDirty = false; return; }
+    if (railsSizing()) { this.deferred = true; return; }
     this.layoutDirty = false;
+    this.deferred = false;
     this.settle("layout");
   }
 
@@ -160,11 +155,8 @@ export class ListWindow {
    *  view is drawn before it paints. */
   turned(on: boolean): void {
     this.on = on;
-    if (!on) {
-      this.layoutDirty = false;
-      return;
-    }
-    this.metricsDirty = true;
+    if (!on) { this.layoutDirty = false; this.deferred = false; return; }
+    if (!this.metricsMeasured.row) this.metricsDirty = true;
     this.layoutDirty = true;
     this.flushLayout();
   }
@@ -184,6 +176,8 @@ export class ListWindow {
    *  would otherwise be blank or the boxes the wrong height; otherwise in a
    *  transition. */
   settle(mode: "layout" | "scroll" | "resize"): void {
+    this.layoutDirty = false;
+    this.deferred = false;
     const view = this.view();
     if (!view) return;
     const metrics = this.measured(mode);
@@ -211,6 +205,7 @@ export class ListWindow {
     const show = () => { for (const { run, reach } of placed) this.place(run, reach, view); };
     if (!blank && !resized) startTransition(show);
     else if (mode === "layout") show();
+    else if (railsSizing()) startTransition(show);
     else flushSync(show);
   }
 }
@@ -218,61 +213,82 @@ export class ListWindow {
 /** The list's window, measured when it turns windowed and as the view moves. */
 export function useListWindow(on: boolean): ListWindow {
   const [list] = useState(() => new ListWindow());
+  const stateRef = useRef<{
+    on: boolean;
+    pending: boolean;
+    raf: number;
+    scroller: HTMLElement | null;
+    detach: (() => void) | null;
+  }>({ on, pending: false, raf: 0, scroller: null, detach: null });
   // layout-read: the window is what is within the scroller's view; an item
   // left out of it would paint as a blank stretch.
-  useLayoutEffect(() => list.turned(on), [list, on]);
+  useLayoutEffect(() => {
+    stateRef.current.on = on;
+    list.turned(on);
+  }, [list, on]);
   // Coalesce all child `useRun` reshaped() calls from this commit into one
   // synchronous layout settle pass (O(1) no-op when nothing reshaped).
   useLayoutEffect(() => { list.flushLayout(); });
+  // Keep ONE persistent ResizeObserver across `on: true <-> false` toggles so
+  // it stays registered BEFORE transient per-frame `Moves.waiting` ROs.
   useEffect(() => {
+    const s = stateRef.current;
+    const cancelRaf = () => { if (s.raf) { cancelAnimationFrame(s.raf); s.raf = 0; } };
+    const takeDeferred = () => (list.deferred ? ((list.deferred = false), true) : false);
     const { scroller, content } = list;
+    if (scroller && scroller !== s.scroller) {
+      s.detach?.();
+      s.scroller = scroller;
+      const heights = new WeakMap<Element, number>();
+      const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+        let heightChanged = !entries?.length;
+        let scrollerChanged = heightChanged;
+        for (const { target, contentRect } of entries ?? []) {
+          const h = contentRect?.height;
+          const prev = heights.get(target);
+          if (typeof h !== "number" || prev === undefined || Math.abs(h - prev) > 0.5) {
+            if (typeof h === "number") heights.set(target, h);
+            heightChanged = true;
+            if (target === scroller) scrollerChanged = true;
+          }
+        }
+        if (!s.on) return;
+        if (takeDeferred()) { cancelRaf(); list.settle("resize"); return; }
+        if (!heightChanged) return;
+        if (railsSizing() && !scrollerChanged) { s.pending = true; return; }
+        list.settle("resize");
+      });
+      resize?.observe(scroller);
+      if (content) resize?.observe(content);
+      const offSizing = onRailSizingChange(() => {
+        if (!s.on || railsSizing() || (!takeDeferred() && !s.pending)) return;
+        cancelRaf();
+        s.pending = false;
+        list.settle("resize");
+      });
+      s.detach = () => { cancelRaf(); offSizing(); resize?.disconnect(); };
+    }
     if (!on || !scroller) return;
     const moved = () => list.settle("scroll");
     scroller.addEventListener("scroll", moved, { passive: true });
-    const heights = new WeakMap<Element, number>();
-    let pendingAfterSizing = false;
-    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
-      // Width-only resizes (dragging a narrow sidebar) keep row, header,
-      // footer, and scroller heights unchanged; skip forced getBoundingClientRect
-      // reads and flushSync when no observed box changed height.
-      let heightChanged = !entries || entries.length === 0;
-      let scrollerHeightChanged = !entries || entries.length === 0;
-      for (const entry of entries ?? []) {
-        const h = entry.contentRect?.height;
-        if (typeof h !== "number") {
-          heightChanged = true;
-          if (entry.target === scroller) scrollerHeightChanged = true;
-          continue;
-        }
-        const prev = heights.get(entry.target);
-        if (prev === undefined || Math.abs(h - prev) > 0.5) {
-          heights.set(entry.target, h);
-          heightChanged = true;
-          if (entry.target === scroller) scrollerHeightChanged = true;
-        }
-      }
-      if (!heightChanged) return;
-      // During an active rail width drag, defer content-only height refits
-      // until the drag finishes (scroller height changes still settle at once).
-      if (railsSizing() && !scrollerHeightChanged) {
-        pendingAfterSizing = true;
-        return;
-      }
-      list.settle("resize");
-    });
-    resize?.observe(scroller);
-    if (content) resize?.observe(content);
-    const offSizing = onRailSizingChange(() => {
-      if (railsSizing() || !pendingAfterSizing) return;
-      pendingAfterSizing = false;
-      list.settle("resize");
-    });
+    if (list.deferred && typeof requestAnimationFrame === "function" && !s.raf) {
+      s.raf = requestAnimationFrame(() => {
+        s.raf = 0;
+        if (s.on && takeDeferred()) list.settle("resize");
+      });
+    }
     return () => {
-      offSizing();
+      cancelRaf();
+      s.pending = false;
       scroller.removeEventListener("scroll", moved);
-      resize?.disconnect();
     };
   }, [on, list]);
+  useEffect(() => () => {
+    const s = stateRef.current;
+    s.detach?.();
+    s.detach = null;
+    s.scroller = null;
+  }, []);
   return list;
 }
 
@@ -287,25 +303,31 @@ const same = (a: Shown, b: Shown) => a.from === b.from && a.to === b.to && a.met
 export function useRun(
   list: ListWindow, item: string, initial: () => number,
   measure: (element: HTMLElement, metrics: Metrics) => Reach, shape: string | number,
+  enabled = true,
 ): [RefObject<HTMLDivElement | null>, Shown] {
   const element = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<Shown>(() => ({ from: 0, to: initial(), metrics: list.heights, focused: null }));
   const latest = useRef({ measure, shown });
   useLayoutEffect(() => { latest.current = { measure, shown }; });
-  useLayoutEffect(() => list.add({
-    element: element.current!,
-    item,
-    measure: (metrics) => latest.current.measure(element.current!, metrics),
-    shown: () => latest.current.shown,
-    show: (next) => {
-      if (same(latest.current.shown, next)) return;
-      latest.current.shown = next;
-      setShown(next);
-    },
-  }), [list, item]);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    return list.add({
+      element: element.current!,
+      item,
+      measure: (metrics) => latest.current.measure(element.current!, metrics),
+      shown: () => latest.current.shown,
+      show: (next) => {
+        if (same(latest.current.shown, next)) return;
+        latest.current.shown = next;
+        setShown(next);
+      },
+    });
+  }, [list, item, enabled]);
   // layout-read: a run that mounts or changes shape in the view draws what
   // is there before it paints.
-  useLayoutEffect(() => list.reshaped(), [list, item, shape]);
+  useLayoutEffect(() => {
+    if (enabled) list.reshaped();
+  }, [list, item, shape, enabled]);
   return [element, shown];
 }
 

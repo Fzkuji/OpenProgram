@@ -57,7 +57,11 @@ def test_the_reveal_action_answers_with_the_reason_instead_of_an_errno(monkeypat
 def test_open_folder_command_per_platform(tmp_path):
     plain = tmp_path / "2026-12-30_RAP_Appointment"
     plain.mkdir()
-    assert file_manager.open_folder_command(str(plain), "darwin") == ["open", "-b", "com.apple.finder", str(plain)]
+    darwin_cmd = file_manager.open_folder_command(str(plain), "darwin")
+    assert darwin_cmd[:4] == ["osascript", "-l", "JavaScript", "-e"]
+    assert darwin_cmd[5:] == ["--", str(plain)]
+    assert "cfg.activates=false" in darwin_cmd[4]
+    assert "activateWithOptions(2)" in darwin_cmd[4]
 
     # macOS bundles fall back to revealing in Finder so a folder click never launches an app.
     app_bundle = tmp_path / "Demo.app"
@@ -94,4 +98,6 @@ def test_open_folder_in_file_manager_reports_errors_and_launches(monkeypatch, tm
     assert started == []
     monkeypatch.setattr(file_manager.sys, "platform", "darwin")
     assert mutations.open_folder_in_file_manager(str(tmp_path)) == {"ok": True}
-    assert started == [["open", "-b", "com.apple.finder", str(tmp_path)]]
+    assert len(started) == 1
+    assert started[0][:4] == ["osascript", "-l", "JavaScript", "-e"]
+    assert started[0][5:] == ["--", str(tmp_path)]

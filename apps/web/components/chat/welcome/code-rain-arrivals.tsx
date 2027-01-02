@@ -22,7 +22,7 @@
 
 import { useEffect } from "react";
 
-import { CODE_RAIN_FONT, codeRainPalette, fillMirrored, mirror, randomGlyph } from "@/lib/chat/code-rain";
+import { CODE_RAIN_FONT, codeRainPalette, fillMirrored, mirror, randomGlyph, swapChance } from "@/lib/chat/code-rain";
 import { useWelcomeBackdropPref } from "@/lib/prefs/appearance/welcome-backdrop-pref";
 
 /** Seconds a decoded character takes to fade from green to its colour. */
@@ -393,7 +393,12 @@ function startArrivals(mount: HTMLElement): () => void {
     for (const range of want) highlight.add(range);
   }
 
+  let lastPaint = 0;
+
   function paint(t: number): boolean {
+    const dt = lastPaint > 0 ? Math.min(0.1, Math.max(0, t - lastPaint)) : 1 / 60;
+    lastPaint = t;
+    const dropSwapProb = swapChance(0.03, dt);
     const el = area();
     if (!el) return false;
     const box = el.getBoundingClientRect();
@@ -497,7 +502,7 @@ function startArrivals(mount: HTMLElement): () => void {
           ctx!.globalAlpha = enter * Math.max(0.05, 1 - k / d.len) * (pal.dark ? 0.9 : 0.75);
           ctx!.shadowBlur = 0;
         }
-        if (Math.random() < 0.03) d.glyphs[k] = randomGlyph();
+        if (Math.random() < dropSwapProb) d.glyphs[k] = randomGlyph();
         fillMirrored(ctx!, d.glyphs[k], d.x, y);
       }
       return true;

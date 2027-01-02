@@ -26,11 +26,14 @@ import {
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import type { DesktopContextMenuItem } from "@/lib/desktop/desktop-bridge-types";
 import {
+  BROWSER_MEDIUM_MAX_WIDTH,
+  BROWSER_NARROW_MAX_WIDTH,
   browserActionPrefix,
   browserResponsiveMenuItems,
   ownedActionId,
 } from "@/lib/browser/browser-layout";
 import { useTranslation } from "@/lib/i18n";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import styles from "../browser.module.css";
 import { webToolbarButton } from "./toolbar-button";
@@ -119,6 +122,20 @@ function runBrowserAction(
   }
 }
 
+type ResponsiveTier = "wide" | "medium" | "narrow";
+
+function responsiveTierFor(width: number): ResponsiveTier {
+  if (width <= BROWSER_NARROW_MAX_WIDTH) return "narrow";
+  if (width <= BROWSER_MEDIUM_MAX_WIDTH) return "medium";
+  return "wide";
+}
+
+const TIER_REPRESENTATIVE_WIDTH: Record<ResponsiveTier, number> = {
+  wide: Number.POSITIVE_INFINITY,
+  medium: BROWSER_MEDIUM_MAX_WIDTH,
+  narrow: BROWSER_NARROW_MAX_WIDTH,
+};
+
 export function BrowserMenu({
   ownerId,
   actions,
@@ -142,8 +159,8 @@ export function BrowserMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
-  const [paneWidth, setPaneWidth] = useState(Number.POSITIVE_INFINITY);
-  const responsive = browserResponsiveMenuItems(paneWidth, {
+  const [tier, setTier] = useState<ResponsiveTier>("wide");
+  const responsive = browserResponsiveMenuItems(TIER_REPRESENTATIVE_WIDTH[tier], {
     forward: Boolean(actions.forward),
   });
   const actionPrefix = browserActionPrefix(ownerId);
@@ -151,11 +168,37 @@ export function BrowserMenu({
   useEffect(() => {
     const pane = triggerRef.current?.closest(`.${styles.webPane}`);
     if (!pane) return;
-    const update = () => setPaneWidth(pane.getBoundingClientRect().width);
-    update();
-    const observer = new ResizeObserver(update);
+    let dirty = false;
+    const applyWidth = (width: number) => {
+      const next = responsiveTierFor(width);
+      setTier((prev) => (prev === next ? prev : next));
+    };
+    const measureFromDom = () => {
+      if (viewportMoving()) {
+        dirty = true;
+        return;
+      }
+      dirty = false;
+      applyWidth(pane.getBoundingClientRect().width);
+    };
+    measureFromDom();
+    const observer = new ResizeObserver(([entry]) => {
+      if (viewportMoving()) {
+        dirty = true;
+        return;
+      }
+      dirty = false;
+      const observed = entry?.borderBoxSize?.[0]?.inlineSize ?? entry?.contentRect?.width;
+      applyWidth(typeof observed === "number" ? observed : pane.getBoundingClientRect().width);
+    });
     observer.observe(pane);
-    return () => observer.disconnect();
+    const offSettle = onViewportMotionSettle(() => {
+      if (dirty) measureFromDom();
+    });
+    return () => {
+      offSettle();
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {

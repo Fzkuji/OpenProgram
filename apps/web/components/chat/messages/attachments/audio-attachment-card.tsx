@@ -15,7 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Spinner } from "@/components/ui/spinner";
-import { formatAudioDuration, mergeAudioAttachmentList } from "@/lib/chat/transcript/audio-attachments";
+import { formatAudioDuration, mergeAudioAttachmentList } from "@/lib/chat/transcript/model/audio-attachments";
 import type { AudioAttachment } from "@/lib/chat/transcript/model/rows";
 import { formatBytes } from "@/lib/files/archive";
 import { absRawFileUrl } from "@/lib/files/files-shared";

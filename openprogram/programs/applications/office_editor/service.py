@@ -34,6 +34,7 @@ from typing import Optional
 from . import host
 from .assets import OFFICE_PATCH_SHA256, OfficeAssetPack
 from .install import OfficeArchiveUnpublished
+from .live_bridge import OfficeLiveBridge
 
 
 class _InstallErrors:
@@ -61,6 +62,7 @@ class OfficeEditorService:
         # The document surface and Settings > Features can both start the
         # download; the second waits for the first instead of fetching 700 MB again.
         self._install_lock = threading.Lock()
+        self.live_bridge = OfficeLiveBridge()
 
     def load(self) -> OfficeAssetPack:
         """The installed pack, verified on first use (it hashes every file)."""
@@ -124,3 +126,28 @@ class OfficeEditorService:
 
     def module_response(self, port: int):
         return host.ParentModuleResponse(self.pack, port)
+
+    def register_live_editors(self, owner, editors: list[dict], send_frame) -> int:
+        return self.live_bridge.register_editors(owner, editors, send_frame)
+
+    def release_live_owner(self, owner) -> None:
+        self.live_bridge.release_owner(owner)
+
+    def receive_live_result(self, owner, req_id: str, payload: dict) -> bool:
+        return self.live_bridge.receive_result(owner, req_id, payload)
+
+    def list_live_editors(self) -> list[dict]:
+        return self.live_bridge.list_editors()
+
+    def execute_live_command(
+        self,
+        file_path: str,
+        op: str,
+        params: dict | None = None,
+        *,
+        save: bool = True,
+        timeout: float = 15.0,
+    ) -> dict:
+        return self.live_bridge.execute_command(
+            file_path, op, params, save=save, timeout=timeout,
+        )

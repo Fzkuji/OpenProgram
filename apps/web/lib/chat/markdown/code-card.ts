@@ -115,6 +115,7 @@ function toggleHtmlCodePreview(btn: HTMLButtonElement): void {
     mount.append(source);
     box.append(mount);
     pre.after(box);
+    card.closest(".bot-bubble")?.classList.add("bot-bubble-wide");
     void import("./visual-frames").then(({ mountVisualsIn }) => mountVisualsIn(box));
   }
   box.hidden = false;

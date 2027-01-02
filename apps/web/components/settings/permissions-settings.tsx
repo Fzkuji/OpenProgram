@@ -157,7 +157,7 @@ export function PermissionsSettings() {
             </Button>
           ) : null}
           <Button
-            variant="ghost"
+            variant="elevated"
             size="sm"
             disabled={access.isFetching}
             onClick={() => void access.refetch()}
@@ -329,8 +329,8 @@ export function PermissionsSettings() {
       <SettingsSection
         title={text("Desktop automation", "桌面自动化")}
         description={text(
-          "Control per-application prompts and paired remote access for computer_use on this computer.",
-          "控制本机 computer_use 的逐应用询问和配对设备远程操作。",
+          "What computer_use may operate on this computer, and how.",
+          "computer_use 在这台电脑上可以操作什么，以及如何操作。",
         )}
       >
         <SettingsRow
@@ -350,6 +350,7 @@ export function PermissionsSettings() {
             onCheckedChange={(on) => void updateAllowAnyAppSetting(on)}
           />
         </SettingsRow>
+        <SchemaSettings group="Computer use" only="computer_use.refused_apps" />
         <SettingsRow
           htmlFor="permissions-paired-devices"
           label={text("Let paired devices operate this computer", "允许配对的设备操作这台电脑")}
@@ -367,6 +368,9 @@ export function PermissionsSettings() {
             onCheckedChange={(on) => void updatePairedDevicesSetting(on)}
           />
         </SettingsRow>
+        <SchemaSettings group="Computer use" only="computer_use.whole_screen" />
+        <SchemaSettings group="Computer use" only="computer_use.locked_use" />
+        <SchemaSettings group="Computer use" only="computer_use.delivery_mode" />
       </SettingsSection>
 
       <SchemaSettings group="Security" title={text("Default Permission Mode", "默认权限模式")} />

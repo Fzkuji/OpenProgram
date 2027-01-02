@@ -16,7 +16,7 @@ import { useTranslation } from "@/lib/i18n";
 import { api } from "@/lib/net/api";
 import { errorDetailText } from "@/lib/net/error-text";
 import { cachedFetch, invalidate } from "@/lib/prefs/settings-cache";
-import type { DetectedEnvKey, DetectedPayload, KeyCheck, SuggestedModel } from "@/lib/settings/provider-status.generated";
+import type { DetectedEnvKey, DetectedPaired, DetectedPayload, KeyCheck, SuggestedModel } from "@/lib/settings/provider-status.generated";
 import { cn } from "@/lib/utils";
 
 import { AddCustomProvider } from "../add-custom-provider";
@@ -89,6 +89,8 @@ export function AddProviderDialog({
   const [step, setStep] = useState<Step>({ step: "pick" });
   const [model, setModel] = useState("");
   const [usingEnv, setUsingEnv] = useState<string | null>(null);
+  const [connectingPaired, setConnectingPaired] = useState<string | null>(null);
+  const [pairedError, setPairedError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [customFormState, setCustomFormState] = useState({ canSubmit: false, busy: false });
@@ -137,10 +139,35 @@ export function AddProviderDialog({
     }
   }, [changed, detected, toModelStep]);
 
+  const connectPaired = useCallback(async (row: DetectedPaired) => {
+    setPairedError(null);
+    setConnectingPaired(row.machine_id);
+    try {
+      const r = await fetch("/api/providers/remote-machine", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ machine_id: row.machine_id }),
+      });
+      const d = await r.json().catch(() => ({})) as { ok?: boolean; id?: string; error?: unknown };
+      if (!r.ok || !d.ok || !d.id) {
+        setPairedError(errorDetailText(d.error, text("Could not connect this computer.", "无法连接这台电脑。")));
+        return;
+      }
+      changed();
+      onOpenChange(false);
+      onOpenProvider(d.id);
+    } catch {
+      setPairedError(text("Could not connect this computer.", "无法连接这台电脑。"));
+    } finally {
+      setConnectingPaired(null);
+    }
+  }, [changed, onOpenChange, onOpenProvider, text]);
+
   // Every open starts where it was asked to.
   useEffect(() => {
     if (!open) return;
     setModel("");
+    setPairedError(null);
     setAdvancedOpen(false);
     if (start.step === "pick" || start.step === "custom") setStep({ step: start.step });
     else if (start.step === "connect") setStep(connectChoice(start.choice));
@@ -199,15 +226,20 @@ export function AddProviderDialog({
   if (step.step === "pick") {
     head = <DialogTitle>{text("Add provider", "添加服务商")}</DialogTitle>;
     body = (
-      <PickProvider
-        detected={detected}
-        catalogue={catalogue}
-        autoFocus
-        usingEnv={usingEnv}
-        onPick={(c) => setStep(connectChoice(c))}
-        onUseEnv={(row) => { void storeEnvKey(row); }}
-        onCustom={() => setStep({ step: "custom" })}
-      />
+      <>
+        <PickProvider
+          detected={detected}
+          catalogue={catalogue}
+          autoFocus
+          usingEnv={usingEnv}
+          connectingPaired={connectingPaired}
+          onPick={(c) => setStep(connectChoice(c))}
+          onUseEnv={(row) => { void storeEnvKey(row); }}
+          onConnectPaired={(row) => { void connectPaired(row); }}
+          onCustom={() => setStep({ step: "custom" })}
+        />
+        {pairedError ? <FieldDescription role="alert" className="text-danger">{pairedError}</FieldDescription> : null}
+      </>
     );
   } else if (step.step === "custom") {
     head = (

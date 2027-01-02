@@ -237,6 +237,12 @@ export function editAddress(id: string): string {
   return `/settings/harnesses?edit=${encodeURIComponent(id)}`;
 }
 
+/** Whether the chat's Harness menu lists this agent: installed, or the one this conversation already uses.
+ *  An agent that is not installed stays in Settings, with the commands to install it. */
+export function listedInChat(harness: Harness, current: string | null): boolean {
+  return harness.installed || harness.id === current;
+}
+
 /** Why a harness cannot be picked on that machine, or null. */
 export function unavailable(harness: Harness): Unavailable | null {
   // As the server refuses a switch (routes/execution/harnesses.py `_unavailable`).

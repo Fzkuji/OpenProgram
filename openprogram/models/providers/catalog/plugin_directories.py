@@ -64,7 +64,8 @@ def iter_dirs() -> Iterator[Path]:
 
 
 def _invalidate() -> None:
-    for module, name in (("openprogram.models.providers.settings.thinking_spec", "invalidate_cache"),
+    for module, name in (("openprogram.models.providers.catalog.metadata", "invalidate_cache"),
+                         ("openprogram.models.providers.settings.thinking_spec", "invalidate_cache"),
                          ("openprogram.models.providers.settings.cache_spec", "invalidate_cache")):
         try:
             import importlib

@@ -169,8 +169,12 @@
      16px from the screen's edges. */
   --chat-column-gutter: 12px;
 }
+.phone-conversation .peer-session-pane > * {
+  --chat-column-gutter: 12px;
+}
 /* The transcript runs to the top of the screen and scrolls under the bar. */
 .phone-conversation .peer-session-pane .chat-messages {
+  max-width: 100%;
   padding: calc(var(--f7-navbar-height) + var(--f7-safe-area-top) + 8px) 16px max(var(--peer-composer-h, 180px), var(--composer-hold, 0px));
 }
 /* Messages. The person's own: a light bubble whose corner by the edge is
@@ -258,7 +262,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 /* Send, once there is something to send: the one solid button, in the
    theme's colour; pressed, it gives a little. The other buttons in the
    box are Framework7's: + an icon link, the settings a tonal button. */
-.phone-conversation [data-phone-layout] [data-composer-send][class*="sendBtn"]:not([data-empty]) {
+.phone-conversation [data-phone-layout] [data-composer-send][data-composer-send-btn]:not([data-empty]) {
   background: var(--theme-accent) !important;
   color: #fff !important;
 }
@@ -296,7 +300,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 /* While it listens, the level strip takes the row from + to the mic, and
    the settings chips step aside rather than sit under it. */
 [data-phone-layout][data-voice] .phone-composer-settings { visibility: hidden; }
-[data-phone-layout][data-voice] [role="status"][class*="strip"] {
+[data-phone-layout][data-voice] [role="status"][data-voice-strip] {
   width: auto;
   left: calc(var(--composer-action-inset) + var(--composer-action-size) + 12px);
 }
@@ -348,8 +352,8 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
    grouped ground. The rail draws its rows and names as siblings, so the
    cards are drawn from where a run starts and ends. */
 .phone-route-page:has(.phone-route-body a.ui-list-item):not(:has([data-phone-route-content])) .phone-route-body { background: var(--phone-grouped); }
-.phone-route-body [class*="secondary-rail_rail"] { gap: 0 !important; border: 0 !important; background: transparent; padding-left: var(--phone-gutter) !important; padding-right: var(--phone-gutter) !important; }
-.phone-route-body [class*="secondary-rail_groupLabel"] {
+.phone-route-body [data-rail-part="rail"] { gap: 0 !important; border: 0 !important; background: transparent; padding-left: var(--phone-gutter) !important; padding-right: var(--phone-gutter) !important; }
+.phone-route-body [data-rail-part="label"] {
   padding: 6px var(--phone-gutter) 7px !important;
   font-size: 13px !important;
 }
@@ -796,7 +800,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   box-shadow: var(--phone-glass-edge) !important;
   color: var(--phone-tg-in-text) !important;
 }
-.phone-app .phone-conversation [data-phone-layout] [data-composer-send][class*="sendBtn"]:not([data-empty]) {
+.phone-app .phone-conversation [data-phone-layout] [data-composer-send][data-composer-send-btn]:not([data-empty]) {
   background: var(--phone-tg-accent) !important;
 }
 .phone-app .phone-conversation .phone-composer-settings {
@@ -847,10 +851,10 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 }
 .phone-settings-name { margin-top: 12px; font-size: 28px; line-height: 34px; font-weight: 600; color: var(--text-bright); }
 .phone-settings-line { margin-top: 2px; font-size: 17px; color: var(--text-muted); }
-.phone-route-body [data-settings-view] [class*="secondary-rail_groupLabel"] { display: none; }
+.phone-route-body [data-settings-view] [data-rail-part="label"] { display: none; }
 .phone-route-body [data-settings-view] a.ui-list-item { min-height: 52px !important; }
 .phone-route-body [data-settings-view] a.ui-list-item + a.ui-list-item::before { left: 62px; }
-.phone-route-body [data-settings-view] a.ui-list-item [class*="secondary-rail_icon"] {
+.phone-route-body [data-settings-view] a.ui-list-item [data-rail-part="icon"] {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -862,7 +866,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   color: #fff !important;
   background: var(--phone-settings-tone, #8e8e93);
 }
-.phone-route-body [data-settings-view] a.ui-list-item [class*="secondary-rail_icon"] svg { width: 19px; height: 19px; }
+.phone-route-body [data-settings-view] a.ui-list-item [data-rail-part="icon"] svg { width: 19px; height: 19px; }
 .phone-route-body a.ui-list-item[href="/settings/general"] { --phone-settings-tone: #8e8e93; }
 .phone-route-body a.ui-list-item[href="/settings/permissions"] { --phone-settings-tone: #34c759; }
 .phone-route-body a.ui-list-item[href="/settings/appearance"] { --phone-settings-tone: #32ade6; }
@@ -925,22 +929,23 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 }
 .phone-app .phone-project > .toolbar-bottom .phone-new-chat-pane,
 .phone-app .phone-project > .toolbar-bottom .phone-new-chat-pane a { height: 40px; line-height: 40px; margin: 0; }
-/* Settings' avatar starts 17pt under the status bar, beside the bar's
-   buttons, as Telegram's does; the name 9pt under it, the cards 45pt on.
-   On the Settings index view, `.phone-route-body` itself is the single
-   vertical scroller so the profile hero, search bar, and grouped cards
-   scroll together cleanly without clipping rows mid-text. */
-.phone-route-body .phone-settings-profile { padding-top: 0; padding-bottom: 33px; }
-.phone-route-body:has(.phone-settings-profile):not(:has([data-phone-route-content])) { padding-top: calc(var(--f7-safe-area-top) + 17px); }
+/* Keep Settings' profile avatar clear of the 54px navbar plus its 20px
+   top edge-fade scrim (.navbar-bg::after) so the top of the avatar is
+   never darkened or clipped on initial paint, while scrolled content
+   still fades smoothly under the bar. On the Settings index view,
+   `.phone-route-body` itself is the single vertical scroller so the
+   profile hero, search bar, and grouped cards scroll together cleanly. */
+.phone-route-body .phone-settings-profile { padding-top: 0; padding-bottom: 24px; }
 .phone-route-body[data-phone-settings-index] {
+  padding-top: calc(var(--f7-safe-area-top) + var(--f7-navbar-height) + 20px);
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
 }
 .phone-route-body[data-phone-settings-index] > .main,
 .phone-route-body[data-phone-settings-index] [data-settings-view],
-.phone-route-body[data-phone-settings-index] [class*="secondary-rail_split"],
-.phone-route-body[data-phone-settings-index] [class*="secondary-rail_rail"] {
+.phone-route-body[data-phone-settings-index] [data-rail-part="split"],
+.phone-route-body[data-phone-settings-index] [data-rail-part="rail"] {
   height: auto !important;
   flex: none !important;
   overflow: visible !important;

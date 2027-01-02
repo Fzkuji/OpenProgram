@@ -143,7 +143,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">权限</th><td>这一轮以 <code translate="no">auto</code> 模式运行，对话的规则有效，拒绝规则也有效，并允许 <code translate="no">computer_use</code>。没有人能回答卡片，因此需要卡片的一步会被拒绝，Agent 会读到原因</td></tr>
+<tr><th scope="row">权限</th><td>一轮，以及语音模型直接调用的工具，都按对话自己的模式运行，也就是输入框显示的模式，包括 Bypass；对话的规则有效，拒绝规则也有效。一轮还会允许 <code translate="no">computer_use</code>。没有人能回答卡片，因此需要卡片的一步会被拒绝，Agent 会读到原因。中途更改的模式从下一个任务起生效</td></tr>
 <tr><th scope="row">工作期间用户说话</th><td>在知道说了什么之前不发送新的步骤，最多等 6 秒。如果是对这项工作说的，之前计划的一步不再发送</td></tr>
 <tr><th scope="row">打断操作</th><td>“停”的转写延迟到达时，只停止开始说这句话时已有的任务。中断网页读取会保留上次读取的标签页及文本。Mac 后台按键绑定到选中的窗口，窗口关闭后拒绝输入。等待应用锁期间被打断时，取消尚未发出的输入。</td></tr>
 <tr><th scope="row">停止</th><td>“停”结束工作，会话继续。连按两次 <kbd>Esc</kbd>、关闭控制条和 <code translate="no">POST /api/live-control/sessions/{id}/stop</code> 同时结束会话</td></tr>

@@ -86,7 +86,7 @@ export function RunNodeInspector({
           </Badge>
         </div>
         <div className={cn(styles.inspectorPathRow, "flex min-w-0 items-center gap-1")}>
-          <span className="min-w-0 flex-1 truncate" title={item.id}>
+          <span className="min-w-0 flex-1 truncate" data-tip={item.id}>
             {item.id}
           </span>
           <CopyButton value={item.id} label={text("Copy node ID", "复制节点 ID")} />

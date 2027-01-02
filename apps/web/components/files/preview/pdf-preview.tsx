@@ -23,11 +23,12 @@ const MAX_PDF_BLOB_BYTES = 64 * 1024 * 1024;
 const PDF_RANGE_CHUNK_BYTES = 65_536;
 const PDF_MAX_CANVAS_PIXELS = 6_291_456;
 /** Debounce delay (ms) after rapid zoom steps before committing one crisp
- *  PDF.js re-rasterize; intermediate steps animate on the GPU via transform. */
-const PDF_ZOOM_SETTLE_MS = 180;
-/** Idle window (ms) after active wheel scrolling before building newly entered
+ *  PDF.js re-rasterize; intermediate steps animate on the GPU via transform
+ *  at uncapped native refresh rate. */
+const PDF_ZOOM_SETTLE_MS = 120;
+/** Idle window (ms) after active wheel scrolling before draining newly entered
  *  pages' secondary DOM layers (.textLayer / annotationLayer / a11y sort). */
-const PDF_SCROLL_IDLE_MS = 90;
+const PDF_SCROLL_IDLE_MS = 110;
 
 interface PdfViewportElement extends HTMLDivElement {
   __opIsScrolling?: () => boolean;
@@ -242,22 +243,44 @@ export default function PdfPreview({ sourceUrl, bytes, path, controller, saveSta
     let scrolling = false;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     let drainRaf: number | null = null;
+    let drainIdle: number | null = null;
     const deferred: Array<() => void> = [];
+
+    const cancelScheduledDrain = () => {
+      if (drainRaf !== null) { cancelAnimationFrame(drainRaf); drainRaf = null; }
+      if (drainIdle !== null && typeof cancelIdleCallback === "function") {
+        cancelIdleCallback(drainIdle);
+        drainIdle = null;
+      }
+    };
+
+    const scheduleNextDrain = () => {
+      if (scrolling || deferred.length === 0 || drainRaf !== null || drainIdle !== null) return;
+      if (typeof requestIdleCallback === "function") {
+        drainIdle = requestIdleCallback(() => {
+          drainIdle = null;
+          drainNext();
+        }, { timeout: 220 });
+      } else {
+        drainRaf = requestAnimationFrame(drainNext);
+      }
+    };
 
     const drainNext = () => {
       drainRaf = null;
+      drainIdle = null;
       if (scrolling) return;
       const next = deferred.shift();
       if (next) next();
       if (deferred.length > 0 && !scrolling) {
-        drainRaf = requestAnimationFrame(drainNext);
+        scheduleNextDrain();
       }
     };
 
     const flushAllNow = () => {
       scrolling = false;
       if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
-      if (drainRaf !== null) { cancelAnimationFrame(drainRaf); drainRaf = null; }
+      cancelScheduledDrain();
       while (deferred.length > 0) {
         deferred.shift()?.();
       }
@@ -288,14 +311,12 @@ export default function PdfPreview({ sourceUrl, bytes, path, controller, saveSta
       }
       if (findOpenRef.current || modeRef.current !== 0) return;
       scrolling = true;
-      if (drainRaf !== null) { cancelAnimationFrame(drainRaf); drainRaf = null; }
+      cancelScheduledDrain();
       if (idleTimer !== null) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         idleTimer = null;
         scrolling = false;
-        if (deferred.length > 0 && drainRaf === null) {
-          drainRaf = requestAnimationFrame(drainNext);
-        }
+        scheduleNextDrain();
       }, PDF_SCROLL_IDLE_MS);
     };
 
@@ -309,7 +330,7 @@ export default function PdfPreview({ sourceUrl, bytes, path, controller, saveSta
       container.removeEventListener("wheel", onWheel);
       container.removeEventListener("pointerdown", onPointerDown);
       if (idleTimer !== null) clearTimeout(idleTimer);
-      if (drainRaf !== null) cancelAnimationFrame(drainRaf);
+      cancelScheduledDrain();
       deferred.length = 0;
       delete container.__opIsScrolling;
       delete container.__opWhenScrollIdle;

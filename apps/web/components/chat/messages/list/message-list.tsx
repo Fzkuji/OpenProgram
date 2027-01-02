@@ -159,12 +159,31 @@ export const MessageList = memo(function MessageList({
   // streaming updates (ids.length growing) don't re-trigger the animation.
   const lastFadedSession = useRef<string | null>(null);
   const waitedSession = useRef<string | null>(null);
-  if (paintRows && sessionId && ids.length === 0) waitedSession.current = sessionId;
+  const prevFadeSession = useRef<string | null>(null);
+  const prevFadePaint = useRef<boolean>(paintRows);
   useEffect(() => {
-    if (!paintRows || !sessionId || ids.length === 0) return;
-    if (lastFadedSession.current === sessionId) return;
+    if (!paintRows) {
+      prevFadePaint.current = false;
+      return;
+    }
+    const switched = sessionId !== prevFadeSession.current || !prevFadePaint.current;
+    prevFadeSession.current = sessionId;
+    prevFadePaint.current = true;
+    if (!sessionId) return;
+    if (ids.length === 0) {
+      waitedSession.current = sessionId;
+      return;
+    }
+    if (switched) {
+      // Arrived with rows already loaded (cached switch or split-pane close):
+      // clear any stale waitedSession so already-visible rows never flash in.
+      waitedSession.current = null;
+      lastFadedSession.current = sessionId;
+      return;
+    }
+    if (lastFadedSession.current === sessionId || waitedSession.current !== sessionId) return;
     lastFadedSession.current = sessionId;
-    if (waitedSession.current !== sessionId) return;
+    waitedSession.current = null;
     const el = document.getElementById("chatMessages");
     if (!el) return;
     el.classList.add("session-enter");

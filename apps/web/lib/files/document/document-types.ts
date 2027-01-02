@@ -38,6 +38,7 @@ export interface RichDocumentEditor {
   flushPendingSaves(): Promise<void>;
   setReadonly(readonly: boolean): void;
   setInputEnabled?(enabled: boolean): void;
+  invokePlugin?(plugin: string, payload: unknown): Promise<unknown>;
   destroy(): Promise<void> | void;
   getState?: () => { dirty?: boolean; readonly?: boolean; destroyed?: boolean; status?: string };
 }

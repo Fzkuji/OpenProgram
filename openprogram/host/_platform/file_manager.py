@@ -38,14 +38,53 @@ def _is_macos_bundle(target: str) -> bool:
     return os.path.isfile(os.path.join(cleaned, "Contents", "Info.plist"))
 
 
+# Open a directory in Finder without activating unrelated Finder windows:
+# LaunchServices' ``open`` / ``NSWorkspace.openURL`` activates with
+# ``NSApplicationActivateAllWindows``, pulling every background Finder window
+# over OpenProgram. Opening with ``activates = false`` and then calling
+# ``activateWithOptions(2)`` (``NSApplicationActivateIgnoringOtherApps`` only,
+# bit 0 ``AllWindows`` unset) raises only the newly opened/focused Finder
+# window, without AppleEvents / Automation TCC prompts.
+_MACOS_OPEN_FOLDER_JXA = (
+    'ObjC.import("AppKit");'
+    "function run(argv){"
+    "var ws=$.NSWorkspace.sharedWorkspace;"
+    'var appUrl=ws.URLForApplicationWithBundleIdentifier("com.apple.finder");'
+    "if(!appUrl||appUrl.isNil())return;"
+    "var cfg=$.NSWorkspaceOpenConfiguration.configuration;"
+    "cfg.activates=false;"
+    "var done=false,failed=false,app=null;"
+    "ws.openURLsWithApplicationAtURLConfigurationCompletionHandler("
+    "$([$.NSURL.fileURLWithPath(argv[0])]),appUrl,cfg,"
+    "function(running,err){"
+    "if(err&&!err.isNil())failed=true;"
+    "else if(running&&!running.isNil())app=running;"
+    "done=true;"
+    "}"
+    ");"
+    "var end=$.NSDate.dateWithTimeIntervalSinceNow(3.0);"
+    "while(!done&&end.timeIntervalSinceNow>0){"
+    "$.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));"
+    "}"
+    "if(failed)return;"
+    "if(!app){"
+    'var list=$.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.apple.finder");'
+    "if(list.count>0)app=list.objectAtIndex(0);"
+    "}"
+    "if(app)app.activateWithOptions(2);"
+    "}"
+)
+
+
 def open_folder_command(target: str, platform: str | None = None,
                         which: Callable[[str], str | None] | None = None,
                         environ: Mapping[str, str] | None = None) -> list[str] | str:
     """The command that opens directory ``target`` in a file manager window.
 
-    On macOS, Finder opens normal directories directly via its bundle id;
-    application and document bundles fall back to ``open -R`` so opening a
-    folder link never launches an app or script package.
+    On macOS, Finder opens normal directories directly via ``NSWorkspace``
+    without raising unrelated Finder windows; application and document
+    bundles fall back to ``open -R`` so opening a folder link never
+    launches an app or script package.
 
     On Windows, Explorer receives one quoted command line so paths with
     spaces or commas open the folder directly.
@@ -57,7 +96,7 @@ def open_folder_command(target: str, platform: str | None = None,
     if platform == "darwin":
         if _is_macos_bundle(target):
             return ["open", "-R", target]
-        return ["open", "-b", "com.apple.finder", target]
+        return ["osascript", "-l", "JavaScript", "-e", _MACOS_OPEN_FOLDER_JXA, "--", target]
     if platform == "win32":
         norm = ntpath.normpath(target)
         if '"' in norm:

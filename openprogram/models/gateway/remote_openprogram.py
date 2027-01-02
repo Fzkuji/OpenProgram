@@ -88,6 +88,12 @@ QUOTAS_REFRESH_PATH = SHARE_PATH + "/quotas/refresh"
 
 #: How many other addresses a remote takes (magpie ``maxAddresses``).
 MAX_ADDRESSES = 8
+#: Allowed model scopes for a remote OpenProgram provider:
+#: ``"local"`` (only local GPU/inference models on that computer),
+#: ``"smart"`` (all local models plus cloud models not already enabled here),
+#: ``"all"`` (every enabled model on that computer).
+MODEL_SCOPES = ("local", "smart", "all")
+
 #: The most gateways a model's way may pass through (magpie ``MaxVia``).
 MAX_VIA = 8
 #: How often a remote's model list is read again (magpie ``RemoteMagpieEvery``).
@@ -105,6 +111,9 @@ REFRESH_WAIT = 25.0
 LIBRARY_WAIT = 90.0
 #: The most a Library answer is read to (magpie ``maxRemoteLibrary``).
 MAX_LIBRARY = 48 << 20
+
+#: Header carrying an optional pinned credential id on the remote computer.
+CREDENTIAL_HEADER = "X-OpenProgram-Credential"
 
 #: Asks the list to be answered once it differs from the one ``If-None-Match``
 #: names, waiting up to the seconds it says; 304 at the end of the wait
@@ -205,11 +214,74 @@ def check_address(address: str) -> str:
     return ""
 
 
+def _is_lan_route(address: str) -> bool:
+    """True when ``address`` points at a loopback, RFC1918 LAN, or ``.local``
+    host — preferred ahead of public / Tailscale Funnel routes for low-latency
+    GPU inference."""
+    import ipaddress
+    host = (urlparse(root(address)).hostname or "").strip("[]").lower()
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    # Tailscale CGNAT (100.64.0.0/10) is private in Python's ipaddress, but LAN
+    # RFC1918 addresses are faster when on the same Wi-Fi.
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return ip.is_private
+
+
+def sort_routes_lan_first(routes: list[str]) -> list[str]:
+    """Deduplicate ``routes`` and place LAN/private routes ahead of public /
+    Tailscale routes while preserving relative order within each group."""
+    lan: list[str] = []
+    other: list[str] = []
+    seen: set[str] = set()
+    for route in routes:
+        found = root(str(route or ""))
+        if not found or found.lower() in seen:
+            continue
+        seen.add(found.lower())
+        (lan if _is_lan_route(found) else other).append(found)
+    return [*lan, *other]
+
+
+def model_scope(pcfg: Optional[dict[str, Any]]) -> str:
+    """Which models from a remote OpenProgram are synced here (default ``"all"``
+    for backward compatibility with pre-existing remote providers)."""
+    if not isinstance(pcfg, dict):
+        return "all"
+    scope = str(pcfg.get("model_scope") or "").strip().lower()
+    return scope if scope in MODEL_SCOPES else "all"
+
+
+def _paired_machine_routes(pcfg: dict[str, Any]) -> list[str]:
+    """Live routes of the paired machine linked to ``pcfg``, LAN-first."""
+    mid = str(pcfg.get("machine_id") or "").strip()
+    if not mid:
+        return []
+    try:
+        from openprogram.host.machines import get_machine, peer
+        machine = get_machine(mid)
+        if not peer.is_paired(machine):
+            return []
+        return sort_routes_lan_first(peer.routes_of(machine.connection.settings))
+    except Exception:  # noqa: BLE001 - registry unavailable
+        return []
+
+
 def addresses(pcfg: dict[str, Any]) -> list[str]:
     """Every address of a remote, its own first, each once (magpie
-    ``remoteMagpieEndpoints``)."""
+    ``remoteMagpieEndpoints``). Linked paired computers merge their live routes
+    automatically so Wi-Fi/IP changes and Tailscale failover stay in sync."""
     out: list[str] = []
-    for address in [pcfg.get("base_url") or "", *list(pcfg.get("addresses") or [])]:
+    for address in [pcfg.get("base_url") or "", *list(pcfg.get("addresses") or []), *_paired_machine_routes(pcfg)]:
         found = root(str(address or ""))
         if found and found.lower() not in (seen.lower() for seen in out):
             out.append(found)
@@ -247,6 +319,33 @@ def order(pid: str, pcfg: dict[str, Any]) -> list[str]:
     if first not in every:
         first = reached(pcfg)
     return [first, *[a for a in every if a != first]] if first else every
+
+
+def pinned_credential(model: Any, opts: Any = None) -> str:
+    """Return the pinned credential id on the remote computer for ``model`` in
+    the active conversation, or ``""`` when automatic."""
+    provider = str(getattr(model, "provider", "") or "")
+    model_id = str(getattr(model, "id", "") or "")
+    if not provider or "/" not in model_id or not is_remote_id(provider):
+        return ""
+    orig_provider, _, _ = model_id.partition("/")
+    if not orig_provider:
+        return ""
+    sid = str(getattr(opts, "session_id", "") or "")
+    if not sid:
+        try:
+            from openprogram.state.facts.execution import current_session_id
+            sid = str(current_session_id() or "")
+        except Exception:  # noqa: BLE001
+            sid = ""
+    if not sid:
+        return ""
+    try:
+        from openprogram.models.auth.selection import session_credentials
+        pins = session_credentials(sid).get("pin") or {}
+        return str(pins.get(f"{provider}/{orig_provider}") or "")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _answered_at(pid: str, at: str) -> None:
@@ -579,21 +678,30 @@ def worth_probing(base_url: str) -> bool:
     return bool(parsed.hostname) and (path == "" or path.startswith("/gateway"))
 
 
-def paired_key(address: str) -> str:
-    """The device credential of the paired computer ``address`` is one of the
-    addresses of, or ``""``: a remote added at a paired computer's address
-    needs no key copied (``host/machines/peer.py``)."""
+def _paired_machine_for_address(address: str):
+    """Return ``(machine, routes, token)`` for the paired computer matching
+    ``address``, or ``(None, [], "")``."""
     want = root(address).lower()
+    if not want:
+        return None, [], ""
     try:
         from openprogram.host.machines import list_machines
         from openprogram.host.machines import peer
         for machine in list_machines():
             routes, token = peer.credential(machine)
             if token and want in (root(route).lower() for route in routes):
-                return token
+                return machine, sort_routes_lan_first(routes), token
     except Exception:  # noqa: BLE001 - no registry: nothing paired
-        return ""
-    return ""
+        return None, [], ""
+    return None, [], ""
+
+
+def paired_key(address: str) -> str:
+    """The device credential of the paired computer ``address`` is one of the
+    addresses of, or ``""``: a remote added at a paired computer's address
+    needs no key copied (``host/machines/peer.py``)."""
+    _machine, _routes, token = _paired_machine_for_address(address)
+    return token
 
 
 def describe(base_url: str) -> dict[str, Any]:
@@ -606,13 +714,44 @@ def describe(base_url: str) -> dict[str, Any]:
     if found == "self":
         return {"error": tr("that address is this OpenProgram itself; add another computer's", "这个地址就是本机的 OpenProgram；请添加另一台电脑的地址")}
     if found == KIND:
-        return {"kind": KIND, "base_url": gateway_base(base_url), "key": paired_key(base_url)}
+        machine, routes, _token = _paired_machine_for_address(base_url)
+        primary = root(base_url)
+        extras = [r for r in routes if r.lower() != primary.lower()][:MAX_ADDRESSES]
+        out: dict[str, Any] = {"kind": KIND, "base_url": gateway_base(base_url), "key": paired_key(base_url)}
+        if machine is not None:
+            out["machine_id"] = machine.id
+        if extras:
+            out["addresses"] = extras
+        return out
     return {}
 
 
 def added(provider_id: str, found: dict[str, Any]) -> None:
     """A remote was added at a paired computer's address: its device
-    credential opens that computer's gateway, so no key is copied by hand."""
+    credential opens that computer's gateway, and any linked machine id /
+    backup routes are saved alongside it."""
+    if found.get("machine_id") or found.get("addresses"):
+        from openprogram.models.providers.settings.storage import _cache_lock, _update_providers_cfg
+
+        def attach(cfg: dict[str, Any]) -> None:
+            current = cfg.get(provider_id)
+            if not is_remote(current):
+                return
+            if found.get("machine_id"):
+                current["machine_id"] = str(found["machine_id"])
+            if found.get("addresses"):
+                own = root(str(current.get("base_url") or "")).lower()
+                existing = [root(str(a)) for a in (current.get("addresses") or []) if root(str(a))]
+                merged = list(existing)
+                for route in found["addresses"]:
+                    r = root(str(route))
+                    if r and r.lower() != own and r.lower() not in (k.lower() for k in merged):
+                        merged.append(r)
+                if merged:
+                    current["addresses"] = merged[:MAX_ADDRESSES]
+
+        with _cache_lock:
+            _update_providers_cfg(attach)
     if not found.get("key"):
         return
     from openprogram.models.listing.manage import add_api_key
@@ -629,10 +768,26 @@ def renewed(old: str, new: str, routes: list[str]) -> None:
     from openprogram.host.machines import list_machines, peer, proof
     from openprogram.models.auth.store import get_store
     from openprogram.models.listing.manage import replace
+    from openprogram.models.providers.settings.storage import _cache_lock, _update_providers_cfg
     held = {row for machine in list_machines() for row in peer.rows_of(machine)}
-    at = {root(route).lower() for route in routes}
+    sorted_routes = sort_routes_lan_first(routes)
+    at = {r.lower() for r in sorted_routes}
     for pid, pcfg in remotes().items():
         here = not at.isdisjoint(address.lower() for address in addresses(pcfg))
+        if here and sorted_routes:
+            def sync_routes(cfg: dict[str, Any], _pid: str = pid) -> None:
+                cur = cfg.get(_pid)
+                if not is_remote(cur):
+                    return
+                own = root(str(cur.get("base_url") or "")).lower()
+                kept = [root(str(a)) for a in (cur.get("addresses") or []) if root(str(a))]
+                for r in sorted_routes:
+                    if r.lower() != own and r.lower() not in (k.lower() for k in kept):
+                        kept.append(r)
+                if kept:
+                    cur["addresses"] = kept[:MAX_ADDRESSES]
+            with _cache_lock:
+                _update_providers_cfg(sync_routes)
         if here and not key_of(pid):
             added(pid, {"key": new})
         for cred in get_store().get(pid).credentials:
@@ -675,22 +830,51 @@ def fetch_models(provider_id: str, timeout: float = 15.0) -> Any:
         return {"error": tr(ERR_SELF, ERR_SELF_ZH)}
     if not is_self and isinstance(data, dict) and data.get("mcp_hub"):
         _hub_found(provider_id, pcfg)
+    scope = model_scope(pcfg)
     rows: list[dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict) or not item.get("id") or loops(item.get("via")):
             continue
-        rows.append(_row(item, at))
+        row = _row(item, at)
+        if scope == "local" and not row.get("remote_local"):
+            continue
+        rows.append(row)
     return rows
 
 
 def _row(item: dict[str, Any], at: str) -> dict[str, Any]:
+    from openprogram.models.providers.catalog.local import is_local_provider
     api = wire(str(item.get("api") or ""))
+    orig_id = str(item["id"])
+    orig_provider, _, orig_model_id = orig_id.partition("/")
+    if "local" in item:
+        is_local = bool(item.get("local"))
+    else:
+        is_local = is_local_provider(orig_provider)
+    raw_creds = item.get("credentials")
+    creds: list[dict[str, Any]] = []
+    if isinstance(raw_creds, list):
+        for c in raw_creds:
+            if isinstance(c, dict) and c.get("id"):
+                creds.append({
+                    "id": str(c["id"]),
+                    "label": str(c.get("label") or c["id"]),
+                    "email": str(c.get("email") or ""),
+                    "key_tail": str(c.get("key_tail") or ""),
+                    "usable": bool(c.get("usable", True)),
+                })
     row: dict[str, Any] = {
-        "id": str(item["id"]),
+        "id": orig_id,
         "name": str(item.get("name") or item["id"]),
         "api": api,
         "base_url": base_for(at, api),
         "remote_via": [str(v) for v in item.get("via") or []],
+        "remote_local": is_local,
+        "remote_provider": orig_provider,
+        "remote_provider_label": str(item.get("provider_label") or orig_provider),
+        "remote_model_id": orig_model_id or orig_id,
+        "remote_credentials": creds,
+        "remote_credential_strategy": str(item.get("credential_strategy") or "in_order"),
     }
     for key in ("context_window", "max_tokens", "thinking_levels", "default_thinking_level"):
         if item.get(key):
@@ -726,11 +910,13 @@ def _note_reached(pid: str, pcfg: dict[str, Any], at: str) -> None:
 
 def set_options(pid: str, *, keep_self: Optional[bool] = None, library: Optional[bool] = None,
                 connect_agents: Optional[bool] = None, mcp: Optional[bool] = None,
-                other: Optional[list[str]] = None) -> dict[str, Any]:
+                other: Optional[list[str]] = None, model_scope: Optional[str] = None) -> dict[str, Any]:
     """Set a remote's switches: keep it though it is this OpenProgram (magpie
     ``SetKeepSelf``), take in its Library (``BorrowedOn``), connect the agents
     it has connected (``SetConnectAgents``), give its MCP hub a server here
-    (``SetRemoteMCP``), its other addresses."""
+    (``SetRemoteMCP``), its other addresses, and its ``model_scope``."""
+    if model_scope is not None and model_scope not in MODEL_SCOPES:
+        return {"ok": False, "error": tr("model_scope must be local, smart, or all", "model_scope 必须是 local、smart 或 all")}
     if other is not None:
         if len(other) > MAX_ADDRESSES:
             return {"ok": False, "error": tr(f"at most {MAX_ADDRESSES} other addresses", f"最多 {MAX_ADDRESSES} 个其他地址")}
@@ -748,6 +934,8 @@ def set_options(pid: str, *, keep_self: Optional[bool] = None, library: Optional
                            ("mcp", mcp)):
             if value is not None:
                 current[key] = bool(value)
+        if model_scope is not None:
+            current["model_scope"] = model_scope
         if mcp is not None:
             # offered once each time it is switched on (magpie ``BridgesOffered``)
             current.pop("mcp_offered", None)
@@ -783,7 +971,159 @@ def status(pid: str) -> dict[str, Any]:
             "library": bool(pcfg.get("library")), "library_note": library_note(pid),
             "connect_agents": bool(pcfg.get("connect_agents")), "mcp": bool(pcfg.get("mcp")),
             "mcp_server": hub_name(pid) if pcfg.get("mcp_offered") and pcfg.get("mcp") else "",
+            "model_scope": model_scope(pcfg), "machine_id": str(pcfg.get("machine_id") or ""),
             "following": following(pid), "quotas": cards(pid)}
+
+
+def provider_for_machine(machine_id: str, routes: Optional[list[str]] = None) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """Find an existing remote OpenProgram provider linked to ``machine_id`` (by
+    stored ``machine_id`` or matching route)."""
+    mid = str(machine_id or "").strip()
+    if not mid:
+        return None, None
+    all_remotes = remotes()
+    for pid, pcfg in all_remotes.items():
+        if str(pcfg.get("machine_id") or "").strip() == mid:
+            return pid, pcfg
+    if routes is None:
+        try:
+            from openprogram.host.machines import get_machine, peer
+            machine = get_machine(mid)
+            routes = peer.routes_of(machine.connection.settings) if peer.is_paired(machine) else []
+        except Exception:  # noqa: BLE001
+            routes = []
+    want = {root(r).lower() for r in (routes or []) if root(r)}
+    if want:
+        for pid, pcfg in all_remotes.items():
+            if not want.isdisjoint(a.lower() for a in addresses(pcfg)):
+                return pid, pcfg
+    return None, None
+
+
+def paired_computers() -> list[dict[str, Any]]:
+    """Enabled paired OpenProgram computers eligible to serve models here."""
+    try:
+        from openprogram.host.machines import list_machines, peer
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[dict[str, Any]] = []
+    for machine in list_machines():
+        if not peer.is_paired(machine) or machine.enabled is False:
+            continue
+        routes, token = peer.credential(machine)
+        ordered = sort_routes_lan_first(routes)
+        if not ordered or not token:
+            continue
+        pid, pcfg = provider_for_machine(machine.id, ordered)
+        st = getattr(getattr(machine, "status", None), "state", "")
+        out.append({
+            "machine_id": machine.id,
+            "label": machine.name,
+            "address": ordered[0],
+            "online": st == "connected",
+            "provider_id": pid,
+            "enabled": bool((pcfg or {}).get("enabled")),
+            "model_scope": model_scope(pcfg) if pcfg else "smart",
+        })
+    return out
+
+
+def connect_paired_machine(machine_id: str, *, scope: Optional[str] = None) -> dict[str, Any]:
+    """One-click connect a paired OpenProgram computer as a model provider.
+
+    Creates (or re-enables) a ``kind: "openprogram"`` provider linked to
+    ``machine_id`` with its LAN-first routes, stores its paired device
+    credential, and fetches its models immediately.
+    """
+    chosen_scope = (scope or "").strip().lower() if scope is not None else ""
+    if chosen_scope and chosen_scope not in MODEL_SCOPES:
+        return {"ok": False, "error": tr("model_scope must be local, smart, or all", "model_scope 必须是 local、smart 或 all")}
+    try:
+        from openprogram.host.machines import get_machine, peer
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+    machine = get_machine(str(machine_id or "").strip())
+    if not peer.is_paired(machine):
+        return {"ok": False, "error": tr("paired computer not found", "未找到已配对的电脑")}
+    if machine.enabled is False:
+        return {"ok": False, "error": tr("that computer is switched off in Devices", "这台电脑已在“设备”中关闭")}
+    routes, token = peer.credential(machine)
+    ordered = sort_routes_lan_first(routes)
+    if not ordered or not token:
+        return {"ok": False, "error": tr("that computer has no paired address or credential", "这台电脑缺少配对地址或凭据")}
+
+    from openprogram.models.providers.settings import storage as provider_storage
+    from openprogram.models.providers.settings.storage import _cache_lock, _update_providers_cfg
+
+    existing_pid, _existing_cfg = provider_for_machine(machine.id, ordered)
+    created = existing_pid is None
+
+    if existing_pid is not None:
+        pid = existing_pid
+        def update_existing(cfg: dict[str, Any]) -> None:
+            cur = cfg.get(pid)
+            if not is_remote(cur):
+                return
+            cur["enabled"] = True
+            cur["machine_id"] = machine.id
+            if chosen_scope:
+                cur["model_scope"] = chosen_scope
+            elif not cur.get("model_scope"):
+                cur["model_scope"] = "smart"
+            own = root(str(cur.get("base_url") or "")).lower()
+            kept = [root(str(a)) for a in (cur.get("addresses") or []) if root(str(a))]
+            for r in ordered:
+                if r.lower() != own and r.lower() not in (k.lower() for k in kept):
+                    kept.append(r)
+            if kept:
+                cur["addresses"] = kept[:MAX_ADDRESSES]
+        with _cache_lock:
+            _update_providers_cfg(update_existing)
+        if not key_of(pid):
+            added(pid, {"key": token})
+    else:
+        default_scope = chosen_scope or "smart"
+        def create_remote(cfg: dict[str, Any]) -> str:
+            base_slug = provider_storage._slugify(machine.name) or provider_storage._slugify(machine.id) or "remote-computer"
+            cand = base_slug
+            n = 2
+            while provider_storage._id_taken(cand, cfg):
+                cand = f"{base_slug}-{n}"
+                n += 1
+            cfg[cand] = {
+                "enabled": True,
+                "source": "custom",
+                "kind": KIND,
+                "local": False,
+                "api": "openai-completions",
+                "label": machine.name,
+                "base_url": gateway_base(ordered[0]),
+                "addresses": ordered[1 : MAX_ADDRESSES + 1],
+                "machine_id": machine.id,
+                "model_scope": default_scope,
+                "models": [],
+            }
+            return cand
+        with _cache_lock:
+            pid = _update_providers_cfg(create_remote)
+        added(pid, {"key": token})
+
+    from openprogram.models.listing.fetchers import fetch_models_remote
+    fetch_res = fetch_models_remote(pid)
+    pcfg = remotes().get(pid) or {}
+    out: dict[str, Any] = {
+        "ok": True,
+        "id": pid,
+        "label": name(pid, pcfg),
+        "created": created,
+        "machine_id": machine.id,
+        "model_scope": model_scope(pcfg),
+        "fetched": int(fetch_res.get("fetched") or 0),
+        "added": int(fetch_res.get("added") or 0),
+    }
+    if fetch_res.get("error"):
+        out["fetch_error"] = fetch_res["error"]
+    return out
 
 
 # Agents' picks (magpie remote_agent_models.go)

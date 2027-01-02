@@ -1,14 +1,14 @@
 "use client";
 
 import { useDeferredValue, useMemo, useState } from "react";
-import { Plus } from "lucide-react";
+import { Monitor, Plus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FieldDescription, FieldTitle } from "@/components/ui/field";
 import { SearchInput } from "@/components/ui/search-input";
 import { useTranslation } from "@/lib/i18n";
-import type { DetectedEnvKey, DetectedPayload } from "@/lib/settings/provider-status.generated";
+import type { DetectedEnvKey, DetectedPaired, DetectedPayload } from "@/lib/settings/provider-status.generated";
 
 import { ProviderIcon } from "../icons/provider-icon";
 import type { Provider } from "../types";
@@ -54,17 +54,20 @@ export function EnvKeyRow({
  *  each with Use; the popular providers as one-click tiles; local servers
  *  that answer; Custom; and a search across the whole catalogue. */
 export function PickProvider({
-  detected, catalogue, onPick, onUseEnv, onCustom, autoFocus = false, usingEnv = null,
+  detected, catalogue, onPick, onUseEnv, onConnectPaired, onCustom, autoFocus = false, usingEnv = null, connectingPaired = null,
 }: {
   /** Null until read (read as Settings opens; nothing shows in its place). */
   detected: DetectedPayload | null;
   catalogue: Provider[];
   onPick: (choice: Choice) => void;
   onUseEnv: (row: DetectedEnvKey) => void;
+  onConnectPaired?: (row: DetectedPaired) => void;
   onCustom: () => void;
   autoFocus?: boolean;
   /** The variable whose Use is being stored. */
   usingEnv?: string | null;
+  /** Paired machine currently being connected as a provider. */
+  connectingPaired?: string | null;
 }) {
   const { text } = useTranslation();
   const [query, setQuery] = useState("");
@@ -74,6 +77,7 @@ export function PickProvider({
   const count = detected?.catalogue_count || catalogue.length;
   const env = (detected?.env ?? []).filter((row) => !row.connected);
   const local = (detected?.local ?? []).filter((row) => row.running);
+  const paired = detected?.paired ?? [];
   const results = useMemo(() => {
     const q = listQuery.trim().toLowerCase();
     if (!q) return all ? [...catalogue].sort((a, b) => a.label.localeCompare(b.label)) : [];
@@ -133,6 +137,31 @@ export function PickProvider({
                     <ProviderIcon id={c.id} size={40} plate="brand" />
                     <span className="max-w-full truncate">{c.label}</span>
                     {c.connected || c.variants.some((v) => v.connected) ? <ConnectedDot /> : null}
+                  </Button>
+                ))}
+              </div>
+            </>
+          ) : null}
+          {paired.length > 0 && onConnectPaired ? (
+            <>
+              <FieldTitle>{text("Paired computers", "已配对电脑")}</FieldTitle>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {paired.map((row) => (
+                  <Button
+                    key={row.machine_id}
+                    variant="ghost"
+                    className={TILE}
+                    data-paired-machine={row.machine_id}
+                    disabled={connectingPaired !== null}
+                    onClick={() => onConnectPaired(row)}
+                  >
+                    <span className="inline-flex size-10 items-center justify-center rounded-md bg-(--bg-secondary) text-text-secondary">
+                      <Monitor className="size-5" aria-hidden="true" />
+                    </span>
+                    <span className="max-w-full truncate">
+                      {connectingPaired === row.machine_id ? text("Connecting…", "连接中…") : row.label}
+                    </span>
+                    {row.enabled ? <ConnectedDot /> : null}
                   </Button>
                 ))}
               </div>

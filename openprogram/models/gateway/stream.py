@@ -120,7 +120,8 @@ class UpstreamCall:
 
     @classmethod
     async def open(cls, model: Model, context: Context, options: SimpleStreamOptions,
-                   *, harness: str, level_asked: bool = False, vault: Any = None) -> "UpstreamCall":
+                   *, harness: str, level_asked: bool = False, vault: Any = None,
+                   pin_credential: str = "") -> "UpstreamCall":
         """The call, read to its first event; ``vault``: ``context`` was masked
         into it before routing (``masking.py``), the reply's values restored."""
         from .agent_effort import applied
@@ -134,8 +135,13 @@ class UpstreamCall:
             # the one provider OpenRouter serves the model from, as picked
             # (openrouter_upstream.py)
             options = _with(options, on_payload=on_payload(options.on_payload))
+        async def _call(opts: SimpleStreamOptions) -> "UpstreamCall":
+            if pin_credential:
+                return await cls._open(model, context, opts, harness, vault, pin_credential=pin_credential)
+            return await cls._open(model, context, opts, harness, vault)
+
         try:
-            return await cls._open(model, context, options, harness, vault)
+            return await _call(options)
         except GatewayError as error:
             # a model refusing the client's temperature by name ("`temperature`
             # is deprecated for this model"), one the sampling rules don't
@@ -144,11 +150,11 @@ class UpstreamCall:
             from .conversion import SAMPLING_DEPRECATED
             if options.temperature is None or error.status != 400 or not SAMPLING_DEPRECATED.search(error.message):
                 raise
-        return await cls._open(model, context, _with(options, temperature=None), harness, vault)
+        return await _call(_with(options, temperature=None))
 
     @classmethod
     async def _open(cls, model: Model, context: Context, options: SimpleStreamOptions,
-                    harness: str, vault: Any = None) -> "UpstreamCall":
+                    harness: str, vault: Any = None, *, pin_credential: str = "") -> "UpstreamCall":
         from openprogram.models.providers import stream_simple
         from openprogram.models.providers.failures.failover import failover_stream_fn
         from openprogram.models.usage import usage_scope
@@ -181,8 +187,11 @@ class UpstreamCall:
 
         from .agent_accounts import hold
         # the agent's own credential of a provider it is set to use, and no
-        # other of that provider's (agent_accounts.py)
-        with usage_scope(call_kind="harness", call_label=harness), hold(harness):
+        # other of that provider's (agent_accounts.py); a trusted paired
+        # OpenProgram may also pin a specific credential for one turn.
+        with usage_scope(call_kind="harness", call_label=harness), hold(
+            harness, pin_provider=model.provider, pin_credential=pin_credential
+        ):
             task = asyncio.get_running_loop().create_task(produce())
         call = cls(model, queue, task)
         try:

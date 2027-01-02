@@ -23,7 +23,7 @@ import { agoText } from "@/lib/i18n/format";
 import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { setProvidersView, useProvidersView, type ProvidersView } from "@/lib/prefs/providers-view";
-import type { FixAction } from "@/lib/settings/provider-status.generated";
+import type { DetectedPaired, FixAction } from "@/lib/settings/provider-status.generated";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { revalidateSettings } from "@/lib/prefs/settings-cache";
 
@@ -163,6 +163,26 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
     />
   ) : null;
 
+  const [connectingPaired, setConnectingPaired] = useState<string | null>(null);
+
+  const connectPaired = useCallback(async (row: DetectedPaired) => {
+    setConnectingPaired(row.machine_id);
+    try {
+      const r = await fetch("/api/providers/remote-machine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ machine_id: row.machine_id }),
+      });
+      const d = await r.json().catch(() => ({})) as { ok?: boolean; id?: string };
+      if (r.ok && d.ok && d.id) {
+        reloadAll();
+        openProvider(d.id);
+      }
+    } finally {
+      setConnectingPaired(null);
+    }
+  }, [openProvider, reloadAll]);
+
   if (selectedId) {
     return (
       <SettingsPage title={t("settings.tab.providers")} wide>
@@ -236,8 +256,10 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
           <PickProvider
             detected={detected}
             catalogue={catalogue}
+            connectingPaired={connectingPaired}
             onPick={(choice) => openAdd({ step: "connect", choice })}
             onUseEnv={(row) => openAdd({ step: "env", row })}
+            onConnectPaired={(row) => { void connectPaired(row); }}
             onCustom={() => openAdd({ step: "custom" })}
           />
         </div>

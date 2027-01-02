@@ -29,6 +29,7 @@ import { selectRow, useMessageIds, useSessionStore } from "@/lib/session-store";
 import { HISTORY_PROTOCOL, holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
 import { COMPOSER_RESERVE_SHRINK_EVENT, COMPOSER_TUCK_SHIFT_EVENT, composerSliding, visibleComposerHeight } from "@/lib/chat/history/chat-scroll";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { onViewportMotionChange, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { TranscriptReadStatus, useTranscriptReadSettled } from "../messages/list/transcript-read-status";
 import { Composer } from "../composer";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
@@ -124,7 +125,20 @@ export const PeerSessionPane = memo(function PeerSessionPane({
     // host's first element child IS that root.
     const target = host.firstElementChild as HTMLElement | null;
     if (!target) return;
-    const apply = () => {
+    let lastValue = parseFloat(pane.style.getPropertyValue("--peer-composer-h"));
+    let pendingSettle = false;
+    let settleFrame = 0;
+    const isMoving = () => viewportMoving();
+    const publish = (raw: number, value: number) => {
+      if (value === lastValue) return;
+      if (Number.isFinite(lastValue) && value < lastValue) {
+        pane.dispatchEvent(new Event(COMPOSER_RESERVE_SHRINK_EVENT, { bubbles: true }));
+      }
+      lastValue = value;
+      pane.style.setProperty("--peer-composer-h", `${value}px`);
+      pane.style.setProperty("--main-composer-height", `${raw}px`);
+    };
+    const applyFromDom = () => {
       // A sliding composer publishes once the slide ends (chat-scroll.ts).
       if (composerSliding(target)) return;
       if (target.offsetHeight > 0) {
@@ -133,20 +147,53 @@ export const PeerSessionPane = memo(function PeerSessionPane({
         // JumpLatestButton sits at the exact same gap above the composer.
         const raw = Math.round(visibleComposerHeight(target));
         const value = Math.round(visibleComposerHeight(target)) + 24;
-        const was = parseFloat(pane.style.getPropertyValue("--peer-composer-h"));
-        if (value === was) return;
-        if (value < was) pane.dispatchEvent(new Event(COMPOSER_RESERVE_SHRINK_EVENT, { bubbles: true }));
-        pane.style.setProperty("--peer-composer-h", `${value}px`);
-        pane.style.setProperty("--main-composer-height", `${raw}px`);
+        publish(raw, value);
       }
     };
-    apply();
-    const ro = new ResizeObserver(apply);
+    const onResizeEntries = (entries: ResizeObserverEntry[]) => {
+      if (composerSliding(target)) return;
+      if (isMoving()) {
+        pendingSettle = true;
+        return;
+      }
+      const entry = entries[0];
+      const observed = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
+      if (typeof observed === "number") {
+        if (observed <= 0) return;
+        const raw = Math.round(visibleComposerHeight(target, observed));
+        publish(raw, raw + 24);
+        return;
+      }
+      applyFromDom();
+    };
+    const flushOnSettle = (moving: boolean) => {
+      if (moving) {
+        if (settleFrame) {
+          cancelAnimationFrame(settleFrame);
+          settleFrame = 0;
+          pendingSettle = true;
+        }
+        return;
+      }
+      if (!pendingSettle) return;
+      pendingSettle = false;
+      if (settleFrame) return;
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = 0;
+        if (!isMoving()) applyFromDom();
+        else pendingSettle = true;
+      });
+    };
+    applyFromDom();
+    const ro = new ResizeObserver(onResizeEntries);
     ro.observe(target);
-    target.addEventListener(COMPOSER_TUCK_SHIFT_EVENT, apply);
+    const offViewport = onViewportMotionChange(flushOnSettle);
+    target.addEventListener(COMPOSER_TUCK_SHIFT_EVENT, applyFromDom);
     return () => {
+      cancelAnimationFrame(settleFrame);
       ro.disconnect();
-      target.removeEventListener(COMPOSER_TUCK_SHIFT_EVENT, apply);
+      offViewport();
+      target.removeEventListener(COMPOSER_TUCK_SHIFT_EVENT, applyFromDom);
     };
   }, [sessionId]);
 

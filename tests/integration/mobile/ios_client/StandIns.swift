@@ -127,6 +127,14 @@ final class ComputerStore: ObservableObject {
         return false
     }
 
+    @discardableResult
+    func rename(_ id: String, to name: String?) -> String? {
+        var next = self.list
+        _ = next.rename(id, to: name)
+        self.list = next
+        return self.list.computers.first(where: { $0.id == id })?.displayName
+    }
+
     func credential(for id: String) -> String? {
         let given = ProcessInfo.processInfo.environment
         return self.tokens[id] ?? given["CREDENTIAL_" + id] ?? given["CREDENTIAL"] ?? "test"
@@ -221,6 +229,16 @@ enum OpenProgramHooksSetup {
 enum SecureFormAlert {
     static func show(_ form: Wire.SecureForm, isPlainConnection: Bool, fill: @escaping ([String: String]) -> Void) {
         say(["event": "form", "plain": isPlainConnection, "fields": (form.fields ?? []).map { $0.name ?? "" }])
+    }
+}
+
+/// Telegram's alert for what is said with a refusal: answered by the command "note".
+enum DeclineNoteAlert {
+    static var decline: ((String) -> Void)?
+
+    static func show(_ decline: @escaping (String) -> Void) {
+        self.decline = decline
+        say(["event": "asks for a note"])
     }
 }
 

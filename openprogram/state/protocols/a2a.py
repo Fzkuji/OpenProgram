@@ -98,6 +98,9 @@ class A2ATaskRecord:
     metadata: dict[str, Any]
     created_at: float
     updated_at: float
+    # Authority of whoever sent the message being handled. Never stored: another
+    # caller may send the next one.
+    caller: dict[str, Any] | None = None
 
     def to_a2a_task_dict(self, *, history_length: int | None = None) -> dict[str, Any]:
         status: dict[str, Any] = {

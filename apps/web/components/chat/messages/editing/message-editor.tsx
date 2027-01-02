@@ -1,7 +1,7 @@
 "use client";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
@@ -37,15 +37,31 @@ export function MessageEditor({ msg, sessionId, onDone }: {
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [emptyAttachments] = useState(() => ({ images: [], docs: [] }));
-  const files = useComposerAttachments(`edit:${sessionId}:${msg.id}`, emptyAttachments);
+  const {
+    composerRootRef,
+    fileInputRef,
+    pendingImages,
+    pendingDocs,
+    dragActive,
+    imageError,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    onFileInputChange,
+    removeImage,
+    removeDoc,
+    setImageError,
+    addFiles,
+    onPickImages,
+  } = useComposerAttachments(`edit:${sessionId}:${msg.id}`, emptyAttachments);
   const mention = useFileMention({ input: value, setInput: setValue, textareaRef: ref, scope: { sessionId } });
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!ref.current) return;
     ref.current.style.height = "auto";
     ref.current.style.height = `${Math.min(360, ref.current.scrollHeight)}px`;
   }, [value]);
-  const blocked = !sessionId || Boolean(attachmentsBlockSend(files.pendingImages, files.pendingDocs))
-    || (!value.trim() && !kept.length && !files.pendingImages.length && !files.pendingDocs.length);
+  const blocked = !sessionId || Boolean(attachmentsBlockSend(pendingImages, pendingDocs))
+    || (!value.trim() && !kept.length && !pendingImages.length && !pendingDocs.length);
 
   async function save() {
     if (blocked || saving.current || !sessionId) return;
@@ -63,7 +79,7 @@ export function MessageEditor({ msg, sessionId, onDone }: {
           restored.push({ ...image, sourcePath: item.sourcePath || item.path });
         } else if (item.raw) markers.push(item.raw);
       }
-      const envelope = buildAttachmentEnvelope([...restored, ...files.pendingImages], files.pendingDocs);
+      const envelope = buildAttachmentEnvelope([...restored, ...pendingImages], pendingDocs);
       const expanded = await expandAtMentions(value.trim(), { sessionId });
       const content = [...markers, ...envelope.mentions, expanded.text].filter(Boolean).join("\n\n");
       const response = await fetch("/api/chat/edit", {
@@ -85,10 +101,10 @@ export function MessageEditor({ msg, sessionId, onDone }: {
     }
   }
 
-  return <div className={styles.editor} ref={files.composerRootRef} data-file-drop="" data-dragging={files.dragActive}
-    onDragOver={e => { if (!saving.current) files.onDragOver(e); }}
-    onDragLeave={files.onDragLeave} onDrop={e => {
-      e.preventDefault(); e.stopPropagation(); if (!saving.current) files.onDrop(e);
+  return <div className={styles.editor} ref={composerRootRef} data-file-drop="" data-dragging={dragActive}
+    onDragOver={e => { if (!saving.current) onDragOver(e); }}
+    onDragLeave={onDragLeave} onDrop={e => {
+      e.preventDefault(); e.stopPropagation(); if (!saving.current) onDrop(e);
     }}>
     <fieldset disabled={submitting}>
       {!!kept.length && <div className="flex flex-wrap gap-[6px] p-[8px_12px_0]">{kept.map((item, index) =>
@@ -98,14 +114,14 @@ export function MessageEditor({ msg, sessionId, onDone }: {
             onClick={() => setKept(kept.filter((_, i) => i !== index))}><X size={14} /></Button>
         </div>,
       )}</div>}
-      <AttachmentStrip sessionId={sessionId} pendingImages={files.pendingImages} pendingDocs={files.pendingDocs}
-        imageError={files.imageError} fileInputRef={files.fileInputRef} onFileInputChange={files.onFileInputChange}
-        onRemoveImage={files.removeImage} onRemoveDoc={files.removeDoc} onDismissError={() => files.setImageError(null)} />
+      <AttachmentStrip sessionId={sessionId} pendingImages={pendingImages} pendingDocs={pendingDocs}
+        imageError={imageError} fileInputRef={fileInputRef} onFileInputChange={onFileInputChange}
+        onRemoveImage={removeImage} onRemoveDoc={removeDoc} onDismissError={() => setImageError(null)} />
       <ChatInputRow textareaRef={ref} input={value} setInput={setValue} autoFocus
         inputId={`edit-message-${msg.id}`} placeholder={text("Edit message", "编辑消息")}
         {...mention} onFocus={() => {}} onBlur={mention.closeMenu}
         onPaste={event => { if (event.clipboardData.files.length) {
-          event.preventDefault(); void files.addFiles(Array.from(event.clipboardData.files));
+          event.preventDefault(); void addFiles(Array.from(event.clipboardData.files));
         } }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -125,7 +141,7 @@ export function MessageEditor({ msg, sessionId, onDone }: {
       <div className={`${styles.actions} flex items-center gap-[8px] p-[4px]`}>
         <HoverTip label={<TipBody title={text("Add images or files", "添加图片或文件")} />}>
           <Button type="button" variant="ghost" size="icon-xs" aria-label={text("Add images or files", "添加图片或文件")}
-            onClick={files.onPickImages}><SolarIcon name="paperclip" size={14} /></Button>
+            onClick={onPickImages}><SolarIcon name="paperclip" size={14} /></Button>
         </HoverTip>
         <span />
         <Button type="button" variant="elevated" size="xs" onClick={onDone}>{text("Cancel", "取消")}</Button>

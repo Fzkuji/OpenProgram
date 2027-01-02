@@ -5,20 +5,21 @@
 
 .inputArea {
   /* 底部留白 12px：和画布上所有浮动控件到边缘的距离一致
-     （dag/panels/tools.css、chat/center-pane.css）。原 24 太空。 */
-  padding: 12px 24px 12px;
-  /* The column's margin inside this box: the pane's
-     --chat-column-gutter less the 24px side padding above, so the box
-     lines up with the transcript column. */
-  --composer-column-gutter: calc(var(--chat-column-gutter) - 24px);
+     （dag/panels/tools.css、chat/center-pane.css）。
+     Side padding follows the fluid --chat-column-gutter down to 16px (12px
+     on phones) and caps at 24px when wide, while --composer-column-gutter
+     carries the remainder so the composer stays pixel-flush with
+     .chat-messages at every pane width. */
+  padding: 12px min(24px, var(--chat-column-gutter)) 12px;
+  --composer-column-gutter: max(0px, calc(var(--chat-column-gutter) - 24px));
 }
-/* Phone (app/styles/base/phone.css): the box spans the column, lined up
-   with the transcript's 12px margin; the shell already keeps it above the
-   home indicator and the on-screen keyboard. Only the box's place changes. */
+/* Phone (app/styles/base/phone.css): tighten vertical padding & mask height
+   on compact phone viewports; horizontal alignment already follows
+   --chat-column-gutter automatically. */
 @media (max-width: 760px) {
   .inputArea {
-    padding: 8px 12px;
-    --composer-column-gutter: 0px;
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
   .inputArea::before {
     inset: 8px 0 0;
@@ -550,6 +551,13 @@
   padding: 0;
   position: relative;
 }
+/* Named container on live (non-measuring) control rows so narrow-width
+   collapse tiers engage synchronously on the same layout frame during live
+   sidebar/split drags without waiting for post-motion JS measurements. */
+.controlsRow:not([data-measuring]) {
+  container-type: inline-size;
+  container-name: composer-controls;
+}
 /* Right cluster order is chat model · effort · Agent · ring
    (JSX order), on one 4px rhythm across both nesting levels. */
 .controlsRow .inputBottomRight,
@@ -673,8 +681,8 @@
    Tier 5 (`data-compact="true"`): + Model badge → icon-only.
    Hidden labels use the visually-hidden pattern so every popover trigger
    keeps its accessible name. */
-.controlsRow:is([data-compact-tier="1"], [data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="agent"] .badge-details),
-.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortValue,
+.controlsRow:is([data-compact-tier], [data-compact="true"]) :global([data-control="agent"] .badge-details),
+.controlsRow:is([data-compact-tier]:not([data-compact-tier="1"]), [data-compact="true"]) .effortValue,
 .controlsRow:is([data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="harness"] .badge-details),
 .controlsRow:is([data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global(.permission-badge .badge-details),
 .controlsRow:is([data-compact-tier="5"], [data-compact="true"]) :global(.agent-badge .badge-details) {
@@ -689,8 +697,8 @@
   border: 0;
 }
 
-.controlsRow:is([data-compact-tier="1"], [data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="agent"]),
-.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortText,
+.controlsRow:is([data-compact-tier], [data-compact="true"]) :global([data-control="agent"]),
+.controlsRow:is([data-compact-tier]:not([data-compact-tier="1"]), [data-compact="true"]) .effortText,
 .controlsRow:is([data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="harness"]),
 .controlsRow:is([data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global(.permission-badge),
 .controlsRow:is([data-compact-tier="5"], [data-compact="true"]) :global(.agent-badge) {
@@ -706,13 +714,37 @@
   display: inline-flex !important;
 }
 
-.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortText {
-  width: auto;
+/* The lone effort glyph shows the level's colour while the label hides. */
+.controlsRow:is([data-compact-tier]:not([data-compact-tier="1"]), [data-compact="true"]) .effortIcon {
+  color: var(--effort-color);
 }
 
-/* The lone effort glyph shows the level's colour while the label hides. */
-.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortIcon {
-  color: var(--effort-color);
+/* Pure-CSS @container fast path: collapses tiers synchronously mid-drag
+   while keeping Model readable through 400-430px split panes; composer-controls
+   is only set on :not([data-measuring]), so measuring probes stay full-width. */
+.controlsRow {
+  @container composer-controls (width < 530px) {
+    & :global([data-control="agent"] .badge-details) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    & :global([data-control="agent"]) { aspect-ratio: 1; padding: 0 !important; }
+  }
+  @container composer-controls (width < 480px) {
+    & .effortValue { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    & .effortText { aspect-ratio: 1; padding: 0 !important; justify-content: center; }
+    & .effortIcon { color: var(--effort-color); }
+  }
+  @container composer-controls (width < 435px) {
+    & :global([data-control="harness"] .badge-details) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    & :global([data-control="harness"]) { aspect-ratio: 1; padding: 0 !important; }
+  }
+  @container composer-controls (width < 370px) {
+    & :global(.permission-badge .badge-details) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    & :global(.permission-badge) { aspect-ratio: 1; padding: 0 !important; }
+    & :global(.permission-badge .badge-glyph) { display: inline-flex !important; }
+  }
+  @container composer-controls (width < 300px) {
+    & :global(.agent-badge .badge-details) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    & :global(.agent-badge) { aspect-ratio: 1; padding: 0 !important; }
+  }
 }
 
 /* The hidden measuring copy (controls/use-compact-controls-row.ts): every

@@ -335,6 +335,8 @@ def test_the_tree_walk_stops_at_a_cycle_back_to_the_app_or_an_element_seen_befor
     graph = {"app": ["window", "menubar"], "window": ["button", "app"], "button": ["window"], "menubar": []}
     roles = {"app": "AXApplication", "window": "AXWindow", "button": "AXButton", "menubar": "AXMenuBar"}
     computer = macos.MacComputer()
+    monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, None, None, None))
+    monkeypatch.setattr(computer, "_root_pid", lambda ax, root, app: 7)
     monkeypatch.setattr(computer, "_other_space_windows", lambda root, windows: [])
     monkeypatch.setattr(computer, "_service_panel_windows", lambda root, windows: [])
     monkeypatch.setattr(computer, "_node", lambda element, depth: (

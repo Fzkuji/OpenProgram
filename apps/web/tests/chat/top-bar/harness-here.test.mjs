@@ -48,6 +48,12 @@ installLoader({
     "/lib/nav/navigate.ts": "export const navigate = (path) => { globalThis.__here.went.push(path); };",
     "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => null;",
     "/lib/tabs/center-tabs-store.ts": "export const useCenterTabs = () => null;",
+    "/components/ui/dropdown-menu.tsx": `import { createElement as h } from "react";
+      export const DropdownMenu = ({ children }) => h("div", null, children);
+      export const DropdownMenuTrigger = ({ children }) => children;
+      export const DropdownMenuContent = ({ children }) => h("div", { role: "menu" }, children);
+      export const DropdownMenuItem = ({ children, onSelect, disabled }) => h("button", { type: "button", disabled, onClick: () => onSelect?.() }, children);
+      export const DropdownMenuSeparator = () => h("hr");`,
     "/components/ui/copy-button.tsx": `import { createElement as h } from "react"; export const CopyButton = ({ value }) => h("button", { "data-copies": value });`,
     "/components/ui/dialog.tsx": `import { createElement as h } from "react";
       export const Dialog = ({ children }) => h("div", { role: "dialog" }, children);
@@ -59,7 +65,7 @@ installDom();
 const { act, createElement: h } = await import("react");
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { useHarness, useHarnessPick, harnessNote } = await import("../../../components/chat/top-bar/menus/harness-menu.tsx");
+const { useHarness, useHarnessPick, harnessNote, HarnessRows } = await import("../../../components/chat/top-bar/menus/harness-menu.tsx");
 const { HarnessSignInNotice } = await import("../../../components/chat/composer/harness-sign-in/harness-sign-in.tsx");
 const { closeHarnessSetup } = await import("../../../components/chat/composer/harness-sign-in/harness-setup-store.ts");
 const { agentName, rememberAddedNames, startProblem } = await import("../../../lib/models/harnesses.ts");
@@ -130,6 +136,23 @@ test("an agent that is ready shows nothing", async () => {
   state.rows = [goose()];
   const view = await open();
   assert.equal(view.container.textContent, "");
+  await view.unmount();
+});
+
+test("the Harness menu lists installed agents and leaves out ones that are not installed", async () => {
+  const signedOut = goose({ id: "gemini", provider: "gemini-cli-harness", label: "Gemini CLI", installed: true, signedIn: false, models: [], signIn: undefined, setup });
+  const uninstalled = goose({ id: "hermes", provider: "hermes-harness", label: "Hermes", installed: false, signedIn: false, models: [], signIn: undefined, setup });
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
+  const view = await render(h(QueryClientProvider, { client }, h(HarnessRows, {
+    state: { harness: null, harnesses: [goose(), uninstalled, signedOut], machine: null, reading: false, error: null },
+    onPicked: () => {},
+  })));
+  const said = view.container.textContent;
+  assert.match(said, /Goose/);
+  assert.match(said, /Gemini CLI/);
+  assert.match(said, /Set up…/);
+  assert.doesNotMatch(said, /Hermes/);
+  assert.doesNotMatch(said, /Install…/);
   await view.unmount();
 });
 

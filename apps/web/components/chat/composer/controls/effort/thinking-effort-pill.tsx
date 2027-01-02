@@ -121,8 +121,13 @@ const ThinkingEffortSliderPill = React.forwardRef<
   useLayoutEffect(() => {
     if (!inline) return;
     const chat = shell.current?.closest("#chatView, .peer-session-pane");
+    const row = shell.current?.closest(".composer-bottom-row");
     chat?.setAttribute("data-effort-open", "");
-    return () => chat?.removeAttribute("data-effort-open");
+    row?.setAttribute("data-effort-expanded", "true");
+    return () => {
+      chat?.removeAttribute("data-effort-open");
+      row?.removeAttribute("data-effort-expanded");
+    };
   }, [inline]);
   const swipe = usePhoneSheetSwipe(expanded && sheet, onToggle);
   const sliderVars = {

@@ -44,6 +44,13 @@ def _serialise(job, runner) -> dict[str, Any]:
     return d
 
 
+def _job_runner():
+    """The Worker's job runner, for a worker thread: the first use loads its modules."""
+    from openprogram.runtime.jobs import get_runner
+
+    return get_runner()
+
+
 def _bound_session(ws) -> str | None:
     state = (getattr(ws, "scope", None) or {}).get("state") or {}
     value = state.get("session_id")
@@ -100,28 +107,29 @@ async def handle_spawn_job(ws, cmd: dict) -> None:
         }, default=str))
         return
 
-    from openprogram.runtime.jobs import get_runner
-    runner = get_runner()
+    runner = await asyncio.to_thread(_job_runner)
 
-    def _submit() -> str:
-        return runner.spawn_job(
-            session_id=session_id,
-            prompt=prompt,
-            agent_id=agent_id,
-            subject=(prompt.splitlines()[0] if prompt else "job")[:60],
-            description=prompt,
-            context_mode=context_mode,
-            parent_msg_id=parent_msg_id,
-            label=label,
-        )
+    def _submit() -> tuple[str | None, Any]:
+        """The new job's id, or None and the decision that refused it."""
+        from openprogram.runtime.jobs.resource_governance import AdmissionRejected
 
-    from openprogram.runtime.jobs.resource_governance import AdmissionRejected
+        try:
+            return runner.spawn_job(
+                session_id=session_id,
+                prompt=prompt,
+                agent_id=agent_id,
+                subject=(prompt.splitlines()[0] if prompt else "job")[:60],
+                description=prompt,
+                context_mode=context_mode,
+                parent_msg_id=parent_msg_id,
+                label=label,
+            ), None
+        except AdmissionRejected as rejected:
+            return None, rejected.decision
 
     loop = asyncio.get_event_loop()
-    try:
-        job_id = await loop.run_in_executor(None, _submit)
-    except AdmissionRejected as rejected:
-        decision = rejected.decision
+    job_id, decision = await loop.run_in_executor(None, _submit)
+    if decision is not None:
         await ws.send_text(json.dumps({
             "type": "spawn_job_result",
             "data": {
@@ -159,7 +167,6 @@ async def handle_list_jobs(ws, cmd: dict) -> None:
     limit = cmd.get("limit")
     if not isinstance(limit, int):
         limit = None
-    from openprogram.runtime.jobs import get_runner
     from openprogram.runtime.jobs.types import JobStatus
     status_filter = None
     if isinstance(sf, list) and sf:
@@ -167,7 +174,7 @@ async def handle_list_jobs(ws, cmd: dict) -> None:
             status_filter = {JobStatus(s) for s in sf}
         except ValueError:
             status_filter = None
-    runner = get_runner()
+    runner = await asyncio.to_thread(_job_runner)
 
     def _read():
         return runner.list_jobs(session_id, status_filter=status_filter, limit=limit)
@@ -191,8 +198,7 @@ async def handle_get_job(ws, cmd: dict) -> None:
             "data": {"job": None, "error": "job_id is required"},
         }, default=str))
         return
-    from openprogram.runtime.jobs import get_runner
-    runner = get_runner()
+    runner = await asyncio.to_thread(_job_runner)
 
     def _read():
         return runner.get_job(job_id)

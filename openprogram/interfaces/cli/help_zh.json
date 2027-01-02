@@ -66,7 +66,7 @@
 "Agent that matching inbound messages route to": "匹配的入站消息接收方 Agent",
 "Allowlist a platform user id directly (no pairing code needed)": "直接将平台用户 ID 加入允许名单，无需配对码",
 "Also all-day calendar entries": "也包含全天日程",
-"Also archive auth/ and mcp_tokens/ — plaintext secrets, off by default": "同时归档 auth/ 和 mcp_tokens/，其中包含明文密钥，默认关闭",
+"Also archive API keys, sign-ins, tokens and other secrets as plain text; off by default": "同时以明文归档 API key、登录信息、令牌和其他密钥，默认关闭",
 "Also archive the stopped session or branch": "同时归档被停止的对话或分支",
 "Also list every finished and every removed task": "同时列出全部已完成和已移除的任务",
 "Also list the connection methods and their settings": "同时列出连接方式及其设置项",

@@ -4,7 +4,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { usePhoneViewport } from "../../lib/layout/phone.ts";
 import { translateText } from "../../lib/i18n/index.ts";
-import { setRailSizing, setRailTransitioning } from "../../lib/tabs/canvas/rail-motion.ts";
+import { removeLocal, writeLocal } from "../../lib/storage/local-storage.ts";
+import { onViewportMotionSettle, setRailSizing, setRailTransitioning } from "../../lib/tabs/canvas/rail-motion.ts";
+import { acquireDragShield } from "../../lib/ui/drag-shield.ts";
 
 // --rail-collapsed-w in app/styles/design/layout.css, from the same parts:
 // a square row (--ui-list-h), the card's padding (--rail-card-pad) and the
@@ -268,12 +270,8 @@ function readStoredWidth(storageKey: string): number | null {
 /** A rail at its default width stores nothing, so it follows the default if
  *  that ever changes. */
 function storeWidth(storageKey: string, width: number, defaultWidth: number) {
-  try {
-    if (width === defaultWidth) window.localStorage.removeItem(storageKey);
-    else window.localStorage.setItem(storageKey, String(width));
-  } catch {
-    // The width still holds for this page.
-  }
+  if (width === defaultWidth) removeLocal(storageKey);
+  else writeLocal(storageKey, String(width));
 }
 
 /** The rail's width, its resize handle, and when a close has settled.
@@ -313,23 +311,16 @@ export function useResizableRail({
     return stored !== null ? Math.max(minWidth, Math.min(maxWidth, stored)) : defaultWidth;
   });
   const widthRef = useRef(width);
-  widthRef.current = width;
+  useLayoutEffect(() => {
+    widthRef.current = width;
+  }, [width]);
   const trackWindowWidth = Boolean(maxWindowShare || railId);
   const [windowWidth, setWindowWidth] = useState<number | null>(() =>
     trackWindowWidth && typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 0
       ? window.innerWidth
       : null,
   );
-  useLayoutEffect(() => {
-    if (!trackWindowWidth) return;
-    const read = () => {
-      const next = typeof window.innerWidth === "number" && window.innerWidth > 0 ? window.innerWidth : null;
-      setWindowWidth((prev) => (prev === next ? prev : next));
-    };
-    read();
-    window.addEventListener("resize", read);
-    return () => window.removeEventListener("resize", read);
-  }, [trackWindowWidth]);
+  const latestWindowWidthRef = useRef<number | null>(windowWidth);
   const oppositeSide: RailSide | null = railId === "left" ? "right" : railId === "right" ? "left" : null;
   const oppositeRail = useSyncExternalStore(
     railId ? subscribeRails : NOOP_SUBSCRIBE,
@@ -354,7 +345,63 @@ export function useResizableRail({
     windowWidth,
   );
   const limitRef = useRef(limit);
-  limitRef.current = limit;
+  const specRef = useRef<CoordinatedRailInput>({ open, width, minWidth, maxWidth, maxWindowShare });
+  const oppositeRef = useRef<CoordinatedRailInput | null>(active ? oppositeRail : null);
+  const renderedWindowStateRef = useRef({
+    shownWidth,
+    floating: windowWidth !== null && windowWidth <= FLOATING_WINDOW_WIDTH,
+  });
+  useLayoutEffect(() => {
+    const spec: CoordinatedRailInput = { open, width, minWidth, maxWidth, maxWindowShare };
+    const opp = active ? oppositeRail : null;
+    specRef.current = spec;
+    oppositeRef.current = opp;
+    const renderedFloating = windowWidth !== null && windowWidth <= FLOATING_WINDOW_WIDTH;
+    renderedWindowStateRef.current = { shownWidth, floating: renderedFloating };
+    if (!trackWindowWidth) {
+      limitRef.current = limit;
+      return;
+    }
+    const latest = latestWindowWidthRef.current;
+    if (latest === windowWidth) {
+      limitRef.current = limit;
+      return;
+    }
+    const latestLimits = computeRailLimits(spec, opp, latest);
+    limitRef.current = latestLimits.limit;
+    const latestFloating = latest !== null && latest <= FLOATING_WINDOW_WIDTH;
+    if (latestLimits.shownWidth !== shownWidth || latestFloating !== renderedFloating) {
+      setWindowWidth((prev) => (prev === latest ? prev : latest));
+    }
+  }, [trackWindowWidth, open, width, minWidth, maxWidth, maxWindowShare, active, oppositeRail, limit, shownWidth, windowWidth]);
+  useLayoutEffect(() => {
+    if (!trackWindowWidth) return;
+    const read = () => {
+      const next = typeof window.innerWidth === "number" && window.innerWidth > 0 ? window.innerWidth : null;
+      latestWindowWidthRef.current = next;
+      const nextLimits = computeRailLimits(specRef.current, oppositeRef.current, next);
+      limitRef.current = nextLimits.limit;
+      const nextFloating = next !== null && next <= FLOATING_WINDOW_WIDTH;
+      const rendered = renderedWindowStateRef.current;
+      // Only re-render Sidebar/RightSidebar during window resize when the
+      // visible rail width actually clamps/unclamps or crosses the 900px
+      // floating breakpoint; limitRef stays live for pointer drags, and
+      // aria-valuemax syncs once post-paint when resize settles.
+      if (nextLimits.shownWidth !== rendered.shownWidth || nextFloating !== rendered.floating) {
+        setWindowWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+    read();
+    window.addEventListener("resize", read, { passive: true });
+    const offSettle = onViewportMotionSettle(() => {
+      const settled = latestWindowWidthRef.current;
+      setWindowWidth((prev) => (prev === settled ? prev : settled));
+    });
+    return () => {
+      offSettle();
+      window.removeEventListener("resize", read);
+    };
+  }, [trackWindowWidth]);
   useLayoutEffect(() => {
     if (!storageKey) return;
     const stored = readStoredWidth(storageKey);
@@ -483,15 +530,22 @@ export function useResizableRail({
     }
   }, []);
 
+  const dragShieldReleaseRef = useRef<(() => void) | null>(null);
+  const releaseDragShield = useCallback(() => {
+    dragShieldReleaseRef.current?.();
+    dragShieldReleaseRef.current = null;
+  }, []);
+
   useEffect(() => () => {
     dragRef.current = null;
+    releaseDragShield();
     stopGlide();
     stopTransitioning();
     cancelDragRaf();
     setRailSizing(motionToken, false);
     snappedRef.current = false;
     handleRef.current?.removeAttribute?.("data-snapped");
-  }, [stopGlide, stopTransitioning, cancelDragRaf, motionToken]);
+  }, [releaseDragShield, stopGlide, stopTransitioning, cancelDragRaf, motionToken]);
 
   useLayoutEffect(() => {
     if (!resizing) {
@@ -518,6 +572,8 @@ export function useResizableRail({
       if (event.button !== 0 || !open) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
+      releaseDragShield();
+      dragShieldReleaseRef.current = acquireDragShield("col-resize");
       stopGlide();
       stopTransitioning();
       cancelDragRaf();
@@ -537,11 +593,12 @@ export function useResizableRail({
       setHandleSnapped(false);
       setResizing(true);
     },
-    [shownWidth, open, storageKey, stopGlide, stopTransitioning, cancelDragRaf, setHandleSnapped, motionToken],
+    [shownWidth, open, storageKey, releaseDragShield, stopGlide, stopTransitioning, cancelDragRaf, setHandleSnapped, motionToken],
   );
 
   const finishResize = useCallback(() => {
     cancelDragRaf();
+    releaseDragShield();
     const wasDragging = dragRef.current !== null;
     dragRef.current = null;
     const finalWidth = shellRef.current ? liveWidthRef.current : widthRef.current;
@@ -559,7 +616,7 @@ export function useResizableRail({
     }
     setRailSizing(motionToken, false);
     setResizing(false);
-  }, [storageKey, defaultWidth, cancelDragRaf, applyLiveWidth, setHandleSnapped, motionToken]);
+  }, [storageKey, defaultWidth, cancelDragRaf, releaseDragShield, applyLiveWidth, setHandleSnapped, motionToken]);
 
   const resetWidth = useCallback(() => {
     if (!storageKey || !open) return;
@@ -642,6 +699,7 @@ export function useResizableRail({
       const moved = drag.startWidth + (event.clientX - drag.startX) * direction;
       if (collapseRef.current && moved < minWidth - COLLAPSE_PAST_PX) {
         cancelDragRaf();
+        releaseDragShield();
         dragRef.current = null;
         liveWidthRef.current = drag.startWidth;
         if (shellRef.current) applyLiveWidth(drag.startWidth, false, true);
@@ -687,7 +745,7 @@ export function useResizableRail({
         });
       }
     },
-    [direction, minWidth, finishResize, storageKey, cancelDragRaf, applyLiveWidth, setHandleSnapped, motionToken],
+    [direction, minWidth, finishResize, storageKey, cancelDragRaf, releaseDragShield, applyLiveWidth, setHandleSnapped, motionToken],
   );
 
   // While the width follows a drag or a glide, what is laid out at the open
@@ -760,16 +818,18 @@ export function useResizableRail({
       onPointerUp: finishResize,
       onPointerCancel: finishResize,
       onLostPointerCapture: finishResize,
-      ...(storageKey && open ? {
+      ...(storageKey ? {
         role: "separator",
         "aria-orientation": "vertical" as const,
         "aria-label": translateText("Resize panel", "调整面板宽度"),
         "aria-valuemin": minWidth,
         "aria-valuemax": limit,
         "aria-valuenow": shownWidth,
-        tabIndex: 0,
-        onKeyDown,
-        onDoubleClick: resetWidth,
+        ...(open ? {
+          tabIndex: 0,
+          onKeyDown,
+          onDoubleClick: resetWidth,
+        } : {}),
       } : {}),
     },
   };

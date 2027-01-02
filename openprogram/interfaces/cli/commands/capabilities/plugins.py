@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from openprogram.host._platform.language import current, tr
+from openprogram.host._platform.language import current, said, tr
 
 
 def _cmd_plugins_list(as_json: bool = False) -> int:
@@ -55,7 +55,7 @@ def _cmd_plugins_list(as_json: bool = False) -> int:
         desc = (p.manifest.description or "").strip()[:60]
         print(f"  {p.name:32s} v{version:8s}  [{flag_str}]  {desc}")
         if p.error:
-            print(f"    {tr('warning: ', '警告：') if p.loaded else tr('error: ', '错误：')}{p.error.splitlines()[0]}")
+            print(f"    {tr('warning: ', '警告：') if p.loaded else tr('error: ', '错误：')}{said(p.error).splitlines()[0]}")
     return 0
 
 
@@ -67,7 +67,7 @@ def _cmd_plugins_search(query: str) -> int:
     markets = list_marketplaces()
     if not markets:
         print(tr("(no marketplaces configured)", "（没有配置市场）"))
-        print(tr("Add one with:  openprogram plugins marketplace add <url>", "添加：  openprogram plugins marketplace add <网址>"))
+        print(tr("Add one in the App or a browser: Plugins > Discover.", "在 App 或浏览器中添加：插件 > 发现。"))
         return 0
     q = query.lower()
     any_hits = False

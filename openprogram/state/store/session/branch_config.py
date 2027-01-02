@@ -91,6 +91,13 @@ def write_branch_config(meta: dict, session_id: str, branch_id: str | None, valu
     return False
 
 
+def task_branch_id(meta: dict, task_id: str) -> str | None:
+    """The branch record a scheduled task's runs continue; ``None`` when there is none."""
+    return next((key for key, ref in (meta.get("branch_refs") or {}).items()
+                 if isinstance(ref, dict) and ref.get("scheduled_task_id") == task_id
+                 and ref.get("status") != "aborted"), None)
+
+
 def reserve_task_branch(meta: dict, session_id: str, *, task_id: str, msg_id: str,
                         agent_id: str | None, label=None) -> str:
     """Point a scheduled task's branch record at the message its next run adds.
@@ -101,18 +108,18 @@ def reserve_task_branch(meta: dict, session_id: str, *, task_id: str, msg_id: st
     selected is left as it is. Otherwise the record's head names the
     run's not-yet-written message, so admission finds the run's branch by it
     and the run's reply carries the record forward (``carry_branch``).
+    Raises ``BranchConfigConflict`` for a record that lost its settings.
     """
     refs = deepcopy(meta.get("branch_refs") or {})
-    held = [key for key, ref in refs.items()
-            if ref.get("scheduled_task_id") == task_id and ref.get("status") != "aborted"]
-    if held and held[0] == meta.get("active_branch_id"):
+    held = task_branch_id(meta, task_id)
+    if held and held == meta.get("active_branch_id"):
         # The user has this branch selected: the run continues it in place,
         # with the settings on screen.
-        return held[0]
+        return held
     if held:
-        branch_id = held[0]
+        branch_id = held
         ref = refs[branch_id]
-        config = snapshot(ref["config"] if isinstance(ref.get("config"), dict) else meta)
+        config = config_for_branch(meta, branch_id)
     else:
         branch_id = branch_identity(session_id, msg_id)
         active = meta.get("active_branch_id")

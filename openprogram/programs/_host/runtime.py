@@ -76,6 +76,7 @@ from openprogram.runtime.agent.scopes.state import (
     _current_tool_call_id,
     _tool_call_identity_consumed,
 )
+from openprogram.runtime.jobs import runner as job_runner
 from openprogram.runtime.permissions.refusal import Refused
 
 from openprogram.runtime.agent.tool_execution import (
@@ -733,11 +734,6 @@ def function(
         for key, default in null_defaults.items():
             if key in passable_kwargs and passable_kwargs[key] is None:
                 passable_kwargs[key] = default
-        from openprogram.runtime.jobs.runner import (
-            current_job_operation_timeout,
-            current_job_operation_timeout_reason,
-            record_current_job_activity,
-        )
         if accepts_cancel:
             passable_kwargs[cancel_param] = cancel_event
 
@@ -764,7 +760,7 @@ def function(
                 # A result with ``details["progress"]`` says how far the call is; that is no output.
                 if isinstance(text, str):
                     accumulator.push(text)
-                record_current_job_activity("tool_progress")
+                job_runner.record_current_job_activity("tool_progress")
                 if on_update_cb is None:
                     return
                 try:
@@ -798,7 +794,7 @@ def function(
                 effective_timeout = clamped
 
         try:
-            effective_timeout = current_job_operation_timeout(
+            effective_timeout = job_runner.current_job_operation_timeout(
                 effective_timeout,
                 preemptibility="async" if is_async_fn else "none",
             )
@@ -810,7 +806,7 @@ def function(
                     is_error=True,
                 ))
             raise
-        record_current_job_activity("operation_start")
+        job_runner.record_current_job_activity("operation_start")
 
         denial = dispatch_sandbox_error(
             actual_name, args,
@@ -833,7 +829,7 @@ def function(
                 is_async=is_async_fn,
             )
         except asyncio.TimeoutError:
-            reason_code = current_job_operation_timeout_reason(effective_timeout)
+            reason_code = job_runner.current_job_operation_timeout_reason(effective_timeout)
             return _clear_tool_call(timeout_tool_result(
                 actual_name, effective_timeout,
                 details={

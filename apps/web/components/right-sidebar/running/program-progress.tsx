@@ -64,7 +64,7 @@ export function ProgressBar({ fraction, tone, size = "sm", note, noteClassName }
   const bar = <span className={styles.bar} data-size={size} data-tone={tone} data-indeterminate={fraction == null ? "1" : undefined}
     data-program-bar="" role="progressbar" aria-valuemin={0} aria-valuemax={100}
     aria-valuenow={fraction == null ? undefined : Math.round(fraction * 100)}>
-    <span className={styles.fill} style={fraction == null ? undefined : { width: `${fraction * 100}%` }} />
+    <span className={styles.fill} style={fraction == null ? undefined : { transform: `scaleX(${Math.max(0, Math.min(1, fraction))})` }} />
   </span>;
   if (!note) return bar;
   return <span className={styles.withNote}>{bar}<span className={noteClassName ?? styles.note}>{note}</span></span>;

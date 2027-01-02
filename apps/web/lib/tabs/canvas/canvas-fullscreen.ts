@@ -117,20 +117,37 @@ function pin(body: HTMLElement, at: Box | null): void {
   for (const edge of EDGES) body.style[edge] = at ? at[edge] : "";
 }
 
+/** Pending post-paint release of canvas-animating after a glide lands. */
+let _releaseFrame = 0;
+
 function play(body: HTMLElement, from: Box, to: Box, ms: number, land: () => void): void {
+  if (_releaseFrame) {
+    cancelAnimationFrame(_releaseFrame);
+    _releaseFrame = 0;
+  }
+  setCanvasAnimating(true);
   const mine = body.animate([from, to], { duration: ms, easing: EASE, fill: "forwards" });
   _glide = mine;
   _land = land;
-  setCanvasAnimating(true);
   mine.onfinish = () => {
     if (_glide !== mine) return;
     const done = _land;
     _glide = null;
     _land = null;
+    // Batch all DOM mutations (attribute removal, scroll reset, inline edge
+    // release, animation cancel) BEFORE waking motion-end observers so one
+    // clean layout pass runs instead of a synchronous 8,800-element FrcS cliff.
     done?.();
-    setCanvasAnimating(false);
     pin(body, null);
     mine.cancel();
+    if (typeof requestAnimationFrame === "function") {
+      _releaseFrame = requestAnimationFrame(() => {
+        _releaseFrame = 0;
+        if (!_glide) setCanvasAnimating(false);
+      });
+    } else {
+      setCanvasAnimating(false);
+    }
   };
 }
 
@@ -193,11 +210,19 @@ export function setCanvasFullscreen(on: boolean, sourcePane?: HTMLElement | null
     } else if (!body || reducedMotion()) {
       if (on) { root.setAttribute("data-canvas-fullscreen", ""); announce(); } else dropBack();
     } else if (on) {
-      // From the session pane's own box out to the window's inset.
+      // Measure before mutating so reads never force layout, then mark the
+      // canvas moving BEFORE toggling data-canvas-fullscreen so Frame 0
+      // activates data-width-settling (content-visibility: auto) on off-screen
+      // chat messages.
       const inSlot = slot(body);
       const paneBox = pane?.getBoundingClientRect() ?? inSlot;
       _home = { slot: inSlot, pane: paneBox };
       const from = box(paneBox);
+      if (_releaseFrame) {
+        cancelAnimationFrame(_releaseFrame);
+        _releaseFrame = 0;
+      }
+      setCanvasAnimating(true);
       pin(body, from);
       root.setAttribute("data-canvas-fullscreen", "");
       play(body, from, FULL, ENTER_MS, () => {});
@@ -205,7 +230,13 @@ export function setCanvasFullscreen(on: boolean, sourcePane?: HTMLElement | null
       announce();
     } else {
       // Back onto the pane's own box, then into the layout there.
-      play(body, FULL, box(homeOf(slot(body))), LEAVE_MS, dropBack);
+      const target = box(homeOf(slot(body)));
+      if (_releaseFrame) {
+        cancelAnimationFrame(_releaseFrame);
+        _releaseFrame = 0;
+      }
+      setCanvasAnimating(true);
+      play(body, FULL, target, LEAVE_MS, dropBack);
     }
   }
   _subs.forEach((fn) => fn());

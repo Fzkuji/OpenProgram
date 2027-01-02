@@ -61,6 +61,11 @@
 <tr><th scope="row">A remote address</th><td>Never started</td></tr>
 </tbody>
 </table>
+<h2>Use a paired computer's GPU models</h2>
+<p>When one computer runs a local GPU server (Ollama, LM Studio, vLLM, llama.cpp, MLX, or a custom local server), pair the two computers in <strong>Settings → Devices</strong>.</p>
+<p>Click <strong>Use its models</strong> in that computer's menu, or pick it under <strong>Paired computers</strong> in <strong>Add provider</strong>. Files and tools stay on this computer while inference runs on the paired computer's GPU.</p>
+<p>LAN routes are preferred over Tailscale HTTPS with automatic failover. In the chat model selector, remote and local models merge under their canonical provider and model name, with a third-level menu for choosing local keys or paired computers (and their keys) whenever multiple routes exist.</p>
+<p>In the remote provider's settings, you can also pick the <strong>Models</strong> scope: <strong>Local only</strong>, <strong>Smart</strong> (all local models plus non-duplicate cloud models), or <strong>All</strong>.</p>
 <h2>Local embeddings for memory recall</h2>
 <p>Semantic memory recall defaults to the built-in local ONNX Runtime encoder. To use a local embeddings server instead (for example Ollama <code translate="no">nomic-embed-text</code> or <code translate="no">bge-m3</code>), set <code translate="no">memory.retrieval.embedding_model</code> in <code translate="no">~/.openprogram/config.json</code> to <code translate="no">"ollama/nomic-embed-text"</code> or <code translate="no">"http://127.0.0.1:11434/v1#nomic-embed-text"</code> (or set both <code translate="no">memory.retrieval.embedding_base_url</code> and <code translate="no">memory.retrieval.embedding_model</code>).</p>
 <p>Local models use OpenAI Chat Completions (or Anthropic Messages for custom Anthropic-compatible endpoints), sharing the same streaming, cancellation, thinking, vision and tool-call pipeline as cloud providers. Enablement, capabilities and limits persist in the standard configuration.</p>

@@ -1,14 +1,14 @@
 <title>插件运行时</title>
 <meta name="description" content="已启用插件的内容如何挂载到 worker 中，又如何完整撤回。">
 <h1>插件运行时</h1>
-<p>插件是一份清单，列出技能、命令、智能体、钩子、MCP 服务端和 provider 目录。宿主通过一个 <code translate="no">ProgramContext</code> 挂载它们；不导入任何插件代码，也没有插件专用注册表。清单形式、来源、信任：<a href="skills-and-plugins.zh.html">技能和插件</a>。模型：<a href="../../function/program-model.zh.html#4-plugins">Program Model</a>。</p>
+<p>插件是一份清单，列出技能、命令、智能体、钩子、MCP 服务端、语言服务器、输出风格和 provider 目录。宿主通过一个 <code translate="no">ProgramContext</code> 挂载它们；不导入任何插件代码，也没有插件专用注册表。清单形式、来源、信任：<a href="skills-and-plugins.zh.html">技能和插件</a>。模型：<a href="../../function/program-model.zh.html#4-plugins">Program Model</a>。</p>
 
 <h2 id="lifecycle">生命周期</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">rescan</code></th><td>构建 <code translate="no">Plugin</code> 记录，代码拒绝作为错误。同根目录的已加载插件保留；根目录变化则先停用。启用集合：<code translate="no">~/.openprogram/plugins-enabled.json</code></td></tr>
-<tr><th scope="row"><code translate="no">load_plugin</code> 检查</th><td>无代码、信任、兼容性、<code translate="no">requires</code>（依赖先加载）</td></tr>
+<tr><th scope="row"><code translate="no">load_plugin</code> 检查</th><td>无代码、固定记录和信任文件可读、固定记录、信任、兼容性、<code translate="no">requires</code>（依赖先加载）</td></tr>
 <tr><th scope="row">激活</th><td><code translate="no">ProgramContext(name, root, options)</code>，所有者 <code translate="no">plugin:&lt;name&gt;</code>；清单键变成 effect。任何异常：<code translate="no">ctx.dispose()</code>，错误留在插件上</td></tr>
 <tr><th scope="row">加载后</th><td>发出 <code translate="no">plugin.enable</code>，广播 <code translate="no">plugins:changed</code></td></tr>
 <tr><th scope="row"><code translate="no">unload_plugin</code></th><td>发出 <code translate="no">plugin.disable</code>，然后 <code translate="no">ctx.dispose()</code></td></tr>
@@ -34,6 +34,8 @@
 <tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">ctx.command(name, prompt, description)</code></td><td><code translate="no">contrib["_commands"]</code>，由命令注册表适配器读取</td><td>随贡献清空</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td><code translate="no">ctx.gate</code>、<code translate="no">ctx.on</code>，配 shell 关卡或通知器</td><td><code translate="no">EventBus.subscribe_gate</code>、<code translate="no">subscribe</code></td><td>订阅的 disposer</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td><code translate="no">ctx.mcp_server(name, config)</code></td><td>在宿主循环上 <code translate="no">add_server</code> 为 <code translate="no">&lt;plugin&gt;_&lt;name&gt;</code>；不写入 <code translate="no">mcp_servers.json</code></td><td><code translate="no">remove_server</code></td></tr>
+<tr><th scope="row"><code translate="no">lspServers</code></th><td><code translate="no">ctx.lsp_server(language, config)</code></td><td><code translate="no">host/lsp</code> 的服务器配置</td><td>注销该配置</td></tr>
+<tr><th scope="row"><code translate="no">outputStyles</code></th><td><code translate="no">ctx.output_style(name, text)</code></td><td><code translate="no">state/output_style.py</code> 的插件风格</td><td>注销该风格</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td><code translate="no">ctx.provider_root(dir)</code></td><td><code translate="no">models/providers/catalog/plugin_directories.py</code>，<code translate="no">provider.json</code> 查找路径。内置目录重名时胜出</td><td>移除根目录</td></tr>
 <tr><th scope="row"><code translate="no">agents</code></th><td>缺失时 <code translate="no">manager.create</code> 为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code></td><td>Agent 注册表</td><td>无：删除智能体会删除其会话</td></tr>
 </tbody>
@@ -60,8 +62,8 @@
 <tr><th scope="row">替换</th><td><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 是插件目录；<code translate="no">matcher</code> 是匹配事件 <code translate="no">tool</code> 的正则</td></tr>
 <tr><th scope="row">执行（<code translate="no">runtime/events/shell_hooks.py</code>）</th><td>事件以 JSON 传入 stdin。关卡事件上退出码 2 表示拒绝，stderr 为原因；其他退出码放行。到时限时结束 shell，在 Windows 上结束整个进程树。环境变量去掉凭据。<code translate="no">verified</code> 有操作系统沙箱时在沙箱里运行，否则在主机 shell 里运行；<code translate="no">community</code> 只在沙箱里运行</td></tr>
 <tr><th scope="row">没有沙箱时的 <code translate="no">community</code></th><td>在 Windows 上，除非 <code translate="no">sandbox.unavailable_policy</code> 是 <code translate="no">refuse</code>，<code translate="no">hooks.mount</code> 不挂载这个钩子，已加载插件的 <code translate="no">error</code> 说明原因。其他系统上照常挂载，关卡钩子拒绝</td></tr>
-<tr><th scope="row">其他类型（<code translate="no">runtime/events/hook_handlers.py</code>）</th><td><code translate="no">type: "http"</code> 把事件发到 <code translate="no">url</code>，回复 block 或 403 即拒绝。<code translate="no">type: "prompt"</code> 在关卡事件上让后台模型回答 <code translate="no">{ok, reason}</code>。两者出错都放行，与 Claude Code 一致</td></tr>
-<tr><th scope="row">跳过</th><td>未知事件、非 command 钩子类型、transform 事件</td></tr>
+<tr><th scope="row">其他类型（<code translate="no">runtime/events/hook_handlers.py</code>）</th><td><code translate="no">type: "http"</code> 把事件发到 <code translate="no">url</code>，回复 block 或 403 即拒绝。<code translate="no">type: "prompt"</code> 在关卡事件上让后台模型回答 <code translate="no">{ok, reason}</code>。<code translate="no">type: "agent"</code> 由只读子 Agent 回答。出错时都放行，与 Claude Code 一致，除非该项写了 <code translate="no">fail_closed</code></td></tr>
+<tr><th scope="row">跳过</th><td>未知事件、未知钩子类型、transform 事件、notify 事件上的 <code translate="no">prompt</code></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -86,4 +88,4 @@
 </table>
 
 <h2 id="status">实现状态</h2>
-<p>已按上述实现，除了：清单未列出时自动发现 Claude Code 默认目录（<code translate="no">commands/</code>、<code translate="no">agents/</code>、<code translate="no">skills/</code>、<code translate="no">hooks/hooks.json</code>）；Claude Code 的 <code translate="no">prompt</code> 钩子类型；<code translate="no">lspServers</code> 和 <code translate="no">outputStyles</code>，解析后忽略。</p>
+<p>已按上述实现。</p>

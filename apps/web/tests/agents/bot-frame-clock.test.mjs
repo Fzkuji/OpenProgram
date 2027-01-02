@@ -1,6 +1,8 @@
 // The frame loop of live characters (components/avatar/bot/frame-clock.ts):
-// it draws a small character thirty times a second and asks for no other
-// frame, so an idle chat with the composer in view lets the page rest.
+// it uncaps open-bot-avatar's artificial 30 FPS small-character throttle to
+// native display refresh rate (60/120/240/360 Hz+), sleeps on a single timer
+// for explicit longer waits (>= 50 ms), stops when still/offscreen/hidden, and
+// pauses during rail/canvas motion transitions.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -65,11 +67,11 @@ registerHooks({
 });
 const { window, document } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { window, document, getComputedStyle: () => ({ position: "static" }) });
-const { requestFrame, setPointer, subscribeFrames } = await import(clockFile.href);
+const { requestFrame, setFramesPaused, setPointer, subscribeFrames } = await import(clockFile.href);
 const { mountAvatar, subscribeFrames: mounted } = await import("open-bot-avatar/dom");
 const { getExample } = await import("open-bot-avatar");
 
-/** What the renderer answers for a small character: again in a thirtieth, less a little slack. */
+/** What the renderer answers for a small character: artificial 30 FPS cap. */
 const small = 1 / 30 - 0.004;
 
 beforeEach(() => display.reset(120));
@@ -78,28 +80,28 @@ test("the renderer runs this loop", () => {
   assert.equal(mounted, subscribeFrames);
 });
 
-for (const hz of [60, 120]) {
-  test(`a waiting character costs one frame a drawing on a ${hz} Hz display`, () => {
+for (const hz of [60, 120, 240, 360]) {
+  test(`an artificially 30 FPS capped character is uncapped to native ${hz} Hz rAF`, () => {
     display.reset(hz);
     let drawings = 0;
     const stop = subscribeFrames({ draw: () => { drawings += 1; return small; } });
-    display.run(10_000);
+    display.run(1000);
     stop();
-    assert.ok(drawings >= 295 && drawings <= 301, `${drawings} drawings in 10 s`);
+    assert.ok(drawings >= hz - 2 && drawings <= hz + 2, `${drawings} drawings in 1 s at ${hz} Hz`);
     assert.equal(display.frames, drawings);
     assert.equal(display.waiting.size, 0, "nothing is left behind");
   });
 }
 
 for (const hz of [60, 120]) {
-  test(`on a page at rest, whose frames carry the refresh before, it still costs one, at ${hz} Hz`, () => {
+  test(`on a page at rest, explicit longer waits still cost one frame per drawing at ${hz} Hz`, () => {
     display.reset(hz);
     display.atRest = true;
     const times = [];
-    const stop = subscribeFrames({ draw: (time) => { times.push(time); return small; } });
+    const stop = subscribeFrames({ draw: (time) => { times.push(time); return 0.5; } });
     display.run(10_000);
     stop();
-    assert.ok(times.length >= 295 && times.length <= 301, `${times.length} drawings in 10 s`);
+    assert.ok(times.length >= 19 && times.length <= 21, `${times.length} drawings in 10 s`);
     assert.equal(display.frames, times.length);
     assert.ok(times.every((time, index) => !index || time > times[index - 1]), "its time only goes forward");
   });
@@ -115,30 +117,64 @@ test("a first frame from before the loop was loaded starts the character", () =>
   const stop = subscribeFrames({ draw: () => { drawings += 1; return small; } });
   display.run(1000);
   stop();
-  assert.ok(drawings >= 29, `${drawings} drawings in 1 s`);
+  assert.ok(drawings >= 119, `${drawings} drawings in 1 s at 120 Hz`);
 });
 
-test("a mounted live character, at 120 Hz, asks for thirty frames a second", () => {
-  const host = document.createElement("span");
-  Object.defineProperty(host, "clientWidth", { value: 20 });
-  document.body.append(host);
-  const avatar = mountAvatar(host, { definition: getExample("mug"), label: "", reducedMotion: false });
-  display.run(10_000);
-  assert.ok(display.frames >= 295 && display.frames <= 305, `${display.frames} frames in 10 s`);
-  assert.match(host.innerHTML, /data-avatar-scene/);
-  avatar.destroy();
-  assert.equal(display.waiting.size, 0);
+test("a mounted live character runs uncapped at full 120 Hz and 240 Hz display refresh rates", () => {
+  for (const hz of [120, 240]) {
+    display.reset(hz);
+    const host = document.createElement("span");
+    Object.defineProperty(host, "clientWidth", { value: 20 });
+    document.body.append(host);
+    const avatar = mountAvatar(host, { definition: getExample("mug"), label: "", reducedMotion: false });
+    display.run(1000);
+    assert.ok(display.frames >= hz - 2 && display.frames <= hz + 2, `${display.frames} frames in 1 s at ${hz} Hz`);
+    assert.match(host.innerHTML, /data-avatar-scene/);
+    avatar.destroy();
+    host.remove();
+    assert.equal(display.waiting.size, 0);
+  }
 });
 
-test("characters that wait for different times are each drawn on time", () => {
+test("characters mixing uncapped rAF and explicit longer waits are each drawn on time", () => {
   const drawn = { quick: 0, slow: 0 };
   const stops = [
     subscribeFrames({ draw: () => { drawn.quick += 1; return small; } }),
     subscribeFrames({ draw: () => { drawn.slow += 1; return 0.5; } }),
   ];
-  display.run(10_000);
+  display.run(2000);
   for (const stop of stops) stop();
-  assert.ok(drawn.quick >= 295 && drawn.slow >= 19 && drawn.slow <= 21, JSON.stringify(drawn));
+  assert.ok(drawn.quick >= 238 && drawn.slow >= 4 && drawn.slow <= 6, JSON.stringify(drawn));
+});
+
+test("scoped pause tokens pause the avatar loop cleanly and resume on release", () => {
+  const railToken = Symbol("bot-clock-rail-motion");
+  const canvasToken = Symbol("bot-clock-canvas-motion");
+  let drawings = 0;
+  const stop = subscribeFrames({ draw: () => { drawings += 1; return small; } });
+  try {
+    display.run(100);
+    const beforePause = drawings;
+    assert.ok(beforePause >= 10, `expected uncapped drawings before pause, got ${beforePause}`);
+
+    setFramesPaused(railToken, true);
+    display.run(300);
+    assert.equal(drawings, beforePause, "must not draw avatar frames while paused");
+    assert.equal(display.waiting.size, 0, "no pending rAF/timer while paused");
+
+    setFramesPaused(canvasToken, true);
+    setFramesPaused(railToken, false);
+    display.run(200);
+    assert.equal(drawings, beforePause, "stays paused while another token remains active");
+
+    setFramesPaused(canvasToken, false);
+    display.run(100);
+    assert.ok(drawings > beforePause, "resumes drawing once all pause tokens release");
+  } finally {
+    setFramesPaused(railToken, false);
+    setFramesPaused(canvasToken, false);
+    stop();
+  }
 });
 
 test("a character that asks for every frame gets every frame", () => {

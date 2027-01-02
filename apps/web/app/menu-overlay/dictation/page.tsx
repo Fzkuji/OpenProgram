@@ -48,7 +48,7 @@ function DictationBox({ run }: { run: DictationRun }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const rewriting = run.mode === "rewrite";
   const voice = useVoiceInput({
-    textareaRef: fieldRef, input, setInput, wrapperRef: boxRef, owner: String(run.id), mayDownload: false,
+    textareaRef: fieldRef, input, setInput, wrapperRef: boxRef, owner: String(run.id), mayDownload: false, mayAsk: false,
   });
   const { start, stop, finishAndSend, state, sendReady } = voice;
 

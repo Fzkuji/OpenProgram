@@ -309,12 +309,21 @@ extension TelegramServer {
         guard let home = self.catalogue.home(of: named.row) else {
             return nil
         }
+        let draftChoices = self.catalogue.takeDraftChoices(for: named.row, on: home.world.computer.id)
         var agent: TelegramWorld.Agent?
         if case let .agent(of) = named {
             // Its id is the computer's own.
             agent = home.world.agent(user: of.user)
+        } else if let picked = draftChoices.last(where: { if case .agent = $0 { return true }; return false }),
+                  case let .agent(agentId) = picked {
+            agent = home.world.agent(agentId)
         }
-        return home.world.create(in: home.project, title: title, agent: agent, untitled: untitled, message: message)
+        let chat = home.world.create(in: home.project, title: title, agent: agent, untitled: untitled, message: message)
+        if !draftChoices.isEmpty {
+            home.world.restore(draftChoices, in: chat)
+            home.world.keepBegun(chat)
+        }
+        return chat
     }
 
     private func ackAndDiscardTransient(text: String, chat: TelegramWorld.Chat, named: TelegramCatalogue.Named, randoms: [Int64], after openings: [Api.Update], reply: @escaping Reply) {

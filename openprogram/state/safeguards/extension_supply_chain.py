@@ -14,6 +14,7 @@ import time
 from typing import Any, Iterable, Iterator
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.paths import get_state_dir
 
@@ -128,8 +129,15 @@ class ExtensionPin:
         return asdict(self)
 
 
+class PinsUnreadable(OSError):
+    """``extension-pins.json`` is there and cannot be read: what it pins and what it holds back is
+    not known, which is not the same as nothing. Nothing is written over it either."""
+
+
 class ExtensionSupplyChainStore:
-    """Thread-safe persistent SHA-256 pin store for plugins and skills (``extension-pins.json``)."""
+    """Thread-safe persistent SHA-256 pin store for plugins and skills (``extension-pins.json``).
+
+    Every method that needs the pins raises :class:`PinsUnreadable` when the file cannot be read."""
 
     def __init__(self, path: Path | None = None) -> None:
         self._lock = threading.RLock()
@@ -153,7 +161,7 @@ class ExtensionSupplyChainStore:
         with self._lock, advisory_lock(self.path.with_name(f"{self.path.name}.lock")):
             yield
 
-    def _load_locked(self, *, to_change: bool = False) -> dict[str, dict[str, Any]]:
+    def _load_locked(self) -> dict[str, dict[str, Any]]:
         try:
             found = self.path.stat()
             seen = (found.st_ino, found.st_mtime_ns, found.st_size)
@@ -161,17 +169,28 @@ class ExtensionSupplyChainStore:
                 return dict(self._read[1])
             data = json.loads(self.path.read_text(encoding="utf-8"))
             pins = data.get("pins") if isinstance(data, dict) else None
-            if isinstance(pins, dict):
-                rows = {str(k): dict(v) for k, v in pins.items() if isinstance(v, dict)}
-                self._read = (seen, rows)
-                return dict(rows)
+            if not isinstance(pins, dict) or not all(isinstance(row, dict) for row in pins.values()):
+                raise ValueError("it holds no pins")
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
-            if to_change and isinstance(exc, OSError):
-                raise  # writing now would drop every pin that could not be read
-            _log.warning("extension pin store unreadable at %s; treating as empty", self.path, exc_info=True)
-        return {}
+            raise PinsUnreadable(Both(
+                f"{self.path} cannot be read, so no pinned skill or plugin can be checked: {exc}. Restore the file "
+                "from a backup, or delete it to begin without pins",
+                f"无法读取 {self.path}，因此不能核对已固定的技能和插件：{exc}。请从备份恢复该文件，或将其删除以重新开始",
+            )) from exc
+        rows = {str(k): dict(v) for k, v in pins.items()}
+        self._read = (seen, rows)
+        return dict(rows)
+
+    def problem(self) -> str:
+        """Why the pins cannot be read, ``""`` when they can."""
+        try:
+            with self._lock:
+                self._load_locked()
+        except PinsUnreadable as exc:
+            return Both.of(exc)
+        return ""
 
     def _save_locked(self, pins: dict[str, dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -233,7 +252,7 @@ class ExtensionSupplyChainStore:
             held=tuple(held),
         )
         with self._changing():
-            pins = self._load_locked(to_change=True)
+            pins = self._load_locked()
             pins[ckey] = pin.to_dict()
             self._save_locked(pins)
         return pin
@@ -241,7 +260,7 @@ class ExtensionSupplyChainStore:
     def remove_pin(self, kind: str, key: str) -> bool:
         ckey = self._compound_key(kind, key)
         with self._changing():
-            pins = self._load_locked(to_change=True)
+            pins = self._load_locked()
             if ckey not in pins:
                 return False
             pins.pop(ckey, None)
@@ -301,6 +320,7 @@ def reset_extension_supply_chain_store() -> None:
 __all__ = [
     "ExtensionPin",
     "ExtensionSupplyChainStore",
+    "PinsUnreadable",
     "compute_directory_sha256",
     "compute_file_sha256",
     "get_extension_supply_chain_store",

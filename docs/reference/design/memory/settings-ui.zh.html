@@ -22,6 +22,7 @@
 <tr><th scope="row">自动写入</th><td><code translate="no">memory.writer.enabled</code></td><td><strong>开</strong></td></tr>
 <tr><th scope="row">写入时机</th><td><code translate="no">memory.writer.trigger</code></td><td><strong>auto</strong>、compaction、tokens</td></tr>
 <tr><th scope="row">写入频率</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K、<strong>16K</strong>、32K</td></tr>
+<tr><th scope="row">自动写入轮次阈值</th><td><code translate="no">memory.writer.trigger_turns</code></td><td>6、<strong>12</strong>、24、48 条消息，0（关闭）。仅在写入时机为 auto 时可用。</td></tr>
 <tr><th scope="row">闲置延迟</th><td><code translate="no">memory.writer.idle_minutes</code></td><td>5、10、<strong>20</strong>、60、120 分钟</td></tr>
 <tr><th scope="row">写入导入的对话</th><td><code translate="no">memory.writer.imported_sessions</code></td><td><strong>关</strong></td></tr>
 <tr><th scope="row">每日整理上限</th><td><code translate="no">memory.organize.daily_tokens</code></td><td>10 万、<strong>30 万</strong>、100 万、300 万、0（不设上限）</td></tr>

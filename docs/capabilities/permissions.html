@@ -24,7 +24,7 @@
 <tr><th scope="row">Auto after suspicious content</th><td>Active only when taint tracking is enabled: fetches are reviewed (or asked under rules); outbound uploads and send-on-behalf tools ask.</td></tr>
 <tr><th scope="row">Bypass after suspicious content</th><td>Nothing asks. When a taint policy enables <code translate="no">enforce_in_bypass</code>, secret egress is still refused.</td></tr>
 <tr><th scope="row">Outside agents (Claude Code, Codex, ACP)</th><td>Auto matches OpenProgram's rules; unnamed commands or files ask only when a deny or ask rule applies. Bypass asks only for your rules. Mid-turn mode changes apply on the next request, and Bypass clears waiting cards.</td></tr>
-<tr><th scope="row">Manual</th><td>App access is asked on first touch and can be allowed for the conversation.</td></tr>
+<tr><th scope="row">Manual</th><td>Calls that change something are asked. Operating an application of this computer is asked on first touch only with <strong>Allow operating any application</strong> off; it is on by default.</td></tr>
 <tr><th scope="row">Plan</th><td>Changing tools are also hidden from the model; allow and ask rules do not reach them. Approving <code translate="no">exit_plan_mode</code> returns to the mode selected before.</td></tr>
 <tr><th scope="row">Accept edits</th><td>Older mode. A conversation stored with it keeps it, shown as a fifth row only while current.</td></tr>
 </tbody></table>
@@ -32,8 +32,9 @@
 <ol>
 <li><strong>Who is speaking.</strong> Anyone but the owner is <a href="#what-identity-limits">limited</a>, whatever the mode. Never fires for you.</li>
 <li><strong>Read-only references.</strong> A write into a <a href="references.html">reference</a> you did not mark writable is refused, whatever the mode.</li>
-<li><strong>Taint firewall and MCP pinning (opt-in).</strong> Both are off by default unless configured.</li>
-<li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow. When a Program is run with the <code translate="no">program</code> tool, a rule can name either of them.</li>
+<li><strong>Taint firewall and MCP pinning (opt-in).</strong> Off unless configured.</li>
+<li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow. When a Program is run with the <code translate="no">program</code> tool, a rule can name either.</li>
+<li><strong>Hooks.</strong> A <a href="hooks.html"><code translate="no">tool.before</code> hook</a> can refuse or ask in every mode; its <code translate="no">allow</code> overrides no deny or ask rule.</li>
 <li><strong>The mode.</strong></li>
 </ol>
 <p class="note">A call that would ask with no one to answer (a schedule, a sub-agent, an always-on turn) is refused, and the refusal says how to allow it.</p>
@@ -45,6 +46,7 @@
 <tr><th scope="row">Chat-only access in a group</th><td>Replies and memory; no commands, files or screen. <a href="../integrations/channels.html#group-chats">Group chats</a></td></tr>
 <tr><th scope="row">Not listed for a group</th><td>No reaction at all</td></tr>
 <tr><th scope="row">External MCP client</th><td>Only the tools the MCP server exposes</td></tr>
+<tr><th scope="row">Agent that signed in over OAuth and sends messages over A2A</th><td>Replies and memory; no commands, files or screen, also when you approved the sign-in. It cannot answer what a task you started asks. An A2A request with your own token or from a paired device counts as you.</td></tr>
 <tr><th scope="row">Work someone else started</th><td>No commands, no worktree changes, no writes outside its working directories. Page scripts run only in work you started.</td></tr>
 </tbody></table>
 <h2 id="approvals-and-questions">Approvals and questions</h2>
@@ -97,7 +99,7 @@
 <tbody>
 <tr><th scope="row">Sub-agent of an authenticated owner Agent</th><td>Inherits the parent's effective mode and explicit rules at creation, so Manual means Manual all the way down. Keeps its own identity and non-interactive restrictions; explicit ask rules still stop operations needing an approver. Later changes do not rewrite admitted sub-agents.</td></tr>
 <tr><th scope="row">Owner work with no parent turn</th><td>Default mode</td></tr>
-<tr><th scope="row">Scheduled task</th><td>Its conversation's mode and Sandbox setting, read when it fires. A call that would ask is refused, so a task that must act alone needs Bypass permissions or allow rules.</td></tr>
+<tr><th scope="row">Scheduled task</th><td>The mode and Sandbox setting of the task's own branch, read when it fires. The first run copies them from the branch selected in its conversation; a command task always uses that branch's Sandbox. A call that would ask is refused, so a task that must act alone needs Bypass permissions or allow rules.</td></tr>
 <tr><th scope="row">Bound chat contact, or a group member with full access</th><td>The chat session's own mode and rules; approvals arrive in the chat, answered with <code translate="no">/answer</code>. <a href="../integrations/channels.html">Chat channels</a></td></tr>
 </tbody></table>
 <h2 id="manage-project-rules-in-history">Global and project rules</h2>

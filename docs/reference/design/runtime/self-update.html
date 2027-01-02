@@ -188,7 +188,7 @@ versions/&lt;id&gt;/
 <tr><th scope="row"><code translate="no">refs/heads/op/wt/&lt;task&gt;</code></th><td>Each task; the namespace Sandbox makes writable</td></tr>
 <tr><th scope="row"><code translate="no">refs/openprogram/version/&lt;id&gt;</code></th><td>Pins each retained version's commit</td></tr>
 <tr><th scope="row"><code translate="no">refs/openprogram/undone/&lt;update&gt;</code></th><td>Previous tip after an undo</td></tr>
-<tr><th scope="row">Durability</th><td><code translate="no">repo/</code> is the only home of the owner's commits: <code translate="no">core.fsync=committed,loose-object</code>, a bundle after each successful switch, <code translate="no">runtime/repo-backups</code> in <code translate="no">operations/backup.py</code> <code translate="no">INCLUDED</code>.</td></tr>
+<tr><th scope="row">Durability</th><td><code translate="no">repo/</code> is the only home of the owner's commits: <code translate="no">core.fsync=committed,loose-object</code> and a bundle in <code translate="no">repo-backups/</code> after each successful switch. A <a href="../../../server/backup.html">backup</a> holds neither: <code translate="no">runtime/</code> is left out.</td></tr>
 </tbody>
 </table>
 </details>

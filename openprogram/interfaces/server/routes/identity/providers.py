@@ -261,6 +261,27 @@ def register(app):
         )
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
+    @app.post("/api/providers/remote-machine")
+    def api_connect_remote_machine(body: Any = Body(default=None), request: Request = None):
+        """One-click connect a paired OpenProgram computer as a model provider."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
+        error = check_request_body(
+            body, allowed={"machine_id", "model_scope"}, required={"machine_id"}
+        )
+        if error is not None:
+            return JSONResponse(content={"error": error}, status_code=400)
+        machine_id = body.get("machine_id")
+        scope = body.get("model_scope")
+        if not isinstance(machine_id, str) or (scope is not None and not isinstance(scope, str)):
+            return JSONResponse(content={"error": "invalid remote machine body"}, status_code=400)
+        from openprogram.models.gateway import remote_openprogram
+        res = remote_openprogram.connect_paired_machine(machine_id, scope=scope)
+        if res.get("ok"):
+            _broadcast_settings_changed()
+        return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
+
     @app.delete("/api/providers/custom/{name}")
     def api_delete_custom_provider(name: str, request: Request = None):
         """Delete a custom provider (refuses non-custom). Leaves any stored

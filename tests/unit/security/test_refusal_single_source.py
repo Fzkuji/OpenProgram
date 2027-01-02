@@ -54,6 +54,8 @@ ALLOWED: dict[tuple[str, str], str] = {
         "a page command the browser rejected, relayed to its caller",
     ("openprogram/extensions/plugins/loader.py", "raise PermissionError(p.error)"):
         "plugin load state recorded on the plugin; refuses no tool call",
+    ("openprogram/extensions/plugins/loader.py", "raise PermissionError(problem)"):
+        "an unreadable pin or trust file, recorded on the plugin as it loads; refuses no tool call",
     ("openprogram/extensions/plugins/loader.py", "raise PermissionError(pin_reason)"):
         "a pinned plugin whose files changed, recorded on the plugin as it loads; refuses no tool call",
 }

@@ -2,11 +2,11 @@
 
 import type { Transition, Variants } from "framer-motion";
 import { motion, useAnimation } from "framer-motion";
-import { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
+import { forwardRef, memo, useCallback, useImperativeHandle, useRef } from "react";
 
 import { cn } from "@/lib/utils";
 
-import type { AnimatedNavIconHandle, AnimatedNavIconProps } from "../_shared";
+import { useWaapiIcon, WaapiIconBox, type AnimatedNavIconHandle, type AnimatedNavIconProps } from "../_shared";
 
 // ─── sparkles (Memory → Core tab; pqoqubbw has no `star`) ────────────
 const SPARKLE_VARIANTS: Variants = {
@@ -847,94 +847,44 @@ export const FoldersIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProp
 FoldersIcon.displayName = "FoldersIcon";
 
 // ─── box (program icon choice — the default 'package') ─────────
-const BOX_PATH_VARIANTS: Variants = {
-  normal: {
-    opacity: 1,
-    pathLength: 1,
-    transition: {
-      duration: 0.3,
-      opacity: { duration: 0.1 },
-    },
-  },
-  animate: {
-    opacity: [0, 1],
-    pathLength: [0, 1],
-    transition: {
-      duration: 0.4,
-      opacity: { duration: 0.1 },
-    },
-  },
-};
+// Matches upstream `pathLength: [0, 1]` (400ms, 100ms opacity fade-in) via
+// standard SVG `pathLength={1}` + WAAPI `strokeDashoffset` (1 -> 0).
+const BOX_WAAPI_KEYFRAMES: Keyframe[] = [
+  { opacity: 0, strokeDashoffset: 1, offset: 0 },
+  { opacity: 1, strokeDashoffset: 0.75, offset: 0.25 },
+  { opacity: 1, strokeDashoffset: 0, offset: 1 },
+];
+const BOX_WAAPI_OPTIONS: KeyframeAnimationOptions = { duration: 400, easing: "ease-out" };
 
-export const BoxIcon = forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
-  ({ onMouseEnter, onMouseLeave, className, size = 28, ...props }, ref) => {
-    const controls = useAnimation();
-    const isControlledRef = useRef(false);
-
-    useImperativeHandle(ref, () => {
-      isControlledRef.current = true;
-      return {
-        startAnimation: () => controls.start("animate"),
-        stopAnimation: () => controls.start("normal"),
-      };
+export const BoxIcon = memo(forwardRef<AnimatedNavIconHandle, AnimatedNavIconProps>(
+  ({ onMouseEnter, onMouseLeave, ...props }, ref) => {
+    const p1Ref = useRef<SVGPathElement>(null);
+    const p2Ref = useRef<SVGPathElement>(null);
+    const p3Ref = useRef<SVGPathElement>(null);
+    const { handleMouseEnter, handleMouseLeave } = useWaapiIcon({
+      ref,
+      onMouseEnter,
+      onMouseLeave,
+      enterTracks: () => [p1Ref, p2Ref, p3Ref].map((r) => ({
+        el: r.current,
+        keyframes: BOX_WAAPI_KEYFRAMES,
+        options: BOX_WAAPI_OPTIONS,
+        strokeDasharray: "1 1",
+      })),
     });
-
-    const handleMouseEnter = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseEnter?.(e);
-        else controls.start("animate");
-      },
-      [controls, onMouseEnter],
-    );
-    const handleMouseLeave = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        if (isControlledRef.current) onMouseLeave?.(e);
-        else controls.start("normal");
-      },
-      [controls, onMouseLeave],
-    );
-
     return (
-      <div
-        className={cn("inline-flex", className)}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        {...props}
-      >
-        <svg
-          fill="none"
-          height={size}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          viewBox="0 0 24 24"
-          width={size}
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <motion.path
-            animate={controls}
-            d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
-            initial="normal"
-            variants={BOX_PATH_VARIANTS}
-          />
-          <motion.path
-            animate={controls}
-            d="m3.3 7 8.7 5 8.7-5"
-            initial="normal"
-            variants={BOX_PATH_VARIANTS}
-          />
-          <motion.path
-            animate={controls}
-            d="M12 22V12"
-            initial="normal"
-            variants={BOX_PATH_VARIANTS}
-          />
-        </svg>
-      </div>
+      <WaapiIconBox {...props} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
+        <path
+          ref={p1Ref}
+          pathLength={1}
+          d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+        />
+        <path ref={p2Ref} pathLength={1} d="m3.3 7 8.7 5 8.7-5" />
+        <path ref={p3Ref} pathLength={1} d="M12 22V12" />
+      </WaapiIconBox>
     );
   },
-);
+));
 BoxIcon.displayName = "BoxIcon";
 
 // ─── bot (program icon choice) ─────────────────────────────────

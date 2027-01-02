@@ -35,9 +35,9 @@ def test_an_agent_that_offers_it_deletes_its_session(acp):  # noqa: F811
 
 def test_an_agent_without_a_way_keeps_its_copy_and_says_so(acp):  # noqa: F811
     acp.script(capabilities={"loadSession": True})
-    assert session_removal.keeps_copy("grok-harness"), "not known before one of its servers started"
-    assert session_removal.remove("grok-harness", "g-1") is True
-    assert acp.log("session/delete") == [] and session_removal.keeps_copy("grok-harness")
+    assert session_removal.keeps_copy("goose-harness"), "not known before one of its servers started"
+    assert session_removal.remove("goose-harness", "g-1") is True
+    assert acp.log("session/delete") == [] and session_removal.keeps_copy("goose-harness")
     acp.script(capabilities={"sessionCapabilities": {"delete": {}}})
     from openprogram.runtime.harnesses.acp import agents, client
     client.start_acp_server(agents.find("grok")).kill()
@@ -49,6 +49,7 @@ def test_an_agent_without_a_way_keeps_its_copy_and_says_so(acp):  # noqa: F811
     ("opencode-harness", ["session", "delete", "x-1"]),
     ("gemini-cli-harness", ["--delete-session", "x-1"]),
     ("hermes-harness", ["sessions", "delete", "x-1", "--yes"]),
+    ("grok-harness", ["sessions", "delete", "x-1"]),
 ])
 def test_the_agents_own_command_removes_it(tmp_path, monkeypatch, cache, harness, expected):
     script = tmp_path / "record.py"

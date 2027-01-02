@@ -100,7 +100,9 @@ type Summary = {
 /** A name for each source: the rows' own, and the chart's series'. */
 function sourceNames(summary: Summary | undefined, text: Text): Record<string, string> {
   const named = [...Object.entries(summary?.kind_names ?? {}), ...(summary?.by_kind ?? []).map((r) => [r.kind, r.name] as const)];
-  return Object.fromEntries(named.flatMap(([kind, name]) => (name ? [[kind, text(name.en, name.zh)]] : [])));
+  const map = Object.fromEntries(named.flatMap(([kind, name]) => (name ? [[kind, text(name.en, name.zh)]] : [])));
+  if (!map.unknown) map.unknown = text("Unknown", "未知");
+  return map;
 }
 
 type GroupedTrendResp = {
@@ -115,7 +117,8 @@ type GroupedTrendResp = {
 
 const PALETTE = [
   "#e8537a", "#3b82f6", "#22c55e", "#f59e0b", "#a855f7",
-  "#06b6d4", "#ef4444", "#84cc16", "#ec4899", "#14b8a6",
+  "#06b6d4", "#f97316", "#84cc16", "#6366f1", "#14b8a6",
+  "#eab308", "#ec4899", "#0ea5e9", "#8b5cf6",
 ];
 
 export function catColor(idx: number): string {

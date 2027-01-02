@@ -172,7 +172,7 @@
 <tbody>
 <tr><th scope="row">Deleting messages, turn-file history actions</th><td>Every branch whose line holds the node; a common ancestor touches every branch below it</td></tr>
 <tr><th scope="row">Agent switch</th><td>Its own branch</td></tr>
-<tr><th scope="row">Scheduled run</th><td>Its own branch. The run is skipped while a recorded operation has that branch, and waits while another turn has it</td></tr>
+<tr><th scope="row">Scheduled run</th><td>Its own branch. The run is skipped while a recorded operation has that branch, or when that record cannot be read, and waits while another turn has it</td></tr>
 <tr><th scope="row">Commands, skills, Agent invocations</th><td>The branch the message names. Only <code translate="no">/clear</code>, <code translate="no">/rename</code> and starting a Goal change the whole conversation and stay with the selected branch</td></tr>
 </tbody>
 </table>

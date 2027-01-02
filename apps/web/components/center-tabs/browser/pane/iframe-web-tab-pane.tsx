@@ -12,6 +12,7 @@ import { useBrowserResourceStore } from "@/lib/chat/resources/session-resources"
 import styles from "../browser.module.css";
 import { webToolbarButton } from "../toolbar/toolbar-button";
 import { BookmarksLibraryButton, BrowserMenu } from "../toolbar/browser-controls";
+import { showBookmarksBar, subscribeBrowserPrefs } from "@/lib/browser/browser-prefs";
 import { BookmarkBar } from "../bookmark-bar";
 import { AddressField, ToolbarTip } from "../toolbar/browser-chrome";
 import { AnnotateButton } from "../toolbar/annotate-button";
@@ -19,6 +20,8 @@ import { BookmarkButton, resourceForLiveTab, usePipCollapseTarget, CollapseToPip
 
 export function IframeWebTabPane({ tabId, url, menuOwnerId }: { tabId: string; url: string; menuOwnerId: string }) {
   const { text } = useTranslation();
+  const [hasBookmarks, setHasBookmarks] = useState(showBookmarksBar);
+  useEffect(() => subscribeBrowserPrefs(() => setHasBookmarks(showBookmarksBar())), []);
   const updateWebTab = useCenterTabs((s) => s.updateWebTab);
   const title = useCenterTabs((s) => s.tabs.find((tab) => tab.id === tabId)?.title || url);
   useBrowserResourceStore(s => s.ingestClock);
@@ -63,7 +66,7 @@ export function IframeWebTabPane({ tabId, url, menuOwnerId }: { tabId: string; u
       className={styles.webPane}
       data-state={control ? presentedControlState(control) : undefined}
     >
-      <div className={`${styles.webChrome} relative flex flex-col shrink-0`}>
+      <div className={`${styles.webChrome}${hasBookmarks ? ` ${styles.hasBookmarks}` : ""} relative flex flex-col shrink-0`}>
       <div className={styles.webToolbar}>
         <ToolbarTip label={text("Reload", "重新加载")}>
           <button

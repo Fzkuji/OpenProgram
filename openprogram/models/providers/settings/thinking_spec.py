@@ -20,15 +20,11 @@ _PROVIDERS_DIR = Path(__file__).parent.parent / "adapters"
 
 def provider_json_block(dir_name: str, key: str) -> Optional[dict[str, Any]]:
     """The ``key`` block of a provider directory's ``provider.json``, or None."""
+    from openprogram.models.providers.catalog.metadata import read_provider_json
     from openprogram.models.providers.catalog.plugin_directories import find
     base = find(dir_name) or _PROVIDERS_DIR / dir_name
-    prov = base / "provider.json"
-    if not prov.is_file():
-        return None
-    try:
-        return json.loads(prov.read_text(encoding="utf-8")).get(key)
-    except (OSError, json.JSONDecodeError):
-        return None
+    data = read_provider_json(base / "provider.json")
+    return data.get(key) if isinstance(data, dict) else None
 
 # Fallback for providers without thinking.json — most OpenAI-compatible
 # providers accept reasoning_effort as a pass-through string.

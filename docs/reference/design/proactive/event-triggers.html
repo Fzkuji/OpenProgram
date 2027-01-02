@@ -51,7 +51,7 @@
 <tbody>
 <tr><th scope="row">Frozen</th><td><code translate="no">watch</code> sits in the signed spec next to the body; editing the task file cannot change what runs</td></tr>
 <tr><th scope="row">Due tick</th><td><code translate="no">_tick</code> calls <code translate="no">_check_watch</code> instead of <code translate="no">_spawn</code>; each minute's claim is taken as for any task, so a tick checks a watch once</td></tr>
-<tr><th scope="row">Run</th><td>Spec verified, then a daemon thread runs the command through <code translate="no">_task_invocation</code> under the conversation's Sandbox switch; 120 s timeout</td></tr>
+<tr><th scope="row">Run</th><td>Spec verified, then a daemon thread runs the command through <code translate="no">_task_invocation</code> under the Sandbox switch of the task's branch; 120 s timeout</td></tr>
 <tr><th scope="row">State</th><td><code translate="no">&lt;schedule dir&gt;/watch-state.json</code>, under the store lock: per task, the SHA-256 of command and output, and the first 20,000 characters of output</td></tr>
 </tbody>
 </table>

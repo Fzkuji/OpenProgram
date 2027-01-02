@@ -24,12 +24,14 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <tr><th scope="row">Built in</th><td>Part of OpenProgram, read-only</td></tr>
 <tr><th scope="row">Remote cache</th><td><code translate="no">~/.openprogram/cache/skills/</code></td></tr>
 <tr><th scope="row">Plugin</th><td><a href="plugins.html">Plugins</a></td></tr>
+<tr><th scope="row">Another OpenProgram's Library</th><td><code translate="no">~/.openprogram/cache/openprogram-remotes/&lt;id&gt;/</code>, from a remote OpenProgram whose Library you use</td></tr>
 <tr><th scope="row">User</th><td><code translate="no">~/.openprogram/skills/</code></td></tr>
 <tr><th scope="row">Project</th><td><code translate="no">&lt;project&gt;/skills/</code>, for the conversations of that project; on the command line, the folder you are in</td></tr>
 </tbody></table>
 <h3 id="project-skills">Skills that come with a project</h3>
 <p>Project skills load immediately unless <a href="folder-trust.html">folder review</a> (<code translate="no">tools.review_new_folders</code>) is enabled. When review is on, open <strong>Skills</strong>, choose <strong>Read and trust</strong>, and confirm <strong>Trust this skill</strong>—or approve it in the folder review. Changing a script named in the text asks for trust again.</p>
 <p>In a terminal, run <code translate="no">openprogram skills trust &lt;name&gt;</code> in the project folder. Under folder review, edits to <code translate="no">SKILL.md</code> require re-trusting; sibling files are not hashed.</p>
+<p>What you trusted is kept in <code translate="no">~/.openprogram/extension-pins.json</code>. While that file cannot be read, skills from the internet, from another OpenProgram and from a project that needs trust are not offered, and their page says why; your own, the built-in and those of plugins are. Restore the file, or delete it to begin anew.</p>
 <p>A skill installed from the internet or another OpenProgram is checked once as it is installed or updated. When the check finds something, such as a command that sends keys away, the skill is marked <strong>Not trusted</strong>: its page lists what was found, and <strong>Trust this skill</strong> releases it. Your own skills are never checked. Setting: <code translate="no">skills.install_scan_policy</code>.</p>
 <p>Project commands (<code translate="no">.openprogram/commands/</code>), Agents (<code translate="no">.claude/agents/</code>, <code translate="no">.agents/agents/</code>) and <a href="../reference/output-styles.html">output styles</a> follow the same opt-in rule. Use <code translate="no">openprogram projects trust</code> to list them and <code translate="no">openprogram projects trust &lt;file&gt;</code> to approve one; folder review covers commands and Agents, not output styles.</p>
 <h3 id="built-in-skills">Built-in skill: Office files</h3>

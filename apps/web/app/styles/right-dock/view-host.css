@@ -14,9 +14,10 @@
      * collapsed state fades the view host (instead of favorites/conversations)
 */
 
-/* Active nav-item state uses the shared <ActivePill> (bg-bg-hover) so the
-   highlight slides cleanly between tabs; unselected rows brighten their text
-   on hover without drawing a second gray box beside the active pill. */
+/* Active nav-item state uses the shared <ActivePill> (bg-bg-selected, matching
+   the left sidebar) so the highlight slides cleanly between tabs; unselected
+   rows brighten their text on hover without drawing a second gray box beside
+   the active pill. */
 .right-sidebar .right-nav-item {
   position: relative;
 }
@@ -68,6 +69,7 @@
   flex: 1;
   overflow: hidden;
   position: relative;
+  contain: layout style;
 }
 .right-view {
   position: absolute;
@@ -77,6 +79,7 @@
   content-visibility: hidden;
   opacity: 0;
   z-index: 0;
+  contain: layout style;
 }
 .right-sidebar[data-view="resources"] .right-view[data-view="resources"],
 .right-sidebar[data-view="overview"] .right-view[data-view="overview"],
@@ -94,6 +97,7 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  contain: layout style;
 }
 .right-file-tree-host[data-hidden] {
   position: absolute;

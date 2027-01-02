@@ -13,6 +13,7 @@ import { useSettingsData } from "@/lib/prefs/settings-cache";
 import type { FeaturesReport } from "@/lib/settings/optional-features";
 import { FEATURES_URL } from "@/lib/settings/settings-urls";
 import { SettingsHeading, SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
+import { SchemaSettings } from "./schema-settings";
 import { SiteRulesSection } from "./site-rules-section";
 
 /**
@@ -50,6 +51,7 @@ function YourBrowsers() {
           </>}
         </SettingsRow>
       ))}
+      <SchemaSettings group="Computer use" only="computer_use.chrome_extension_token" />
     </SettingsSection>
   );
 }

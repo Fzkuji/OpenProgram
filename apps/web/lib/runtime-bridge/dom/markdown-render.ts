@@ -42,6 +42,9 @@ const SAFE_URL = /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|gif|webp|svg
  *  `flex`) are stripped so pasted/imported HTML cannot hijack chat layout. */
 const ALLOWED_CLASSES = new Set([
   "md-math",
+  "md-p-code",
+  "md-task-item",
+  "md-task-checked",
   "callout",
   "callout-title",
   "callout-content",
@@ -115,6 +118,29 @@ export function sanitizeHtml(html: string): string {
     }
   };
   walk(tpl.content);
+  // Stamp static layout classes that replace runtime CSS `:has()` rules in
+  // `bubbles.css` (`p:has(> code)` and `li:has(> input[type="checkbox"])`)
+  // once during cached markdown sanitization rather than per resize frame.
+  for (const el of Array.from(tpl.content.querySelectorAll("p, li"))) {
+    if (el.tagName === "P") {
+      for (const child of Array.from(el.children)) {
+        if (child.tagName === "CODE") {
+          el.classList.add("md-p-code");
+          break;
+        }
+      }
+      continue;
+    }
+    const first = el.firstElementChild;
+    const candidate = first?.tagName === "P" ? first.firstElementChild : first;
+    if (
+      candidate?.tagName === "INPUT"
+      && (candidate.getAttribute("type") ?? "").toLowerCase() === "checkbox"
+    ) {
+      el.classList.add("md-task-item");
+      if (candidate.hasAttribute("checked")) el.classList.add("md-task-checked");
+    }
+  }
   const sanitized = document.createElement("div");
   sanitized.append(tpl.content);
   return sanitized.innerHTML;

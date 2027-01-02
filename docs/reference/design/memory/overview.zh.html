@@ -12,8 +12,8 @@
   <text class="t-soft" x="0" y="86">记忆不留副本</text>
   <line class="ln" x1="146" y1="33" x2="190" y2="33" marker-end="url(#mem-a)"/>
   <text class="t-big" x="200" y="40">写入器</text>
-  <text class="t-soft" x="200" y="66">约 16K Token，</text>
-  <text class="t-soft" x="200" y="86">或会话空闲</text>
+  <text class="t-soft" x="200" y="66">12 条消息、16K</text>
+  <text class="t-soft" x="200" y="86">Token，或空闲</text>
   <line class="ln" x1="270" y1="33" x2="342" y2="33" marker-end="url(#mem-a)"/>
   <text class="t-big" x="352" y="40">Topic</text>
   <text class="t-soft" x="352" y="66">文件夹跟着含义走，</text>
@@ -35,7 +35,7 @@
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>会话存储</strong><small>每个回合，稳定 ID；记忆不留副本</small></li>
-  <li><strong>写入器</strong><small>压缩时，或会话空闲</small></li>
+  <li><strong>写入器</strong><small>压缩时、满 12 条消息或约 16K Token，或会话空闲</small></li>
   <li><strong>Topic</strong><small>文件夹跟着含义走，每条都带引用；写入积累后和 03:00 对改动过的 Topic 拆分、合并、修复链接</small></li>
   <li><strong>派生视图</strong><small>核心段、时间线、事件、关系</small></li>
   <li class="flow-end"><strong>模型</strong><small>MEMORY.md 每个会话，检索每个回合，工具按需</small></li>

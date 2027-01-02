@@ -37,9 +37,13 @@ def layout(tmp_path):
     return root
 
 
+WORKER = ("-m", "openprogram", "worker", "run")
+
+
 def run(launcher, layout, *arguments):
+    """Start the worker, or the given command."""
     return subprocess.run(
-        [str(launcher), "--root", str(layout.root), *arguments],
+        [str(launcher), "--root", str(layout.root), *(arguments or WORKER)],
         capture_output=True, text=True, timeout=60,
     )
 
@@ -77,6 +81,17 @@ def test_three_recent_starts_return_to_last_good(launcher, layout):
     assert pointer.parse(layout.previous_pointer.read_text()).version == "v3"
     assert "moved from v3 to v2" in layout.recovery_log.read_text()
     assert not layout.lock.exists()
+
+
+def test_only_starts_of_the_worker_count(launcher, layout):
+    """Any other command leaves no line to take back; a few in a row once moved a healthy install back."""
+    point_at(layout, "v3", last_good="v2", last_good_base=BASE)
+    for _ in range(4):
+        assert run(launcher, layout, "-m", "openprogram", "voice", "status").stdout.startswith("ran v3")
+    assert attempts(layout, "v3") == []
+    seed_attempts(layout, "v3", 3)
+    assert run(launcher, layout, "-m", "openprogram", "voice", "status").stdout.startswith("ran v3")
+    assert pointer.read(layout).version == "v3"
 
 
 def test_two_starts_are_not_enough_outside_probation(launcher, layout):

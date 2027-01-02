@@ -127,5 +127,27 @@ def added(provider_id: str, found: dict[str, Any]) -> None:
         asks(provider_id, found)
 
 
+def paired_computers() -> list[dict[str, Any]]:
+    """Enabled paired OpenProgram computers eligible to serve models here."""
+    asks = _gateway.get("paired_computers")
+    return list(asks() or []) if asks else []
+
+
+def pinned_credential(model: Any, opts: Any = None) -> str:
+    """Return the pinned credential id on the remote computer for ``model`` in
+    the current session, or ``""`` when automatic."""
+    base_url = str(getattr(model, "base_url", "") or "")
+    if "/gateway/" not in base_url:
+        return ""
+    asks = _gateway.get("pinned_credential")
+    return str(asks(model, opts) or "") if asks else ""
+
+
+def transport_kind(pcfg: dict[str, Any]) -> str:
+    """Return ``"lan"`` or ``"remote"`` for a remote OpenProgram's active route."""
+    asks = _gateway.get("transport_kind")
+    return str(asks(pcfg) or "") if asks else ""
+
+
 __all__ = ["KIND", "added", "answered", "bases", "describe", "fetch_models", "is_remote", "is_remote_id", "left_out",
-           "never_connected", "row_base"]
+           "never_connected", "paired_computers", "pinned_credential", "row_base", "transport_kind"]

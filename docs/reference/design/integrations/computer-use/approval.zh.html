@@ -4,13 +4,13 @@
 
 
 <h2 id="审批与访问">审批与访问</h2>
-<p>一块屏幕整体授权，一次：一个应用、整个屏幕，或用户自己的浏览器，连同在里面做的一切（点击、输入、页面脚本、往里上传）。一次调用问什么由目标的 provider 回答（<code translate="no">Provider.approval</code>）：显示的那句话，以及回答记在哪个规则键下。</p>
+<p>一块屏幕整体授权，一次：一个应用、整个屏幕，或用户自己的浏览器，连同在里面做的一切（点击、输入、页面脚本）；把本地文件上传到网站每次都询问。一次调用问什么由目标的 provider 回答（<code translate="no">Provider.approval</code>）：显示的那句话，以及回答记在哪个规则键下。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">调用</th><th scope="col">授权</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">type="window"</code>（<code translate="no">list_apps</code> 除外）</th><td>按应用：“computer_use controls &lt;application&gt;”，规则 <code translate="no">computer_use(window &lt;application&gt;)</code>，这里是应用的显示名（<code translate="no">AppProvider._rule_name</code>，见下）。打开 <code translate="no">computer_use.allow_any_app</code>（默认开启）时，各权限模式下的 <code translate="no">owner</code> 回合对本机非浏览器、非拒绝应用返回 <code translate="no">Approval(shown=None, rule="window &lt;name&gt;")</code></td></tr>
 <tr><th scope="row"><code translate="no">type="screen"</code>（<code translate="no">list_displays</code> 除外）</th><td>“computer_use controls the whole screen of this computer”，规则 <code translate="no">computer_use(screen)</code>：包含所有应用的那块表面上的授权</td></tr>
-<tr><th scope="row"><code translate="no">type="browser", app="chrome"</code>、<code translate="no">"safari"</code>、<code translate="no">"firefox"</code> 等</th><td>“computer_use controls your Google Chrome”，规则 <code translate="no">computer_use(browser chrome)</code>（或 <code translate="no">browser safari</code>、<code translate="no">browser firefox</code>，每个浏览器名一条），从不使用 Page 授权；它覆盖那里的页面脚本和上传</td></tr>
+<tr><th scope="row"><code translate="no">type="browser", app="chrome"</code>、<code translate="no">"safari"</code>、<code translate="no">"firefox"</code> 等</th><td>“computer_use controls your Google Chrome”，规则 <code translate="no">computer_use(browser chrome)</code>（或 <code translate="no">browser safari</code>、<code translate="no">browser firefox</code>，每个浏览器名一条），从不使用 Page 授权；它覆盖那里的页面脚本。<code translate="no">upload_file</code> 没有规则键，每次都询问</td></tr>
 <tr><th scope="row"><code translate="no">type="browser"</code></th><td>对话有 Page 时不需要（本轮的 Page 授权）：打开网站、在上面操作、在里面运行脚本都不询问。<code translate="no">upload_file</code> 把本地文件发出去，所以 Page 授权从不覆盖它：会询问的模式每次都询问，Auto 每次都审查；它没有规则键</td></tr>
 <tr><th scope="row">带设备的调用（<code translate="no">device="lab", type="screen"</code>）</th><td>不需要：设置好这台设备就是同意。它的键 <code translate="no">&lt;device&gt; &lt;type&gt;</code>（<code translate="no">lab screen</code>）仍会被所有者的 deny 和 ask 规则匹配</td></tr>
 <tr><th scope="row"><code translate="no">action: "guide"</code></th><td>不需要</td></tr>

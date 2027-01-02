@@ -7,7 +7,7 @@ other agent there are two ways, tried in this order:
 * ACP's ``session/delete``, where the agent offers it
   (``sessionCapabilities.delete``, agentclientprotocol.com/protocol/v1/session-delete);
 * the agent's own command: ``gemini --delete-session <id>``, ``hermes sessions
-  delete <id> --yes``, ``opencode session delete <id>``.
+  delete <id> --yes``, ``opencode session delete <id>``, ``grok sessions delete <id>``.
 
 A session on another machine (``harnesses.machine``) goes the same ways there: ``session/delete``,
 the agent's own command, or for Claude Code and Codex the session's files, which are
@@ -38,6 +38,7 @@ _COMMANDS: dict[str, Callable[[str], list[str]]] = {
     "gemini-cli-harness": lambda session_id: ["--delete-session", session_id],
     "hermes-harness": lambda session_id: ["sessions", "delete", session_id, "--yes"],
     "opencode-harness": lambda session_id: ["session", "delete", session_id],
+    "grok-harness": lambda session_id: ["sessions", "delete", session_id],
 }
 _COMMAND_SECONDS = 60.0
 #: ACP's "resource not found": a client treats the session as deleted.

@@ -279,40 +279,32 @@ def _one_line_name(name: object) -> str:
 
 
 def voice_notes(saved: list[dict]) -> list[str]:
-    """语音消息的文字. 转写失败时写明原因, 音频文件仍在标记那一行."""
-    return [_voice_note(row) for row in saved if row.get("voice")]
+    """语音消息的文字. 转写失败时写明原因, 音频文件仍在标记那一行. 关掉
+    ``voice.auto_transcribe_voice_messages`` 后只留标记那一行."""
+    from openprogram.state.settings import setting_value
+
+    voices = [row for row in saved if row.get("voice")]
+    if not voices or not setting_value("voice.auto_transcribe_voice_messages"):
+        return []
+    return [_voice_note(row) for row in voices]
 
 
 def _voice_note(row: dict) -> str:
-    try:
-        text, silent = _transcribe_file(Path(row["path"]))
-    except Exception as e:  # noqa: BLE001
-        # Whatever went wrong here, the caption and the audio file still reach the turn.
-        _log.warning("voice message not transcribed: %s", type(e).__name__)
-        reason = " ".join(str(e).split())[:300] or type(e).__name__
-        return f"[voice message not transcribed: {reason}]"
-    if silent:
-        return "[voice message not transcribed: the recording is silent]"
-    if not text:
-        return "[voice message not transcribed: no speech was recognised]"
-    return f"[voice message transcript]\n{text}"
-
-
-def _transcribe_file(source: Path) -> tuple[str, bool]:
-    """``(text, silent)`` of one audio file; speech to text takes WAV only."""
-    from openprogram.interfaces.speech import audio
     from openprogram.runtime import speech_link
 
-    if audio.ffmpeg() is None:
-        raise RuntimeError("ffmpeg is not installed, so the audio cannot be converted")
-    wav = audio.to_wav(source)
-    if audio.wav_info(wav)[1] < audio.SILENCE_PEAK:
-        return "", True  # Whisper invents words for silent audio.
     try:
-        result = speech_link.transcribe(wav, language="auto")
-    except TypeError:
-        result = speech_link.transcribe(wav)
-    return str(result.get("text") or "").strip(), False
+        heard = speech_link.transcribe_attachment(row["path"])
+    except Exception as e:  # noqa: BLE001
+        # Whatever went wrong here, the caption and the audio file still reach the turn.
+        heard = {"status": "failed", "error_message": str(e) or type(e).__name__}
+    text = str(heard.get("text") or "").strip()
+    if text:
+        return f"[voice message transcript]\n{text}"
+    if heard.get("status") == "silent":
+        return "[voice message not transcribed: no speech was recognised]"
+    _log.warning("voice message not transcribed: %s", heard.get("error_code") or heard.get("status"))
+    reason = " ".join(str(heard.get("error_message") or heard.get("status")).split())[:300]
+    return f"[voice message not transcribed: {reason}]"
 
 
 def attachment_notes(saved: list[dict]) -> list[str]:

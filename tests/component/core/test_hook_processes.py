@@ -80,9 +80,9 @@ def test_the_time_limit_of_a_watch_ends_its_command(monkeypatch, tmp_path):
 
     monkeypatch.setattr(worker, "WATCH_TIMEOUT_S", 1)
     monkeypatch.setattr(worker, "_task_invocation",
-                        lambda spec, command: (*host_shell_invocation(command), False))
+                        lambda spec, command, _task_id: (*host_shell_invocation(command), False))
     started = time.monotonic()
-    assert worker._run_watch({"cwd": str(tmp_path), "watch": "sleep 25"}) == (False, "timed out after 1s")
+    assert worker._run_watch({"cwd": str(tmp_path), "watch": "sleep 25"}, "t1") == (False, "timed out after 1s")
     assert time.monotonic() - started < 12
 
 

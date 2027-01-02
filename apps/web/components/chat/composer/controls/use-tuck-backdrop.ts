@@ -27,6 +27,7 @@ import {
   COMPOSER_TUCK_SHIFT_VAR,
   COMPOSER_SLIDING_ATTR,
 } from "@/lib/chat/history/chat-scroll";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import type { TuckStore } from "./use-tucked-controls";
 
 /** Solid mask kept above the box: the composer's own 12px padding. */
@@ -56,6 +57,7 @@ export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: T
     let shift = 0;
     let tucked: boolean | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let dirtyWhileMoving = false;
     const publish = () => area.dispatchEvent(new Event(COMPOSER_TUCK_SHIFT_EVENT));
     const write = (value: number) => {
       shift = value;
@@ -66,12 +68,18 @@ export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: T
       timer = null;
       area.removeAttribute(COMPOSER_SLIDING_ATTR);
     };
+    const syncTuckedShift = () => {
+      if (!tucked || timer) return;
+      const next = tuckedShift(area);
+      if (next !== shift) { write(next); publish(); }
+    };
     const apply = () => {
       const next = enabled && store.get().tucked;
       if (next === tucked) return;
       // A page that opens with the rows tucked starts settled, as the rows do.
       const instant = tucked === null || reduced;
       tucked = next;
+      dirtyWhileMoving = false;
       const from = shift;
       const target = next ? tuckedShift(area) : 0;
       settle();
@@ -85,14 +93,24 @@ export function useTuckBackdrop(areaRef: RefObject<HTMLElement | null>, store: T
 
     // Tucked and settled: a row above or below the gap that changes height
     // (queued messages arriving, the row rewrapping) moves the mask with it.
+    // Defer offsetTop/offsetHeight reads while viewport geometry is moving.
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       if (!tucked || timer) return;
-      const next = tuckedShift(area);
-      if (next !== shift) { write(next); publish(); }
+      if (viewportMoving()) {
+        dirtyWhileMoving = true;
+        return;
+      }
+      syncTuckedShift();
     });
     if (observer) for (const child of Array.from(area.children)) observer.observe(child);
+    const offMotion = onViewportMotionSettle(() => {
+      if (!dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      syncTuckedShift();
+    });
     return () => {
       off();
+      offMotion();
       observer?.disconnect();
       if (timer) { settle(); publish(); }
     };

@@ -23,6 +23,8 @@ import {
   browserImportPromptFinished,
   consumeBrowserImportRequest,
   markBrowserImportPromptFinished,
+  showBookmarksBar,
+  subscribeBrowserPrefs,
 } from "@/lib/browser/browser-prefs";
 import {
   addShortcut,
@@ -314,6 +316,8 @@ export function BrowserImportDialog({
 
 export function BrowserHomePage() {
   const { text } = useTranslation();
+  const [hasBookmarks, setHasBookmarks] = useState(showBookmarksBar);
+  useEffect(() => subscribeBrowserPrefs(() => setHasBookmarks(showBookmarksBar())), []);
   const menuOwnerId = useId();
   const shortcutFormId = useId();
   const shortcutNameRef = useRef<HTMLInputElement>(null);
@@ -354,7 +358,7 @@ export function BrowserHomePage() {
 
   return (
     <div className={`${styles.browserHome} ${styles.webPane}`}>
-      <div className={`${styles.webChrome} relative flex flex-col shrink-0`}>
+      <div className={`${styles.webChrome}${hasBookmarks ? ` ${styles.hasBookmarks}` : ""} relative flex flex-col shrink-0`}>
       <div className={styles.webToolbar}>
         <button type="button" className={webToolbarButton()} disabled aria-label={text("Back", "后退")}>
           <ArrowLeft size={14} aria-hidden="true" />

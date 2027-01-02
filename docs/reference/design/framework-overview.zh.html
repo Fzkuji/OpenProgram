@@ -184,7 +184,7 @@
 <thead class="sr"><tr><th scope="col">范围</th><th scope="col">边界</th></tr></thead>
 <tbody>
 <tr><th scope="row">插件的门</th><td><code translate="no">ctx.gate("tool.before", …)</code> 只能拒绝。命令钩子和 HTTP 钩子还能改写输入、隐藏输出或结束运行。</td></tr>
-<tr><th scope="row">审批</th><td>钩子回答 <code translate="no">ask</code> 时直接拒绝这次调用，不显示审批卡片。</td></tr>
+<tr><th scope="row">审批</th><td>钩子回答 <code translate="no">ask</code> 时，为顶层工具调用显示审批卡片；代码内部的调用，或无人可以回答时，直接拒绝。</td></tr>
 <tr><th scope="row">测试</th><td><code translate="no">process_user_turn</code>、<code translate="no">agent_loop</code> 若干路径没有覆盖测试。</td></tr>
 <tr><th scope="row">上下文引擎</th><td><code translate="no">ContextEngine.after_turn</code> 在抽象基类是桩，具体引擎上才真正工作。</td></tr>
 </tbody>

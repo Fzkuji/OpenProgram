@@ -16,6 +16,48 @@ let sequence = 0;
 let themeGen = 0;
 let themeObserver: MutationObserver | null = null;
 let themeRefreshScheduled = false;
+let cachedThemeKey = "";
+let cachedThemeVars: ThemeVariables | null = null;
+
+type ThemeVariables = {
+  darkMode: boolean;
+  background: string;
+  primaryColor: string;
+  primaryTextColor: string;
+  primaryBorderColor: string;
+  lineColor: string;
+  secondaryColor: string;
+  tertiaryColor: string;
+  fontFamily: string;
+  fontSize: string;
+};
+
+/** Resolve dark mode from attributes or system media query without forcing a
+ *  synchronous `getComputedStyle(root).colorScheme` layout read on mount. */
+function isDarkTheme(root: HTMLElement): boolean {
+  const themeMode = root.getAttribute("data-theme-mode") ?? "";
+  if (themeMode === "dark") return true;
+  if (themeMode === "light") return false;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  if (typeof getComputedStyle !== "function") return false;
+  const colorScheme = getComputedStyle(root).colorScheme || "";
+  return colorScheme.includes("dark");
+}
+
+function currentThemeAttrKey(): string {
+  const root = document.documentElement;
+  const theme = root.getAttribute("data-theme") ?? "";
+  const mode = root.getAttribute("data-theme-mode") ?? "";
+  const style = root.getAttribute("data-theme-style") ?? "";
+  const font = root.getAttribute("data-font") ?? "";
+  const customCss = root.getAttribute("data-custom-css") ?? "";
+  const mediaDark = !mode && typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "1" : "0")
+    : "";
+  return `${theme}|${mode}|${style}|${font}|${customCss}|${mediaDark}`;
+}
 
 /** Paint a CSS colour into one pixel and read it back as hex: mermaid's
  *  colour maths cannot parse oklch() or color-mix(), which themes use. */
@@ -35,21 +77,24 @@ function toHex(color: string, fallback: string): string {
   }
 }
 
-/** Mermaid's base theme, coloured from the app's current theme tokens. */
-function themeVariables() {
+/** Mermaid's base theme, coloured from the app's current theme tokens. Cached
+ *  per active theme signature so split mounts and multiple diagrams never
+ *  append probe DOM nodes or force `getComputedStyle()` reflows. */
+function themeVariables(): ThemeVariables {
+  const attrKey = currentThemeAttrKey();
+  if (cachedThemeVars && cachedThemeKey === attrKey) return cachedThemeVars;
   const probe = document.createElement("span");
   probe.style.display = "none";
   document.body.appendChild(probe);
   const read = (token: string, fallback: string) => {
+    if (typeof getComputedStyle !== "function") return fallback;
     probe.style.color = fallback;
     probe.style.color = `var(${token}, ${fallback})`;
     return toHex(getComputedStyle(probe).color, fallback);
   };
   const root = document.documentElement;
-  const themeMode = root.getAttribute("data-theme-mode") ?? "";
-  const colorScheme = getComputedStyle(root).colorScheme || "";
-  const vars = {
-    darkMode: themeMode === "dark" || (themeMode !== "light" && colorScheme.includes("dark")),
+  const vars: ThemeVariables = {
+    darkMode: isDarkTheme(root),
     background: read("--bg-primary", "#ffffff"),
     primaryColor: read("--bg-secondary", "#f4f4f5"),
     primaryTextColor: read("--text-primary", "#18181b"),
@@ -57,18 +102,21 @@ function themeVariables() {
     lineColor: read("--text-secondary", "#52525b"),
     secondaryColor: read("--bg-tertiary", "#e4e4e7"),
     tertiaryColor: read("--bg-primary", "#ffffff"),
-    fontFamily: getComputedStyle(document.body).fontFamily,
+    fontFamily: typeof getComputedStyle === "function" ? getComputedStyle(document.body).fontFamily : "",
     fontSize: "14px",
   };
   probe.remove();
+  cachedThemeKey = attrKey;
+  cachedThemeVars = vars;
   return vars;
 }
 
-function themeSignature(vars: ReturnType<typeof themeVariables>): string {
+function themeSignature(vars: ThemeVariables): string {
   const root = document.documentElement;
   return JSON.stringify([
     root.getAttribute("data-theme") ?? "",
     root.getAttribute("data-theme-mode") ?? "",
+    root.getAttribute("data-theme-style") ?? "",
     vars,
   ]);
 }
@@ -133,6 +181,7 @@ function attach(card: HTMLElement, svg: string) {
   toggle.setAttribute("aria-pressed", "false");
   head.querySelector(".md-code-copy")?.before(toggle);
   card.dataset.mermaid = "diagram";
+  card.closest(".bot-bubble")?.classList.add("bot-bubble-wide");
 }
 
 /** Re-render every mounted Mermaid diagram under `root` for the active theme
@@ -144,6 +193,8 @@ export async function refreshMermaidThemes(root: ParentNode = document): Promise
   );
   const gen = ++themeGen;
   configuredFor = "";
+  cachedThemeKey = "";
+  cachedThemeVars = null;
   rendered.clear();
   if (cards.length === 0) return;
   await Promise.all(
@@ -167,22 +218,28 @@ function ensureThemeObserver(): void {
   if (themeObserver || typeof document === "undefined" || typeof MutationObserver === "undefined") return;
   const root = document.documentElement;
   if (!root) return;
-  themeObserver = new MutationObserver(() => {
+  const onThemeChange = () => {
     if (themeRefreshScheduled) return;
     themeRefreshScheduled = true;
     queueMicrotask(() => {
       themeRefreshScheduled = false;
       if (typeof document === "undefined") return;
       if (!document.querySelector(".md-code[data-mermaid='diagram'], .md-code[data-mermaid='code']")) return;
+      const nextKey = currentThemeAttrKey();
+      if (cachedThemeVars && nextKey === cachedThemeKey) return;
       const sig = themeSignature(themeVariables());
       if (sig === configuredFor) return;
       void refreshMermaidThemes(document);
     });
-  });
+  };
+  themeObserver = new MutationObserver(onThemeChange);
   themeObserver.observe(root, {
     attributes: true,
-    attributeFilter: ["data-theme", "data-theme-mode", "style", "class"],
+    attributeFilter: ["data-theme", "data-theme-mode", "data-theme-style", "data-font", "data-custom-css"],
   });
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", onThemeChange);
+  }
 }
 
 if (typeof document !== "undefined") {
@@ -208,6 +265,7 @@ export function renderMermaidIn(root: ParentNode | null | undefined): void {
     const card = code.closest<HTMLElement>(".md-code");
     if (!card) return;
     card.dataset.mermaid = "pending";
+    card.closest(".bot-bubble")?.classList.add("bot-bubble-wide");
     const source = code.textContent ?? "";
     void renderSource(source).then((svg) => {
       // Streaming may have replaced the card while mermaid worked.

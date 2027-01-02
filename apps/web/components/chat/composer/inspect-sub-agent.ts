@@ -25,18 +25,17 @@ function flashElement(el: HTMLElement): void {
   window.setTimeout(() => el.classList.remove("dag-flash"), 1400);
 }
 
-function nextFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, 16);
-  });
-}
+const nextFrame = () => new Promise<void>((r) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => r()) : window.setTimeout(r, 0)));
 
 async function waitForStepElement(headSelector: string, msgSelector: string, maxAttempts = 16): Promise<HTMLElement | null> {
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  const started = performance.now();
+  const limit = Math.max(maxAttempts, 128);
+  for (let i = 0; i < limit; i += 1) {
     await nextFrame();
     const found = (headSelector ? document.querySelector<HTMLElement>(headSelector) : null)
       ?? document.querySelector<HTMLElement>(msgSelector);
     if (found) return found;
+    if (i + 1 >= maxAttempts && performance.now() - started >= 256) break;
   }
   return null;
 }

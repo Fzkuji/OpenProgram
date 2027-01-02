@@ -33,13 +33,42 @@ test("the rest of the compound and of the selector stays where it was", () => {
   assert.equal(rewriteSelector("&:is(:where(.group):has(*:is([data-state=open])) *)"), ":where(.group):has(*:is([data-state=open])) &");
 });
 
+test("group-hover, group-focus, group-active, and group-data utilities also hoist the group ancestor to keep Blink invalidation narrow", () => {
+  assert.equal(
+    rewriteSelector(".group-hover\\:opacity-100:is(:where(.group):hover *)"),
+    ":where(.group):hover .group-hover\\:opacity-100",
+  );
+  assert.equal(
+    rewriteSelector(".group-hover\\/navrow\\:opacity-60:is(:where(.group\\/navrow):hover *)"),
+    ":where(.group\\/navrow):hover .group-hover\\/navrow\\:opacity-60",
+  );
+  assert.equal(
+    rewriteSelector(".group-focus-visible\\:opacity-100:is(:where(.group):focus-visible *)"),
+    ":where(.group):focus-visible .group-focus-visible\\:opacity-100",
+  );
+  assert.equal(
+    rewriteSelector(".group-active\\:bg-text-primary:is(:where(.group):active *)"),
+    ":where(.group):active .group-active\\:bg-text-primary",
+  );
+  assert.equal(
+    rewriteSelector('.group-data-\\[menu-open\\]\\:opacity-100:is(:where(.group)[data-menu-open] *)'),
+    ':where(.group)[data-menu-open] .group-data-\\[menu-open\\]\\:opacity-100',
+  );
+  assert.equal(
+    rewriteSelector('.group-data-\\[size\\=default\\]\\/switch\\:data-checked\\:translate-x-\\[14px\\]:is(:where(.group\\/switch)[data-size="default"] *):where([data-state="checked"])'),
+    ':where(.group\\/switch)[data-size="default"] .group-data-\\[size\\=default\\]\\/switch\\:data-checked\\:translate-x-\\[14px\\]:where([data-state="checked"])',
+  );
+});
+
 test("other selectors come back unchanged", () => {
   for (const selector of [
-    ".group-hover\\:x:is(:where(.group):hover *)",
     ".has-x\\:y:has(> [data-slot=field])",
     ".peer-has-x\\:y:is(:where(.peer):has(x) ~ *)",
+    ".peer-disabled\\:opacity-50:is(:where(.peer):disabled ~ *)",
     ".a .b:is(:where(.g):has(x) *)",
+    ".a .b:is(:where(.group):hover *)",
     ".two:is(:where(.g):has(x) *):is(:where(.h):has(y) *)",
+    ".two:is(:where(.group):hover *):is(:where(.group\\/row):focus-within *)",
     '.dark\\:x:where(:root:not([data-theme-mode="light"]), :root:not([data-theme-mode="light"]) *):has(y)',
     '.esc\\:is\\(\\:has\\(x\\)_\\*\\)\\:z[data-a=":is(:has(x) *)"]',
   ]) assert.equal(rewriteSelector(selector), selector);
@@ -51,15 +80,17 @@ test("the plugin rewrites each selector of a list, inside at-rules too", async (
   assert.equal(out, "@media (width >= 40rem){:where(.g):has(x) .a,.b:hover{color:red}}");
 });
 
-test("what Tailwind writes for group-has utilities is caught, built or not", async () => {
+test("what Tailwind writes for group-has and group-hover utilities is caught, built or not", async () => {
   const from = fileURLToPath(new URL("../../app/has-ancestor-probe.css", import.meta.url));
   const input = '@import "tailwindcss/utilities" source(none);'
-    + '@source inline("group-has-[[data-state=open]]:opacity-100 group-has-disabled/field:opacity-50 sm:group-has-data-[slot=m]/c:col-start-2");';
+    + '@source inline("group-has-[[data-state=open]]:opacity-100 group-has-disabled/field:opacity-50 sm:group-has-data-[slot=m]/c:col-start-2 group-hover:opacity-100 group-hover/navrow:opacity-60 group-focus-visible:opacity-100 group-data-[menu-open]:opacity-100");';
   for (const optimize of [true, false]) {
     const { css } = await postcss([tailwind({ optimize }), hasAncestor()]).process(input, { from });
     assert.match(css, /opacity: ?(100|1)%?/);
     assert.doesNotMatch(css, /:is\([^{}]*:has\([^{}]*\) \*\)/, `optimize=${optimize}:\n${css}`);
+    assert.doesNotMatch(css, /:is\(:where\(\.group[^)]*\)[^{}]* \*\)/, `optimize=${optimize}:\n${css}`);
     assert.match(css, /:where\(\.group\):has\(/);
+    assert.match(css, /:where\(\.group\):hover /);
   }
 });
 

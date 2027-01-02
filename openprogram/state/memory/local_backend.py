@@ -540,6 +540,9 @@ class LocalMemoryBackend(MemoryBackend):
                         and not writing.live_turn_due(
                             session_id, turn_threshold=turn_threshold,
                         )
+                        and not writing.tokens_gathered(
+                            session_id, token_threshold=token_threshold,
+                        )
                     ):
                         return None
         try:

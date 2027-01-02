@@ -68,7 +68,7 @@ export function noSnapshotReason(reason: string, limits: SnapshotLimits | undefi
     case "no_git": return text("Snapshots need Git, and none was found on this computer.", "快照需要 Git，但这台电脑上没有找到。");
     case "disk_full": return text("Snapshots need free disk space of twice the project's size.", "快照需要项目两倍大小的磁盘剩余空间，现在不够。");
     case "no_folder": return text("The project folder could not be read for a snapshot.", "无法读取项目文件夹，没有建立快照。");
-    case "off": return text("Snapshots are switched off in Settings, Backup.", "快照已在“设置”的“备份”里关闭。");
+    case "off": return text("Small files are scanned instead of taking snapshots, as chosen in Settings, Backup.", "按“设置”的“备份”里的选择，只扫描小文件，不建立快照。");
     case "home": return text("This conversation has no project, so its folder gets no snapshots.", "这段对话没有项目，所以它的文件夹没有快照。");
     case "first_copy": return text("The first snapshot of this project was not complete yet.", "当时这个项目的第一份快照还没有完成。");
     default: return text("A snapshot of the project failed.", "有一次项目快照没有成功。");

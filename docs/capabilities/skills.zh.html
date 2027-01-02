@@ -24,12 +24,14 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <tr><th scope="row">内置</th><td>随 OpenProgram 提供，只读</td></tr>
 <tr><th scope="row">远程缓存</th><td><code translate="no">~/.openprogram/cache/skills/</code></td></tr>
 <tr><th scope="row">插件</th><td><a href="plugins.zh.html">插件</a></td></tr>
+<tr><th scope="row">另一个 OpenProgram 的技能库</th><td><code translate="no">~/.openprogram/cache/openprogram-remotes/&lt;id&gt;/</code>，来自你使用其技能库的远程 OpenProgram</td></tr>
 <tr><th scope="row">用户</th><td><code translate="no">~/.openprogram/skills/</code></td></tr>
 <tr><th scope="row">项目</th><td><code translate="no">&lt;project&gt;/skills/</code>，给该项目的对话用；命令行用当前所在文件夹</td></tr>
 </tbody></table>
 <h3 id="project-skills">随项目而来的技能</h3>
 <p>未开启<a href="folder-trust.zh.html">文件夹审查</a>（<code translate="no">tools.review_new_folders</code>）时，项目技能直接加载。开启审查后，在<strong>技能</strong>页点<strong>阅读并信任</strong>并确认<strong>信任这个技能</strong>，或在文件夹审查中同意。文本引用的脚本改动后会重新要求信任。</p>
 <p>在终端里，于项目目录运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>。开启审查后，<code translate="no">SKILL.md</code> 变更需要重新信任；同目录其他文件不计算哈希。</p>
+<p>你信任过的内容记录在 <code translate="no">~/.openprogram/extension-pins.json</code>。无法读取这个文件时，来自互联网、另一个 OpenProgram 以及需要信任的项目的技能都不提供，它们的页面会说明原因；你自己的、内置的和插件的技能不受影响。请恢复该文件，或将其删除以重新开始。</p>
 <p>从网上或另一个 OpenProgram 安装的技能，在安装或更新时检查一次。如有发现，例如发送密钥的命令，技能会标为<strong>未信任</strong>：它的页面列出发现的内容，点<strong>信任这个技能</strong>即可启用。你自己的技能从不检查。设置项：<code translate="no">skills.install_scan_policy</code>。</p>
 <p>项目命令（<code translate="no">.openprogram/commands/</code>）、Agent（<code translate="no">.claude/agents/</code>、<code translate="no">.agents/agents/</code>）和<a href="../reference/output-styles.zh.html">输出风格</a>遵循相同的按需审查规则。用 <code translate="no">openprogram projects trust</code> 列出、<code translate="no">openprogram projects trust &lt;file&gt;</code> 逐个信任；文件夹审查包含命令和 Agent，不包含输出风格。</p>
 <h3 id="built-in-skills">内置技能：Office 文件</h3>

@@ -265,7 +265,7 @@
 <tr><th scope="row">A 上的设置 → 设备 → 这台电脑</th><td><strong>允许已配对设备操作这台电脑</strong>：默认关闭；打开后，配对电脑上的对话可以用 <code translate="no">computer_use</code> 操作 A</td></tr>
 <tr><th scope="row">B 上的设置 → 设备</th><td><strong>添加设备 → 另一台电脑 → 在这里看它的对话</strong>：粘贴 A 的链接。下面写明它给出什么，并有<strong>只连接这台电脑</strong>。B 在 A 第一个有响应的地址上兑换，这台机器带着连接点出现。最后一个地址在建立连接时超时会重试一次。若所有地址均失败，错误信息按地址列出原因，不含配对码。</td></tr>
 <tr><th scope="row">手机或浏览器</th><td>扫 A 的二维码即登录 A；无需安装</td></tr>
-<tr><th scope="row">设置 → 渠道 → 添加 bot → 微信</th><td>在窗口里画出微信二维码，并显示等待扫码、已扫、已确认、已过期几种状态，用的是现有的 <code translate="no">start_channel_login</code> 操作。终端命令不再是唯一方式</td></tr>
+<tr><th scope="row">设置 → 消息渠道 → 添加 bot → 微信</th><td>在窗口里画出微信二维码，并显示等待扫码、已扫、已确认、已过期几种状态，用的是现有的 <code translate="no">start_channel_login</code> 操作。终端命令不再是唯一方式</td></tr>
 </tbody>
 </table>
 <h2 id="ways-in">连接方式</h2>
@@ -299,14 +299,14 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">只在一处决定</th><td>只有 Worker 的 <code translate="no">owner_notices.py</code> 决定是否告诉所有者。各客户端只上报自己显示着什么，不做决定</td></tr>
-<tr><th scope="row">内容</th><td>有提问或审批在等，或轮次在等系统权限；回复完成；轮次失败；<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#waiting-messages">等待中的消息</a>无法发出；常驻 Agent 的<a href="../runtime/always-on-agents.zh.html">汇报</a>；到期的提醒。每个提问、执行状态、汇报或提醒只告诉一次</td></tr>
+<tr><th scope="row">内容</th><td>有提问或审批在等，或轮次在等系统权限；回复完成；轮次失败；<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#waiting-messages">等待中的消息</a>无法发出；常驻 Agent 的<a href="../runtime/always-on-agents.zh.html">汇报</a>；到期的提醒；来自聊天渠道的新<a href="../channels/design.zh.html#inbound-access">配对请求</a>。每个提问、执行状态、汇报、提醒或请求只告诉一次</td></tr>
 <tr><th scope="row">不告诉</th><td>子执行、Job、常驻 Agent 的巡检和定时任务的运行（值得说的内容由它们自己汇报），以及答案会回到提问处的轮次：聊天渠道、<code translate="no">openprogram -p</code>、ACP、MCP 和 A2A。提问总会告诉</td></tr>
-<tr><th scope="row">在屏幕上</th><td>有未隐藏的窗口显示该对话时什么都不发。网页和终端界面用 <code translate="no">set_window_hidden</code> 和 <code translate="no">mark_session_read</code> 上报；不上报焦点的终端按隐藏处理。提醒照常告诉</td></tr>
+<tr><th scope="row">在屏幕上</th><td>有未隐藏的窗口显示该对话时什么都不发。网页和终端界面用 <code translate="no">set_window_hidden</code> 和 <code translate="no">mark_session_read</code> 上报；不上报焦点的终端按隐藏处理。提醒和配对请求照常告诉</td></tr>
 <tr><th scope="row">桌面 App</th><td>它的主进程用 <code translate="no">POST /api/desktop/notices/next</code> 一条接一条地取通知，所有窗口都关闭时也一样，并在每次请求里说明上一条怎么处理：<code translate="no">shown</code>（App 窗口在前台时也算）、<code translate="no">off</code>（App 里关闭了通知）或 <code translate="no">away</code>（屏幕已锁定或 2 分钟没有输入，只在手机能收这条通知时才问）</td></tr>
 <tr><th scope="row">本地提交通知</th><td>本机所有者的本地工具通过 <code translate="no">POST /api/desktop/notices</code>（由 <code translate="no">require_local_owner_request</code> 保护）经 <code translate="no">owner_notices.tell</code> 提交本机桌面通知，默认 <code translate="no">urgent=true</code>、<code translate="no">phones=false</code> 且 <code translate="no">allow_script_fallback=false</code>，在 macOS 上不会回退到 <code translate="no">osascript</code> 启动脚本编辑器</td></tr>
-<tr><th scope="row">手机和浏览器</th><td>App 没有运行，或回答 <code translate="no">away</code> 或 <code translate="no">off</code> 时，用 Web Push 发出。汇报按“回复”的开关，提醒按“有对话在等你”的开关</td></tr>
+<tr><th scope="row">手机和浏览器</th><td>App 没有运行，或回答 <code translate="no">away</code> 或 <code translate="no">off</code> 时，用 Web Push 发出。汇报按“回复”的开关，提醒和配对请求按“有对话在等你”的开关</td></tr>
 <tr><th scope="row">Worker 的系统通知</th><td>没有手机收下，且 App 没有运行或 6 秒内没有回答时发出。App 里关闭了通知就不发，App 退出后也是</td></tr>
-<tr><th scope="row">点击</th><td>App、Web Push 和 Worker 在 Windows 上的 toast 会打开对话。Worker 在 macOS 和 Linux 上的通知点击后不打开任何内容</td></tr>
+<tr><th scope="row">点击</th><td>App、Web Push 和 Worker 在 Windows 上的 toast 会打开对话。配对请求没有对话：App 和 Web Push 打开 OpenProgram。Worker 在 macOS 和 Linux 上的通知点击后不打开任何内容</td></tr>
 <tr><th scope="row">隐藏个人信息</th><td>打开后，邮箱地址、用户文件夹和已知名字在通知离开 Worker 之前换成 •••</td></tr>
 </tbody>
 </table>
@@ -317,7 +317,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>
 <tbody>
 <tr><th scope="row">密钥</th><td>每个 profile 生成一次 VAPID 密钥对（P-256），存于 <code translate="no">&lt;state&gt;/web_push/vapid.pem</code>；每次 POST 带一个面向推送服务来源的 ES256 JWT（RFC 8292）</td></tr>
-<tr><th scope="row">订阅</th><td><code translate="no">PUT /api/push/subscription</code> 把浏览器的地址和密钥连同已配对设备、语言和类别存进 <code translate="no">subscriptions.json</code>（0600）。只接受 Apple、Google、Mozilla、Microsoft 推送服务的 https 地址。吊销设备会删掉它的订阅；推送服务回 404 或 410 时删掉那一条</td></tr>
+<tr><th scope="row">订阅</th><td><code translate="no">PUT /api/push/subscription</code> 把浏览器的地址和密钥连同已配对设备、语言和类别存进 <code translate="no">&lt;state&gt;/web_push/web_push.db</code>（SQLite；与它的 <code translate="no">-wal</code> 和 <code translate="no">-shm</code> 同为 0600）。只接受 Apple、Google、Mozilla、Microsoft 推送服务的 https 地址。吊销设备会删掉它的订阅；推送服务回 404 或 410 时删掉那一条</td></tr>
 <tr><th scope="row">何时</th><td>见<a href="#notices">在哪里告诉所有者</a>，发给打开了该类开关的每个浏览器</td></tr>
 <tr><th scope="row">内容</th><td>设备语言的一句固定文字和对话的 <code translate="no">/s/&lt;id&gt;</code>，用 <code translate="no">aes128gcm</code> 加密（RFC 8291）。对话内容不离开电脑，推送服务看不到</td></tr>
 <tr><th scope="row">点开</th><td><code translate="no">public/sw.js</code> 聚焦已打开的 OpenProgram 窗口并让它打开该对话，没有就新开一个</td></tr>

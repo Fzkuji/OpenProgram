@@ -134,7 +134,7 @@ export function RewindPicker({ now: nowOverride }: { now?: number } = {}) {
                 {time ? (
                   <span
                     className={`${MENU_TRAILING} text-fs-xs text-text-muted`}
-                    title={exactTime || undefined}
+                    data-tip={exactTime || undefined}
                     data-rewind-time=""
                   >
                     {time}

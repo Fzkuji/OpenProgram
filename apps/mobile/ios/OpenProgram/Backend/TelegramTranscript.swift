@@ -247,6 +247,21 @@ final class TelegramTranscript {
             }
             changed.insert(self.first + at)
             return self.release(row.id)
+        case "item_upsert" where change["list"] as? String == "attachCards":
+            // A sub-agent of the reply, by its card.
+            guard let at = self.index(of: change["turnId"]), let item = change["item"] as? [String: Any],
+                  let row = self.turns[at].rows.firstIndex(where: { $0.id == change["rowId"] as? String }) else {
+                return true
+            }
+            var cards = self.turns[at].rows[row].fields["attachCards"] as? [[String: Any]] ?? []
+            if let held = cards.firstIndex(where: { $0["id"] as? String == item["id"] as? String }) {
+                cards[held] = item
+            } else {
+                cards.append(item)
+            }
+            self.turns[at].rows[row].fields["attachCards"] = cards
+            changed.insert(self.first + at)
+            return true
         case "item_upsert":
             guard change["list"] as? String == "blocks", let at = self.index(of: change["turnId"]), let item = change["item"] as? [String: Any] else {
                 return true

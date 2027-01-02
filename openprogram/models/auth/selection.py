@@ -244,7 +244,18 @@ def bind(session_id: str, provider: str, credential_id: str) -> None:
 
 def set_pin(session_id: str, provider: str, credential_id: Optional[str]) -> bool:
     """Pin the conversation to ``credential_id`` (``None``: back to automatic).
-    A pin also becomes the binding, so unpinning stays on the same key."""
+    A pin also becomes the binding, so unpinning stays on the same key.
+
+    A composite key ``"<remote_provider>/<orig_provider>"`` pins a specific key
+    on a paired remote OpenProgram computer (forwarded via
+    ``X-OpenProgram-Credential``); its credential id lives on that computer.
+    """
+    if "/" in provider:
+        remote_pid, _, orig_provider = provider.partition("/")
+        remote_key = f"{canonical_provider(remote_pid)}/{canonical_provider(orig_provider)}"
+        if not _write_session_map(session_id, PIN_KEY, remote_key, credential_id):
+            return False
+        return True
     provider = canonical_provider(provider)
     if credential_id and get_store().find(provider, credential_id) is None:
         raise AuthConfigError(

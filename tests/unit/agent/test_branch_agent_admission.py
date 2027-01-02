@@ -188,6 +188,101 @@ def test_a_scheduled_run_gets_its_own_branch_record_with_the_tasks_agent(store, 
     assert store.get_session("s")["active_branch_id"] == b
 
 
+def task_on_its_own_branch(store):
+    """Task ``t1`` has a branch whose settings then part from the selected branch's."""
+    from openprogram.runtime.scheduler import task_branch
+    own = task_branch.prepare("s", {"id": "t1", "title": "Watch"}, db=store).branch_id
+    store.update_branch_config("s", own, {"sandbox_enabled": True, "permission_state": {"mode": "ask", "version": 2}})
+    store.update_session("s", sandbox_enabled=False, permission_state={"mode": "bypass", "version": 2})
+    return own
+
+
+def drop_record(store, branch_id):
+    with store._opened_for_write("s") as (log, index):
+        meta = log.read_meta()
+        meta["branch_refs"] = {key: ref for key, ref in meta["branch_refs"].items() if key != branch_id}
+        store._store_meta(log, index, meta)
+
+
+def test_a_tasks_command_runs_under_the_sandbox_of_its_own_branch(store, monkeypatch, tmp_path):
+    from openprogram.runtime.scheduler import worker
+    from openprogram.state.store.session.branch_config import BranchConfigConflict
+    two_branches(store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+    own = task_on_its_own_branch(store)
+    switches = []
+    turn_policy = worker._sandbox.turn_policy
+    monkeypatch.setattr(worker._sandbox, "turn_policy",
+                        lambda enabled=None: (switches.append(enabled), turn_policy(False))[1])
+    spec = {"session_id": "s", "cwd": str(tmp_path), "watch": "true"}
+    worker._task_invocation(spec, "true", "t1")
+    assert worker._run_watch(spec, "t1") == (True, "")
+    # A task with no branch yet runs as the selected branch does, and one set outside a conversation as no branch.
+    worker._task_invocation(spec, "true", "t2")
+    worker._task_invocation({**spec, "session_id": ""}, "true", "t1")
+    assert switches == [True, True, False, None]
+    assert worker._conversation_settings("s", own) == ("ask", True)
+    drop_record(store, own)
+    with pytest.raises(BranchConfigConflict):
+        worker._conversation_settings("s", own)
+
+
+def test_a_scheduled_runs_sub_agent_takes_the_settings_of_the_tasks_branch(store, monkeypatch):
+    from openprogram.runtime.jobs.runner import admission, shared
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.state.store.session.branch_config import BranchConfigConflict
+    two_branches(store)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.permissions.state.session_row", lambda sid: store.get_session(sid) or {})
+    own = task_on_its_own_branch(store)
+    owner = local_owner_authority()
+    job = SimpleNamespace(source="agent_spawn", caller_session_id=None, parent_session_id="s", **owner)
+    token = shared.scheduled_caller.set({"session_id": "s", "task_id": "t1", "authority_tier": "owner",
+                                         "principal_id": owner["principal_id"]})
+    try:
+        snapshot = admission._scheduled_permission_snapshot(job)
+        assert (snapshot["mode"], snapshot["sandbox_enabled"]) == ("ask", True)
+        drop_record(store, own)
+        with pytest.raises(BranchConfigConflict):
+            admission._scheduled_permission_snapshot(job)
+    finally:
+        shared.scheduled_caller.reset(token)
+
+
+def test_a_new_conversation_takes_the_settings_of_the_branch_its_turn_runs_on(store, monkeypatch, tmp_path):
+    from openprogram.programs.tools.agents.agent.agent.agent import _create_standalone_session
+    from openprogram.runtime.agent.turns.request import TurnRequest, reset_turn_request, set_turn_request
+    a, b = two_branches(store)
+    store.update_branch_config("s", b, {"sandbox_enabled": False})
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+
+    def made(working_dir=""):
+        sid, error = _create_standalone_session(parent_sid="s", chosen_agent="main", title="New", outside_model=None,
+                                                working_dir=working_dir)
+        row = store.get_session(sid) if sid else None
+        return error, row and (row["permission_mode"], row["sandbox_enabled"], row["thinking_effort"])
+
+    def made_by_turn(working_dir="", **turn):
+        token = set_turn_request(TurnRequest(user_text="", agent_id="main", source="web", **turn))
+        try:
+            return made(working_dir)
+        finally:
+            reset_turn_request(token)
+
+    assert made_by_turn(session_id="s", branch_id=a) == (None, ("bypass", True, "high"))
+    assert made_by_turn(session_id="s", branch_id=b) == (None, ("ask", False, "low"))
+    # The Sandbox of the same branch decides which folder it may be made in.
+    assert "denied by sandbox write policy" in made_by_turn(str(tmp_path), session_id="s", branch_id=a)[0]
+    assert made_by_turn(str(tmp_path), session_id="s", branch_id=b)[0] is None
+    # Outside a turn of this conversation: the selected branch.
+    assert made() == made_by_turn(session_id="other", branch_id=a) == (None, ("ask", False, "low"))
+    drop_record(store, a)
+    conversations = len(store.list_sessions(limit=50))
+    error, row = made_by_turn(session_id="s", branch_id=a)
+    assert row is None and "settings of the branch this turn runs on are missing" in error
+    assert len(store.list_sessions(limit=50)) == conversations
+
+
 def test_plan_is_kept_per_branch():
     from openprogram.runtime.agent.turns.request import TurnRequest, set_turn_request, reset_turn_request
     from openprogram.runtime.conversation.session_settings import plan_mode

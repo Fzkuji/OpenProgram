@@ -229,13 +229,14 @@ def _use(job: Job, model: str) -> str:
     return model
 
 
-def _rules(conversation: str) -> Any:
-    """What the conversation allows and denies, with the screen allowed, for nobody can answer for it."""
+def _permission(conversation: str) -> dict[str, Any]:
+    """The conversation's own mode and rules, as its input box shows them, with the screen allowed:
+    starting Live Control was the consent to operate it, and nobody can answer for it later."""
     from openprogram.runtime.conversation.session_settings.session_config import conversation_permission
 
-    rules = conversation_permission(conversation)["permission_rules"]
-    rules.allow.append(SCREEN_TOOL)
-    return rules
+    permission = conversation_permission(conversation)
+    permission["permission_rules"].allow.append(SCREEN_TOOL)
+    return permission
 
 
 def _start_turn(job: Job, text: str, note: str, pictures: list[bytes], model: str, *, msg_id: str, source: str,
@@ -258,9 +259,7 @@ def _start_turn(job: Job, text: str, note: str, pictures: list[bytes], model: st
         service_tier="priority",
         # Nobody can answer a card: what would show one is refused at once, with a reason the Agent reads.
         authority={**local_owner_authority(), "interaction": "non-interactive"},
-        # The conversation's rules stay, what it denies too. Its mode does not: "ask" could only refuse, and a
-        # misheard sentence is no reason to run everything.
-        permission_mode="auto", permission_rules=_rules(job.conversation))
+        **_permission(job.conversation))
     if not job.independent:
         return start_owner_turn_when_free(
             job.conversation, agent, text, wait_s=WAIT_SECONDS, give_up_when=lambda: job._stopping,

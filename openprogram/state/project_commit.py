@@ -104,8 +104,9 @@ def _project_for(session_id: str):
     return proj
 
 
-def _has_active_worktree(session_id: str) -> bool:
-    """Rule B: is there an active git worktree bound to this session?
+def _has_active_worktree(session_id: str, branch_id: Optional[str] = None) -> bool:
+    """Rule B: is there an active git worktree bound to the turn's branch
+    (the session's current one without ``branch_id``)?
 
     When the agent works inside a worktree, its file edits land in the
     isolated worktree copy, NOT the real project dir — so auto-committing
@@ -116,7 +117,8 @@ def _has_active_worktree(session_id: str) -> bool:
     """
     try:
         from openprogram.state.worktree.manager import get_manager
-        return get_manager().find_active_for_session(session_id) is not None
+        from openprogram.state.worktree.store import CURRENT_BRANCH
+        return get_manager().find_active_for_session(session_id, branch_id or CURRENT_BRANCH) is not None
     except Exception as e:  # noqa: BLE001 — optional subsystem, never block a turn
         logger.debug("worktree lookup failed for %s: %s", session_id, e)
         return False
@@ -151,7 +153,7 @@ def _notify_autoinit_blocked(session_id: str, proj, blocker: str, on_event) -> N
         logger.debug("on_event(autoinit_blocked) sink failed for %s: %s", session_id, e)
 
 
-def snapshot_baseline(session_id: str) -> Optional[set[str]]:
+def snapshot_baseline(session_id: str, branch_id: Optional[str] = None) -> Optional[set[str]]:
     """Turn START: the set of paths already dirty in the bound project.
 
     Passed back to :func:`commit_turn_changes` so Strategy A can tell the
@@ -164,7 +166,7 @@ def snapshot_baseline(session_id: str) -> Optional[set[str]]:
     proj = _project_for(session_id)
     if proj is None:
         return None
-    if _has_active_worktree(session_id):
+    if _has_active_worktree(session_id, branch_id):
         return None  # rule B: yield to the worktree, don't touch real dir
     try:
         from openprogram.state.store.project.project_store import (
@@ -197,6 +199,7 @@ def commit_turn_changes(
     user_text: str,
     baseline: Optional[set[str]],
     *,
+    branch_id: Optional[str] = None,
     on_event=None,
 ) -> Optional[str]:
     """Turn END: commit the agent's edits in the bound project repo.
@@ -212,7 +215,7 @@ def commit_turn_changes(
     proj = _project_for(session_id)
     if proj is None:
         return None
-    if _has_active_worktree(session_id):
+    if _has_active_worktree(session_id, branch_id):
         return None  # rule B: the worktree owns the edits this turn
     try:
         from openprogram.state.store.project.project_store import (

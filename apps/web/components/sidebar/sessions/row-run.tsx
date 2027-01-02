@@ -1,8 +1,8 @@
 "use client";
 
-import { memo, useContext } from "react";
+import { memo } from "react";
 import type { ConvSummary } from "@/lib/session-store/types";
-import { ListContext } from "./list-context";
+import { useListWindowState } from "./list-context";
 import { drawRun, GAP, INITIAL_ROWS, useRun } from "./list-window";
 import { SessionRow } from "./session-row";
 import { standsFor } from "./undrawn";
@@ -17,13 +17,13 @@ interface RowRunProps {
 
 /** A column of conversations, of which those near the view are drawn (list-window.ts). */
 export const RowRun = memo(function RowRun({ rows, start, className = "" }: RowRunProps) {
-  const { window: list, windowed, keep, view } = useContext(ListContext);
+  const { window: list, windowed, keep, view } = useListWindowState();
   const [element, shown] = useRun(list, "data-conv-row", () => Math.max(0, INITIAL_ROWS - start), (run, { row }) => {
     const { top } = run.getBoundingClientRect();
     const pitch = row + GAP;
     const within = (index: number) => Math.max(0, Math.min(rows.length, index));
     return (from, to) => ({ from: within(Math.floor((from - top) / pitch)), to: within(Math.ceil((to - top) / pitch)) });
-  }, rows.length);
+  }, rows.length, windowed);
   const draw = (index: number) => <SessionRow key={rows[index].id} conv={rows[index]} />;
   return (
     <div ref={element} data-row-run="" className={`flex flex-col gap-px ${className}`}>

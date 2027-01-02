@@ -247,8 +247,8 @@
   /* Off screen it is simply closed: none of the desktop rail's collapsed
      look (faded labels, the avatar's collapsed place), so a drag shows the
      whole drawer. */
-  #sidebar.collapsed :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info, .user-menu-footer-chevron),
-  html[data-sidebar-closed] #sidebar :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info, .user-menu-footer-chevron) {
+  #sidebar.collapsed :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info),
+  html[data-sidebar-closed] #sidebar :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info) {
     opacity: 1;
   }
   #sidebar.collapsed .rail-header,
@@ -256,11 +256,6 @@
     padding-right: 8px;
   }
   #sidebar .rail-header { height: auto; min-height: 48px; }
-  #sidebar.collapsed .user-menu-footer-trigger,
-  html[data-sidebar-closed] #sidebar .user-menu-footer-trigger {
-    padding-left: 16px;
-    padding-right: 16px;
-  }
   #sidebar.collapsed .rail-toggle-close,
   html[data-sidebar-closed] #sidebar .rail-toggle-close { opacity: 1; }
   #sidebar.collapsed .rail-toggle-open,
@@ -318,7 +313,11 @@
   .right-sidebar.collapsed :is(.rail-open-only, .rail-row > .sidebar-nav-label) { opacity: 1; }
 
   /* --- The conversation: one column ----------------------------------- */
-  :root { --chat-column-gutter: 12px; }
+  :root,
+  .center-pane-chat > *,
+  .peer-session-pane > * { --chat-column-gutter: 12px; }
+  /* Controls live in the phone title menu, so restore compact top padding. */
+  .chat-messages { padding-top: 24px; }
   /* The message rail lives in the column's side margin, which a phone
      does not have. */
   .msg-rail-anchor { display: none; }

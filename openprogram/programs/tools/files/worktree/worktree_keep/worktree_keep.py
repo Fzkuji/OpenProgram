@@ -5,7 +5,8 @@ from __future__ import annotations
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.files.worktree.shared import (
     _current_session_id,
-    clear_binding_if_no_active,
+    check_worktree_ownership,
+    leave_worktree,
 )
 from openprogram.state.worktree.manager import WorktreeError, get_manager
 
@@ -20,7 +21,8 @@ from openprogram.state.worktree.manager import WorktreeError, get_manager
         "for a new worktree_create.\n"
         "\n"
         "Args:\n"
-        "  worktree_id: id from worktree_create / worktree_list."
+        "  worktree_id: id from worktree_create / worktree_list; a "
+        "worktree of this conversation or of an agent it started."
     ),
     toolset=["core"],
 )
@@ -30,6 +32,8 @@ def worktree_keep(worktree_id: str) -> str:
     mgr = get_manager()
     if not worktree_id or not isinstance(worktree_id, str):
         return "[worktree_keep error] worktree_id required"
+    if (refused := check_worktree_ownership(worktree_id.strip(), "worktree_keep")) is not None:
+        return refused
     try:
         wt = mgr.keep_worktree(worktree_id.strip())
     except WorktreeError as e:
@@ -37,7 +41,7 @@ def worktree_keep(worktree_id: str) -> str:
     except Exception as e:  # noqa: BLE001
         return f"[worktree_keep error] unexpected: {type(e).__name__}: {e}"
 
-    clear_binding_if_no_active(mgr, sid)
+    leave_worktree(wt, sid)
 
     return (
         f"[worktree_keep] id={wt.id} status=kept "

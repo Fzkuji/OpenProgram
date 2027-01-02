@@ -14,6 +14,8 @@ export interface HeldFilePane {
   tab: { id: string; kind: string; projectId?: string; path?: string; readOnly?: boolean; fileSessionId?: string; previewOwnerSessionId?: string; scrollToLine?: number; scrollSequence?: number };
   /** Where the pane stands while it folds away; null once out of sight. */
   frame: CanvasFrame | null;
+  /** Document release completed while the pane was still folding away. */
+  released?: boolean;
 }
 
 let held: readonly HeldFilePane[] = [];
@@ -21,14 +23,23 @@ const listeners = new Set<() => void>();
 function commit(next: readonly HeldFilePane[]) { held = next; for (const listener of listeners) listener(); }
 
 export function holdFilePane(tab: HeldFilePane["tab"], frame: CanvasFrame | null): void {
-  commit([...held.filter(entry => entry.tab.id !== tab.id), { tab, frame }]);
+  commit([...held.filter(entry => entry.tab.id !== tab.id), { tab, frame, released: false }]);
 }
-/** The fold is over: the pane goes out of sight and stays mounted. */
+/** The fold is over: remove the pane if its document already released,
+ *  otherwise take it out of sight until release finishes. */
 export function hideHeldFilePane(tabId: string): void {
-  if (held.some(entry => entry.tab.id === tabId && entry.frame)) commit(held.map(entry => entry.tab.id === tabId ? { ...entry, frame: null } : entry));
+  const entry = held.find(item => item.tab.id === tabId);
+  if (!entry || !entry.frame) return;
+  if (entry.released) commit(held.filter(item => item.tab.id !== tabId));
+  else commit(held.map(item => item.tab.id === tabId ? { ...item, frame: null } : item));
 }
+/** Document release finished: remove the pane unless its fold animation is
+ *  still playing on screen, in which case `hideHeldFilePane` removes it. */
 export function releaseFilePane(tabId: string): void {
-  if (held.some(entry => entry.tab.id === tabId)) commit(held.filter(entry => entry.tab.id !== tabId));
+  const entry = held.find(item => item.tab.id === tabId);
+  if (!entry) return;
+  if (entry.frame) commit(held.map(item => item.tab.id === tabId ? { ...item, released: true } : item));
+  else commit(held.filter(item => item.tab.id !== tabId));
 }
 export function heldFilePanes(): readonly HeldFilePane[] { return held; }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };

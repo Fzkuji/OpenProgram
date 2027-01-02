@@ -22,6 +22,7 @@ INTERNAL_COMMANDS = {
     'add_binding', 'remove_binding', 'update_harness',
     'execution.wait.answer', 'revision.approve', 'follow_up_answer',
     'application_windows', 'client_language', 'framework_interface_register', 'framework_interface_result',
+    'office_live_register', 'office_live_result',
 }
 
 

@@ -93,7 +93,7 @@
 <tr><th scope="row"><code translate="no">danger-full-access</code></th><td>Host user permissions</td></tr>
 <tr><th scope="row">Missing backend</th><td>Refuses by default; explicit <code translate="no">warn</code> is an acknowledged fallback</td></tr>
 <tr><th scope="row">Sandbox switch</th><td>A branch override resolved into an immutable turn snapshot. A change affects later turns, not current processes, other sessions, scheduled tasks or inherited child policy. Ordinary approval never disables it.</td></tr>
-<tr><th scope="row">Scheduled commands and prompts</th><td>Use their conversation's setting when they fire</td></tr>
+<tr><th scope="row">Scheduled commands and prompts</th><td>Use the setting of the task's own branch when they fire; a task with no branch (a command, or one that has not run yet) uses that of the conversation's selected branch</td></tr>
 </tbody>
 </table>
 

@@ -72,7 +72,7 @@
   border-radius: var(--radius-2xl);
   padding: 10px 16px;
   width: fit-content;
-  max-width: 75%;
+  max-width: clamp(75%, calc(47% + 175px), 88%);
   margin-right: 0;
   text-align: left;
   color: var(--text-bright);
@@ -91,7 +91,7 @@
   box-shadow: none;
 }
 .message.user > .user-attachments-detached {
-  max-width: 75%;
+  max-width: clamp(75%, calc(47% + 175px), 88%);
 }
 .message.user > .user-attachments-detached + .message-content {
   margin-top: 6px;
@@ -111,7 +111,7 @@
    in one conversation. */
 .message.user .user-channel-speaker {
   margin: 0 4px 4px 0;
-  max-width: 75%;
+  max-width: clamp(75%, calc(47% + 175px), 88%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -152,6 +152,7 @@
 .message.assistant {
   --reply-gap: 14px;
   background: transparent;          /* no bubble — assistant text flows on the left */
+  contain: layout style;
 }
 /* The next reply was started by the end of a background command: it goes on
    from this one with the gap a reply has between its own parts, and this
@@ -726,7 +727,9 @@ html[data-font="google-sans"] .message.assistant .message-content {
 .message-content .md-rendered + .md-rendered { margin-top: var(--reply-gap); }
 .md-rendered[data-written] {
   content-visibility: auto;
-  overflow-clip-margin: 32px;
+  /* Wide enough horizontally (50vw) that wide .md-table bleed into centering
+     margins is never clipped on desktop or ultrawide displays. */
+  overflow-clip-margin: 50vw;
 }
 .message-content .md-rendered > * { margin: 0; }
 .message-content .md-rendered > :is(h1, h2, h3, h4, h5, h6) {
@@ -743,7 +746,7 @@ html[data-font="google-sans"] .message.assistant .message-content {
   text-box: trim-both cap alphabetic;
   padding-block: 1.6px;
 }
-.chat-stream-body > .chat-text > .md-rendered > p:has(> code) { padding-block: 3.8px 6.1px; }
+.chat-stream-body > .chat-text > .md-rendered > p.md-p-code { padding-block: 3.8px 6.1px; }
 /* Inside a quote, callout, or loose list item, blocks keep clean spacing. */
 .message-content :is(blockquote, li) > * + :is(p, pre, .md-code, .md-table, blockquote) { margin-top: var(--reply-gap); }
 .message-content .callout-content > * + * { margin-top: 10px; }
@@ -764,14 +767,14 @@ html[data-font="google-sans"] .message.assistant .message-content {
 .message-content li > :is(ul, ol) { margin: 3px 0 0; padding-left: 18px; }
 /* A task item's checkbox stands where its bullet would, the text in line
    with the other items' (as on GitHub and in the Claude app). */
-.message-content li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
+.message-content li.md-task-item { list-style: none; }
 .message-content li > input[type="checkbox"]:first-child,
 .message-content li > p:first-child > input[type="checkbox"]:first-child {
   margin: 0 0.5em 0 -1.4em;
   vertical-align: -0.1em;
   accent-color: var(--accent-blue);
 }
-.message-content li:has(> input[type="checkbox"]:checked:first-child, > p:first-child > input[type="checkbox"]:checked:first-child) {
+.message-content li.md-task-checked {
   color: var(--text-muted);
   text-decoration: line-through;
 }
@@ -843,6 +846,35 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
   margin: 0;
   font-size: var(--fs-chat);
   line-height: 1.5;
+}
+/* Wide markdown table bleed: top-level tables in assistant replies and
+   workflow conclusions expand symmetrically into the empty centering margins
+   up to the pane width minus both --chat-column-gutter lanes, tucking back
+   to 100% cleanly on narrow panes or full-width mode without overflowing. */
+.chat-messages .chat-stream-body > .chat-text > .md-rendered > .md-table,
+.chat-messages .runtime-program-conclusion-summary > .md-rendered > .md-table,
+.chat-messages .runtime-program-conclusion-result > .md-rendered > .md-table {
+  width: max-content;
+  min-width: 100%;
+  max-width: calc(100cqw - 2 * var(--chat-column-gutter));
+  justify-self: center;
+}
+.chat-messages .chat-stream-body > .chat-text > .md-rendered > .md-table > table,
+.chat-messages .runtime-program-conclusion-summary > .md-rendered > .md-table > table,
+.chat-messages .runtime-program-conclusion-result > .md-rendered > .md-table > table {
+  width: max-content;
+  min-width: 100%;
+}
+/* Nested tables stay strictly inside their enclosing container. */
+.message-content :is(blockquote, li, td, th, .callout-content) .md-table {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: stretch;
+}
+.message-content :is(blockquote, li, td, th, .callout-content) .md-table > table {
+  width: 100%;
+  min-width: 0;
 }
 /* With no rule on top, a table's visible top is its header text, inside
    the cell padding; it gives that back (and, with no rule under the last
@@ -1106,7 +1138,7 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 .bot-bubble:not(.bot-typing, .bot-failed):hover { box-shadow: var(--composer-shadow-focus); }
 .bot-bubble img { display: block; max-width: 100%; height: auto; max-height: 420px; border-radius: var(--radius-lg); }
 /* A drawing takes the reply's width; a bubble sized to its text would hold it at 300px. */
-.bot-bubble:has(.op-visual, [data-mermaid]) { width: 100%; }
+.bot-bubble.bot-bubble-wide { width: 100%; }
 /* Keeps the last reply where the normal view holds it above its action buttons. */
 .bot-end-room { height: 55.2px; }
 .bot-failed { color: var(--text-muted); }

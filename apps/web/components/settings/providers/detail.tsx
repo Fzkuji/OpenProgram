@@ -229,7 +229,7 @@ function ProviderDetail({
         <LocalServerSection key={`${provider.id}:local-server`} provider={provider} onChanged={changed} />
       ) : null}
 
-      {isRemote ? <RemoteSharing remote={remote} name={provider.label} /> : null}
+      {isRemote ? <RemoteSharing remote={remote} name={provider.label} onChanged={changed} /> : null}
 
       <UsagePanel key={`${provider.id}:usage`} providerId={provider.id} status={status} />
       {isRemote ? <RemoteQuotas remote={remote} /> : null}

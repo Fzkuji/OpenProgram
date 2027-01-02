@@ -1,9 +1,9 @@
 """worktree_create — ``git worktree add`` on a source repo.
 
-Side effect: the new worktree becomes the **session's active
-worktree** — the next agent turn picks it up through
-``current_worktree_path()``. Only one active worktree per session at a
-time (Part 5 #4).
+Side effect: the new worktree becomes the **branch's active
+worktree** — the next agent turn on it picks it up through
+``current_worktree_path()``. Only one active worktree per conversation
+branch at a time (Part 5 #4).
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Optional
 
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.files.worktree.shared import _current_session_id
-from openprogram.state.worktree.context import set_worktree
+from openprogram.state.worktree.context import move_worktree
 from openprogram.state.worktree.manager import WorktreeError, get_manager
 
 
@@ -83,7 +83,7 @@ def worktree_create(
     label: str = "",
     pr: str = "",
 ) -> str:
-    """Create a worktree and bind it to the current session.
+    """Create a worktree and bind it to the current conversation branch.
 
     Args:
         source_repo: Absolute path of the source git repo.
@@ -108,12 +108,12 @@ def worktree_create(
     from openprogram.state.worktree.store import current_branch_for
     branch = current_branch_for(sid) if sid else None
 
-    # Enforce one-active-worktree-per-session at the tool layer.
+    # One active worktree per branch is enforced at the tool layer.
     if sid:
-        cur_active = mgr.find_active_for_session(sid)
+        cur_active = mgr.find_active_for_session(sid, branch)
         if cur_active is not None:
             return (
-                f"[worktree_create error] already_active: session has an "
+                f"[worktree_create error] already_active: this branch has an "
                 f"active worktree {cur_active.id} at {cur_active.worktree_path}. "
                 f"Run worktree_merge / worktree_discard / worktree_keep "
                 f"first."
@@ -142,11 +142,8 @@ def worktree_create(
     except Exception as e:  # noqa: BLE001
         return f"[worktree_create error] unexpected: {type(e).__name__}: {e}"
 
-    # Bind it as the session's active worktree right away — the next
-    # bash / edit will see it via the ContextVar. Dispatcher rebinds
-    # at every turn entry, so this set is for the rest of THIS turn;
-    # the dispatcher hook keeps it bound on subsequent turns.
-    set_worktree(wt.worktree_path)
+    # The rest of this turn works there; each later turn of the branch binds it at its start.
+    move_worktree(wt.worktree_path)
 
     msg = (
         f"[worktree_create] id={wt.id} path={wt.worktree_path} "

@@ -144,7 +144,7 @@ def test_a_plugin_that_takes_the_name_of_an_uninstalled_one_does_not_keep_verifi
     loader.rescan()
     assert installer.uninstall("demo")["success"]
     assert (trust.get_trust("demo"), trust.get_trust("other")) == ("community", "verified")
-    assert "demo" not in trust._load()
+    assert "demo" not in trust.known()
 
 
 def test_a_plugin_that_takes_the_name_gets_neither_settings_nor_data(plugin_home):

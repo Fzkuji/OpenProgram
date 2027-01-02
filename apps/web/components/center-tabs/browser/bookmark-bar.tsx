@@ -12,6 +12,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import type { DesktopContextMenuItem } from "@/lib/desktop/desktop-bridge-types";
 import { bookmarkFolderActionPrefix, ownedActionId } from "@/lib/browser/browser-layout";
 import { useTranslation } from "@/lib/i18n";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { TabFavicon } from "../strip/tab-favicon";
 import { ToolbarTip } from "./toolbar/browser-chrome";
@@ -299,27 +300,62 @@ export function BookmarkBar({ ownerId, onNavigate }: { ownerId: string; onNaviga
   useEffect(() => {
     const container = itemsRef.current;
     if (!container) return;
-    const updateOverflow = () => {
+    let dirty = false;
+    let cachedGap: number | null = null;
+    let cachedChildWidths: number[] | null = null;
+    const ensureItemMetrics = (): boolean => {
+      if (cachedChildWidths !== null && cachedGap !== null) return true;
       const children = Array.from(container.children) as HTMLElement[];
-      const gap = Number.parseFloat(getComputedStyle(container).columnGap) || 0;
-      const maxWidth = container.clientWidth + 0.5;
+      const widths = children.map((child) => child.offsetWidth);
+      if (widths.length > 0 && !widths.some((w) => w > 0)) return false;
+      cachedGap = Number.parseFloat(getComputedStyle(container).columnGap) || 0;
+      cachedChildWidths = widths;
+      return true;
+    };
+    const computeOverflow = (observedWidth?: number) => {
+      dirty = false;
+      const available =
+        typeof observedWidth === "number" && observedWidth > 0
+          ? observedWidth
+          : container.clientWidth;
+      if (available <= 0) return;
+      if (!ensureItemMetrics()) return;
+      const widths = cachedChildWidths ?? [];
+      const gap = cachedGap ?? 0;
+      const maxWidth = available + 0.5;
       let used = 0;
       let firstHidden = items.length;
-      for (let index = 0; index < children.length; index += 1) {
-        const width = children[index].offsetWidth;
-        const required = width + (index === 0 ? 0 : gap);
+      for (let index = 0; index < widths.length; index += 1) {
+        const required = widths[index] + (index === 0 ? 0 : gap);
         if (used + required > maxWidth) {
           firstHidden = index;
           break;
         }
         used += required;
       }
-      setOverflowStart(firstHidden);
+      setOverflowStart((prev) => (prev === firstHidden ? prev : firstHidden));
     };
-    updateOverflow();
-    const observer = new ResizeObserver(updateOverflow);
+    if (viewportMoving()) {
+      dirty = true;
+    } else {
+      computeOverflow();
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      if (viewportMoving()) {
+        dirty = true;
+        return;
+      }
+      const observed = entry?.borderBoxSize?.[0]?.inlineSize ?? entry?.contentRect?.width;
+      computeOverflow(observed);
+    });
     observer.observe(container);
-    return () => observer.disconnect();
+    const offSettle = onViewportMotionSettle(() => {
+      if (dirty) computeOverflow();
+    });
+    return () => {
+      offSettle();
+      observer.disconnect();
+    };
   }, [items.length, tree, visible]);
   if (!visible) return null;
 

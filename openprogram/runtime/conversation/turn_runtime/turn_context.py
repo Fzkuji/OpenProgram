@@ -201,9 +201,9 @@ class TurnBindings:
         # _current_worktree_path ContextVar for the duration of this turn.
         # bash / edit / write / read consult that var to default their cwd
         # to the worktree root. The binding is per-turn so a worktree
-        # created mid-turn is picked up by the next turn entry — within
-        # the same turn the tool that ran worktree_create also calls
-        # set_worktree explicitly so the rest of that turn sees it.
+        # created mid-turn is picked up by the next turn entry; within
+        # the same turn worktree_create moves this binding
+        # (move_worktree), so there is one even without a project folder.
         # Bind the session's environment (the machine its project is on)
         # so every tool in this turn runs where the project is. A machine
         # that was removed, switched off or lost its shell binds nothing:
@@ -239,9 +239,9 @@ class TurnBindings:
                 # every turn, so a mid-chat set_session_project takes effect
                 # on the next turn without moving the session repo.
                 from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
+                from openprogram.state.worktree.context import current_worktree_path
                 _proj_wd = project_workdir_for(req.session_id)
-                if _proj_wd is not None:
-                    self._worktree_token = _set_wt(str(_proj_wd))
+                self._worktree_token = _set_wt(str(_proj_wd) if _proj_wd is not None else current_worktree_path())
         except Exception:
             self._worktree_token = None
         # Deferred tools need no binding: each request reads what its own
@@ -268,7 +268,8 @@ class TurnBindings:
         if snapshot_project_baseline:
             try:
                 from openprogram.state import project_commit as _pc
-                self.project_baseline = _pc.snapshot_baseline(req.session_id)
+                self.project_baseline = _pc.snapshot_baseline(
+                    req.session_id, getattr(req, "branch_id", None))
             except Exception:
                 self.project_baseline = None
         else:

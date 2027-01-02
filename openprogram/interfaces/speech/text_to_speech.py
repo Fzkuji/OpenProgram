@@ -290,9 +290,10 @@ def _make(provider: str, text: str, cfg: dict[str, Any]) -> str:
         if policy == "ask_before_cloud" and provider not in approved:
             raise SpeechError(
                 "cloud_consent_required",
-                f"Sending text to {service} for speech synthesis requires confirmation under voice.cloud_policy=ask_before_cloud.",
+                f"{service} may not receive text to read yet (voice.cloud_policy=ask_before_cloud). Reading a reply aloud "
+                "in a chat asks for the permission; or choose Allow cloud or the system voice in Settings → Voice.",
                 service,
-                zh=f"将文字发送给 {service} 朗读需要你的确认（当前策略：云端前询问）。请在“设置 → 语音”中授权或改用系统语音。",
+                zh=f"还没有允许把要朗读的文字发送给 {service}（当前策略：云端前询问）。在聊天里朗读回复时会询问；也可以在“设置 → 语音”中选择“允许云端”或系统语音。",
             )
     if provider == "openai":
         return _openai_tts(text, cfg)

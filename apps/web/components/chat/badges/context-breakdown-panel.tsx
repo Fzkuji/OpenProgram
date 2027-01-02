@@ -203,7 +203,6 @@ function skillsItem(d: Breakdown, text: Text): Item {
 
 interface BarThreshold {
   pct: number;
-  label: string;
   tone: "warn" | "commit";
 }
 
@@ -279,7 +278,6 @@ function StackedBar({
             key={`${tick.tone}-${tick.pct}`}
             data-clm-threshold={tick.tone}
             data-pct={tick.pct}
-            title={tick.label}
             aria-hidden="true"
             className="pointer-events-none absolute top-[1px] z-[3] h-[10px] w-px"
             style={{
@@ -504,16 +502,8 @@ export function ContextBreakdownPanel({ sessionId, headId, onClose }: Props) {
   const clm = data?.clm;
   const barThresholds: BarThreshold[] | undefined = win > 0
     ? [
-        {
-          pct: clm?.soft_warn_pct ?? 65,
-          label: text(`Soft warn (${Math.round(clm?.soft_warn_pct ?? 65)}%)`, `软提醒（${Math.round(clm?.soft_warn_pct ?? 65)}%）`),
-          tone: "warn",
-        },
-        {
-          pct: clm?.soft_commit_pct ?? 85,
-          label: text(`Soft commit (${Math.round(clm?.soft_commit_pct ?? 85)}%)`, `建议提交（${Math.round(clm?.soft_commit_pct ?? 85)}%）`),
-          tone: "commit",
-        },
+        { pct: clm?.soft_warn_pct ?? 65, tone: "warn" },
+        { pct: clm?.soft_commit_pct ?? 85, tone: "commit" },
       ]
     : undefined;
 

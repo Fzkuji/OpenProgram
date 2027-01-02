@@ -29,6 +29,7 @@ import shutil
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 
@@ -401,15 +402,42 @@ def is_configured(provider_id: str) -> bool:
 
 # ── provider.json endpoint metadata ──────────────────────────────
 _logger = logging.getLogger(__name__)
+_provider_json_lock = RLock()
+_provider_json_cache: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+_provider_dirs_cache: dict[tuple[Path, ...], dict[str, Path]] = {}
+_shipped_ids_cache: dict[tuple[Path, ...], tuple[str, ...]] = {}
+
+
+def invalidate_cache() -> None:
+    """Clear cached ``provider.json`` parses and directory indices."""
+    with _provider_json_lock:
+        _provider_json_cache.clear()
+        _provider_dirs_cache.clear()
+        _shipped_ids_cache.clear()
 
 
 def _read_provider_json(path: Path) -> dict | None:
+    stat_key: tuple[int, int] | None = None
+    try:
+        st = path.stat()
+        stat_key = (st.st_mtime_ns, st.st_size)
+        with _provider_json_lock:
+            cached = _provider_json_cache.get(path)
+            if cached is not None and cached[0] == stat_key[0] and cached[1] == stat_key[1]:
+                return cached[2]
+    except FileNotFoundError:
+        with _provider_json_lock:
+            _provider_json_cache.pop(path, None)
+        return None
+    except OSError:
+        pass
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
             raise TypeError("provider metadata must be an object")
-        return value
     except FileNotFoundError:
+        with _provider_json_lock:
+            _provider_json_cache.pop(path, None)
         return None
     except (OSError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
         _logger.warning(
@@ -421,16 +449,42 @@ def _read_provider_json(path: Path) -> dict | None:
             },
         )
         return None
+    if stat_key is not None:
+        with _provider_json_lock:
+            _provider_json_cache[path] = (stat_key[0], stat_key[1], value)
+    return value
+
+
+def read_provider_json(path: Path) -> dict | None:
+    """Read and cache a parsed ``provider.json`` object keyed by ``(path, mtime, size)``.
+
+    Missing or malformed files are never cached so diagnostics and hot-fix
+    writes stay immediately observable. Cleared by :func:`invalidate_cache`.
+    """
+    return _read_provider_json(path)
+
+
+def _provider_dirs_index() -> dict[str, Path]:
+    from openprogram.models.providers.catalog.plugin_directories import iter_dirs, roots
+    roots_key = tuple(roots())
+    with _provider_json_lock:
+        cached = _provider_dirs_cache.get(roots_key)
+        if cached is not None:
+            return cached
+    index = {d.name: d for d in iter_dirs()}
+    with _provider_json_lock:
+        _provider_dirs_cache[roots_key] = index
+    return index
 
 
 def _provider_dir(provider_id: str) -> Path | None:
     # Same hyphen->underscore resolution as provider_models._provider_dir, but
     # WITHOUT importing webui (that would re-create the cycle this module breaks).
     # Read-only: never creates a dir.
-    from openprogram.models.providers.catalog.plugin_directories import find
+    index = _provider_dirs_index()
     for name in (provider_id, provider_id.replace("-", "_")):
-        d = find(name)
-        if d is not None and (d / "provider.json").is_file():
+        d = index.get(name)
+        if d is not None:
             return d
     return None
 
@@ -444,7 +498,7 @@ def _endpoints(provider_id: str) -> dict:
     if d is None:
         return {}
     metadata = _read_provider_json(d / "provider.json")
-    return (metadata.get("endpoints") or {}) if metadata is not None else {}
+    return dict(metadata.get("endpoints") or {}) if metadata is not None else {}
 
 
 def resolved_endpoints(provider_id: str) -> dict:
@@ -501,15 +555,25 @@ def shipped_provider_ids() -> list[str]:
     only wire-format metadata (thinking specs — ``openai_completions``,
     ``openai_responses``, ``google_gemini_cli``) are not providers a user
     can enable and are excluded by the endpoints check."""
-    from openprogram.models.providers.catalog.plugin_directories import iter_dirs
+    from openprogram.models.providers.catalog.plugin_directories import roots
+    roots_key = tuple(roots())
+    with _provider_json_lock:
+        cached = _shipped_ids_cache.get(roots_key)
+        if cached is not None:
+            return list(cached)
     out: list[str] = []
-    for d in iter_dirs():
+    all_parsed = True
+    for d in _provider_dirs_index().values():
         f = d / "provider.json"
         j = _read_provider_json(f)
         if j is None:
+            all_parsed = False
             continue
         if j.get("endpoints"):
             out.append(j.get("id") or d.name.replace("_", "-"))
+    if all_parsed:
+        with _provider_json_lock:
+            _shipped_ids_cache[roots_key] = tuple(out)
     return out
 
 

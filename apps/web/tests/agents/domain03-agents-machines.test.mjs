@@ -193,7 +193,7 @@ test("MachineChoiceRows keeps showWhere=false single-line and stacks compact hos
     assert.match(nameEl.parentElement.className, /\bflex-col\b/);
     assert.equal(nameEl.textContent, "legion");
     assert.equal(whereEl.textContent, "openprogram-legion.taila8b168.ts.net");
-    assert.equal(whereEl.getAttribute("title"), "https://openprogram-legion.taila8b168.ts.net");
+    assert.equal(whereEl.getAttribute("data-tip"), "https://openprogram-legion.taila8b168.ts.net");
     await detailView.unmount();
   } finally {
     state.machines = prev;

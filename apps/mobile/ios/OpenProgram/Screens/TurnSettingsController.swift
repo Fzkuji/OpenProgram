@@ -7,6 +7,39 @@ import SwiftSignalKit
 import TelegramPresentationData
 import UIKit
 
+enum TurnSettingsTarget {
+    case chat(TelegramWorld.Chat)
+    case draft(row: TelegramCatalogue.Row, world: TelegramWorld)
+
+    var world: TelegramWorld {
+        switch self {
+        case let .chat(chat):
+            return chat.world
+        case let .draft(_, world):
+            return world
+        }
+    }
+
+    var isDraft: Bool {
+        if case .draft = self {
+            return true
+        }
+        return false
+    }
+
+    var allowsAgentPick: Bool {
+        switch self {
+        case .chat:
+            return true
+        case let .draft(row, _):
+            if case .forum = row {
+                return true
+            }
+            return false
+        }
+    }
+}
+
 struct TurnSettingsState: Equatable {
     var settings: TelegramWorld.Chat.ChatSettings
     var agentId: String
@@ -17,6 +50,12 @@ struct TurnSettingsState: Equatable {
         self.settings = chat.settings
         self.agentId = chat.agent
         self.agentName = chat.world.agent(chat.agent)?.name ?? (chat.agent.isEmpty ? "OpenProgram" : chat.agent)
+    }
+
+    init(settings: TelegramWorld.Chat.ChatSettings, agentId: String, agentName: String) {
+        self.settings = settings
+        self.agentId = agentId
+        self.agentName = agentName
     }
 }
 
@@ -151,7 +190,11 @@ private enum TurnSettingsEntry: ItemListNodeEntry {
 }
 
 func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Chat, initial: TurnSettingsState) -> ViewController {
-    let world = chat.world
+    return makeTurnSettingsController(context: context, target: .chat(chat), initial: initial)
+}
+
+func makeTurnSettingsController(context: AccountContext, target: TurnSettingsTarget, initial: TurnSettingsState) -> ViewController {
+    let world = target.world
     let queue = TelegramServer.shared.queue
     let zh = TelegramCatalogue.zh
     let stateRef = Atomic<TurnSettingsState>(value: initial)
@@ -164,9 +207,22 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
         stateValue.set(state)
     }
 
-    /// Called on the server's queue: what the chat says now.
+    func currentTargetState() -> TurnSettingsState {
+        switch target {
+        case let .chat(chat):
+            return TurnSettingsState(chat)
+        case let .draft(row, fallbackWorld):
+            if let draft = world.catalogue.draftState(for: row) {
+                let agentName = draft.world.agent(draft.agentId)?.name ?? (draft.agentId.isEmpty ? "OpenProgram" : draft.agentId)
+                return TurnSettingsState(settings: draft.settings, agentId: draft.agentId, agentName: agentName)
+            }
+            return TurnSettingsState(settings: fallbackWorld.defaultSettings, agentId: "", agentName: "OpenProgram")
+        }
+    }
+
+    /// Called on the server's queue: what the chat or new-chat draft says now.
     let changed: () -> Void = {
-        let state = TurnSettingsState(chat)
+        let state = currentTargetState()
         DispatchQueue.main.async {
             show(state)
         }
@@ -174,7 +230,13 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
 
     func choose(_ choice: TelegramChoice) {
         queue.async {
-            world.choose(choice, for: chat, changed: changed)
+            switch target {
+            case let .chat(chat):
+                world.choose(choice, for: chat, changed: changed)
+            case let .draft(row, _):
+                world.catalogue.chooseDraft(choice, for: row)
+                changed()
+            }
         }
     }
 
@@ -217,14 +279,22 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
     }
 
     queue.async {
-        world.readSettings(of: chat, changed: changed)
+        switch target {
+        case let .chat(chat):
+            world.readSettings(of: chat, changed: changed)
+        case let .draft(row, _):
+            world.readDefaultSettings {
+                world.catalogue.refreshDraftGlance(for: row)
+                changed()
+            }
+        }
     }
 
     let arguments = TurnSettingsArguments(
         pickHarness: {
             let current = stateRef.with { $0.settings.harness }
             pick(zh ? "执行器 (Harness)" : "Harness", selected: current.isEmpty ? TelegramHarnessOption.none : current) { found in
-                world.readHarnesses(for: chat) { harnesses in
+                let handle: ([TelegramHarnessOption]?) -> Void = { harnesses in
                     found((harnesses ?? []).map { harness in
                         let detail = harness.id == TelegramHarnessOption.none ? [zh ? "内置" : "Built-in"] : [harness.version, harness.signedIn ? "" : zh ? "未登录" : "Not signed in"]
                         return PickerOption(id: harness.id, name: harness.name, subtitle: detail.filter { !$0.isEmpty }.joined(separator: " · ")) {
@@ -232,11 +302,18 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
                         }
                     })
                 }
+                switch target {
+                case let .chat(chat):
+                    world.readHarnesses(for: chat, completion: handle)
+                case .draft:
+                    world.readHarnesses(sessionId: "", completion: handle)
+                }
             }
         },
         pickModel: {
-            pick(zh ? "模型" : "Model", selected: stateRef.with { "\($0.settings.provider):\($0.settings.model)" }) { found in
-                world.readModels(for: chat) { models, complete in
+            let snapshot = stateRef.with { $0.settings }
+            pick(zh ? "模型" : "Model", selected: "\(snapshot.provider):\(snapshot.model)") { found in
+                let handle: ([TelegramModelOption], Bool) -> Void = { models, complete in
                     guard complete || !models.isEmpty else {
                         return
                     }
@@ -245,6 +322,12 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
                             choose(.model(provider: model.provider, id: model.id, efforts: model.efforts))
                         }
                     })
+                }
+                switch target {
+                case let .chat(chat):
+                    world.readModels(for: chat, handle)
+                case .draft:
+                    world.readModels(sessionId: "", harness: snapshot.harness, handle)
                 }
             }
         },
@@ -261,26 +344,27 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
         pickThinking: {
             let current = stateRef.with { $0.settings.thinkingEffort }
             pick(zh ? "思考强度" : "Thinking Effort", selected: current) { found in
-                world.readEfforts(of: chat) { levels in
+                let handle: ([String]?) -> Void = { levels in
                     // The level that is set is in the list, whichever the model names.
                     let named = ["default"] + (levels ?? [])
                     found((named.contains(current) ? named : named + [current]).map { level in
                         PickerOption(id: level, name: label(level)) { choose(.effort(level)) }
                     })
                 }
+                switch target {
+                case let .chat(chat):
+                    world.readEfforts(of: chat, completion: handle)
+                case let .draft(row, _):
+                    world.readEfforts(sessionId: nil, choices: world.catalogue.draftChoices(for: row), completion: handle)
+                }
             }
         },
         pickPermission: {
-            let options = [
-                ("ask", zh ? "每次询问" : "Ask"),
-                ("acceptEdits", zh ? "自动接受编辑" : "Accept Edits"),
-                ("plan", zh ? "规划模式（只读）" : "Plan (Read-only)"),
-                ("auto", zh ? "自动审批" : "Auto Approve"),
-                ("bypass", zh ? "完全访问" : "Bypass Permissions"),
-            ].map { mode, name in
-                PickerOption(id: mode, name: name, subtitle: mode == "bypass" ? (zh ? "无审批限制" : "No approval prompts") : nil) { choose(.permission(mode)) }
+            let settings = stateRef.with { $0.settings }
+            let options = TelegramPermissionModes.offered(current: settings.permissionMode, harness: settings.harness, zh: zh).map { mode in
+                PickerOption(id: mode.id, name: mode.name) { choose(.permission(mode.id)) }
             }
-            let current = normalizePermissionKey(stateRef.with { $0.settings.permissionMode })
+            let current = TelegramPermissionModes.shown(settings.permissionMode, harness: settings.harness)
             pushImpl?(makeOptionPickerController(context: context, title: zh ? "权限模式" : "Permissions", options: .single(options), selected: current) { _ in popImpl?() })
         },
         toggleWebSearch: { on in
@@ -295,8 +379,16 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
         toggleUnattended: { on in
             turn(.unattended(on)) { $0.unattended = on }
         },
-        share: { OpenProgramHooksSetup.share(chat.id, on: world) },
-        export: { OpenProgramHooksSetup.export(chat.id, on: world) }
+        share: {
+            if case let .chat(chat) = target {
+                OpenProgramHooksSetup.share(chat.id, on: world)
+            }
+        },
+        export: {
+            if case let .chat(chat) = target {
+                OpenProgramHooksSetup.export(chat.id, on: world)
+            }
+        }
     )
 
     let signal = combineLatest(queue: .mainQueue(), context.sharedContext.presentationData, stateValue.get())
@@ -305,13 +397,15 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
         var entries: [TurnSettingsEntry] = []
         entries.append(.modelHeader(zh ? "模型与 Agent" : "MODEL & AGENT"))
         entries.append(.harness(zh ? "执行器" : "Harness", state.harness.isEmpty ? "OpenProgram" : state.harness))
-        let modelLabel = state.model.isEmpty ? (zh ? "默认" : "Default") : state.model
+        let modelLabel = state.model.isEmpty ? (zh ? "默认" : "Default") : TelegramModelOption.label(provider: state.provider, model: state.model, zh: zh)
         entries.append(.model(zh ? "模型" : "Model", modelLabel))
-        entries.append(.agent(zh ? "Agent" : "Agent", shown.agentName))
+        if target.allowsAgentPick {
+            entries.append(.agent(zh ? "Agent" : "Agent", shown.agentName))
+        }
 
         entries.append(.behaviorHeader(zh ? "运行控制" : "EXECUTION"))
         entries.append(.thinking(zh ? "思考强度" : "Thinking", labelForThinking(state.thinkingEffort, zh: zh)))
-        entries.append(.permission(zh ? "权限模式" : "Permissions", labelForPermission(state.permissionMode, zh: zh)))
+        entries.append(.permission(zh ? "权限模式" : "Permissions", labelForPermission(state.permissionMode, harness: state.harness, zh: zh, isDraft: target.isDraft)))
 
         entries.append(.togglesHeader(zh ? "能力开关" : "OPTIONS"))
         entries.append(.webSearch(zh ? "网页搜索" : "Web Search", state.webSearch))
@@ -319,8 +413,10 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
         entries.append(.sandbox(zh ? "沙盒隔离" : "Sandbox", state.sandboxEnabled, state.sandboxAvailable))
         entries.append(.unattended(zh ? "无人值守" : "Unattended", state.unattended))
 
-        entries.append(.share(zh ? "用链接分享…" : "Share by Link…"))
-        entries.append(.export(zh ? "导出…" : "Export…"))
+        if !target.isDraft {
+            entries.append(.share(zh ? "用链接分享…" : "Share by Link…"))
+            entries.append(.export(zh ? "导出…" : "Export…"))
+        }
 
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
@@ -354,7 +450,7 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
     return controller
 }
 
-private func labelForThinking(_ value: String, zh: Bool) -> String {
+func labelForThinking(_ value: String, zh: Bool) -> String {
     switch value {
     case "default": return zh ? "默认" : "Default"
     case "off": return zh ? "关闭" : "Off"
@@ -368,25 +464,11 @@ private func labelForThinking(_ value: String, zh: Bool) -> String {
     }
 }
 
-private func normalizePermissionKey(_ value: String) -> String {
-    switch value.lowercased() {
-    case "ask", "default": return "ask"
-    case "acceptedits", "accept_edits": return "acceptEdits"
-    case "bypass", "full_access": return "bypass"
-    default: return value
+func labelForPermission(_ value: String, harness: String, zh: Bool, isDraft: Bool = false) -> String {
+    if value.isEmpty {
+        return isDraft ? (zh ? "默认" : "Default") : (zh ? "未知" : "Unknown")
     }
-}
-
-private func labelForPermission(_ value: String, zh: Bool) -> String {
-    switch normalizePermissionKey(value) {
-    case "ask": return zh ? "每次询问" : "Ask"
-    case "acceptEdits": return zh ? "自动编辑" : "Accept Edits"
-    case "plan": return zh ? "规划模式" : "Plan"
-    case "auto": return zh ? "自动审批" : "Auto"
-    case "bypass": return zh ? "完全访问" : "Bypass"
-    case "": return zh ? "未知" : "Unknown"
-    default: return value
-    }
+    return TelegramPermissionModes.name(of: value, harness: harness, zh: zh)
 }
 
 private enum OptionPickerSection: Int32 {

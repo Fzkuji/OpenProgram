@@ -11,12 +11,13 @@
  * `pointer-events:none` so it never blocks clicks underneath.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, X } from "lucide-react";
 
 import { TOAST_DISMISS_EVENT, TOAST_EVENT, type ToastAction, type ToastDetail, type ToastLink, type ToastTone } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { Button } from "./button";
 import { toastAnchor, toastCentreX } from "./toast-anchor";
@@ -143,25 +144,41 @@ export function ToastHost() {
 
   // Centre over the working area: pick the anchor when a toast shows (or
   // a newer one arrives), then follow its size and the host's own while
-  // any toast is visible. Nothing runs while no toast shows.
-  useLayoutEffect(() => {
+  // any toast is visible. Runs post-paint in useEffect and defers mid-motion
+  // resize reads until viewport motion settles. Nothing runs while no toast shows.
+  useEffect(() => {
     const host = hostRef.current;
     if (!host || !newestId) return;
     const anchor = toastAnchor(document, useCenterTabs.getState(), newestSession);
     let lastX: number | null = null;
-    const place = () => {
+    let dirty = false;
+    const position = () => {
+      dirty = false;
       const box = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
       const x = toastCentreX(box, document.documentElement.clientWidth, host.offsetWidth);
       if (x === lastX) return;
       lastX = x;
       host.style.left = `${x}px`;
     };
-    place();
+    const place = () => {
+      if (viewportMoving()) {
+        dirty = true;
+        return;
+      }
+      position();
+    };
+    position();
     const observer = new ResizeObserver(place);
     if (anchor) observer.observe(anchor);
     else observer.observe(document.documentElement);
     observer.observe(host);
-    return () => observer.disconnect();
+    const offSettle = onViewportMotionSettle(() => {
+      if (dirty) position();
+    });
+    return () => {
+      offSettle();
+      observer.disconnect();
+    };
   }, [mounted, newestId, newestSession]);
 
   if (!mounted || items.length === 0) return null;

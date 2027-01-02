@@ -89,15 +89,16 @@ test("local Ollama and the Gemini CLI use the logos already shipped", () => {
 test("the model chip draws the mark, not the old speech bubble", () => {
   const chip = source("components/chat/top-bar/index.tsx");
   // The chip's mark: the model's provider, a harness model's own maker mark
-  // (e.g. Claude inside Antigravity), or for an OpenProgram model run in a
-  // harness, that model's own provider.
+  // (e.g. Claude inside Antigravity), a remote OpenProgram model's canonical
+  // provider mark, or for an OpenProgram model run in a harness, that model's
+  // own provider.
   assert.match(chip, /<ModelMark provider=\{markProvider\} \/>/);
-  assert.match(chip, /const markProvider = routed\?\.provider \?\? \(harness\.harness \? listedModelProvider\(harness\.entry, model, provider\) : provider\);/);
+  assert.match(chip, /const markProvider = routed\?\.provider[\s\S]*listedModelProvider\(harness\.entry, model, provider\)[\s\S]*activeRemote\?\.remoteProvider \|\| provider/);
   assert.doesNotMatch(chip, /chat-round-dots/);
 });
 
 test("each provider row of the model menu starts with that provider's logo", () => {
   const menu = source("components/chat/top-bar/menus/agent-selector.tsx");
   assert.match(menu, /<ModelMark provider=\{id\}[^>]*\/>\s*\{name\}/);
-  assert.match(menu, /id=\{group\.provider\}\s*name=\{providerName\(group\.provider\)\}/);
+  assert.match(menu, /id=\{group\.provider\}\s*name=\{group\.label\}/);
 });

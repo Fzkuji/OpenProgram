@@ -29,6 +29,8 @@ const mocks = {
     }
     cancel() { this.released = true; }
   }`,
+  '../../../../lib/voice/cloud-consent.ts': `export const askForCloud = (ids) => { const p = globalThis.voiceProbe;
+    p.asked.push(ids); p.stateWhenAsked = p.hook.state; return p.consent.promise; };`,
 };
 registerHooks({
   resolve(specifier, context, next) {
@@ -49,7 +51,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function fixture(fn, { initialInput = '', focusOnStart = false } = {}) {
+async function fixture(fn, { initialInput = '', focusOnStart = false, mayAsk } = {}) {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -62,6 +64,8 @@ async function fixture(fn, { initialInput = '', focusOnStart = false } = {}) {
     hook: null,
     input: initialInput,
     mic: deferred(),
+    asked: [],
+    consent: deferred(),
     setOwner: null,
     setInput: null,
   };
@@ -84,7 +88,7 @@ async function fixture(fn, { initialInput = '', focusOnStart = false } = {}) {
     probe.input = input;
     probe.setInput = setInput;
     probe.setOwner = setOwner;
-    probe.hook = useVoiceInput({ textareaRef, input, setInput, wrapperRef, owner, focusOnStart });
+    probe.hook = useVoiceInput({ textareaRef, input, setInput, wrapperRef, owner, focusOnStart, mayAsk });
     const handledSeq = React.useRef(0);
     React.useEffect(() => {
       const ready = probe.hook?.sendReady;
@@ -192,6 +196,44 @@ test('releasing hold-to-talk before the microphone opens stops right after it do
     box.remove();
   }
 }));
+
+const unapproved = { resolved_engine: 'openai', engines: [{ id: 'openai', available: true }],
+  cloud_policy: 'ask_before_cloud', cloud_approved_providers: [] };
+
+test('a cloud service that was not allowed is asked about before the microphone opens', async () => {
+  for (const allowed of [true, false]) {
+    await fixture(async ({ probe, status }) => {
+      status.resolve(unapproved);
+      let started;
+      await act(async () => { started = probe.hook.start(); await new Promise((r) => setTimeout(r, 5)); });
+      assert.deepEqual(probe.asked, [['openai']]);
+      assert.equal(probe.hook.state, 'idle', 'Esc answers the question');
+      assert.equal(probe.recorders.length, 0);
+      await act(async () => { probe.consent.resolve(allowed); probe.mic.resolve(); await started; });
+      assert.equal(probe.hook.state, allowed ? 'recording' : 'idle');
+      assert.equal(probe.recorders.length, allowed ? 1 : 0);
+      assert.deepEqual(probe.toasts, []);
+    });
+  }
+});
+
+test('a chat changed during the question starts no recording', () => fixture(async ({ probe, status }) => {
+  status.resolve(unapproved);
+  let started;
+  await act(async () => { started = probe.hook.start(); await new Promise((r) => setTimeout(r, 5)); });
+  await act(async () => probe.setOwner('chat-b'));
+  await act(async () => { probe.consent.resolve(true); await started; });
+  assert.equal(probe.recorders.length, 0);
+  assert.equal(probe.hook.state, 'idle');
+}));
+
+test('without room for the question it says where to allow the service', () => fixture(async ({ probe, status }) => {
+  status.resolve(unapproved);
+  await act(async () => { await probe.hook.start(); });
+  assert.deepEqual([probe.asked, probe.recorders], [[], []]);
+  assert.match(probe.toasts[0], /Nothing was sent to OpenAI without your permission/);
+  assert.equal(probe.hook.state, 'idle');
+}, { mayAsk: false }));
 
 async function startRecording(probe, status) {
   status.resolve({ resolved_engine: 'local' });

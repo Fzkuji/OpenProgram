@@ -24,7 +24,7 @@
 <tr><th scope="row">外部 Agent（Claude Code、Codex、ACP）</th><td>Auto 与 OpenProgram 规则一致；未写明命令或文件时，仅当存在针对命令或文件的拒绝/询问规则才询问。绕过权限仅按规则询问。轮次中改模式从下一次请求生效，切到绕过权限收回待审批卡片。</td></tr>
 <tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内编辑（含 <code translate="no">.env</code>、<code translate="no">.mcp.json</code>、<code translate="no">.ripgreprc</code> 与 <code translate="no">.vscode</code>/<code translate="no">.idea</code>/<code translate="no">.openprogram</code>/<code translate="no">.claude</code>）、普通命令与工作区内的清理（<code translate="no">rm -rf</code>、<code translate="no">find -delete</code>、<code translate="no">git clean -f</code>、<code translate="no">git stash drop</code>、<code translate="no">git checkout</code>/<code translate="no">restore</code>）直接运行。灾难性或外部不可逆命令（整盘/主目录删除、格式化、<code translate="no">dd if=</code>、curl 管道执行、<code translate="no">sudo</code>、强制推送、<code translate="no">git reset --hard</code>、<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>、<code translate="no">npm publish</code>、关机）、受保护路径（<code translate="no">.ssh</code>、<code translate="no">.aws</code>、<code translate="no">.git</code>、shell 启动文件）、由工具或命令在工作区和临时文件夹之外写入、移动或删除的文件、<code translate="no">destructiveHint</code> 工具、插件变更与丢弃工作树会询问。</td></tr>
 <tr><th scope="row">带模型审查的 Auto</th><td><code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code> 时，规则未决定的调用交模型审查；不可用时拒绝。可通过 <code translate="no">tools.auto_mode_environment</code>、<code translate="no">tools.auto_mode_allow</code> 与 <code translate="no">tools.auto_mode_soft_deny</code> 自定义自然语言审查指引；这些指引不会绕过显式拒绝、Plan 模式、沙箱边界或不可绕过的审批。</td></tr>
-<tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
+<tr><th scope="row">Manual</th><td>有改动的调用会询问。只有关闭<strong>允许操作任意应用</strong>（默认打开）后，首次操作这台电脑上的某个应用才询问。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>
 <tr><th scope="row">接受编辑</th><td>旧模式。保存为它的对话继续使用，只在它是当前模式时作为第五行出现。</td></tr>
 </tbody></table>
@@ -32,8 +32,9 @@
 <ol>
 <li><strong>谁在说话。</strong> 除所有者之外的人不论什么模式都<a href="#what-identity-limits">受限</a>。对你本人永远不触发。</li>
 <li><strong>只读引用。</strong> 写入没标为可写的<a href="references.zh.html">引用</a>一律拒绝，不论什么模式。</li>
-<li><strong>污点防火墙和 MCP 固定（默认关闭）。</strong> 两者默认关闭，未配置时直接跳过。</li>
+<li><strong>污点防火墙和 MCP 固定（默认关闭）。</strong> 未配置时关闭。</li>
 <li><strong>你的规则。</strong> 默认为空。全局、项目和对话规则合并，<code translate="no">deny</code> 优先于 <code translate="no">ask</code>，再优先于 <code translate="no">allow</code>。deny 在所有模式下生效。Plan 的检查在 deny 之后、ask 和 allow 之前。用 <code translate="no">program</code> 工具运行程序时，规则写其中任一个名字都有效。</li>
+<li><strong>Hook。</strong> <a href="hooks.zh.html"><code translate="no">tool.before</code> hook</a> 在任何模式下都可以拒绝调用，或要求询问你。它的 <code translate="no">allow</code> 不覆盖 deny 和 ask 规则。</li>
 <li><strong>模式。</strong></li>
 </ol>
 <p class="note">调用需要询问却没有人能回答时（定时任务、子 Agent、常驻轮次）会被拒绝，拒绝信息写明怎么放行。</p>
@@ -45,6 +46,7 @@
 <tr><th scope="row">群里只能聊天的人</th><td>回复和记忆；不能运行命令、改文件或操作屏幕。<a href="../integrations/channels.zh.html#群聊">群聊</a></td></tr>
 <tr><th scope="row">没列进群名单的人</th><td>没有任何反应</td></tr>
 <tr><th scope="row">外部 MCP 客户端</th><td>只能用 MCP 服务器暴露的工具</td></tr>
+<tr><th scope="row">通过 OAuth 登录、用 A2A 发消息的 Agent</th><td>回复和记忆；不能运行命令、改文件或操作屏幕，登录由你批准也一样。你发起的任务提出的问题，它不能回答。用你自己的令牌或从已配对设备发来的 A2A 请求算作你本人。</td></tr>
 <tr><th scope="row">别人发起的工作</th><td>不能运行命令、不能改 worktree、不能写工作目录之外。页面脚本只在你发起的工作里运行。</td></tr>
 </tbody></table>
 <h2 id="approvals-and-questions">审批与提问</h2>
@@ -97,7 +99,7 @@
 <tbody>
 <tr><th scope="row">认证 owner Agent 创建的子 Agent</th><td>创建时继承父 Agent 有效的模式和显式规则，Manual 一路贯彻。保留自己的身份和非交互限制；显式 ask 仍阻止需要审批者的操作。之后的修改不改写已接纳的子 Agent。</td></tr>
 <tr><th scope="row">没有父轮次的 owner 工作</th><td>默认模式</td></tr>
-<tr><th scope="row">定时任务</th><td>所在对话的模式和 Sandbox 设置，以触发时为准。需要询问的调用被拒绝，所以要它自己完成就用 Bypass permissions 或允许规则。</td></tr>
+<tr><th scope="row">定时任务</th><td>任务自己分支的模式和 Sandbox 设置，以触发时为准；第一次运行时从所在对话选中的分支复制。命令任务始终使用选中分支的 Sandbox。需要询问的调用被拒绝，所以要它自己完成就用 Bypass permissions 或允许规则。</td></tr>
 <tr><th scope="row">绑定的聊天联系人、群里有完全访问的人</th><td>聊天对话自己的模式和规则；审批发到聊天里，用 <code translate="no">/answer</code> 回答。<a href="../integrations/channels.zh.html">聊天渠道</a></td></tr>
 </tbody></table>
 <h2 id="manage-project-rules-in-history">全局与项目规则</h2>

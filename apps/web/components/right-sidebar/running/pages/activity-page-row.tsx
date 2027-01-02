@@ -7,6 +7,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import type { ActivityActionRowProps, ActivityKeyValueProps, ActivityMark, ActivityPanelContext, ActivityRowProps, ActivityTone } from "./activity-page-types";
 import { axisLabels, type ActivityAxis } from "./activity-page-geometry";
 import styles from "./activity-page.module.css";
@@ -152,12 +153,17 @@ export function ActivityKeyValue({ label, value, mono, clamp = 8, indent }: Acti
   useLayoutEffect(() => {
     const node = element.current;
     if (!node || full) { setCut(false); return; }
-    const measure = () => setCut(node.scrollHeight > node.clientHeight + 1);
+    let dirty = false;
+    const measure = () => {
+      if (viewportMoving()) { dirty = true; return; }
+      dirty = false;
+      setCut(node.scrollHeight > node.clientHeight + 1);
+    };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(node);
+    const offSettle = onViewportMotionSettle(() => { if (dirty) measure(); });
+    return () => { observer?.disconnect(); offSettle(); };
   }, [full, value]);
   const showAll = () => {
     store.full.add(fullKey);

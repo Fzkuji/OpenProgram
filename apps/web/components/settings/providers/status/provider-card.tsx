@@ -82,7 +82,7 @@ function CredentialRow({ row, now, onOpen }: { row: CardRow } & Pick<Handlers, "
     </span>
   );
   const rings = (
-    <span className={cn(styles.rings, "grid grid-cols-[repeat(3,44px)] justify-end gap-2")} data-rings={row.rings.length}>
+    <span className={cn(styles.rings, "grid grid-cols-[repeat(3,54px)] justify-end gap-1.5")} data-rings={row.rings.length}>
       {row.rings.map((ring) => (
         <HoverTip key={ring.key} label={ring.tip}>
           <span className="flex min-w-0 flex-col items-center" data-limit={ring.key}>

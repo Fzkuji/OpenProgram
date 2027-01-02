@@ -29,13 +29,27 @@ button.surfaceChip {
   gap: 8px;
   /* overflow-x: auto also clips the y axis, and the row is exactly as
      tall as its pills, so the pills' drop shadow was cut off flat. The
-     6px padding is room for the shadow; the matching negative margins
-     and +12px width in environment-row.tsx give that room back so the
-     chips sit flush with the composer card at every viewport width. */
+     6px padding is room for the shadow; the +12px width and matching
+     centered inline margin give that room back so the chips sit flush
+     with the composer card at every pane and viewport width. */
+  --env-row-w: min(
+    calc(var(--chat-column-max) + 12px),
+    calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter)) + 12px)
+  );
+  width: var(--env-row-w);
+  max-width: none;
+  margin-inline: calc((100% - var(--env-row-w)) / 2);
   padding: 6px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+}
+/* Live (non-measuring) environment rows establish a named container so
+   narrow split drags squeeze chips synchronously without waiting for
+   post-motion JS measurement. */
+.envChips:not([data-measuring]) {
+  container-type: inline-size;
+  container-name: composer-env;
 }
 
 .envChips::-webkit-scrollbar { display: none; }
@@ -136,6 +150,27 @@ button.surfaceChip {
   padding-left: 6px;
   padding-right: 6px;
   justify-content: center;
+}
+
+/* Pure-CSS @container fast path on desktop/hover layouts (touch phones scroll
+   sideways); composer-env is only set on :not([data-measuring]). */
+@media (hover: hover), (min-width: 761px) {
+  .envChips {
+    @container composer-env (width < 420px) {
+      & .surfaceChipLabel, & :global(.project-badge .badge-short), & :global(.workdir-badge .badge-short), & :global(.git-seg-label) { max-width: 12ch; }
+      & :global(.status-badge):not(.surfaceChip) :global(.badge-short) { max-width: 0; padding: 0; margin: 0; opacity: 0; pointer-events: none; }
+      & :global(.status-badge):not(.surfaceChip) { min-width: 28px; padding: 0; gap: 0; }
+    }
+    @container composer-env (width < 350px) {
+      & :global(.git-seg-label) { max-width: 0; padding: 0; margin: 0; opacity: 0; pointer-events: none; }
+    }
+    @container composer-env (width < 290px) {
+      & .surfaceChipLabel, & :global(.project-badge .badge-short), & :global(.workdir-badge .badge-short), & :global(.git-seg-badge) { max-width: 0; padding: 0; margin: 0; opacity: 0; pointer-events: none; }
+      & :global(.git-seg-dot) { width: 8px; margin-left: 5px; opacity: 1; }
+      & > .surfaceChip, & :global(.workdir-add-badge) { min-width: 28px; padding: 0; gap: 0; }
+      & :global(.folder-pill .folder-pill-seg) { min-width: 28px; padding-inline: 6px; justify-content: center; }
+    }
+  }
 }
 
 

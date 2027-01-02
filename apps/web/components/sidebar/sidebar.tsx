@@ -55,7 +55,6 @@ import { useStableScrollEnd } from "./use-stable-scroll-end";
 import { NavScrollSnapshot, useNavLinksReturn } from "./use-nav-links-return";
 import { useTrackWideScroller } from "./sessions/wide-window";
 import { usePinnedEntries } from "./use-pinned-entries";
-import { UpdateBadge } from "./update-badge";
 import { isPhoneViewport } from "@/lib/layout/phone";
 import { setSidebarDrawerApi } from "@/lib/layout/sidebar-drawer";
 
@@ -443,7 +442,6 @@ export const Sidebar = memo(function Sidebar() {
               Program
             </span>
           </span>
-          <UpdateBadge />
         </div>
         <SidebarToggle open={open} onToggle={toggleSidebar} />
       </div>

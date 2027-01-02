@@ -70,6 +70,8 @@ def _setup_state_computer(monkeypatch, *, app_pid: int = 900, window_pid: int = 
     monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, fake_ax, fake_cg, None))
     monkeypatch.setattr(mac_frameworks, "_unlocked", lambda: None)
     monkeypatch.setattr(comp, "resolve_app", lambda query, launch=True: app)
+    # The window belongs to a helper process of the app, as Steam's does.
+    monkeypatch.setattr(comp, "associated_pids", lambda _app: (app_pid, window_pid))
     monkeypatch.setattr(comp, "_await_answer", lambda *_a, **_kw: None)
     monkeypatch.setattr(comp, "_candidate_windows", lambda _app, _root: [(target, window_pid)])
     monkeypatch.setattr(comp, "_pick_window_with_owner", lambda *_a, **_kw: (target, window_pid))

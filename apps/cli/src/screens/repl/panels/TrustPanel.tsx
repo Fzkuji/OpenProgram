@@ -32,7 +32,7 @@ const URL_PATH = '/api/folder-trust';
 const SHOWN_LINES = 60;
 const KINDS: Record<string, string> = {
   get instructions() { return tr('instructions to the agent', '给 Agent 的指令'); }, get command() { return tr('slash command', '斜杠命令'); }, get agent() { return tr('agent', 'Agent'); }, get plugins() { return tr('plugins to load', '要加载的插件'); },
-  get settings() { return tr('settings of an outside agent; can hold hooks', '外部 Agent 的设置，可能包含 hook'); }, get servers() { return tr('MCP servers to start', '要启动的 MCP 服务器'); }, get skill() { return tr('skill', '技能'); },
+  get settings() { return tr('settings; can hold hooks', '设置，可能包含 hook'); }, get servers() { return tr('MCP servers to start', '要启动的 MCP 服务器'); }, get skill() { return tr('skill', '技能'); },
   get script() { return tr('script that is run', '会运行的脚本'); },
   get setup() { return tr('command that prepares a new worktree', '准备新 worktree 的命令'); },
 };
@@ -40,8 +40,13 @@ const KINDS: Record<string, string> = {
 const read = (target: FolderTarget, signal?: AbortSignal) => workerJson<FolderReview>(`${URL_PATH}?${targetQuery(target)}`, { signal });
 
 export function standText(review: FolderReview): string {
-  if (review.by === 'setting') return tr('New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used. Skills, commands and agents are used once you trust them.', '不审查新文件夹（设置 tools.review_new_folders）；会使用每个文件夹中的文件。技能、命令和 Agent 在你信任之后才使用。');
-  if (review.state === 'all') return review.by === 'update' ? tr('This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.', '此文件夹在引入文件审查之前已在使用；会使用其中的文件。技能、命令和 Agent 在你信任之后才使用。') : tr('Every file of this folder is used, later ones too.', '会使用此文件夹中的每个文件，包括以后新增的。');
+  if (review.by === 'setting') {
+    const all = tr('New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used', '不审查新文件夹（设置 tools.review_new_folders）；会使用每个文件夹中的文件');
+    if (review.pending.length) return all + tr(", except this project's hooks, which wait for your review.", '；这个项目的 hook 除外，它们等待你审查。');
+    if (review.declined?.length) return all + tr(", except this project's hooks, as you chose.", '；按你的选择，不使用这个项目的 hook。');
+    return all + (review.agreed.length ? tr(", this project's hooks as you agreed.", '；按你的同意使用这个项目的 hook。') : tr('.', '。'));
+  }
+  if (review.state === 'all') return review.by === 'update' ? tr('This folder was in use before files were reviewed; its files are used. Skills, commands, agents and OpenProgram hooks are used once you trust them.', '此文件夹在引入文件审查之前已在使用；会使用其中的文件。技能、命令、Agent 和 OpenProgram 的 hook 在你信任之后才使用。') : tr('Every file of this folder is used, later ones too.', '会使用此文件夹中的每个文件，包括以后新增的。');
   if (review.state === 'off') return tr('None of the files this folder brings is used.', '不使用此文件夹带来的任何文件。');
   const names = (paths: string[]) => paths.map((path) => plainText(path, 80)).join(', ');
   const left = review.declined ?? [];
@@ -94,7 +99,7 @@ export function TrustPanel({ client, sessionId, say, close }: PanelProps) {
       ? <PanelNote title={tr("Files of this folder", '此文件夹的文件')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={close} onRetry={reload} />
       : <PanelNote title={tr("Files of this folder", '此文件夹的文件')} lines={[tr('Reading…', '正在读取…')]} onClose={close} />;
   }
-  const items = data.folder && data.by !== 'setting' ? reviewItems(data, left) : [];
+  const items = data.folder && (data.by !== 'setting' || data.state !== 'all') ? reviewItems(data, left) : [];
   if (!items.length || (data.state === 'ask' && !data.pending.length && !data.agreed.length && !data.declined?.length)) {
     return <PanelNote title={tr("Files of this folder", '此文件夹的文件')} lines={[data.folder ? standText(data) : tr('This project is on another machine.', '此项目位于另一台电脑上。')]} onClose={close} />;
   }

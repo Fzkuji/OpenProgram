@@ -79,8 +79,19 @@ export function ComparisonColumns({ msg, sessionId }: { msg: ChatMsg; sessionId:
   const answering = running > 0;
   useEffect(() => {
     if (!online || !answering) return;
-    const timer = setInterval(() => void readComparison(sessionId, compare.id), RUNNING_MS);
-    return () => clearInterval(timer);
+    const poll = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void readComparison(sessionId, compare.id);
+    };
+    const timer = setInterval(poll, RUNNING_MS);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) void readComparison(sessionId, compare.id);
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [online, answering, sessionId, compare.id]);
   const current = columns.find((column) => column.msg_id === msg.id);
   const count = columns.length || compare.columns?.length || 0;

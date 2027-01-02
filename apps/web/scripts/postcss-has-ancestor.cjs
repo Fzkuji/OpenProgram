@@ -10,31 +10,35 @@
  * Tailwind's form is rewritten, and the forms that cannot be are refused
  * (`costlyHas`), which fails the build with the rule and its fix.
  *
- * 1. Tailwind's `group-has-*` rules, written group first.
+ * 1. Tailwind's `group-*` rules (`group-has-*`, `group-hover:*`, `group-focus-*`,
+ *    `group-active:*`, `group-data-*`), written group first.
  *
- * Tailwind writes a `group-has-[x]:util` utility as
+ * Tailwind writes a `group-has-[x]:util` or `group-hover:util` utility as
  *
  *     .util:is(:where(.group):has(x) *)
+ *     .util:is(:where(.group):hover *)
  *
- * — an element with the utility, inside a group that holds `x`. The
- * `:has()` sits in an `:is()` whose subject is `*`, and Chrome cannot
- * narrow that: whenever a node is added or removed it restyles whole
- * subtrees, about 20 ms on a page of two thousand elements, for every DOM
- * change, whether or not such a utility is on screen (the shadcn controls
- * carry several, so the rule is in the sheet everywhere).
+ * — an element with the utility, inside a matching group. Because the subject
+ * inside `:is()` is `*`, Chrome marks the global invalidation set for `:has()`,
+ * `:hover`, `:focus-visible`, `:active`, and `data-*` as whole-subtree-invalid:
+ * every DOM insertion, pointer hover across `#chatArea`, or sidebar toggle
+ * restyles whole subtrees (2,500–3,900 elements, 18–53 ms traced), even when no
+ * such utility is on screen.
  *
  * The same match written as
  *
  *     :where(.group):has(x) .util
+ *     :where(.group):hover .util
  *
- * names its subject by the utility's own class, and Chrome restyles only
- * those elements. `:is()` weighs what its argument weighs, so the rule
- * keeps its weight, and it keeps its place in the sheet: no rule wins or
- * loses against another because of the change.
+ * names its subject by the utility's own class, so Chrome narrows invalidation
+ * to those elements alone. `:is()` weighs what its argument weighs, so the rule
+ * keeps the exact same specificity and sheet order.
  *
- * Only an `:is()` in a selector's first compound is moved, and only when
- * its argument is one compound holding `:has()` followed by ` *`: there
- * the group may be any ancestor, which is what a leading compound says.
+ * Only an `:is()` in a selector's first compound is moved, and only when its
+ * argument is one compound holding `:has()` or Tailwind's `:where(.group...)`
+ * wrapper followed by ` *`. When a selector combines a `:has()` group with
+ * another group modifier, only the `:has()` group is hoisted so sibling
+ * ancestor order remains unconstrained.
  *
  * 2. What is refused, in the app's own sheets and in Tailwind's utilities:
  *
@@ -91,40 +95,56 @@ function eachTopLevel(text, visit) {
   }
 }
 
-/** For `A *` with `A` one compound that holds `:has()`, returns `A`. */
+/** For `A *` with `A` one compound that holds `:has()` or Tailwind's
+ *  `:where(.group...)` ancestor wrapper, returns `{ group, has }`. */
 function groupOfDescendants(argument) {
   const text = argument.trim();
   if (!text.endsWith("*") || !/\s$/.test(text.slice(0, -1))) return null;
   const group = text.slice(0, -1).trimEnd();
   let single = true;
   let holdsHas = false;
+  let holdsGroup = false;
   eachTopLevel(group, (i) => {
     if (COMBINATOR.test(group[i]) || group[i] === ",") { single = false; return false; }
     if (group.startsWith(":has(", i)) holdsHas = true;
+    if (group.startsWith(":where(.group", i)) {
+      const next = group[i + 13];
+      if (next === ")" || next === "\\") holdsGroup = true;
+    }
     return true;
   });
-  return single && holdsHas ? group : null;
+  return single && (holdsHas || holdsGroup) ? { group, has: holdsHas } : null;
 }
 
-/** One selector of a list, with a leading `:is(group:has(x) *)` moved in
- *  front as `group:has(x) `; any other selector comes back as it was. */
+/** One selector of a list, with a leading `:is(group:has(x) *)` or Tailwind
+ *  `:is(:where(.group...)<state> *)` moved in front as `<group> `; any other
+ *  selector comes back as it was. */
 function rewriteSelector(selector) {
-  if (!selector.includes(":has(") || !selector.includes(":is(")) return selector;
+  if (!selector.includes(":is(") || (!selector.includes(":has(") && !selector.includes(":where(.group"))) {
+    return selector;
+  }
   const text = selector.trim();
   let compoundEnd = text.length;
-  const moves = [];
+  const hasMoves = [];
+  const groupMoves = [];
   eachTopLevel(text, (i) => {
     if (COMBINATOR.test(text[i])) { compoundEnd = i; return false; }
     if (text.startsWith(":is(", i)) {
       const close = skipGroup(text, i + 3);
-      const group = groupOfDescendants(text.slice(i + 4, close - 1));
-      if (group) moves.push({ start: i, end: close, group });
+      const match = groupOfDescendants(text.slice(i + 4, close - 1));
+      if (match) {
+        const entry = { start: i, end: close, group: match.group };
+        if (match.has) hasMoves.push(entry);
+        else groupMoves.push(entry);
+      }
     }
     return true;
   });
+  const moves = hasMoves.length > 0 ? hasMoves : groupMoves;
   if (moves.length !== 1) return selector;
   const [{ start, end, group }] = moves;
   const own = text.slice(0, start) + text.slice(end, compoundEnd);
+  if (!hasMoves.length && !own) return selector;
   return `${group} ${own || "*"}${text.slice(compoundEnd)}`;
 }
 
@@ -254,7 +274,7 @@ module.exports = () => ({
   // After Tailwind's own `Once` has written the utilities.
   OnceExit(root) {
     root.walkRules((rule) => {
-      if (!rule.selector.includes(":has(")) return;
+      if (!rule.selector.includes(":is(")) return;
       const selectors = rule.selectors;
       const rewritten = selectors.map(rewriteSelector);
       if (rewritten.some((selector, i) => selector !== selectors[i])) rule.selectors = rewritten;

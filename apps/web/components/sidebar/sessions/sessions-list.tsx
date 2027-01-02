@@ -58,7 +58,7 @@ import { onStartupReady } from "@/lib/net/startup-ready";
 import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import { useLatestFunctions } from "@/lib/use-latest-functions";
 import { freshResults, machineAway } from "../use-machine-load";
-import { useListColumns } from "../use-wide-list";
+import { useProjectColumns } from "../use-wide-list";
 import { SQUARES_PREVIEW } from "./project-squares";
 import { keepProjectColumns, projectColumns } from "./project-columns";
 import { groupCounts, groupState } from "./state-dot";
@@ -69,7 +69,7 @@ import styles from "../sidebar.module.css";
 import { ActivityMenu } from "./activity-header";
 import { ArchiveStaleDialog } from "./archive-stale-dialog";
 import { wsSend, labelFor } from "./helpers";
-import { ListContext, type ListState, type RowActions } from "./list-context";
+import { ListContext, ListWindowContext, type ListState, type ListWindowState, type RowActions } from "./list-context";
 import { ListSkeleton } from "./list-skeleton";
 import { clearFilters, ListToolbar } from "./list-toolbar";
 import { PinnedHeading } from "./group-heading";
@@ -175,7 +175,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     list, view: rowsView, latest, projectMode, projectOf, defaultId, today,
   } = useConversationList(view, projects);
   const running = useRunningConversations();
-  const columns = useListColumns();
+  const columns = useProjectColumns(projectMode);
   const wide = columns > 0;
   // Until the server's list has come, an empty list is loading, not empty.
   const listed = useSessionStore((s) => s.sessionsListed);
@@ -674,11 +674,14 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // A row's drag props follow the chat being carried.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const dragProps = useMemo(() => projectMode ? rowProps : undefined, [projectMode, draggingChat, offsets]);
+  const windowState = useMemo<ListWindowState>(() => ({
+    view: rowsView, window: rowWindow, windowed, keep,
+  }), [rowsView, rowWindow, windowed, keep]);
   const listState = useMemo<ListState>(() => ({
-    view: rowsView, window: rowWindow, windowed, keep, currentId, selection, running, groups: groupNames, projects: moveTargets,
+    currentId, selection, running, groups: groupNames, projects: moveTargets,
     projectOf: (row) => projectNames.get(projectOf(row) ?? ""), keeperOf, dragProps,
     activityAt: twoLines ? now / 1000 : null, rowMachines: !projectMode, actions: rowActions,
-  }), [rowsView, rowWindow, windowed, keep, currentId, selection, running, groupNames, moveTargets, projectNames, projectOf, keeperOf,
+  }), [currentId, selection, running, groupNames, moveTargets, projectNames, projectOf, keeperOf,
     dragProps, twoLines, projectMode, now, rowActions]);
 
   const pinnedChats = projectMode ? list.groups.get(PINNED_CHATS)?.rows ?? NO_ROWS : NO_ROWS;
@@ -714,7 +717,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return {
       project, groupKey, parent: sameNamed.get(id), rows, start, expanded, hidden, unloaded, pending, canFold, footer, underMachine, actions: projectActions,
       state: groupState(group.marked, running), running: runningCount, attention, squares,
-      wide, skip: wide && !squares && !draggingProject && !draggingChat,
+      wide,
       offset: projectOffset(groupKey), offsetX: projectOffsetX(groupKey), dropSide: projectDropSide(groupKey), headerOffset: headerOffset(groupKey), dragging: draggingProject?.id === groupKey,
       dropGrow: dropProject === groupKey ? dropGrow : null,
     };
@@ -853,12 +856,14 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       {/* display: contents — the rows lay out in #convList as before; the
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents" data-carrying={carrying || undefined}>
-        <ListContext.Provider value={listState}>
-          {/* No LayoutGroup: it draws every row's mark again each time one has faded. */}
-          <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
-            {body}
-          </ActivePillLayout.Provider>
-        </ListContext.Provider>
+        <ListWindowContext.Provider value={windowState}>
+          <ListContext.Provider value={listState}>
+            {/* No LayoutGroup: it draws every row's mark again each time one has faded. */}
+            <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
+              {body}
+            </ActivePillLayout.Provider>
+          </ListContext.Provider>
+        </ListWindowContext.Provider>
       </div>
 
       {/* Reaching it loads the older ones; a few placeholder rows stand there, and pulse while they are read. */}

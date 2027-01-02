@@ -17,7 +17,7 @@
  */
 
 import type { PastedTextElement } from "../../chat/send/paste-elements.ts";
-import { mergeAudioAttachmentList, mergeAudioAttachmentLists } from "../../chat/transcript/audio-attachments.ts";
+import { mergeAudioAttachmentList, mergeAudioAttachmentLists } from "../../chat/transcript/model/audio-attachments.ts";
 import type { AudioAttachment } from "../../chat/transcript/model/rows.ts";
 import {
   applyExecutionStreamFromChat,

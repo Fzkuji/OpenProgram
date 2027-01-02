@@ -20,6 +20,13 @@ from openprogram.host._platform.language import tr
 
 from .headers import CLI_CHAT_PROXY_BASE_URL, grok_cli_headers
 
+#: List prices in USD per million tokens of models only the subscription offers,
+#: so models.dev has none. https://docs.x.ai/developers/pricing, "Grok 4.7 Fast
+#: (Grok Build only)", for requests under 200k tokens.
+_LIST_PRICES = {
+    "grok-4.7-build-fast": {"input_cost": 4.0, "output_cost": 12.0, "cache_read_cost": 1.0},
+}
+
 
 def _token(provider_id: str) -> str:
     from openprogram.models.auth.env_api_keys import resolve_api_key_with_auth_store
@@ -74,7 +81,7 @@ def fetch(provider_id: str, timeout: float) -> Any:
             continue
         mid = (mid or "").strip()
         if mid:
-            row = {"id": mid, "name": mid}
+            row = {"id": mid, "name": mid, **_LIST_PRICES.get(mid, {})}
             if isinstance(raw, dict):
                 row["name"] = raw.get("name") or raw.get("system_prompt_label") or mid
                 context = raw.get("context_window") or raw.get("context_length")

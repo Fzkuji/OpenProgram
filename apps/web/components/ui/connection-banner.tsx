@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { RefreshCw } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 import { Button } from "./button";
 import { toastCentreX } from "./toast-anchor";
 import styles from "./connection-banner.module.css";
@@ -69,7 +70,9 @@ export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: num
     const anchor = visibleCenterColumn(document);
     let lastLeft: number | null = null;
     let lastOffset = "";
-    const place = () => {
+    let dirty = false;
+    const position = () => {
+      dirty = false;
       const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
       const currentAnchor = viewportWidth
         ? (anchor?.isConnected ? anchor : visibleCenterColumn(document))
@@ -97,15 +100,26 @@ export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: num
         }
       }
     };
-    place();
+    const place = () => {
+      if (viewportMoving()) {
+        dirty = true;
+        return;
+      }
+      position();
+    };
+    position();
+    const offSettle = onViewportMotionSettle(() => {
+      if (dirty) position();
+    });
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
     if (observer) {
       if (anchor) observer.observe(anchor);
       else observer.observe(document.documentElement);
       observer.observe(host);
     }
-    window.addEventListener("resize", place);
+    window.addEventListener("resize", place, { passive: true });
     return () => {
+      offSettle();
       observer?.disconnect();
       window.removeEventListener("resize", place);
       document.documentElement.style.removeProperty(CONNECTION_BANNER_OFFSET_VAR);

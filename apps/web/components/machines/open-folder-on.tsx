@@ -114,7 +114,7 @@ export function MachineChoiceLabel({
   if (!shortWhere) {
     return (
       <span className="min-w-0 flex-1 text-left">
-        <span data-machine-name="" className="block truncate" title={name}>
+        <span data-machine-name="" className="block truncate" data-tip={name}>
           {name}
         </span>
       </span>
@@ -122,13 +122,13 @@ export function MachineChoiceLabel({
   }
   return (
     <span className="flex min-w-0 flex-1 flex-col text-left">
-      <span data-machine-name="" className="block truncate" title={name}>
+      <span data-machine-name="" className="block truncate" data-tip={name}>
         {name}
       </span>
       <span
         data-machine-where=""
         className="block truncate text-fs-xs text-text-muted"
-        title={rawWhere}
+        data-tip={rawWhere}
       >
         {shortWhere}
       </span>

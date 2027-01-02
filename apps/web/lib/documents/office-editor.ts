@@ -61,12 +61,22 @@ export interface HostAvailability { available: boolean; installable?: boolean; d
 /** The server's answer while the built-in `office_editor` application is disabled. */
 export const OFFICE_EDITOR_DISABLED = "office_editor_disabled";
 
-const OFFICE_PREFETCH_TTL_MS = 10_000;
-const STABLE_HOST_CACHE_TTL_MS = 5_000;
+const OFFICE_PREFETCH_TTL_MS = 30_000;
+const WARM_HOST_CACHE_TTL_MS = 30_000;
 const DEFAULT_DEFERRED_FIDELITY_DELAY_MS = 4000;
-const STANDBY_PREWARM_DELAY_MS = 1500;
+const STANDBY_PREWARM_DELAY_MS = 1000;
 const MAX_PARKED_OFFICE_EDITORS = 2;
 const PARKED_OFFICE_TTL_MS = 45_000;
+const OFFICE_PREVIEW_WARM_TTL_MS = 15_000;
+const MAX_PREVIEW_WARM_ENTRIES = 32;
+
+const OFFICE_EDITOR_EXT_RE = /\.(docx|pptx|xlsx|odt|odp|ods|doc|ppt|xls)$/i;
+const OFFICE_CONTENT_EXT_RE = /\.(docx|pptx|xlsx|odt|odp|ods|doc|ppt|xls|docm|dotx|dotm|xlsm|xltx|xltm|xlsb|pptm|potx|potm|ppsx|ppsm|pps|ott|ots|otp|rtf|wps|et|dps)$/i;
+
+/** Whether `path` is an Office document format that benefits from Office prewarming or preview warmup. */
+export function isOfficeDocumentPath(path: string): boolean {
+  return OFFICE_CONTENT_EXT_RE.test(path);
+}
 
 const ACTIVE_EDITORS_GLOBAL_KEY = Symbol.for("openprogram.office.activeEditors");
 
@@ -396,6 +406,22 @@ export function hasParkedOfficeEditor(identity: DocumentIdentity | null | undefi
   return true;
 }
 
+/** Whether any live ready parked ONLYOFFICE iframe currently exists for this document identity and mode
+ *  (revision is still validated by `tryReclaimParkedOfficeEditor` once disk metadata loads). */
+export function hasParkedOfficeEditorForIdentity(identity: DocumentIdentity | null | undefined, readonly: boolean): boolean {
+  if (!identity || !supportsMoveBefore()) return false;
+  const idKey = identityKeyOf(identity);
+  for (const entry of [...parkedOfficePool.values()]) {
+    if (entry.identityKey !== idKey || entry.readonly !== readonly) continue;
+    if (entry.editor.getState().destroyed || !entry.iframe.isConnected || entry.editor.getState().status !== "ready") {
+      destroyParkedEntry(entry);
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 export interface ReclaimParkedOfficeOptions {
   container: HTMLElement;
   controller: DocumentController;
@@ -489,13 +515,35 @@ function clearAllWarmPools(): void {
 
 const apiCache = new Map<string, Promise<OfficeApi>>();
 const preconnectedOrigins = new Set<string>();
+const previewWarmCache = new Map<string, number>();
+let idlePrewarmStarted = false;
+let officeOpenStarted = false;
 let prefetchedHost: {
   sessionId: string;
   createdAt: number;
   promise: Promise<HostAvailability>;
   consumed: boolean;
+  opportunistic: boolean;
   resolved?: HostAvailability;
 } | null = null;
+
+function withRequestedSession(value: HostAvailability, cachedSessionId: string, requestedSessionId: string): HostAvailability {
+  if (!value.hostUrl || cachedSessionId === requestedSessionId || !value.hostUrl.includes(cachedSessionId)) return value;
+  return { ...value, hostUrl: value.hostUrl.replace(cachedSessionId, requestedSessionId) };
+}
+
+function isHealthyCachedHost(entry: NonNullable<typeof prefetchedHost>, now = Date.now()): boolean {
+  return entry.resolved?.available === true
+    && Boolean(entry.resolved.hostUrl)
+    && now - entry.createdAt < WARM_HOST_CACHE_TTL_MS;
+}
+
+/** Synchronously inspect a warm, healthy Office host availability result without triggering network I/O.
+ *  Returns null when uncached, expired, disabled, or installable. */
+export function peekCachedOfficeHostAvailability(): HostAvailability | null {
+  if (!prefetchedHost || !isHealthyCachedHost(prefetchedHost)) return null;
+  return prefetchedHost.resolved ?? null;
+}
 
 function preconnectOfficeOrigin(hostUrl: string): void {
   if (typeof document === "undefined" || !document.head) return;
@@ -534,49 +582,158 @@ function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-/** Clear cached host availability and warm pools so the next check always hits the Worker fresh. */
+/** Clear cached host availability, preview warm markers, and warm pools so the next check hits the Worker fresh. */
 export function invalidateOfficeHostCache(): void {
   prefetchedHost = null;
+  previewWarmCache.clear();
+  idlePrewarmStarted = false;
+  officeOpenStarted = false;
   clearAllWarmPools();
 }
 
-/** Start host availability + immutable parent module loading in parallel with
- *  document byte fetches so opening an Office tab avoids sequential hops. */
-export function prefetchOfficeHost(fetcher: typeof fetch = fetch): Promise<HostAvailability> | null {
+function startHostPrefetch(fetcher: typeof fetch, opportunistic: boolean): Promise<HostAvailability> | null {
   if (typeof fetcher !== "function") return null;
   const now = Date.now();
-  if (fetcher === fetch && prefetchedHost && !prefetchedHost.consumed && now - prefetchedHost.createdAt < OFFICE_PREFETCH_TTL_MS) {
-    return prefetchedHost.promise;
+  if (fetcher === fetch && prefetchedHost) {
+    if (isHealthyCachedHost(prefetchedHost, now)) return prefetchedHost.promise;
+    if (!prefetchedHost.consumed && now - prefetchedHost.createdAt < OFFICE_PREFETCH_TTL_MS) {
+      return prefetchedHost.promise;
+    }
   }
   const sessionId = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
   const promise = fetchOfficeHostAvailability(sessionId, fetcher);
-  const entry: NonNullable<typeof prefetchedHost> = { sessionId, createdAt: now, promise, consumed: false };
+  const entry: NonNullable<typeof prefetchedHost> = {
+    sessionId,
+    createdAt: now,
+    promise,
+    consumed: false,
+    opportunistic,
+  };
   if (fetcher === fetch) prefetchedHost = entry;
   void promise.then((value) => {
     entry.resolved = value;
     if (value.available && value.moduleUrl) void loadApi(value.moduleUrl).catch(() => undefined);
     if (value.available && value.hostUrl) preconnectOfficeOrigin(value.hostUrl);
-  }, () => undefined);
+    if (opportunistic && !value.available && prefetchedHost === entry) {
+      prefetchedHost = null;
+      if (value.reason === OFFICE_EDITOR_DISABLED) discardStandbyHost();
+    }
+  }, () => {
+    if (opportunistic && prefetchedHost === entry) prefetchedHost = null;
+  });
   return promise;
 }
 
+/** Start host availability + immutable parent module loading in parallel with
+ *  document byte fetches so opening an Office tab avoids sequential hops. */
+export function prefetchOfficeHost(fetcher: typeof fetch = fetch): Promise<HostAvailability> | null {
+  return startHostPrefetch(fetcher, false);
+}
+
+/** Opportunistically pre-warm ONLYOFFICE host availability, immutable parent module,
+ *  and one lightweight `waiting-for-activation` standby iframe during idle time so
+ *  the very first cold Office document skips host boot, manifest hashing, and
+ *  MessageChannel setup completely. Safe no-op when hidden, disabled, or installable. */
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+export async function prewarmOfficeRuntimeOnIdle(fetcher: typeof fetch = fetch): Promise<boolean> {
+  if (idlePrewarmStarted || officeOpenStarted) return false;
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  if (isDocumentHidden()) return false;
+  if (window.location?.pathname?.startsWith("/applications")) return false;
+  idlePrewarmStarted = true;
+  const pending = startHostPrefetch(fetcher, true);
+  if (!pending) return false;
+  try {
+    const value = await pending;
+    if (!value.available || !value.hostUrl || !value.moduleUrl) return false;
+    if (isDocumentHidden() || officeOpenStarted) return false;
+    return await prewarmOfficeHost(value);
+  } catch {
+    return false;
+  }
+}
+
+function officePreviewUrlForIdentity(identity: DocumentIdentity): string {
+  const query = identity.kind === "project"
+    ? new URLSearchParams({ project_id: identity.projectId, path: identity.path })
+    : new URLSearchParams({ path: identity.path, ...(identity.sessionId ? { session_id: identity.sessionId } : {}) });
+  return `/api/documents/office-preview?${query}`;
+}
+
+/** Fire a deduplicated, read-only request to warm the Worker's extracted preview LRU
+ *  cache for `identity` so `<OfficeContent>` renders on the very first frame. */
+export function prefetchOfficePreview(identity: DocumentIdentity, fetcher: typeof fetch = fetch): void {
+  if (typeof fetcher !== "function") return;
+  const url = officePreviewUrlForIdentity(identity);
+  const now = Date.now();
+  const prev = previewWarmCache.get(url);
+  if (prev !== undefined && now - prev < OFFICE_PREVIEW_WARM_TTL_MS) return;
+  previewWarmCache.set(url, now);
+  if (previewWarmCache.size > MAX_PREVIEW_WARM_ENTRIES) {
+    const oldest = previewWarmCache.keys().next().value;
+    if (oldest !== undefined) previewWarmCache.delete(oldest);
+  }
+  try {
+    const request = fetcher(url, { priority: "low" } as RequestInit);
+    void Promise.resolve(request).catch(() => {
+      if (previewWarmCache.get(url) === now) previewWarmCache.delete(url);
+    });
+  } catch {
+    if (previewWarmCache.get(url) === now) previewWarmCache.delete(url);
+  }
+}
+
+/** Triggered on pointerover / pointerdown over an Office file entry in the file tree,
+ *  explorer, or chat links: warms availability + immutable module + standby host, and
+ *  (on pointerdown) primes the Worker's preview LRU before `click` even fires. */
+export function prefetchOfficeDocumentIntent(options: {
+  path: string;
+  projectId?: string | null;
+  sessionId?: string | null;
+  warmPreview?: boolean;
+  fetcher?: typeof fetch;
+}): void {
+  if (!isOfficeDocumentPath(options.path)) return;
+  const fetcher = options.fetcher ?? fetch;
+  if (OFFICE_EDITOR_EXT_RE.test(options.path)) {
+    const pending = startHostPrefetch(fetcher, true);
+    if (pending && (!standbyHost || standbyHost.destroyed)) {
+      void pending.then((value) => {
+        if (value.available && value.hostUrl && value.moduleUrl && (!standbyHost || standbyHost.destroyed)) {
+          void prewarmOfficeHost(value);
+        }
+      }, () => undefined);
+    }
+  }
+  if (options.warmPreview) {
+    if (options.projectId) {
+      prefetchOfficePreview({ kind: "project", projectId: options.projectId, path: options.path }, fetcher);
+    } else if (options.sessionId) {
+      prefetchOfficePreview({ kind: "attachment", sessionId: options.sessionId, path: options.path, readOnly: true }, fetcher);
+    }
+  }
+}
+
 export async function officeHostAvailability(sessionId: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<HostAvailability> {
+  if (fetcher === fetch) officeOpenStarted = true;
   if (fetcher === fetch && prefetchedHost) {
     const entry = prefetchedHost;
-    const age = Date.now() - entry.createdAt;
-    const stableResolved = entry.resolved?.available === true
-      && Boolean(entry.resolved.hostUrl)
-      && !entry.resolved.hostUrl!.includes(entry.sessionId);
+    const now = Date.now();
+    const age = now - entry.createdAt;
     const usable = !entry.consumed
       ? age < OFFICE_PREFETCH_TTL_MS
-      : stableResolved && age < STABLE_HOST_CACHE_TTL_MS;
+      : isHealthyCachedHost(entry, now);
     if (usable) {
       entry.consumed = true;
       try {
         const value = await raceSignal(entry.promise, signal);
-        const isStable = value.available === true && Boolean(value.hostUrl) && !value.hostUrl!.includes(entry.sessionId);
-        if (!isStable && prefetchedHost === entry) prefetchedHost = null;
-        return value;
+        const healthy = value.available === true && Boolean(value.hostUrl);
+        if (healthy) entry.resolved = value;
+        else if (prefetchedHost === entry) prefetchedHost = null;
+        return healthy ? withRequestedSession(value, entry.sessionId, sessionId) : value;
       } catch (error) {
         if (prefetchedHost === entry) prefetchedHost = null;
         throw error;
@@ -585,8 +742,17 @@ export async function officeHostAvailability(sessionId: string, fetcher: typeof 
     if (prefetchedHost === entry) prefetchedHost = null;
   }
   const value = await fetchOfficeHostAvailability(sessionId, fetcher, signal);
-  if (fetcher === fetch && value.available && value.moduleUrl) {
-    void loadApi(value.moduleUrl).catch(() => undefined);
+  if (fetcher === fetch && value.available && value.hostUrl) {
+    prefetchedHost = {
+      sessionId,
+      createdAt: Date.now(),
+      promise: Promise.resolve(value),
+      consumed: true,
+      opportunistic: false,
+      resolved: value,
+    };
+    if (value.moduleUrl) void loadApi(value.moduleUrl).catch(() => undefined);
+    preconnectOfficeOrigin(value.hostUrl);
   }
   return value;
 }
@@ -639,6 +805,7 @@ export interface OfficeEditorOptions {
 }
 
 export async function createBoundOfficeEditor(options: OfficeEditorOptions): Promise<OfficeEditorInstance> {
+  officeOpenStarted = true;
   if (options.bytes.size > 64 * 1024 * 1024) throw new Error("Office preview supports files up to 64 MiB. Download the file to open it locally.");
   options.signal?.throwIfAborted();
   const generation = options.generation ?? options.controller.getState().editorRevision;

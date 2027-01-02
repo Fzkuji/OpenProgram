@@ -194,7 +194,13 @@ export function SettingsRow({
     );
   }
   return (
-    <Field orientation="horizontal" className={cn("py-4 data-with-content:items-center", className)}>
+    <Field
+      orientation="horizontal"
+      className={cn(
+        "py-4 data-with-content:items-center max-[520px]:has-[[data-slot=select-trigger]]:flex-col max-[520px]:has-[[data-slot=select-trigger]]:items-stretch max-[520px]:has-[[data-slot=select-trigger]]:gap-2.5 max-[520px]:has-[[data-slot=input]]:flex-col max-[520px]:has-[[data-slot=input]]:items-stretch max-[520px]:has-[[data-slot=input]]:gap-2.5",
+        className,
+      )}
+    >
       <FieldContent className="min-w-0">
         {heading}
         {description ? <FieldDescription>{description}</FieldDescription> : null}
@@ -202,7 +208,7 @@ export function SettingsRow({
       {children != null ? (
         <div
           data-settings-control=""
-          className="flex min-w-0 max-w-[70%] items-center justify-end gap-2 [&>[data-slot=input].w-full]:w-48 [&>[data-slot=select-trigger].w-full.max-w-48]:w-48 [:where(&>[data-slot=button]:not([data-size^=icon]))]:min-w-32 [&>[data-slot=switch]]:shrink-0 [&>[data-slot=toggle-group]]:shrink-0"
+          className="flex min-w-0 max-w-[70%] items-center justify-end gap-2 [&>[data-slot=input].w-full]:w-48 [&>[data-slot=select-trigger].w-full.max-w-48]:w-48 [:where(&>[data-slot=button]:not([data-size^=icon]))]:min-w-32 [&>[data-slot=switch]]:shrink-0 [&>[data-slot=toggle-group]]:shrink-0 max-[520px]:has-[[data-slot=select-trigger]]:w-full max-[520px]:has-[[data-slot=select-trigger]]:max-w-full max-[520px]:has-[[data-slot=select-trigger]]:justify-start max-[520px]:has-[[data-slot=input]]:w-full max-[520px]:has-[[data-slot=input]]:max-w-full max-[520px]:has-[[data-slot=input]]:justify-start max-[520px]:[&>[data-slot=input].w-full]:w-full max-[520px]:[&>[data-slot=select-trigger].w-full.max-w-48]:w-full max-[520px]:[&>[data-slot=select-trigger].w-full.max-w-48]:max-w-none max-[520px]:[&>[data-slot=select-trigger]]:w-full max-[520px]:[&>[data-slot=select-trigger]]:max-w-full"
         >
           {children}
         </div>

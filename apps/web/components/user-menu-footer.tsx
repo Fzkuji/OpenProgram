@@ -1,19 +1,15 @@
 "use client";
 
 /**
- * User-menu footer for the legacy sidebar.
+ * Compact bottom bar of the left sidebar:
+ *   [Avatar + Name]                            [Update icon button]
  *
- * Replaces the inline-onclick `.sidebar-footer` + `#userMenu` block
- * that lived in `apps/web/public/html/_sidebar.html`. Mounted by AppShell
- * via a portal into the legacy sidebar's container so the chat-page
- * layout (which still uses _sidebar.html) gets a working footer
- * without touching the rest of that legacy markup.
- *
- * No legacy globals (`toggleUserMenu` / `openSettings`) are used —
- * everything is local React state + Next.js router.
+ * The account button opens the account / settings / view menu; the Update
+ * button appears at the trailing edge whenever a desktop update is available,
+ * downloading, or ready.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Bug, EyeOff, LayoutList, Radio } from "lucide-react";
 import { toggleHidePersonal, toggleSimpleView } from "@/lib/interface-view/save";
 import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
@@ -26,7 +22,6 @@ import { Avatar } from "@/components/avatar/avatar";
 import {
   type AnimatedNavIconHandle,
   BookTextIcon,
-  ChevronsUpDownIcon,
   CircleHelpIcon,
   MonitorIcon,
   SettingsIcon,
@@ -41,11 +36,12 @@ import {
 import { cn } from "@/lib/utils";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { UpdateBadge } from "@/components/sidebar/update-badge";
 import styles from "./user-menu-footer.module.css";
 
 const menuItemClass = cn(itemCls(false), MENU_ITEM_STATES, styles.item);
 
-export function UserMenuFooter() {
+export const UserMenuFooter = memo(function UserMenuFooter() {
   const [open, setOpen] = useState(false);
   const router = useAppRouter();
   const { t, text } = useTranslation();
@@ -60,7 +56,6 @@ export function UserMenuFooter() {
   const docsIconRef = useRef<AnimatedNavIconHandle>(null);
   const fsIconRef = useRef<AnimatedNavIconHandle>(null);
   const aboutIconRef = useRef<AnimatedNavIconHandle>(null);
-  const chevronIconRef = useRef<AnimatedNavIconHandle>(null);
   // Real (F11-style) fullscreen state — the Fullscreen API. Separate from the
   // PWA "install as app" path (manifest.ts); this is an on-demand toggle for
   // users who don't install. Must be user-gesture-triggered.
@@ -96,50 +91,46 @@ export function UserMenuFooter() {
   }
 
   return (
-    <div className={`${styles.footer} user-menu-footer`}>
+    <div
+      className={cn(
+        styles.footer,
+        "user-menu-footer relative mt-auto flex shrink-0 items-center gap-2 p-2",
+      )}
+    >
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className={`${styles.trigger} user-menu-footer-trigger`}
+            className={cn(
+              styles.trigger,
+              "user-menu-footer-trigger flex h-(--ui-list-h) min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-md py-[3px] pr-2 pl-[3px] text-left select-none",
+            )}
             aria-label={profile.name || text("Account menu", "账户菜单")}
             data-rail-tip={profile.name || text("Account", "账户")}
-            onMouseEnter={() => chevronIconRef.current?.startAnimation?.()}
-            onMouseLeave={() => chevronIconRef.current?.stopAnimation?.()}
           >
-            {/* Avatar — DiceBear-generated SVG by default, seeded by the
-                profile name so the same user always gets the same glyph.
-                Pass ``profile.avatar`` through directly: when undefined
-                (existing users with no avatar config) the Avatar
-                component defaults to DiceBear ``shapes``, which is the
-                visual upgrade. The outer CSS-module ``avatar`` class
-                still owns sizing and hover state. */}
+            {/* 24px avatar sits 11px from the card left edge (8px footer padding
+                + 3px trigger padding), centered directly on the 46px collapsed
+                card's 23px vertical axis (11 + 24 + 11 = 46px) with zero shift
+                between open and collapsed states. */}
             <Avatar
-              className={`${styles.avatar} user-menu-footer-avatar`}
-              size={36}
+              className={cn(
+                styles.avatar,
+                "user-menu-footer-avatar flex size-6 shrink-0 items-center justify-center rounded-full",
+              )}
+              size={24}
               name={profile.name}
               config={profile.avatar}
             />
-            <span className={`[flex:1_1_auto] min-w-0 flex flex-col items-start ml-[12px] pr-[4px] user-menu-footer-info`}>
-              <span className={styles.name}>{profile.name}</span>
-              <span className={styles.subtitle}>{hidePersonal
-                ? text("Personal information hidden", "个人信息已隐藏") : t("user.local_instance")}</span>
+            <span className="user-menu-footer-info min-w-0 flex-1 truncate">
+              <span className={cn(styles.name, "block truncate")}>{profile.name}</span>
             </span>
-            <ChevronsUpDownIcon
-              ref={chevronIconRef}
-              size={14}
-              // user-menu-footer-chevron: the collapsed sidebar fades it
-              // (styles/base/sidebar.css).
-              className={`${styles.chevron} user-menu-footer-chevron`}
-              aria-hidden="true"
-            />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
           side="top"
           align="start"
           sideOffset={8}
-          className={cn(MENU_PANEL, "w-[min(272px,calc(100vw-16px))] max-w-none")}
+          className={cn(MENU_PANEL, "min-w-[272px] w-max max-w-[min(320px,calc(100vw-16px))]")}
           onEscapeKeyDown={() => { escapeCloseRef.current = true; }}
           onCloseAutoFocus={(event) => {
             if (escapeCloseRef.current) {
@@ -232,6 +223,8 @@ export function UserMenuFooter() {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <UpdateBadge />
     </div>
   );
-}
+});

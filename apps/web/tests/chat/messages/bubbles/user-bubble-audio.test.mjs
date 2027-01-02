@@ -34,7 +34,7 @@ const { UserBubble } = await import(
   "../../../../components/chat/messages/bubbles/user-bubble.tsx"
 );
 const { mergeAudioAttachmentList, formatAudioDuration } = await import(
-  "../../../../lib/chat/transcript/audio-attachments.ts"
+  "../../../../lib/chat/transcript/model/audio-attachments.ts"
 );
 
 async function mount(msg) {

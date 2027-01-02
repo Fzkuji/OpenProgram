@@ -342,7 +342,7 @@ private func snapshotFacts(_ data: [String: Any], zh: Bool) -> [String] {
         case "no_folder":
             facts.append(zh ? "无法读取项目文件夹，没有建立快照。" : "The project folder could not be read for a snapshot.")
         case "off":
-            facts.append(zh ? "快照已在“设置”的“备份”里关闭。" : "Snapshots are switched off in Settings, Backup.")
+            facts.append(zh ? "按 OpenProgram 的设置，只扫描小文件，不建立快照。" : "Small files are scanned instead of taking snapshots, as chosen in the settings of OpenProgram.")
         case "home":
             facts.append(zh ? "这段对话没有项目，所以它的文件夹没有快照。" : "This conversation has no project, so its folder gets no snapshots.")
         case "first_copy":

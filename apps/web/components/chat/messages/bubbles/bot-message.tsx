@@ -24,6 +24,7 @@ import { CitationSources } from "./web-sources";
 import { UserBubble } from "./user-bubble";
 
 const NO_MESSAGES: ChatMsg[] = [];
+const WIDE_BOT_BUBBLE_FENCE = /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*(?:mermaid|visual)\b/i;
 
 export function BotTyping() {
   const { text } = useTranslation();
@@ -90,7 +91,10 @@ function Reply({
         return <BotSteeringInput key={part.block.message_id ?? `steer-${partIndex}`} block={part.block} sessionId={sessionId} />;
       }
       return part.bubbles.map((bubble, bubbleIndex) => (
-        <div key={`${partIndex}-${bubbleIndex}`} className="bot-bubble">
+        <div
+          key={`${partIndex}-${bubbleIndex}`}
+          className={WIDE_BOT_BUBBLE_FENCE.test(bubble) ? "bot-bubble bot-bubble-wide" : "bot-bubble"}
+        >
           <MarkdownText
             text={bubble}
             streaming={streaming && partIndex === lastIndex && bubbleIndex === part.bubbles.length - 1}

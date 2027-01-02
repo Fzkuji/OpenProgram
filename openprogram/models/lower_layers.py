@@ -378,6 +378,27 @@ def _remote_bases(provider_id: str, api: str) -> list:
     return remote_openprogram.bases(provider_id, api)
 
 
+def _remote_paired_computers() -> list:
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.paired_computers()
+
+
+def _remote_pinned_credential(model, opts=None) -> str:
+    from openprogram.models.gateway import remote_openprogram
+
+    return remote_openprogram.pinned_credential(model, opts)
+
+
+def _remote_transport_kind(pcfg: dict) -> str:
+    from openprogram.models.gateway import remote_openprogram
+
+    at = remote_openprogram.reached(pcfg)
+    if not at:
+        return ""
+    return "lan" if remote_openprogram._is_lan_route(at) else "remote"
+
+
 def _remote_answered(provider_id: str, base_url: str) -> None:
     from openprogram.models.gateway import remote_openprogram
 
@@ -482,6 +503,9 @@ def register() -> None:
         added=_remote_added,
         bases=_remote_bases,
         answered=_remote_answered,
+        paired_computers=_remote_paired_computers,
+        pinned_credential=_remote_pinned_credential,
+        transport_kind=_remote_transport_kind,
     )
     part_ports.fill("openprogram.models.usage.harnesses.common", started_by=_agent_started_by)
 

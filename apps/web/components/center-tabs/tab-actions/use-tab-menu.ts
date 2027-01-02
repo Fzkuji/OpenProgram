@@ -27,6 +27,7 @@ import { activeThemeId } from "@/lib/prefs/appearance/theme-pref";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { prepareTabMove } from "./small-window";
 import { menuDragSubject } from "./tab-drag-subject";
+import { captureCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
 
 export interface TabMenuState {
   tabId: string;
@@ -307,6 +308,7 @@ export function useTabMenu({
     if (!findCenterTabGroup(useCenterTabs.getState().groups, tabId)) return;
     // Only this tab leaves: the other panes of its split stay side by side
     // (a split left with one pane dissolves by itself).
+    captureCanvasTransition({}, { closing: [tabId] });
     ungroupTab(tabId);
     finishMenuAction(tabId, text("Tab removed from group", "标签已移出分组"));
   }

@@ -17,7 +17,7 @@
  * vanishing from the controls row. Tooltip carries the
  * "Context used / window (pct)" breakdown.
  */
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
 import { useSessionStore } from "@/lib/session-store";
@@ -52,18 +52,47 @@ interface ContextBadgeProps {
   sessionId?: string | null;
 }
 
+function hasHiddenAncestor(node: HTMLElement): boolean {
+  let cur: HTMLElement | null = node;
+  while (cur) {
+    if (cur.style.display === "none" || cur.hasAttribute("hidden")) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /** Whether `ref`'s element is laid out (not inside a display:none shell).
  *  A ResizeObserver reports the change both ways: an element that stops
- *  being rendered shrinks to 0×0, one that comes back grows again. */
+ *  being rendered shrinks to 0×0, one that comes back grows again. Runs
+ *  post-paint in useEffect and reads ResizeObserverEntry borderBoxSize when
+ *  available so resizes avoid forcing synchronous getClientRects() layouts. */
 function useLaidOut(ref: RefObject<HTMLElement | null>, active: boolean): boolean {
   const [laidOut, setLaidOut] = useState(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!active) return;
     const node = ref.current;
     if (!node) return;
-    const update = () => setLaidOut(node.getClientRects().length > 0);
-    update();
-    const observer = new ResizeObserver(update);
+    const updateFromDom = () => {
+      if (!node.isConnected || hasHiddenAncestor(node)) {
+        setLaidOut(false);
+        return;
+      }
+      setLaidOut(node.getClientRects().length > 0);
+    };
+    const onResize = (entries: ResizeObserverEntry[]) => {
+      if (!node.isConnected || hasHiddenAncestor(node)) {
+        setLaidOut(false);
+        return;
+      }
+      const box = entries[0]?.borderBoxSize?.[0];
+      if (box) {
+        setLaidOut(box.inlineSize > 0 || box.blockSize > 0);
+        return;
+      }
+      setLaidOut(node.getClientRects().length > 0);
+    };
+    updateFromDom();
+    const observer = new ResizeObserver(onResize);
     observer.observe(node);
     return () => observer.disconnect();
   }, [ref, active]);

@@ -170,7 +170,7 @@ openprogram mcp serve</code></pre>
 <tr><th scope="row"><code translate="no">list</code></th><td>Discovered skills</td></tr>
 <tr><th scope="row"><code translate="no">search</code>, <code translate="no">install</code></th><td>From a discovery source, ClawHub by default</td></tr>
 <tr><th scope="row"><code translate="no">update</code></th><td>Re-pulls stale skills, comparing SKILL.md hashes</td></tr>
-<tr><th scope="row"><code translate="no">trust</code></th><td>Shows a project skill's text and trusts it</td></tr>
+<tr><th scope="row"><code translate="no">trust</code></th><td>Shows the text of a skill that waits for trust, and trusts it</td></tr>
 <tr><th scope="row"><code translate="no">remove</code></th><td>Project, user or remote-cache skills only</td></tr>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>Scans skill directories</td></tr>
 </tbody>
@@ -198,15 +198,34 @@ openprogram mcp serve</code></pre>
 </tbody>
 </table>
 <h3 id="memory">memory</h3>
-<p class="note">One workspace per instance, shared by every agent and conversation, including channels.</p>
+<p class="note">Your personal <a href="../capabilities/memory.html">Memory</a> unless <code translate="no">--project NAME</code> names a project's; <code translate="no">--all</code> covers every one where a verb takes it. All flags: <a href="cli/memory.md">memory</a>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Verb</th><th scope="col">Does</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">status</code></th><td>Contents, revision, writer health, pending turns</td></tr>
-<tr><th scope="row"><code translate="no">recall QUERY...</code></th><td>Prints matching paragraphs</td></tr>
+<tr><th scope="row"><code translate="no">recall QUERY...</code></th><td>Prints matching paragraphs; <code translate="no">--explain</code> adds the scores and what was left out</td></tr>
 <tr><th scope="row"><code translate="no">show PATH</code>, <code translate="no">edit PATH</code></th><td>One file; <code translate="no">edit</code> uses <code translate="no">$VISUAL</code> or <code translate="no">$EDITOR</code> (without either, Notepad on Windows and <code translate="no">vi</code> elsewhere) and lands only if valid</td></tr>
+<tr><th scope="row"><code translate="no">core</code></th><td>Token budget of Core Memory, and which blocks are pinned, kept or dropped</td></tr>
+<tr><th scope="row"><code translate="no">flush</code></th><td>Writes pending conversations now. <code translate="no">--session ID</code> for one.</td></tr>
 <tr><th scope="row"><code translate="no">sleep</code></th><td>Reorganises topic files now. <code translate="no">--model MODEL</code>.</td></tr>
+<tr><th scope="row"><code translate="no">regroup</code></th><td>Files notes into one folder per company, person or project; <code translate="no">--dry-run</code> only reports the moves</td></tr>
+<tr><th scope="row"><code translate="no">reindex</code></th><td>Rebuilds the search index from the Topic files; <code translate="no">--embeddings</code> the embeddings too</td></tr>
+<tr><th scope="row"><code translate="no">doctor</code></th><td>Checks for files that do not parse, left-over locks and dropped Core blocks; <code translate="no">--fix</code> removes inactive locks</td></tr>
 <tr><th scope="row"><code translate="no">export</code></th><td>tar+gzip the directory. <code translate="no">--out PATH</code>, default <code translate="no">./openprogram-memory-&lt;date&gt;.tar.gz</code>.</td></tr>
+</tbody>
+</table>
+<h3 id="knowledge">knowledge</h3>
+<p class="note"><a href="../capabilities/knowledge.html">Knowledge collections</a>. All flags: <a href="cli/knowledge.md">knowledge</a>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Verb</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">list</code>, <code translate="no">show NAME</code></th><td>The collections and who uses them; the sources of one and what could not be read</td></tr>
+<tr><th scope="row"><code translate="no">add NAME TARGET...</code></th><td>Adds files, folders and web pages; a new name makes the collection</td></tr>
+<tr><th scope="row"><code translate="no">note NAME [TEXT]</code></th><td>Adds a note, from stdin without text. <code translate="no">--title TITLE</code>.</td></tr>
+<tr><th scope="row"><code translate="no">update [NAME...]</code></th><td>Reads what changed, fetches web pages again and retries what failed</td></tr>
+<tr><th scope="row"><code translate="no">search WORD...</code></th><td>Prints the passages a conversation would get. <code translate="no">--in NAME</code>, <code translate="no">--limit N</code>.</td></tr>
+<tr><th scope="row"><code translate="no">edit NAME</code></th><td>Renames or describes it, or chooses who uses it: <code translate="no">--everywhere</code>, <code translate="no">--selected</code>, <code translate="no">--project</code>, <code translate="no">--agent</code></td></tr>
+<tr><th scope="row"><code translate="no">remove NAME [SOURCE]</code>, <code translate="no">restore NAME</code></th><td>Removes a collection or one source, your own files stay; brings a removed collection back within 30 days. <code translate="no">--forever</code> deletes a removed one.</td></tr>
 </tbody>
 </table>
 <h3 id="trash-backup">Recovery of content</h3>

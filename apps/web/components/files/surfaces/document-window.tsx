@@ -361,10 +361,26 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, p
   const isSplit = canSplit && mode === "split" && !selected;
   const atLine = shownLine !== null && isText && mode === restingMode && !selected && !!state.snapshot;
 
+  const officeReadOnly = readOnly || !office?.editable;
+  const officeHasParked = isOffice && !selected
+    && Boolean(officeEditor.hasParkedOfficeEditorForIdentity?.(controller.identity, officeReadOnly));
+  // When ONLYOFFICE availability is already warm-cached, mount OfficeSurface on Frame 0
+  // before `controller.load()` finishes so `<OfficeContent>` renders immediately without
+  // waiting for disk byte reads or unmounting once bytes arrive.
+  const officeReadyEarly = isOffice && !selected && !currentBytes && !state.error && state.status !== "error"
+    && Boolean(controller.identity) && !controller.hasLocalChanges()
+    && !officeHasParked
+    && Boolean(officeEditor.peekCachedOfficeHostAvailability?.()?.available);
+
   useEffect(() => {
-    if (isOffice && !selected) officeEditor.prefetchOfficeHost?.();
+    if (isOffice && !selected) {
+      officeEditor.prefetchOfficeHost?.();
+      if (!officeReadyEarly && !officeHasParked && controller.identity && !controller.hasLocalChanges()) {
+        officeEditor.prefetchOfficePreview?.(controller.identity);
+      }
+    }
     if (isPdf && !selected) pdfSurface.prefetchPdfSurface?.();
-  }, [isOffice, isPdf, selected]);
+  }, [controller, isOffice, isPdf, officeHasParked, officeReadyEarly, selected]);
 
   useEffect(() => controller.subscribe(setState), [controller]);
   // Opening reads the file until it answers: a network failure or a 5xx is
@@ -843,9 +859,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, p
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking || documentRequests.pointing}><OfficeSurface onEditor={(read) => { readSelection.current = read; }} requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} paneVisible={paneVisible && !selected} mode={mode === "edit" ? "edit" : "preview"} /></div>
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && (currentBytes || officeReadyEarly) ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking || documentRequests.pointing}><OfficeSurface onEditor={(read) => { readSelection.current = read; }} requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={officeReadOnly} paneVisible={paneVisible && !selected} mode={mode === "edit" ? "edit" : "preview"} /></div>
         {/* The editor keeps its place behind the content that is picked from. */}
-        {documentRequests.asking && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
+        {documentRequests.asking && currentBytes && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
           place={documentRequests.near?.place ?? shownPlace?.at} pick={documentRequests.near?.pick} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}
         {documentRequests.pointed}</div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
         snapshot={{ project_id: projectId, path, content: selected.content, binary: selected.content === undefined, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>

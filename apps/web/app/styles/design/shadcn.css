@@ -8,13 +8,16 @@
      light themes, one step above the page in the dark ones. */
   --popover: var(--bg-input);
   --popover-foreground: var(--text-primary);
-  /* Frame of every menu, Select and command palette, as tokens so dark
-     themes can lift it. In the light themes it is the files card's frame:
-     no hairline, the card's shadow at rest and its deeper one under the
-     pointer. */
+  /* Frame of every menu, Popover, Select, command palette and dialog, as
+     tokens so dark themes can lift it. Popups open already lifted above
+     the resting cards (--composer-shadow), so light themes start directly
+     at the emphasised focus shadow (--composer-shadow-focus) with no
+     hairline and no hover jump; --popover-shadow-hover adds one extra step
+     only for surfaces that explicitly lift further while dragged (such as
+     the floating web preview). */
   --popover-ring: transparent;
-  --popover-shadow: var(--composer-shadow);
-  --popover-shadow-hover: var(--composer-shadow-focus);
+  --popover-shadow: var(--composer-shadow-focus);
+  --popover-shadow-hover: 0 0 8px 0 rgb(0 0 0 / 0.06), 0 2px 6px 0 rgb(0 0 0 / 0.1), 0 10px 24px -4px rgb(0 0 0 / 0.18);
   --primary: var(--accent-blue);
   /* Defined per theme in app/styles/themes/. Dark mode
      wants near-black text on the brand-fill button so the warm

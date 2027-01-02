@@ -50,7 +50,7 @@
 <ol>
 <li><code translate="no">openprogram channels setup</code></li>
 <li>Message your bot. The first reply is a pairing code.</li>
-<li><code translate="no">openprogram channels access approve &lt;channel&gt; &lt;code&gt;</code></li>
+<li>Approve the sender in <strong>Settings → Channels</strong>.</li>
 </ol>
 <p class="note">The conversation then appears in the session list.</p>
 <h2 id="per-platform-prerequisites">Platform setup</h2>
@@ -84,13 +84,13 @@ openprogram channels bindings rm &lt;binding_id&gt;</code></pre>
 <tr><th scope="row"><code translate="no">/detach</code>, <code translate="no">/connections</code></th><td>Undo, list</td></tr>
 </tbody></table>
 <h2 id="who-can-talk-to-your-bot">Who can talk to your bot</h2>
-<p>Direct messages use pairing. An unlisted sender's message is dropped before any agent and the sender receives an eight-character code. Approval exists only as a local CLI or API call, so nothing typed in chat can approve anyone. There is no setting that turns the gate off.</p>
+<p>Direct messages use pairing. An unlisted sender's message is dropped before any agent and the sender receives an eight-character code. OpenProgram notifies you of a new request. Approve it in <strong>Settings → Channels</strong> on this computer or with the local CLI; nothing typed in chat can approve anyone. There is no setting that turns the gate off.</p>
 <pre translate="no" tabindex="0"><code>openprogram channels access list                       # policy + allowlist + pending codes
 openprogram channels access approve telegram K7XQ2MVR  # approve by pairing code
 openprogram channels access allow telegram 123456789   # allowlist a user id directly
 openprogram channels access revoke telegram 123456789  # remove a sender</code></pre>
 <ul>
-<li>Codes expire after one hour; a blocked sender gets the same code again, at most once a minute.</li>
+<li>Codes expire after one hour. Until then the sender's further messages get no answer, and an account keeps at most three requests.</li>
 <li><code translate="no">access allow</code> adds a known platform ID without a code.</li>
 <li>Everyone on the allowlist reaches the same agent and acts as you, and memory is one workspace for the instance. Keep it to people you would hand this machine to.</li>
 </ul>
@@ -177,10 +177,10 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row"><code translate="no">mention</code></th><td>Only an @mention or reply to the bot; the mention is stripped. The next turn gets the latest 50 other messages with senders, behind an "earlier messages in the chat" toggle in the web transcript.</td></tr>
 <tr><th scope="row"><code translate="no">ambient</code></th><td>Every message starts a turn and the agent decides whether to speak with <code translate="no">chat_send</code>. Replies to unaddressed messages stay in the web transcript as "overheard". No typing or ack reaction. Addressed messages are answered normally. Costs a model call per message.</td></tr>
 </tbody></table>
-<pre translate="no" tabindex="0"><code>openprogram channels accounts set telegram require_mention on       # or: off (also discord, slack)
+<pre translate="no" tabindex="0"><code>openprogram channels accounts set telegram require_mention on       # or: off (every channel with groups)
 openprogram channels accounts set telegram group_sessions per-user  # or: shared (telegram only)</code></pre>
 <ul>
-<li><code translate="no">require_mention</code> sets the default: <code translate="no">on</code> is <code translate="no">mention</code>, <code translate="no">off</code> (default) is <code translate="no">always</code>.</li>
+<li><code translate="no">require_mention</code> sets the default: <code translate="no">on</code> is <code translate="no">mention</code>, <code translate="no">off</code> is <code translate="no">always</code>. Unset, it is <code translate="no">on</code> for Feishu, Lark and DingTalk and <code translate="no">off</code> elsewhere.</li>
 <li>Someone with full access uses <code translate="no">/activation mention|always|ambient</code>; alone it shows the mode. Direct messages are never gated.</li>
 <li><code translate="no">group_sessions</code> (Telegram; restart the worker): <code translate="no">shared</code> (default) or <code translate="no">per-user</code>.</li>
 <li>Group members reach the agent's memory. <code translate="no">/memory read</code> stops writes, <code translate="no">/memory off</code> removes it, <code translate="no">/memory on</code> (default) follows the agent's setting. Direct messages always follow the agent.</li>
@@ -240,8 +240,8 @@ openprogram channels accounts set telegram group_sessions per-user  # or: shared
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Direction</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Incoming</th><td>Saved to <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>, 20 MB per file, listed as <code translate="no">[attachment: &lt;path&gt; (&lt;type&gt;, &lt;size&gt;)]</code>. Images also reach the model, scaled to at most 2,576 pixels a side; HEIC, which iPhones send as a file, is converted on macOS. A file that could not be fetched leaves a line saying so.</td></tr>
-<tr><th scope="row">Telegram voice</th><td>Turned into text with the engine in Settings → Voice and added to the message, caption kept. Needs <code translate="no">ffmpeg</code>; if transcription fails, the turn says why and the audio file is still attached.</td></tr>
+<tr><th scope="row">Incoming</th><td>Saved to <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>, 20 MB per file, listed as <code translate="no">[attachment: &lt;name&gt; (&lt;extension&gt;, &lt;size&gt; KB) @json "&lt;path&gt;"]</code>. Images also reach the model, scaled to at most 2,576 pixels a side; HEIC, which iPhones send as a file, is converted on macOS. A file that could not be fetched leaves a line saying so.</td></tr>
+<tr><th scope="row">Telegram voice</th><td>Turned into text with the engine in Settings → Voice and added to the message, caption kept. <code translate="no">voice.auto_transcribe_voice_messages</code> turns this off, and <code translate="no">voice.max_auto_transcribe_minutes</code> limits the length. Needs <code translate="no">ffmpeg</code>; if transcription fails, the turn says why and the audio file is still attached.</td></tr>
 <tr><th scope="row">WeChat media</th><td>Encrypted from Tencent's CDN, decrypted on download. Voice arrives as WeChat's transcription when present, otherwise a <code translate="no">.silk</code> file the model cannot hear.</td></tr>
 <tr><th scope="row">Replies to messages</th><td>Quoted text appears above as a <code translate="no">&gt; quoted</code> block (Telegram, Discord reply; Slack thread)</td></tr>
 <tr><th scope="row">Outgoing</th><td>Telegram: photos or documents. Discord: upload with the caption. Slack: external upload, <code translate="no">files:write</code>. WeChat: encrypted, uploaded, sent by type, 100 MB, caption as a separate message. Only files the agent handed over with <code translate="no">send_file</code> upload; a marker it writes in its reply sends nothing and becomes a short note.</td></tr>
@@ -252,7 +252,7 @@ send_file("telegram", "default", "123456", "/path/to/report.pdf", caption="Weekl
 <table class="stack fixed">
 <thead><tr><th scope="col">What happened</th><th scope="col">What to do</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pairing code instead of an answer</th><td><code translate="no">access approve &lt;channel&gt; &lt;code&gt;</code> or <code translate="no">access allow &lt;channel&gt; &lt;user-id&gt;</code></td></tr>
+<tr><th scope="row">Pairing code instead of an answer</th><td>Approve it in <strong>Settings → Channels</strong>, or run <code translate="no">access approve &lt;channel&gt; &lt;code&gt;</code> or <code translate="no">access allow &lt;channel&gt; &lt;user-id&gt;</code></td></tr>
 <tr><th scope="row"><code translate="no">[no agent configured]</code></th><td><code translate="no">openprogram agents add main</code>, then <code translate="no">channels setup</code> or <code translate="no">channels bindings add</code></td></tr>
 <tr><th scope="row"><code translate="no">account … has no bot_token</code></th><td><code translate="no">openprogram channels accounts login &lt;channel&gt; --id &lt;account&gt;</code></td></tr>
 <tr><th scope="row"><code translate="no">Slack account … needs both bot_token (xoxb-...) and app_token (xapp-...)</code></th><td>Log in again and paste both</td></tr>

@@ -72,7 +72,7 @@ BUILT_IN: dict[str, AcpAgent] = {agent.id: agent for agent in (
         "grok", "Grok Build", "grok", ("agent", "stdio"), sign_in_command="grok login",
         auth_methods=(("xai.api_key", "XAI_API_KEY"), ("cached_token", "")),
         aliases=("grok build", "grok-build", "grok cli"),
-        install="Install Grok Build (`grok`, https://x.ai/cli) and run `grok login` once before delegating to it.",
+        install="Install Grok Build (`curl -fsSL https://x.ai/cli/unified/install.sh | bash`) and run `grok login` once before delegating to it.",
     ),
     AcpAgent(
         "opencode", "OpenCode", "opencode", ("acp",), sign_in_command="opencode auth login",

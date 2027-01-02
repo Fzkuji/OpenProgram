@@ -4,6 +4,8 @@ import type { AvatarDefinition } from "open-bot-avatar";
 import type { mountAvatar } from "open-bot-avatar/dom";
 
 import { BOT_SHAPES, DEFAULT_BOT_SHAPE, type BotShape } from "./catalog";
+import { canvasPanesMoving, onCanvasMotionChange } from "../../../lib/tabs/canvas/canvas-motion";
+import { onRailMotionChange, railsMoving } from "../../../lib/tabs/canvas/rail-motion";
 
 export interface BotRuntime {
   mountAvatar: typeof mountAvatar;
@@ -28,7 +30,13 @@ export function loadBotRuntime(): Promise<BotRuntime> {
     import("open-bot-avatar"),
     import("open-bot-avatar/dom"),
     import("./gallery"),
-  ]).then(([core, dom, gallery]) => {
+    import("./frame-clock"),
+  ]).then(([core, dom, gallery, clock]) => {
+    const token = Symbol("bot-motion");
+    const sync = () => clock.setFramesPaused(token, railsMoving() || canvasPanesMoving());
+    sync();
+    onRailMotionChange(sync);
+    onCanvasMotionChange(sync);
     const byId = new Map<string, AvatarDefinition>();
     for (const definition of [...core.examples, ...gallery.GALLERY_DEFINITIONS]) byId.set(definition.id, definition);
     const missing = BOT_SHAPES.filter((shape) => !byId.has(shape));

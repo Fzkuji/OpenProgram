@@ -1,7 +1,7 @@
 <title>自动更新</title>
 <meta name="description" content="OpenProgram 如何把更新发布成按内容寻址的层，已安装的 App 如何发现、下载、构建并切换到它。">
 <h1>自动更新</h1>
-<p>用户只安装一次，用最近一次带安装包发布（<code translate="no">vX.Y.0</code> 或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code>）的安装包。之后的每次更新都在 App 内到达：检查到新版本时侧栏标志旁显示 <strong>New</strong>；点<strong>下载更新</strong>只下载变了的文件，构建并试运行新版本；点<strong>重启以更新</strong>就切换过去。</p>
+<p>用户只安装一次，用最近一次带安装包发布（<code translate="no">vX.Y.0</code> 或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code>）的安装包。之后的每次更新都在 App 内到达：检查到新版本时侧栏底部显示紧凑的更新图标按钮；点<strong>下载更新</strong>只下载变了的文件，构建并试运行新版本；点<strong>重启以更新</strong>就切换过去。</p>
 <p>只有 GitHub Release 会到达正式版通道的 App；<code translate="no">main</code> 的每日同步只到达 Preview 通道。</p>
 
 <figure>
@@ -37,7 +37,7 @@
 <ol class="flow fig-narrow">
   <li><strong>发布端</strong><small>本机，不用 Actions：<code translate="no">publish-github.sh</code>，然后 <code translate="no">publish-updates.py run</code> 构建代码层，把新对象写成一个包，并给指针签名</small></li>
   <li><strong><code translate="no">updates</code> 发行版</strong><small><code translate="no">channel.json</code> 对应已宣布的发行版，<code translate="no">latest.json</code> 对应每次发布，签名都在文件里；包里是永不改变的对象</small></li>
-  <li class="flow-end"><strong>已安装的 App</strong><small>启动 30 秒后，之后每小时：校验签名和序号，显示 New。点下载更新后：读取变动的层 tree；按字节范围下载缺少的对象；组装、构建、试运行；保留到重启以更新</small></li>
+  <li class="flow-end"><strong>已安装的 App</strong><small>启动 30 秒后，之后每小时：校验签名和序号，在侧栏底部显示更新按钮。点下载更新后：读取变动的层 tree；按字节范围下载缺少的对象；组装、构建、试运行；保留到重启以更新</small></li>
 </ol>
 </figure>
 
@@ -390,7 +390,7 @@
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/desktop/main.js"><code translate="no">apps/desktop/main.js</code></a></th><td>定时器、唤醒、IPC、多窗口广播</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/desktop/main/preload.js"><code translate="no">main/preload.js</code></a></th><td>固定的渲染进程桥</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/settings/sections/general-section.tsx"><code translate="no">general-section.tsx</code></a></th><td>设置页状态和 Web 回退</td></tr>
-<tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/sidebar/update-badge.tsx"><code translate="no">update-badge.tsx</code></a></th><td>发现更新后标志旁的 New：先下载更新，再重启以更新</td></tr>
+<tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/sidebar/update-badge.tsx"><code translate="no">update-badge.tsx</code></a></th><td>发现更新后在侧栏底部显示的紧凑更新图标按钮与弹出状态卡：下载更新、环形进度，再重启以更新</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/cli/commands/updates/upgrade.py"><code translate="no">commands/updates/upgrade.py</code></a></th><td>安装类型路由、Release 关卡、dry-run、JSON、执行安装器</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/operations/self_update/official/command.py"><code translate="no">official/command.py</code></a></th><td>版本仓库安装上 <code translate="no">openprogram upgrade</code> 做什么、输出什么；新版本自行安装时也运行它</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/operations/self_update/github_release/github.py"><code translate="no">github_release/github.py</code></a></th><td>稳定版元数据、清单、不可变安装器获取</td></tr>

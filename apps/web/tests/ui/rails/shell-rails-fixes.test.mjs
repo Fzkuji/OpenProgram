@@ -37,7 +37,7 @@ test("SHELL-04 & SHL2-06: UserMenuFooter uses Radix DropdownMenu with capped wid
   assert.match(tsx, /from "@\/components\/ui\/dropdown-menu"/);
   assert.match(tsx, /MENU_PANEL/);
   assert.match(tsx, /MENU_ITEM_STATES/);
-  assert.match(tsx, /w-\[min\(272px,calc\(100vw-16px\)\)\]/);
+  assert.match(tsx, /min-w-\[272px\] w-max max-w-\[min\(320px,calc\(100vw-16px\)\)\]/);
   assert.match(tsx, /onEscapeKeyDown/);
   assert.match(tsx, /data-rail-tip=/);
   assert.match(tsx, /text\("Docs",\s*"文档"\)/);

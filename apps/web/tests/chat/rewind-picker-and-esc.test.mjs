@@ -347,7 +347,7 @@ describe("RewindPicker rich checkpoint diff stats", () => {
     assert.equal(options[0].querySelector("[data-rewind-files]")?.textContent, "2 files");
     assert.equal(options[0].querySelector("[data-rewind-diff]")?.textContent, "+14−3");
     assert.equal(options[0].querySelector("[data-rewind-time]")?.textContent, "5 min ago");
-    assert.ok(options[0].querySelector("[data-rewind-time]")?.getAttribute("title"));
+    assert.ok(options[0].querySelector("[data-rewind-time]")?.getAttribute("data-tip"));
     assert.equal(options[0].querySelector("[data-rewind-code-unavailable]"), null);
 
     // Row 1: no file badge or diff stats, shows Conversation only badge + 1 min ago.

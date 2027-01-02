@@ -3,9 +3,8 @@
 ``describe()`` is the machine form the ``plugin`` tool, ``GET
 /api/plugins/inspect`` and ``openprogram plugins inspect --json`` return;
 ``guide()`` is the same facts as a short authoring guide. A plugin is
-declarative: its manifest names skills, slash commands, agents, hooks, MCP
-servers and provider directories, and the host mounts them. Code that adds
-tools or a UI is an application. The events (for hooks) are listed from
+declarative: its manifest names the contents of :data:`MANIFEST_KEYS`, and the
+host mounts them. Code that adds tools or a UI is an application. The events (for hooks) are listed from
 the event registry, and every registered entry with its exposure tier.
 """
 from __future__ import annotations
@@ -17,10 +16,12 @@ MANIFEST_KEYS: dict[str, str] = {
     "skills": "A directory of SKILL.md skills.",
     "commands": "Slash commands: {name: {description, prompt}} or a directory of .md files.",
     "agents": "A list of {name, description, prompt, tools} or a directory of .md agents.",
-    "hooks": "Shell commands on events: {event: [{command, timeout}]} or Claude Code's "
+    "hooks": "What runs on events: {event: [{command, timeout}]} or Claude Code's "
              "hooks.json shape ({hooks: {PreToolUse: [{matcher, hooks: [{type: command, "
-             "command}]}]}}), inline or as a .json path.",
+             "command}]}]}}), inline or as a .json path. The type is command, http, prompt or agent.",
     "mcpServers": "{name: {command, args, env} | {url}} inline, or a .mcp.json path.",
+    "lspServers": "Language servers: {language: {command, args, extensions}} inline, or a .lsp.json path.",
+    "outputStyles": "Output styles: {name: text} or a directory of .md files.",
     "providers": "A directory whose children each hold a provider.json.",
     "requires": "Top-level list of plugins that must load first.",
     "options": "Top-level JSON schema of options saved for this plugin.",

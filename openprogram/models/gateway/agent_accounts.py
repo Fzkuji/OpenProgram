@@ -110,12 +110,21 @@ def hold_agent(agent: str) -> str:
 
 
 @contextmanager
-def hold(agent: str) -> Iterator[None]:
+def hold(agent: str, *, pin_provider: str = "", pin_credential: str = "") -> Iterator[None]:
     """Hold the requests made in this context, and the tasks started from it,
-    to ``agent``'s picks (magpie ``agentHeld``)."""
+    to ``agent``'s picks (magpie ``agentHeld``). When ``pin_provider`` and
+    ``pin_credential`` are supplied (e.g. a paired OpenProgram pinning a
+    specific key on this computer), that credential takes precedence."""
     from openprogram.models.auth.held_accounts import holding
-    refs = agent_accounts(hold_agent(agent)) if agent else {}
-    with holding(hold_agent(agent), refs):
+    who = hold_agent(agent)
+    refs = agent_accounts(who) if who else {}
+    if pin_provider and pin_credential:
+        resolved = _ref(pin_provider, pin_credential)
+        if resolved:
+            refs = {**refs, pin_provider: resolved}
+            if not who:
+                who = "remote"
+    with holding(who, refs):
         yield
 
 

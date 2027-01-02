@@ -60,6 +60,11 @@
 <tr><th scope="row">远程地址</th><td>从不启动</td></tr>
 </tbody>
 </table>
+<h2>跨设备调用另一台电脑的 GPU 本地模型</h2>
+<p>如果一台电脑跑着本地 GPU 推理服务（Ollama、LM Studio、vLLM、llama.cpp、MLX 或自定义本地服务），先在 <strong>设置 → 设备</strong> 中将两台电脑配对。</p>
+<p>随后在对方电脑的菜单中点击 <strong>使用这台电脑的模型</strong>，或在 <strong>添加服务商</strong> 的 <strong>已配对电脑</strong> 分组中点选它。文件与工具留在当前电脑本地，模型推理在对方电脑的 GPU 上运行。</p>
+<p>系统自动优先走局域网低延迟地址，切换网络时自动回退到 Tailscale HTTPS。在聊天模型选择器中，本机与远端模型会按真实 Provider 与模型名统一归并；存在多条路线或多把密钥时，通过第三级菜单直接切换本机密钥或远端电脑（及其密钥）。</p>
+<p>在远程服务商详情页也可切换 <strong>模型范围</strong>：<strong>仅本地模型</strong>、<strong>智能补充</strong>（全部本地模型加不重复的云端模型）或 <strong>全部模型</strong>。</p>
 <h2>记忆检索的本地向量接口</h2>
 <p>语义记忆检索默认使用内置的本地 ONNX Runtime 编码器。如需改用本地向量接口（例如 Ollama 的 <code translate="no">nomic-embed-text</code> 或 <code translate="no">bge-m3</code>），可在 <code translate="no">~/.openprogram/config.json</code> 中将 <code translate="no">memory.retrieval.embedding_model</code> 设为 <code translate="no">"ollama/nomic-embed-text"</code> 或 <code translate="no">"http://127.0.0.1:11434/v1#nomic-embed-text"</code>（也可同时设置 <code translate="no">memory.retrieval.embedding_base_url</code> 与 <code translate="no">memory.retrieval.embedding_model</code>）。</p>
 <p>本地模型使用 OpenAI Chat Completions（自定义 Anthropic 兼容服务使用 Anthropic Messages），流式输出、取消、思考链、视觉输入和工具调用与云端 Provider 共用同一传输链路。启用状态、能力标记和限制保存在标准配置里。</p>

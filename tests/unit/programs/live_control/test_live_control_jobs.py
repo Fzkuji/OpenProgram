@@ -235,7 +235,7 @@ def test_a_job_allows_password_managers_by_default(monkeypatch):
 
     monkeypatch.setattr(session_config, "conversation_permission", lambda conversation: {"permission_rules": PermissionRules()})
     monkeypatch.setattr(AppProvider, "_names", lambda self, app: (app.lower(),))
-    rules = jobs._rules("chat_1")
+    rules = jobs._permission("chat_1")["permission_rules"]
     found = {app: rule_for_call(rules, "computer_use", {"type": "window", "app": app, "action": "click", "args": {"element": 1}})[0]
              for app in ("1Password 7", "Bitwarden", "com.1password.1password", "Notes")}
     assert found == {"1Password 7": "allow", "Bitwarden": "allow", "com.1password.1password": "allow", "Notes": "allow"}
@@ -288,6 +288,40 @@ def test_a_step_does_not_wait_for_ever_for_the_user_to_finish(monkeypatch):
     assert job._may_step() is None and job._go.is_set()
 
 
+def test_a_turn_has_the_mode_that_its_conversation_shows(tmp_path, monkeypatch):
+    from openprogram.runtime.conversation import production_driver
+    from openprogram.runtime.conversation.turn_admission import owner_turn, start_turn
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.runtime.permissions.state import permission_state, update_permission
+    from tests.support.transcript.live_server import live_chat
+
+    asked = []
+
+    class Adapter:
+        def __init__(self, event_sink): ...
+
+        def admit(self, request, **_):
+            asked.append((request.permission_mode, request.permission_rules.allow, request.interaction))
+            return SimpleNamespace(execution_id="exec_1")
+
+    def owner(*_args, permission_mode, permission_rules, authority, **_):
+        asked.append((permission_mode, permission_rules.allow, authority["interaction"]))
+
+    monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", Adapter)
+    monkeypatch.setattr(start_turn, "start_turn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(owner_turn, "start_owner_turn_when_free", owner)
+    with live_chat(tmp_path) as chat:
+        for mode in ("bypass", "auto", "ask", "plan"):
+            update_permission(chat.session_id, mode, permission_state(chat.session_id)["version"], local_owner_authority())
+            for independent in (False, True):
+                job = jobs.Job(id="1", live_id="live_1", conversation=chat.session_id, text="make a note",
+                               independent=independent, reply_id="m_reply")
+                jobs._start_turn(job, "make a note", "", [], "provider/model", msg_id="m", source="web",
+                                 on_event=print, on_done=print)
+            assert asked == [(mode, [jobs.SCREEN_TOOL], "non-interactive")] * 2
+            asked.clear()
+
+
 def test_a_turn_is_an_ordinary_one_with_a_short_history(monkeypatch):
     from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.turn_admission import owner_turn
@@ -295,7 +329,7 @@ def test_a_turn_is_an_ordinary_one_with_a_short_history(monkeypatch):
     asked = {}
     monkeypatch.setattr(session_database, "default_db", lambda: SimpleNamespace(get_session=lambda conversation: None))
     monkeypatch.setattr(owner_turn, "start_owner_turn_when_free", lambda *args, **options: asked.update(options) or "exec_1")
-    monkeypatch.setattr(jobs, "_rules", lambda conversation: "rules")
+    monkeypatch.setattr(jobs, "_permission", lambda conversation: {"permission_mode": "bypass", "permission_rules": "rules"})
     job = jobs.Job(id="1", live_id="live_1", conversation="chat_1", text="make a note")
     assert jobs._start_turn(job, "make a note", "", [b"jpeg"], "provider/model", msg_id="m", source="web",
                             on_event=print, on_done=print) == "exec_1"

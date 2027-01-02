@@ -25,11 +25,19 @@
   pointer-events: none;
 }
 /* The button is the shadcn Button (variant "elevated", an icon size,
-   round); this file only places and animates it. */
+   round); add floating popover edge + shadow so it separates cleanly from
+   scrolled transcript text in both Light and Dark themes. */
 .jump-latest {
   position: relative;
   pointer-events: auto;
+  border-color: var(--border-popover, var(--border-light));
+  box-shadow: var(--shadow-popover, var(--composer-shadow-focus));
   animation: jumpLatestIn 180ms ease-out;
+}
+.jump-latest:hover,
+.jump-latest:focus-visible {
+  border-color: var(--border-light);
+  box-shadow: var(--composer-shadow-focus);
 }
 /* While a turn runs the bars stand in for the arrow; the arrow comes
    back under the pointer or keyboard focus. */

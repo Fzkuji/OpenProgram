@@ -14,7 +14,7 @@
  */
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useSessionStore } from "@/lib/session-store";
 import { refillItemIds, takeRefillFiles, takeRetractRefills, useRewindStore } from "@/lib/chat/rewind/rewind-store";
@@ -130,8 +130,6 @@ export function useComposerAttachments(
   // Latest unowned lists for submit callbacks that run outside a render.
   const pendingImagesRef = useRef(pendingImages);
   const pendingDocsRef = useRef(pendingDocs);
-  pendingImagesRef.current = pendingImages;
-  pendingDocsRef.current = pendingDocs;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -150,7 +148,11 @@ export function useComposerAttachments(
     new Map<string, AttachmentMergeChanges>(),
   );
   const attachmentWriteChainsRef = useRef(new Map<string, Promise<void>>());
-  activeChatKeyRef.current = activeChatKey;
+  useLayoutEffect(() => {
+    pendingImagesRef.current = pendingImages;
+    pendingDocsRef.current = pendingDocs;
+    activeChatKeyRef.current = activeChatKey;
+  }, [pendingImages, pendingDocs, activeChatKey]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -665,7 +667,9 @@ export function useComposerAttachments(
   // Keep the ref pointing at the latest processor so the file-input
   // change handler (declared earlier) routes through the same code
   // path as drag-drop.
-  processDroppedFilesRef.current = processDroppedFiles;
+  useLayoutEffect(() => {
+    processDroppedFilesRef.current = processDroppedFiles;
+  }, [processDroppedFiles]);
 
   // Window-level guard — without this Chrome treats a file drop on
   // any unhandled element (page background, sidebar, status bar,

@@ -560,23 +560,6 @@ def _voice_saved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name="v.ogg") 
         }])
 
 
-def _wav(samples: list[int]) -> bytes:
-    import array
-    import io
-    import wave
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(16000)
-        writer.writeframes(array.array("h", samples).tobytes())
-    return buffer.getvalue()
-
-
-def _loud_wav() -> bytes:
-    return _wav([20000, -20000] * 800)
-
-
 def _voice_message(text="the caption") -> ChannelMessage:
     return ChannelMessage(
         text=text, chat_id="42", user_id="7", user_display="Bob",
@@ -587,90 +570,58 @@ def _voice_message(text="the caption") -> ChannelMessage:
 def test_voice_with_caption_keeps_caption_transcript_and_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    from openprogram.interfaces.speech import audio
     from openprogram.runtime import speech_link
 
     _voice_saved(monkeypatch, tmp_path)
-    monkeypatch.setattr(audio, "ffmpeg", lambda: "/bin/ffmpeg")
-    converted: list[Path] = []
+    heard: list[tuple] = []
     monkeypatch.setattr(
-        audio, "to_wav", lambda source: converted.append(source) or _loud_wav())
-    heard: list[bytes] = []
-    monkeypatch.setattr(
-        speech_link, "transcribe",
-        lambda wav: heard.append(wav) or {"text": " buy milk "})
+        speech_link, "transcribe_attachment",
+        lambda path, **options: heard.append((path, options)) or {"status": "completed", "text": " buy milk "})
 
     text = _dispatched(monkeypatch, _voice_message())["user_text"]
 
-    assert converted == [tmp_path / "v.ogg"]
-    assert heard == [_loud_wav()]
+    assert heard == [(str(tmp_path / "v.ogg"), {})]  # in the language heard, not the one set for dictation
     head, transcript, marker = text.split("\n\n")
     assert head == "the caption"
     assert transcript == "[voice message transcript]\nbuy milk"
     assert marker.startswith("[attachment:") and "v.ogg" in marker
 
 
-@pytest.mark.parametrize("error", [
-    "transcription",
-    "no_ffmpeg",
-    "unexpected",
+@pytest.mark.parametrize("outcome, reason", [
+    ({"status": "failed", "error_message": "Recording is 41 minutes long"}, "Recording is 41 minutes long"),
+    ({"status": "blocked_by_privacy", "error_message": "Sending audio to OpenAI\nrequires confirmation"},
+     "Sending audio to OpenAI requires confirmation"),
+    ({"status": "silent", "text": ""}, "no speech was recognised"),
+    (ValueError("no engine"), "no engine"),
 ])
 def test_voice_failure_says_why_and_keeps_the_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome, reason: str,
 ) -> None:
-    from openprogram.interfaces.speech import audio
     from openprogram.runtime import speech_link
 
+    def answer(_path):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
     _voice_saved(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        audio, "ffmpeg", lambda: None if error == "no_ffmpeg" else "/bin/ffmpeg")
-    monkeypatch.setattr(audio, "to_wav", lambda source: _loud_wav())
-
-    def refuse(_wav):
-        if error == "unexpected":
-            raise ValueError("no engine")  # e.g. a 200 answer whose body is not JSON
-        raise speech_link.SpeechUnavailable("no engine")
-
-    monkeypatch.setattr(speech_link, "transcribe", refuse)
+    monkeypatch.setattr(speech_link, "transcribe_attachment", answer)
     text = _dispatched(monkeypatch, _voice_message(""))["user_text"]
-    reason = "ffmpeg is not installed" if error == "no_ffmpeg" else "no engine"
-    assert text.startswith(f"[voice message not transcribed: {reason}")
+    assert text.startswith(f"[voice message not transcribed: {reason}]")
     assert "[attachment:" in text
 
 
-def test_silent_voice_is_not_sent_to_speech_to_text(
+def test_voice_stays_a_file_with_automatic_transcription_off(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    from openprogram.interfaces.speech import audio
     from openprogram.runtime import speech_link
 
     _voice_saved(monkeypatch, tmp_path)
-    monkeypatch.setattr(audio, "ffmpeg", lambda: "/bin/ffmpeg")
-    monkeypatch.setattr(audio, "to_wav", lambda source: _wav([0] * 1600))
-    monkeypatch.setattr(
-        speech_link, "transcribe",
-        lambda wav: pytest.fail("silent audio must not be transcribed"))
-    text = _dispatched(monkeypatch, _voice_message(""))["user_text"]
-    assert "[voice message not transcribed: the recording is silent]" in text
-
-
-def test_inbound_voice_passes_language_auto_over_dictation_setting(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    from openprogram.interfaces.speech import audio
-    from openprogram.runtime import speech_link
-
-    _voice_saved(monkeypatch, tmp_path)
-    monkeypatch.setattr(audio, "ffmpeg", lambda: "/bin/ffmpeg")
-    monkeypatch.setattr(audio, "to_wav", lambda source: _loud_wav())
-    calls = []
-    monkeypatch.setattr(
-        speech_link, "transcribe",
-        lambda wav, **kw: calls.append(kw) or {"text": "hello"},
-    )
-    text = _dispatched(monkeypatch, _voice_message(""))["user_text"]
-    assert calls == [{"language": "auto"}]
-    assert "[voice message transcript]\nhello" in text
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
+                        lambda: {"voice": {"auto_transcribe_voice_messages": False}})
+    monkeypatch.setattr(speech_link, "transcribe_attachment", lambda _path: pytest.fail("it is switched off"))
+    text = _dispatched(monkeypatch, _voice_message())["user_text"]
+    assert "voice message" not in text and text.startswith("the caption\n\n[attachment:")
 
 
 def test_a_received_file_that_another_program_has_open_does_not_stop_the_message(

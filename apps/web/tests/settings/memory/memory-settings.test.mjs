@@ -148,7 +148,11 @@ describe("Memory settings", () => {
     }
 
     await changeSelect("Extraction model", "openai/gpt-4o-mini");
+    await changeSelect("Turns before live write", "24");
     await changeSelect("Write trigger", "compaction");
+    // The turn count belongs to the Automatic trigger alone.
+    const turns = view.container.querySelector('[data-select="Turns before live write"]');
+    assert.ok([...turns.querySelectorAll("button")].every((option) => option.disabled));
     await changeSelect("Idle delay before writing", "60");
     await changeSelect("Daily organizing cap", "1000000");
     await changeSelect("Embedding model preset", "bge-small-zh");
@@ -160,6 +164,7 @@ describe("Memory settings", () => {
 
     assert.deepEqual(saves, [
       { key: "memory.writer.extract_model", value: "openai/gpt-4o-mini" },
+      { key: "memory.writer.trigger_turns", value: 24 },
       { key: "memory.writer.trigger", value: "compaction" },
       { key: "memory.writer.idle_minutes", value: 60 },
       { key: "memory.organize.daily_tokens", value: 1000000 },

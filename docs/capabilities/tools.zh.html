@@ -175,7 +175,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">computer_use</code></th><td>在后台操作应用窗口（截图和辅助功能树）、整个屏幕（需要你打开）、内置浏览器 Page、你自己的 Chrome 或 Edge，或你设置的机器的屏幕。单步、批量或 Python 代码。每个应用一次审批；你设置的机器不询问。需要 macOS 给 runtime 的辅助功能和屏幕录制、Linux X11 加 AT-SPI 和 xdotool，或 Windows UI Automation。<a href="computer-use.zh.html">Computer use</a></td></tr>
+<tr><th scope="row"><code translate="no">computer_use</code></th><td>在后台操作应用窗口（截图和辅助功能树）、整个屏幕（需要你打开）、内置浏览器 Page、你自己的 Chrome 或 Edge，或你设置的机器的屏幕。单步、批量或 Python 代码。默认只有你自己的浏览器询问，一次。需要 macOS 给 runtime 的辅助功能和屏幕录制、Linux X11 加 AT-SPI 和 xdotool，或 Windows UI Automation。<a href="computer-use.zh.html">Computer use</a></td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code></th><td>内置桌面终端，包括你已打开的</td></tr>
 <tr><th scope="row"><code translate="no">project_preview</code></th><td>启动当前网页项目的服务器，显示页面，并在改动后读取截图、控制台错误和失败的请求。<a href="../interfaces/desktop.zh.html#project-preview">预览网页项目</a></td></tr>
 </tbody></table>
@@ -202,7 +202,7 @@
 <tr><th scope="row">执行</th><td><code translate="no">list_jobs</code>、<code translate="no">job_output</code></td><td>列出本对话的后台任务；等待或查看结果。访问时检查派发对话和祖先。</td></tr>
 <tr><th scope="row">实体</th><td><code translate="no">agent</code></td><td>创建 agent 并收回回复，或用 <code translate="no">to=</code> 把跟踪任务交给已有 agent。<code translate="no">run_in_background=true</code> 返回任务 id。<code translate="no">start_from</code>：<code translate="no">clean</code>、<code translate="no">inherit</code> 或 <code translate="no">SID:MSG_ID</code>。<code translate="no">archive_when_done=true</code> 在结果返回后归档。</td></tr>
 <tr><th scope="row">实体</th><td><code translate="no">list_agents</code></td><td>名字、地址、大小、忙闲；<code translate="no">scope="archived"</code> 看归档的</td></tr>
-<tr><th scope="row">实体</th><td><code translate="no">archive_agent</code></td><td>从 <code translate="no">list_agents</code> 消失，拒绝 <code translate="no">send_message</code> 和 <code translate="no">agent(to=)</code>；<code translate="no">read_conversation</code> 和 <code translate="no">agent(start_from="SID:MSG_ID")</code> 仍可用。任何对话可归档任何 agent。单向。</td></tr>
+<tr><th scope="row">实体</th><td><code translate="no">close_agent</code></td><td>停止一个 agent 或对话并归档：从 <code translate="no">list_agents</code> 消失，拒绝 <code translate="no">send_message</code>；<code translate="no">read_conversation</code> 和 <code translate="no">agent(start_from="SID:MSG_ID")</code> 仍可用。<code translate="no">stop_only=true</code> 只停止。它关闭本对话启动的工作；会话总管和统筹规划 Agent 可关闭任何对话。</td></tr>
 <tr><th scope="row">通信</th><td><code translate="no">send_message</code></td><td>发给已有 agent，用 <code translate="no">"SID:HEAD"</code> 或名字。没有任务和 id，所以谁都能写给谁。空 <code translate="no">message</code> 加 <code translate="no">notify_when_idle=true</code> 在它空闲时收到一次最新回复。</td></tr>
 <tr><th scope="row">通信</th><td><code translate="no">read_conversation</code></td><td>任意 agent 历史的纯文本，含工具调用，支持轮次范围和字符预算</td></tr>
 </tbody></table>

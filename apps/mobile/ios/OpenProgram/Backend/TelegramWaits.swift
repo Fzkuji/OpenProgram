@@ -59,6 +59,23 @@ extension TelegramServer {
         }
     }
 
+    /// The conversation of a sub-agent under the call that began it: `ops:<agent>`.
+    private func handleAgentCallback(request: TelegramRequest, payload: String, reply: @escaping Reply) {
+        guard let chat = self.catalogue.chat(self.catalogue.named(request["peer"]), message: request.int32("msg_id")) else {
+            reply(self.pressed(TelegramWaitItem.expired))
+            return
+        }
+        chat.world.toggleAgent(String(payload.dropFirst("ops:".count)), in: chat) { [weak self] refusal in
+            guard let self else {
+                return
+            }
+            if refusal == nil {
+                self.sync(chat)
+            }
+            reply(self.pressed(refusal))
+        }
+    }
+
     func registerWaits() {
         let catalogue = self.catalogue
 
@@ -74,6 +91,8 @@ extension TelegramServer {
                 self.handleThinkingTranslationCallback(request: request, payload: payload, reply: reply)
             } else if payload.hasPrefix("opr:") {
                 self.handleShowMoreCallback(request: request, payload: payload, reply: reply)
+            } else if payload.hasPrefix("ops:") {
+                self.handleAgentCallback(request: request, payload: payload, reply: reply)
             } else if payload == TelegramLoadFailure.again {
                 guard let chat = catalogue.chat(catalogue.named(request["peer"]), message: request.int32("msg_id")) else {
                     reply(self.pressed())
@@ -153,6 +172,19 @@ extension TelegramServer {
                         guard chat.world.chats[chat.id] === chat, chat.waits.contains(where: { $0 === wait }),
                               wait.buttonKey(in: chat) == key else { return }
                         chat.world.fillWait(wait, in: chat, values: values, summary: zh ? "已填入，未保存" : "Filled in; not saved")
+                    }
+                }
+            }
+            return nil
+        case "note":
+            let queue = self.queue
+            DispatchQueue.main.async {
+                DeclineNoteAlert.show { note in
+                    queue.async {
+                        guard chat.world.chats[chat.id] === chat, chat.waits.contains(where: { $0 === wait }),
+                              wait.buttonKey(in: chat) == key else { return }
+                        chat.world.declineWait(wait, in: chat, note: note, summary: zh ? "已拒绝：\(note)" : "Declined: \(note)")
+                        self.sync(chat)
                     }
                 }
             }

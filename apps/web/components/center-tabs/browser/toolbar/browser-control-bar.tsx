@@ -30,6 +30,7 @@ import { useTranslation } from "@/lib/i18n";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { itemCls } from "@/components/ui/menu/menu-styles";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { HoverTip } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -200,25 +201,28 @@ export function BrowserControlBar({
           </button>
         </span>
       ) : null}
-      <button
-        type="button"
-        className={webToolbarButton()}
-        aria-pressed={showActionsEnabled()}
-        aria-label={showLabel}
-        title={showLabel}
-        onClick={(event) => {
-          event.stopPropagation();
-          toggleShowActions();
-        }}
-      >
-        <Eye size={14} aria-hidden="true" />
-      </button>
+      <HoverTip label={showLabel} side="bottom">
+        <button
+          type="button"
+          className={webToolbarButton()}
+          aria-pressed={showActionsEnabled()}
+          aria-label={showLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            toggleShowActions();
+          }}
+        >
+          <Eye size={14} aria-hidden="true" />
+        </button>
+      </HoverTip>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" className={webToolbarButton()} title={historyLabel} aria-label={historyLabel}>
-            <Clock3 size={14} aria-hidden="true" />
-          </button>
-        </DropdownMenuTrigger>
+        <HoverTip label={historyLabel} side="bottom">
+          <DropdownMenuTrigger asChild>
+            <button type="button" className={webToolbarButton()} aria-label={historyLabel}>
+              <Clock3 size={14} aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+        </HoverTip>
         <DropdownMenuContent className={MENU_PANEL}>
           {history.length === 0
             ? <DropdownMenuItem disabled className={itemCls(false)}><MenuRow glyph="history" label={text("No operations yet.", "尚无操作。")} /></DropdownMenuItem>
@@ -230,19 +234,20 @@ export function BrowserControlBar({
         </DropdownMenuContent>
       </DropdownMenu>
       {showTakeover ? (
-        <button
-          type="button"
-          className={webToolbarButton()}
-          disabled={resumeDisabled}
-          title={pauseLabel}
-          aria-label={pauseLabel}
-          onClick={(event) => {
-            event.stopPropagation();
-            revealPendingApproval(live);
-          }}
-        >
-          <CircleHelp size={14} aria-hidden="true" />
-        </button>
+        <HoverTip label={pauseLabel} side="bottom">
+          <button
+            type="button"
+            className={webToolbarButton()}
+            disabled={resumeDisabled}
+            aria-label={pauseLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              revealPendingApproval(live);
+            }}
+          >
+            <CircleHelp size={14} aria-hidden="true" />
+          </button>
+        </HoverTip>
       ) : null}
     </>
   );

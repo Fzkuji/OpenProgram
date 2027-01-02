@@ -61,6 +61,26 @@ describe("concentric radii and shared control contracts (SET-04 / CC-03)", () =>
     assert.match(cmdSrc, /data-slot="input-group"[\s\S]*?\brounded-md!/);
     assert.doesNotMatch(cmdSrc, /in-data-\[slot=dialog-content\]:rounded-lg!/);
   });
+
+  test("opened popups, menus, selects, command palette, and dialogs share emphasised --popover-shadow with no hover jump", () => {
+    const shadcnCss = read("app/styles/design/shadcn.css");
+    assert.match(shadcnCss, /--popover-shadow:\s*var\(--composer-shadow-focus\);/);
+
+    for (const file of [
+      "components/ui/popover.tsx",
+      "components/ui/menu/menu-styles.ts",
+      "components/ui/select.tsx",
+      "components/ui/command.tsx",
+    ]) {
+      const src = read(file);
+      assert.match(src, /shadow-\(--popover-shadow\)/, `${file} should use --popover-shadow`);
+      assert.doesNotMatch(src, /hover:shadow-\(--popover-shadow-hover\)/, `${file} should not jump shadow on hover`);
+    }
+
+    for (const file of ["components/ui/dialog.tsx", "components/ui/alert-dialog.tsx"]) {
+      assert.match(read(file), /shadow-\(--popover-shadow\)/, `${file} should carry --popover-shadow`);
+    }
+  });
 });
 
 describe("SimpleSelect width contract (CC-01 / TASK-10 / ABIL-04)", () => {

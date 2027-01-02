@@ -173,6 +173,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  contain: layout style;
   /* --files-tree-bg is set by hosts that sit on another surface (the
      right rail's white card); everywhere else the tree is the deep tone. */
   background: var(--files-tree-bg, var(--bg-secondary));
@@ -588,3 +589,14 @@
 .locationNoticeTitle svg { flex-shrink: 0; color: var(--accent-orange); }
 .locationNoticeText { font-size: var(--right-panel-meta-size, var(--fs-xs)); line-height: 1.45; color: var(--text-secondary); }
 .locationNoticePath { font-size: var(--right-panel-meta-size, var(--fs-xs)); color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.cols { container: op-files-cols / inline-size; border-bottom: 1px solid var(--border); }
+.cols > div { grid-template-columns: minmax(48px, 1fr) clamp(72px, calc(100cqi - 138px), 100px); }
+.cols > div > :nth-child(n+3) { display: none; }
+.cols > div > :nth-child(2) > * { padding: 0 0 0 6px; }
+@container op-files-cols (min-width: 720px) {
+  .cols > div { grid-template-columns: minmax(120px, 1fr) 100px 200px 140px; }
+  .cols > div > :nth-child(n+3) { display: block; }
+  .cols > div > :nth-child(2) { border-right: 1px solid var(--border); }
+  .cols > div > :nth-child(2) > * { padding: 0 10px 0 12px; }
+}

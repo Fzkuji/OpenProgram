@@ -43,6 +43,20 @@ enum TelegramChoice: Codable, Equatable {
             self.agent = chat.agent
         }
 
+        init(values: TelegramWorld.Chat.ChatSettings, agent: String) {
+            self.values = values
+            self.agent = agent
+        }
+
+        static func apply(_ choices: [TelegramChoice], to base: TelegramWorld.Chat.ChatSettings, agent: inout String) -> TelegramWorld.Chat.ChatSettings {
+            var state = Settings(values: base, agent: agent)
+            for choice in choices {
+                state.take(choice)
+            }
+            agent = state.agent
+            return state.values
+        }
+
         mutating func take(_ choice: TelegramChoice) {
             switch choice {
             case let .model(provider, id, _):
@@ -52,6 +66,8 @@ enum TelegramChoice: Codable, Equatable {
                 self.values.harness = id == TelegramHarnessOption.none ? "" : id
                 if !model.isEmpty {
                     (self.values.provider, self.values.model) = (provider, model)
+                } else if id == TelegramHarnessOption.none && !TelegramWorld.harnessFromProvider(self.values.provider).isEmpty {
+                    (self.values.provider, self.values.model) = ("", "")
                 }
             case let .agent(id):
                 if id != self.agent {
@@ -126,6 +142,17 @@ struct TelegramModelOption: Equatable {
     var key: String {
         return "\(self.provider):\(self.id)"
     }
+
+    /// OpenProgram picks a model for each message (openprogram/models/auto_ref.py).
+    static func auto(zh: Bool) -> TelegramModelOption {
+        return TelegramModelOption(provider: "auto", id: "auto", name: zh ? "自动" : "Auto", source: zh ? "为每条消息从已启用的模型里选一个" : "Picks an enabled model for each message",
+                                   efforts: ["low", "medium", "high"])
+    }
+
+    /// The name of the model a chat is set to.
+    static func label(provider: String, model: String, zh: Bool) -> String {
+        return provider == "auto" ? self.auto(zh: zh).name : model
+    }
 }
 
 /// An agent program of the computer that can run a chat.
@@ -141,6 +168,8 @@ struct TelegramHarnessOption: Equatable {
     let models: [TelegramModelOption]
     /// The model it begins with.
     let first: TelegramModelOption?
+    /// It also runs the models enabled in OpenProgram, which it reaches through the computer's gateway.
+    var runsEnabled = false
 }
 
 extension TelegramWorld {
@@ -228,13 +257,31 @@ extension TelegramWorld {
     /// The computer has the chat now: what its first message could not take
     /// along, or only for the one turn, is chosen as in any other chat.
     func chooseRest(of chat: Chat) {
-        let rest = chat.choices.filter { [.model, .unattended].contains($0.kind) }
+        let choices = chat.choices
+        let rest = choices.filter { [.model, .unattended].contains($0.kind) }
+        let trailingEffort = choices.contains(where: { if case .harness = $0 { return true }; return false })
+            ? choices.last(where: { $0.kind == .effort })
+            : nil
         chat.choices = []
         for choice in rest {
             var unset = TelegramChoice.Settings(chat)
             unset.values = Chat.ChatSettings()
             unset.put(choice.kind, to: chat)
-            self.choose(choice, for: chat)
+            if case let .harness(id, _, _, _) = choice, let effort = trailingEffort {
+                let expectedHarness = id == TelegramHarnessOption.none ? "" : id
+                var replayed = false
+                self.choose(choice, for: chat) { [weak self, weak chat] in
+                    guard let self, let chat, !replayed, chat.choosing[.model] == nil else {
+                        return
+                    }
+                    replayed = true
+                    if chat.settings.harness == expectedHarness {
+                        self.choose(effort, for: chat)
+                    }
+                }
+            } else {
+                self.choose(choice, for: chat)
+            }
         }
     }
 
@@ -476,6 +523,10 @@ extension TelegramWorld {
                 chat.settings.sandboxEnabled = values["sandbox_enabled"] as? Bool ?? chat.settings.sandboxEnabled
                 if let provider = values["provider_override"] as? String, !provider.isEmpty {
                     self.applyProviderInfo(["provider": provider, "model": values["model_override"] as? String ?? "", "harness": values["harness"] ?? NSNull()], to: chat)
+                } else if let harness = values["harness"] as? String {
+                    chat.settings.harness = harness
+                } else if values["harness"] is NSNull {
+                    chat.settings.harness = ""
                 }
                 self.showChoosing(in: chat)
                 changed()
@@ -496,36 +547,119 @@ extension TelegramWorld {
         }
     }
 
+    /// Reads the computer's default model/harness/permission for new chats.
+    func readDefaultSettings(force: Bool = false, completion: @escaping () -> Void = {}) {
+        if self.isDemo {
+            if !self.defaultSettingsLoaded {
+                self.defaultSettingsLoaded = true
+                self.defaultSettings.provider = "anthropic"
+                self.defaultSettings.model = "claude-sonnet-4-6"
+                self.defaultSettings.harness = ""
+                self.defaultSettings.thinkingEffort = "default"
+                self.defaultSettings.permissionMode = "ask"
+            }
+            completion()
+            return
+        }
+        guard self.isHere else {
+            completion()
+            return
+        }
+        if self.defaultSettingsLoaded && !force {
+            completion()
+            return
+        }
+        if self.defaultSettingsReading {
+            self.defaultSettingsWaiters.append(completion)
+            if force {
+                self.defaultSettingsReloadPending = true
+            }
+            return
+        }
+        self.defaultSettingsReading = true
+        self.defaultSettingsWaiters.append(completion)
+        self.fetchDefaultSettings()
+    }
+
+    private func fetchDefaultSettings() {
+        let connection = self.connections
+        self.connection.http("/api/agent_settings") { [weak self] answer in
+            guard let self, connection == self.connections else { return }
+            self.defaultSettingsReading = false
+            if let running = (answer as? [String: Any])?["chat"] as? [String: Any] {
+                self.defaultSettingsLoaded = true
+                var updated = self.defaultSettings
+                let provider = running["provider"] as? String ?? ""
+                let model = running["model"] as? String ?? ""
+                let explicitHarness = running["harness"] as? String
+                updated.provider = provider
+                updated.model = model
+                updated.harness = explicitHarness ?? (provider.isEmpty ? "" : Self.harnessFromProvider(provider))
+                if let mode = running["permission_mode"] as? String {
+                    updated.permissionMode = mode
+                } else if running["permission_mode"] is NSNull {
+                    updated.permissionMode = ""
+                }
+                self.defaultSettings = updated
+            }
+            if self.defaultSettingsReloadPending, self.isHere {
+                self.defaultSettingsReloadPending = false
+                self.defaultSettingsReading = true
+                self.fetchDefaultSettings()
+                return
+            }
+            self.defaultSettingsReloadPending = false
+            let waiters = self.defaultSettingsWaiters
+            self.defaultSettingsWaiters = []
+            waiters.forEach { $0() }
+        }
+    }
+
     /// The levels the chat's model thinks with; nil when the computer does not say.
     func readEfforts(of chat: Chat, completion: @escaping ([String]?) -> Void) {
+        self.readEfforts(sessionId: chat.local ? nil : chat.id, choices: chat.local ? chat.choices : [], completion: completion)
+    }
+
+    /// "off" turns thinking off; it is a value of the setting and no level to choose.
+    func readEfforts(sessionId: String?, choices: [TelegramChoice], completion: @escaping ([String]?) -> Void) {
         if self.isDemo {
-            return completion(["off", "low", "medium", "high", "max"])
+            return completion(["low", "medium", "high", "max"])
         }
-        if chat.local, let choice = chat.choices.first(where: { $0.kind == .model }) {
+        if sessionId == nil, let choice = choices.first(where: { $0.kind == .model }) {
             switch choice {
-            case let .model(_, _, efforts), let .harness(_, _, _, efforts):
+            case let .model(_, _, efforts):
+                return completion(efforts)
+            case let .harness(id, _, model, efforts) where !(id == TelegramHarnessOption.none && model.isEmpty):
                 return completion(efforts)
             default:
                 break
             }
         }
-        self.connection.http("/api/agent_settings" + (chat.local ? "" : "?session_id=\(chat.id)")) { answer in
+        let query = sessionId.flatMap { $0.isEmpty ? nil : "?session_id=\($0)" } ?? ""
+        self.connection.http("/api/agent_settings" + query) { answer in
             let running = (answer as? [String: Any])?["chat"] as? [String: Any]
             let options = (running?["thinking"] as? [String: Any])?["options"] as? [[String: Any]]
-            completion(options?.compactMap { $0["value"] as? String })
+            completion(options?.compactMap { $0["value"] as? String }.filter { $0 != "off" })
         }
     }
 
     /// The agent programs installed on the computer; nil when it does not say.
     /// `only` reads that one alone: the computer starts each program it reads.
     func readHarnesses(for chat: Chat, only: String? = nil, completion: @escaping ([TelegramHarnessOption]?) -> Void) {
+        self.readHarnesses(sessionId: chat.id, only: only, completion: completion)
+    }
+
+    func readHarnesses(sessionId: String, only: String? = nil, completion: @escaping ([TelegramHarnessOption]?) -> Void) {
         let own = TelegramHarnessOption(id: TelegramHarnessOption.none, name: "OpenProgram", version: "", signedIn: true, provider: "", models: [], first: nil)
         if self.isDemo {
             return completion([own] + [("claude-code", "Claude Code"), ("codex", "Codex CLI")].map {
                 TelegramHarnessOption(id: $0.0, name: $0.1, version: "", signedIn: true, provider: "", models: [], first: nil)
             })
         }
-        var command = ["action": "list_harnesses", "session_id": chat.id]
+        var command: [String: Any] = ["action": "list_harnesses"]
+        if !sessionId.isEmpty {
+            command["session_id"] = sessionId
+        }
         command["harness"] = only
         self.request(command) { _, data in
             guard let rows = data["harnesses"] as? [[String: Any]] else {
@@ -541,81 +675,70 @@ extension TelegramWorld {
                 let models = given.compactMap { Self.option($0, provider: provider, source: name, efforts: "efforts") }
                 let begins = given.first(where: { $0["default"] as? Bool == true })?["id"] as? String
                 return TelegramHarnessOption(id: id, name: name, version: row["version"] as? String ?? "", signedIn: row["signedIn"] as? Bool ?? true, provider: provider,
-                                             models: models, first: models.first(where: { $0.id == begins }) ?? models.first)
+                                             models: models, first: models.first(where: { $0.id == begins }) ?? models.first,
+                                             runsEnabled: ["codex", "claude-code"].contains(id) && row["gateway"] as? Bool != false)
             })
         }
     }
 
-    /// The models that can answer in the chat, each time more of them are known:
-    /// those of its harness, of each provider set up on the computer, and of the
-    /// one the computer uses now. `complete` once nothing more is waited for.
+    /// The models that can answer in the chat: Auto and the ones enabled on the
+    /// computer, or those of the harness that runs the chat, which Codex and
+    /// Claude Code follow with the enabled ones. `found` is called each time more
+    /// of them are known, with `complete` once nothing more is waited for.
     func readModels(for chat: Chat, _ found: @escaping (_ models: [TelegramModelOption], _ complete: Bool) -> Void) {
+        self.readModels(sessionId: chat.id, harness: chat.settings.harness, found)
+    }
+
+    func readModels(sessionId: String, harness: String, _ found: @escaping (_ models: [TelegramModelOption], _ complete: Bool) -> Void) {
         if self.isDemo {
             return found([
                 ("anthropic", "claude-opus-4-6", "Claude Opus 4.6", "Anthropic"), ("anthropic", "claude-sonnet-4-6", "Claude Sonnet 4.6", "Anthropic"),
                 ("openai", "gpt-5.4", "GPT-5.4", "OpenAI"), ("gemini", "gemini-3-pro", "Gemini 3 Pro", "Google Gemini"),
             ].map { TelegramModelOption(provider: $0.0, id: $0.1, name: $0.2, source: $0.3, efforts: []) }, true)
         }
-        var groups: [Int: [TelegramModelOption]] = [:]
-        var waiting = 0
-        /// One answer that is waited for: its models have a place of their own in the list.
-        func expect() -> (_ place: Int, _ models: [TelegramModelOption]) -> Void {
-            waiting += 1
-            return { place, models in
-                waiting -= 1
-                groups[place] = models
-                var seen = Set<String>()
-                found(groups.sorted { $0.key < $1.key }.flatMap(\.value).filter { seen.insert($0.key).inserted }, waiting == 0)
+        let inHarness = !harness.isEmpty && harness != TelegramHarnessOption.none
+        var own: TelegramHarnessOption??
+        var enabled: [TelegramModelOption]?
+        func give() {
+            guard inHarness else {
+                let models = enabled ?? []
+                return found(models.isEmpty ? [] : [.auto(zh: TelegramCatalogue.zh)] + models, true)
             }
-        }
-        let harness = chat.settings.harness
-        if !harness.isEmpty, harness != TelegramHarnessOption.none {
-            let give = expect()
-            self.readHarnesses(for: chat, only: harness) { give(-1, $0?.first(where: { $0.id == harness })?.models ?? []) }
-        }
-        let giveCurrent = expect()
-        self.requestByType(["action": "list_models"], expecting: "models_list") { answer in
-            let answer = answer as? [String: Any]
-            let provider = answer?["provider"] as? String ?? ""
-            giveCurrent(Int.max, (answer?["models"] as? [String] ?? []).map { name in
-                let id = name.hasPrefix(provider + ":") ? String(name.dropFirst(provider.count + 1)) : name
-                return TelegramModelOption(provider: provider, id: id, name: id, source: provider, efforts: [])
-            })
-        }
-        let giveProviders = expect()
-        self.connection.http("/api/providers/list") { [weak self] answer in
-            let providers = ((answer as? [String: Any])?["providers"] as? [[String: Any]] ?? []).filter {
-                $0["configured"] as? Bool == true && $0["enabled"] as? Bool != false
-            }
-            for (place, provider) in providers.enumerated() {
-                guard let self, let id = provider["id"] as? String, !id.isEmpty else {
-                    continue
-                }
-                let give = expect()
-                self.connection.http("/api/providers/\(id)/models") { answer in
-                    let rows = (answer as? [String: Any])?["models"] as? [[String: Any]] ?? []
-                    let enabled = rows.filter { $0["enabled"] as? Bool == true }
-                    give(place, (enabled.isEmpty ? rows : enabled).compactMap {
-                        Self.option($0, provider: id, source: provider["label"] as? String ?? id, efforts: "thinking_levels")
-                    })
+            var models = (own ?? nil)?.models ?? []
+            if let runner = own ?? nil, runner.runsEnabled {
+                models += (enabled ?? []).map {
+                    TelegramModelOption(provider: runner.provider, id: "openprogram:\($0.provider)/\($0.id)", name: $0.name, source: $0.source, efforts: $0.efforts)
                 }
             }
-            giveProviders(-2, [])
+            found(models, own != nil && enabled != nil)
+        }
+        if inHarness {
+            self.readHarnesses(sessionId: sessionId, only: harness) {
+                own = .some($0?.first(where: { $0.id == harness }))
+                give()
+            }
+        }
+        self.connection.http("/api/models/enabled") { answer in
+            let rows = (answer as? [String: Any])?["models"] as? [[String: Any]] ?? []
+            enabled = rows.compactMap { row in
+                guard let provider = row["provider"] as? String, !provider.isEmpty else {
+                    return nil
+                }
+                return Self.option(row, provider: provider, source: row["provider_label"] as? String ?? provider, efforts: "thinking_levels")
+            }
+            give()
         }
     }
 
-    private static let efforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    private static let efforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
 
     /// A row of a list of models. `efforts` names its levels, which every list
-    /// orders its own way; a provider's model can also not think.
+    /// orders its own way.
     private static func option(_ row: [String: Any], provider: String, source: String, efforts name: String) -> TelegramModelOption? {
         guard let id = row["id"] as? String, !id.isEmpty else {
             return nil
         }
-        var levels = Set((row[name] as? [String] ?? []).map { $0 == "none" ? "off" : $0 })
-        if !levels.isEmpty, name == "thinking_levels" {
-            levels.insert("off")
-        }
+        let levels = Set(row[name] as? [String] ?? []).subtracting(["none", "off"])
         let known = self.efforts.filter(levels.contains)
         return TelegramModelOption(provider: provider, id: id, name: row["label"] as? String ?? row["name"] as? String ?? id, source: source,
                                    efforts: known + levels.subtracting(known).sorted())

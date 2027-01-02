@@ -7,6 +7,7 @@ import time
 import types
 from dataclasses import dataclass
 from typing import Callable
+from .scopes.call import capture_suspended
 from .scopes.state import (
     _RUNTIME_PARAMS,
     _body_begins,
@@ -363,7 +364,6 @@ def _make_async_wrapper(self, fn: Callable, sig: inspect.Signature) -> Callable:
     from contextlib import ExitStack
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        from .scopes.call import capture_suspended
         if capture_suspended.get():
             return await fn(*args, **kwargs)
         with ExitStack() as stack:
@@ -383,7 +383,6 @@ def _make_sync_wrapper(self, fn: Callable, sig: inspect.Signature) -> Callable:
     from contextlib import ExitStack
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        from .scopes.call import capture_suspended
         if capture_suspended.get():
             return fn(*args, **kwargs)
         with ExitStack() as stack:

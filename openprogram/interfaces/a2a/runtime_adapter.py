@@ -14,7 +14,7 @@ from typing import Any
 from openprogram.interfaces.a2a.executor import A2ATaskHandler, get_a2a_service
 from openprogram.interfaces.a2a.protocol import extract_text_from_message
 from openprogram.state.protocols.a2a import A2ATaskRecord
-from openprogram.state.authority import build_worker_authority
+from openprogram.state.authority import build_worker_authority, is_scoped_principal
 
 _log = logging.getLogger(__name__)
 _PAUSED_TURNS_LOCK = threading.Lock()
@@ -49,22 +49,35 @@ def _a2a_session_id(
 
 
 def _build_a2a_authority(rec: A2ATaskRecord) -> dict[str, Any]:
-    principal = str(rec.owner_principal_id or "").strip()
-    if principal.startswith("owner/install/") and str(rec.workspace_id or "default") == "default":
-        with contextlib.suppress(Exception):
-            from openprogram.runtime.permissions.authority import owner_authority
+    """The authority of whoever sent the message: the owner's as it is (a paired
+    device has it too), anyone else's without an interactive person behind it.
 
-            auth = owner_authority(principal)
-            auth["workspace_id"] = rec.workspace_id
-            if rec.org_id:
-                auth["org_id"] = rec.org_id
-            return auth
+    The task's principal does not tell them apart: a client the owner signed in
+    over OAuth carries the owner's."""
+    workspace = str(rec.workspace_id or "default")
+    if rec.caller and not is_scoped_principal(rec.caller):
+        return {**rec.caller, "workspace_id": workspace, **({"org_id": rec.org_id} if rec.org_id else {})}
     return build_worker_authority(
-        None,
-        workspace_id=rec.workspace_id or "default",
+        rec.caller,
+        workspace_id=workspace,
         org_id=rec.org_id,
-        fallback_principal=principal or f"a2a:{rec.workspace_id or 'default'}",
+        fallback_principal=str(rec.owner_principal_id or "").strip() or f"a2a:{workspace}",
     )
+
+
+class _OwnerMustAnswer(PermissionError):
+    """Someone else tried to answer what a turn of the owner asks."""
+
+
+def _asked_by_owner(store: Any, execution_id: str | None) -> bool:
+    """Whether the run that asks belongs to a turn of the owner; a child run is its parent turn's."""
+    while execution_id:
+        source = store.get_execution_input(execution_id)
+        if source is not None:
+            return source.trusted_actor.get("authority_tier") == "owner"
+        execution = store.get_execution(execution_id)
+        execution_id = execution.parent_execution_id if execution is not None else None
+    return True
 
 
 def _extract_reply_text(result: Any, streamed_chunks: list[str]) -> str:
@@ -326,6 +339,8 @@ def _resolve_open_wait_sync(
     if wait is not None:
         exec_rec = exec_store.get_execution(wait.execution_id)
         if exec_rec is not None:
+            if authority.get("authority_tier") != "owner" and _asked_by_owner(exec_store, wait.execution_id):
+                raise _OwnerMustAnswer
             is_decline, answer_payload = _coerce_wait_answer(wait, prompt_text, data_part)
             wait_store.resolve_with_command(
                 command_id=f"a2a_{secrets.token_hex(8)}",
@@ -497,14 +512,18 @@ def build_runtime_a2a_handler() -> A2ATaskHandler:
             paused["wait_signal_ref"][0] = loop
             paused["wait_signal_ref"][1] = prearmed_wait_fut
 
-        resolved_wait = await asyncio.to_thread(
-            _resolve_open_wait_sync,
-            session_id=session_id,
-            prompt_text=prompt_text,
-            data_part=data_part,
-            authority=authority,
-            task_metadata=rec.metadata,
-        )
+        try:
+            resolved_wait = await asyncio.to_thread(
+                _resolve_open_wait_sync,
+                session_id=session_id,
+                prompt_text=prompt_text,
+                data_part=data_part,
+                authority=authority,
+                task_metadata=rec.metadata,
+            )
+        except _OwnerMustAnswer:
+            # The question stays open, and the task keeps the one it waits on.
+            return {"kind": "input-required", "text": "Only the owner can answer what this conversation is waiting on."}
         if paused is None and resolved_wait:
             return {"kind": "resumed-remotely", "wait_resolved": True}
         if paused is not None:

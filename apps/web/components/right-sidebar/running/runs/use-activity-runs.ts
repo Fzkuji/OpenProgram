@@ -12,7 +12,7 @@
  *  runs and the events of their open rows at once and reads again behind
  *  them. A read that fails leaves the last one on screen and is tried again
  *  a little later, without a word. */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getActivityRunEvents, getActivityRuns, type ActivityRun, type ActivityRunEvent, type ActivityRunEvents, type ActivityRunPage } from "@/lib/net/execution/activity-runs-client";
 import { activityReadIsFresh, activityReadKey, activityReadStart, lastActivityRead, onRunMoves, rememberActivityRead } from "@/lib/execution/activity-reads";
 import type { ActivityRunSource } from "../pages/activity-page-types";
@@ -109,12 +109,16 @@ export function useActivityRuns({ sessionId, source, active, isOpen, openVersion
   const reads = useRef<AbortController | null>(null);
   const inFlight = useRef(new Set<string>());
   const query = useRef({ sessionId, head, taskId, chart, readKey });
-  query.current = { sessionId, head, taskId, chart, readKey };
   const stateRef = useRef(state);
-  stateRef.current = state;
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
   const shownKey = useRef(readKey);
   // When the runs on screen were asked for; null while they are a kept read.
   const readAt = useRef<{ at: number; moves: number } | null>(null);
+
+  useLayoutEffect(() => {
+    query.current = { sessionId, head, taskId, chart, readKey };
+    stateRef.current = state;
+  });
 
   useEffect(() => {
     alive.current = true;
@@ -171,7 +175,7 @@ export function useActivityRuns({ sessionId, source, active, isOpen, openVersion
           console.warn("Activity: could not read runs", error);
           setState(previous => previous.failed ? previous : { ...previous, failed: true });
           failures.current += 1;
-          retryTimer.current = setTimeout(() => { retryTimer.current = null; void refresh(); }, retryDelay(failures.current));
+          retryTimer.current = setTimeout(() => { retryTimer.current = null; void refreshRef.current(); }, retryDelay(failures.current));
           return;
         }
       } while (dirty.current && alive.current);
@@ -179,6 +183,10 @@ export function useActivityRuns({ sessionId, source, active, isOpen, openVersion
       reading.current = false;
     }
   }, []);
+
+  useLayoutEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
 
   useEffect(() => {
     if (!active) return;

@@ -55,7 +55,7 @@
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Quit or restart a Mac app</th><td>Say “Restart Steam” or “Quit Calendar”. Live Control waits for the original process to exit and checks that the new process has started. If the app was already closed, it opens it. Force quitting can lose unsaved work. Request it explicitly if needed.</td></tr>
-<tr><th scope="row">Operating a program</th><td>The conversation’s <a href="permissions.html">permission rules</a> apply. Block an app in <strong>Settings → Permissions</strong>. Live Control explains when an action needs approval and cannot run by voice.</td></tr>
+<tr><th scope="row">Operating a program</th><td>It follows the <a href="permissions.html">permission mode and rules</a> of the conversation. Bypass runs every task without asking, Plan changes nothing, and in the other modes Live Control says which action needed an approval and did not run. Block an app in <strong>Settings → Permissions</strong>.</td></tr>
 <tr><th scope="row">Deleting, sending, buying, publishing</th><td>It does this at once when you asked for it. When you did not clearly ask for it, it ends with a question, and you say or type the answer</td></tr>
 <tr><th scope="row">Refused applications</th><td>Applications you explicitly add to <code translate="no">computer_use.refused_apps</code> are left out of screen captures and never operated. You can also add a deny rule for any application in <strong>Settings → Permissions</strong></td></tr>
 <tr><th scope="row">A program that runs as administrator (Windows)</th><td>Windows drops the input of other programs, so nothing is sent, and Live Control says that this step is yours</td></tr>

@@ -115,7 +115,7 @@ class SendResult:
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">File</th><td>One <code translate="no">access.json</code> per (channel, account): <code translate="no">allowlist</code> by stable platform user id, at most three <code translate="no">pending</code>. Admission is always pairing; a legacy <code translate="no">policy: "open"</code> is ignored.</td></tr>
-<tr><th scope="row">Code</th><td>8 uppercase characters without <code translate="no">0O1I</code>, valid 1 hour. Same sender not re-prompted in that hour; excess requests silently ignored.</td></tr>
+<tr><th scope="row">Code</th><td>8 uppercase characters without <code translate="no">0O1I</code>, valid 1 hour. Same sender not re-prompted in that hour; excess requests silently ignored. <code translate="no">interface_link.tell_owner</code> tells the owner of each new request, without the code.</td></tr>
 <tr><th scope="row">Gate</th><td>Runs before routing; an unpaired sender never reaches <code translate="no">dispatch_inbound</code>.</td></tr>
 <tr><th scope="row">Mutation</th><td><code translate="no">approve</code>, <code translate="no">approve_user</code>, <code translate="no">revoke</code> only from the local CLI and loopback Web UI. The inbound path only reads and mints codes, so no channel message can approve anyone.</td></tr>
 </tbody>

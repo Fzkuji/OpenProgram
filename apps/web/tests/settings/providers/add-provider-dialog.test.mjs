@@ -353,4 +353,22 @@ describe("other ways in", () => {
     assert.ok(view.container.querySelector("input"));
     await view.unmount();
   });
+
+  test("a paired computer tile connects with one click and opens its provider", async () => {
+    const calls = fakeFetch({
+      "POST /api/providers/remote-machine": { ok: true, id: "gpu-box", fetched: 2, added: 2 },
+    });
+    const detectedWithPaired = {
+      ...DETECTED,
+      paired: [{ machine_id: "gpu-box", label: "GPU Box", address: "http://192.168.1.50:18100", online: true, provider_id: null, enabled: false, model_scope: "smart" }],
+    };
+    const { view } = await openDialog({ step: "pick" }, detectedWithPaired);
+    const tile = view.container.querySelector('button[data-paired-machine="gpu-box"]');
+    assert.ok(tile, "paired computer tile should render");
+    await view.act(() => tile.click());
+    await settle(view);
+    assert.ok(calls.some(([m, u]) => m === "POST" && u === "/api/providers/remote-machine"));
+    assert.deepEqual(opened, ["gpu-box"]);
+    await view.unmount();
+  });
 });

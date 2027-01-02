@@ -6,6 +6,7 @@ import { useTranslation } from "@/lib/i18n";
 import { dateText } from "@/lib/i18n/format";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { HoverTip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { copyText } from "./explorer/explorer-header";
 import { fileManagementQuery, formatFileBytes, useFolderSize } from "./file-management";
@@ -77,6 +78,6 @@ export function FileDetails({ projectId, path, onClose, inline = false }: { proj
       <div className="mt-[8px] flex flex-wrap gap-[6px]"><Button variant="elevated" size="xs" onClick={() => void copyText(info.absolute_path)}><Copy size={14} />{text("Copy path", "复制路径")}</Button><Button variant="elevated" size="xs" onClick={() => void copyText(path)}>{text("Copy relative path", "复制相对路径")}</Button></div>
     </>}
   </>;
-  if (inline) return <aside ref={panel} tabIndex={-1} className={styles.fileDetailsInline} aria-label={text("File details", "文件详情")}><div className={styles.fileDetailHeading}><h2>{text("File details", "文件详情")}</h2><Button variant="ghost" size="icon-sm" onClick={onClose} title={text("Close", "关闭")}><X size={16} /></Button></div>{content}</aside>;
+  if (inline) return <aside ref={panel} tabIndex={-1} className={styles.fileDetailsInline} aria-label={text("File details", "文件详情")}><div className={styles.fileDetailHeading}><h2>{text("File details", "文件详情")}</h2><HoverTip label={text("Close", "关闭")}><Button type="button" variant="ghost" size="icon-sm" onClick={onClose} aria-label={text("Close", "关闭")}><X size={16} /></Button></HoverTip></div>{content}</aside>;
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent className={styles.fileDetails} onCloseAutoFocus={event => { event.preventDefault(); if (origin.current?.isConnected) origin.current.focus(); }}><DialogTitle>{text("File details", "文件详情")}</DialogTitle><DialogDescription className="sr-only">{text("Metadata and folder size", "元数据与文件夹大小")}</DialogDescription>{content}</DialogContent></Dialog>;
 }

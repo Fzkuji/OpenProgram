@@ -28,7 +28,7 @@ decides nothing. ``"if": "Bash(git *)"`` narrows a tool event to the calls the
 permission rule names. ``"enabled": false`` keeps an entry without running it,
 ``"cwd"`` is the folder its command starts in, and ``"fail_closed": true``
 refuses the action when the command cannot run, times out or ends with another
-code; it has no effect on ``turn.stop``, where there is nothing to refuse. ``"cursor_event"`` marks a command written for Cursor
+code; it has no effect on ``turn.stop`` and ``session.context``, where there is nothing to refuse. ``"cursor_event"`` marks a command written for Cursor
 (``cursor_hooks``).
 
 An entry may say which language its command is written in, as Claude Code
@@ -599,8 +599,9 @@ def _wrap_entry_match(fn, entry: dict):
 
 _CONFIG_HOOK_UNSUBS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _NON_WEAK_HOOK_UNSUBS: dict[int, list] = {}
+#: Of each bus, by project folder: the hooks read from its file, and what takes their subscribers off again.
 _PROJECT_HOOK_UNSUBS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_NON_WEAK_PROJECT_HOOK_UNSUBS: dict[int, dict[str, list]] = {}
+_NON_WEAK_PROJECT_HOOK_UNSUBS: dict[int, dict[str, tuple[dict, list]]] = {}
 _CONFIG_HOOKS_LOCK = threading.Lock()
 
 PROJECT_HOOKS_RELPATH = ".openprogram/hooks.json"
@@ -650,7 +651,7 @@ def _record_bus_unsubs(bus, unsubs: list) -> None:
             _NON_WEAK_HOOK_UNSUBS.pop(oldest, None)
 
 
-def _bus_project_unsubs(bus) -> dict[str, list]:
+def _bus_project_unsubs(bus) -> dict[str, tuple[dict, list]]:
     try:
         return _PROJECT_HOOK_UNSUBS.setdefault(bus, {})
     except TypeError:
@@ -739,7 +740,7 @@ def load_project_hooks_config(project_dir: str | os.PathLike) -> dict[str, list[
     if not hooks_path.exists():
         return {}
     if not _project_hooks_trusted(hooks_path, folder):
-        _log.info("skipping untrusted project hooks at %s", hooks_path)
+        _log.debug("skipping untrusted project hooks at %s", hooks_path)
         return {}
     try:
         if hooks_path.stat().st_size > _MAX_PROJECT_HOOKS_BYTES:
@@ -915,7 +916,11 @@ def _install_entries_on_bus(
 
 
 def install_project_hooks(project_dir: str | os.PathLike, *, bus=None) -> int:
-    """Install (or replace) trusted project-scoped ``.openprogram/hooks.json`` subscribers on *bus*."""
+    """Have *bus* run the hooks that the trusted ``.openprogram/hooks.json`` holds now, and how many they are.
+
+    Hooks installed from an earlier text are replaced, and those of a file that is gone or not trusted
+    are taken off. Nothing changes while the file holds what is installed. A linked worktree without
+    hooks of its own has those of its main checkout."""
     from pathlib import Path
     from openprogram.state.store.project import folder_trust
 
@@ -924,19 +929,19 @@ def install_project_hooks(project_dir: str | os.PathLike, *, bus=None) -> int:
         bus = get_event_bus()
     folder = Path(project_dir).expanduser().resolve()
     scope_root = folder_trust.root_of(folder)
-    scope_key = str(scope_root)
     hooks_path = folder / PROJECT_HOOKS_RELPATH
+    key = _project_key(folder)
 
     with _CONFIG_HOOKS_LOCK:
         bucket = _bus_project_unsubs(bus)
-        for unsub in bucket.pop(scope_key, []):
-            try:
-                unsub()
-            except Exception:
-                _log.debug("failed unregistering previous project hook", exc_info=True)
         hooks_map = load_project_hooks_config(folder)
-        if not hooks_map:
-            return 0
+        if not hooks_map and key != str(folder):
+            folder = Path(key)
+            hooks_path = folder / PROJECT_HOOKS_RELPATH
+            hooks_map = load_project_hooks_config(folder)
+        installed, old = bucket.get(key, ({}, []))
+        if hooks_map == installed:
+            return len(old)
         count, unsubs = _install_entries_on_bus(
             bus,
             hooks_map,
@@ -946,22 +951,50 @@ def install_project_hooks(project_dir: str | os.PathLike, *, bus=None) -> int:
             scope_wrapper=lambda fn: _wrap_project_scope(fn, scope_root, hooks_path, folder),
             cwd_resolver=lambda entry: _project_entry_cwd(entry, scope_root),
         )
-        if unsubs:
-            bucket[scope_key] = unsubs
+        # After the new ones: an event of another conversation finds the one or the other.
+        for unsub in old:
+            try:
+                unsub()
+            except Exception:
+                _log.debug("failed unregistering previous project hook", exc_info=True)
+        if hooks_map:
+            bucket[key] = (hooks_map, unsubs)
+        else:
+            bucket.pop(key, None)
         return count
+
+
+def _project_key(folder) -> str:
+    """A linked worktree has the hooks of its main checkout: both are one project."""
+    from openprogram.state.store.project import folder_trust
+
+    return str(folder_trust.main_place(folder))
+
+
+def install_hooks_of_conversation(session_id: str, *, bus=None) -> int:
+    """:func:`install_project_hooks` for the project of a conversation that starts a turn, so a file that
+    was trusted or changed since the last one counts, and so does a project made while the worker runs."""
+    from openprogram.state.paths import configured_workdir
+    from openprogram.state.store.project import project_store
+
+    project = project_store.project_for_session(session_id)
+    at_home = project is None or project.is_default
+    if not at_home and not project_store.folder_is_here(project):
+        return 0
+    folder = configured_workdir() if at_home else project.path
+    return install_project_hooks(folder, bus=bus) if folder else 0
 
 
 def uninstall_project_hooks(project_dir: str | os.PathLike, *, bus=None) -> int:
     """Unsubscribe any project-scoped hooks installed for *project_dir* on *bus*."""
     from pathlib import Path
-    from openprogram.state.store.project import folder_trust
 
     if bus is None:
         from openprogram.runtime.events.bus import get_event_bus
         bus = get_event_bus()
-    scope_key = str(folder_trust.root_of(Path(project_dir).expanduser().resolve()))
+    key = _project_key(Path(project_dir).expanduser().resolve())
     with _CONFIG_HOOKS_LOCK:
-        old = _bus_project_unsubs(bus).pop(scope_key, [])
+        _installed, old = _bus_project_unsubs(bus).pop(key, ({}, []))
     for unsub in old:
         try:
             unsub()
@@ -1119,7 +1152,7 @@ def reload_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                 old_projects = _PROJECT_HOOK_UNSUBS.pop(bus, {})
             except TypeError:
                 old_projects = _NON_WEAK_PROJECT_HOOK_UNSUBS.pop(id(bus), {})
-            for unsubs in old_projects.values():
+            for _installed, unsubs in old_projects.values():
                 stale_project_unsubs.extend(unsubs)
         count = _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)
     for unsub in stale_project_unsubs:

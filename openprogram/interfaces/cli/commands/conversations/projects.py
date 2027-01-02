@@ -257,7 +257,10 @@ def _cmd_trust(file: str | None, *, withdraw: bool = False) -> int:
         return emit_error(tr(f"{file!r} is no skill, command, Agent or output style of a project",
                              f"{file!r} 不是项目的技能、命令、Agent 或输出风格"))
     if withdraw:
-        taken = trusted_files.withdraw(found.kind, found.path, found.sha256)
+        try:
+            taken = trusted_files.withdraw(found.kind, found.path, found.sha256)
+        except OSError as exc:
+            return emit_error(said(exc))
         if found.refusal is None:
             print(tr(f"Still trusted: {found.name}. You trust every file of this folder; "
                      "to be asked again: openprogram projects trust --reset <folder>",
@@ -274,7 +277,10 @@ def _cmd_trust(file: str | None, *, withdraw: bool = False) -> int:
         return 0
     if refused := person_trusts(found.name, found.path, found.text):
         return refused
-    trusted_files.trust(found.kind, found.path, found.sha256)
+    try:
+        trusted_files.trust(found.kind, found.path, found.sha256)
+    except OSError as exc:
+        return emit_error(said(exc))
     print(tr(f"Trusted: {found.name}", f"已信任：{found.name}"))
     return 0
 

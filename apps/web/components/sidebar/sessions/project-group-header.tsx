@@ -72,8 +72,7 @@ export function ProjectGroupHeader({
   const hasFallbackState = !attention && !running && (state === "failed" || state === "unread");
   const showFigures = Boolean(attention || running || hasFallbackState || count);
   const remote = !!machineId && machineId !== LOCAL_ID;
-  const machines = useMachines((s) => s.items);
-  const machine = remote ? findMachine(machines, machineId) : null;
+  const machine = useMachines((s) => (remote ? findMachine(s.items, machineId) : null));
   useEffect(() => {
     if (remote) void ensureMachines();
   }, [remote]);

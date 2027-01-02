@@ -1,7 +1,8 @@
 import type { HistoryDirection } from '@/lib/chat/transcript/model/history-window';
 import type { HistoryState } from './session-history';
-import { canvasPanesMoving, onCanvasMotionChange } from '../../tabs/canvas/canvas-motion.ts';
-import { onRailMotionChange, railsMoving } from '../../tabs/canvas/rail-motion.ts';
+import { afterNextPaint } from '../../nav/after-paint.ts';
+import { isHiddenBox } from '../../runtime-bridge/dom/scrollbar.ts';
+import { onViewportMotionSettle, viewportMoving } from '../../tabs/canvas/rail-motion.ts';
 
 /** Prefetch only around the visible transcript's edges. */
 export function startHistoryAutoload(
@@ -14,129 +15,101 @@ export function startHistoryAutoload(
 ): () => void {
   let stopped = false;
   let busy = false;
-  let frame = 0;
+  let cancelCheck: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let generation: number | undefined;
-  let lastTop = area.scrollTop;
-  let lastHeight = area.scrollHeight;
+  const init = source.read();
+  const hasEdge = !!(init?.before || init?.after);
+  let lastTop: number | null = hasEdge && !isHiddenBox(area) ? area.scrollTop : null;
+  let lastHeight: number | null = hasEdge && !isHiddenBox(area) ? area.scrollHeight : null;
   let lastTime = performance.now();
   let velocity = 0;
   let latency = 750;
   let dirtyWhileMoving = false;
-  const moving = () => railsMoving() || canvasPanesMoving();
 
+  const resetRetry = () => { failures = 0; clearTimeout(timer); timer = undefined; };
+  const clearPendingCheck = () => {
+    if (cancelCheck) {
+      cancelCheck();
+      cancelCheck = null;
+    }
+  };
   const schedule = () => {
     if (stopped) return;
-    if (moving()) {
-      dirtyWhileMoving = true;
-      return;
-    }
-    if (!frame) frame = requestAnimationFrame(check);
+    if (viewportMoving()) { dirtyWhileMoving = true; return; }
+    // Run post-paint (afterNextPaint) so layout reads never collide with
+    // pre-paint style mutations (e.g. `data-width-settling` clearing after
+    // rail/canvas motion or virtualized row mounts).
+    if (!cancelCheck) cancelCheck = afterNextPaint(check);
   };
   const check = () => {
-    frame = 0;
+    cancelCheck = null;
     if (stopped) return;
-    if (moving()) {
-      dirtyWhileMoving = true;
-      return;
-    }
+    if (viewportMoving()) { dirtyWhileMoving = true; return; }
     const page = source.read();
-    if (page?.generation !== generation) {
-      generation = page?.generation;
-      failures = 0;
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    // A page that needs renewal still goes through load(): the data layer
-    // renews it (around the reading anchor or at the newest page) and failures
-    // back off below like any other error.
-    if (page?.loading) return;
-    const now = performance.now();
-    const elapsed = Math.max(16, now - lastTime);
-    const delta = area.scrollTop - lastTop;
-    if (area.scrollHeight !== lastHeight) velocity = 0;
-    else if (delta) velocity = delta / elapsed;
-    else velocity *= 0.5;
-    lastTop = area.scrollTop; lastHeight = area.scrollHeight; lastTime = now;
-    const ahead = Math.min(12_000, Math.max(1600, area.clientHeight * 2, Math.max(0, -velocity) * latency * 1.5));
-    const newerAhead = Math.min(12_000, Math.max(1600, area.clientHeight * 2, Math.max(0, velocity) * latency * 1.5));
-    const bottom = area.scrollHeight - area.clientHeight - area.scrollTop;
-    const older = !!page?.before && area.scrollTop <= ahead;
-    const newer = !!page?.after && bottom <= newerAhead;
-    const direction: HistoryDirection | null = older && (!newer || velocity < 0 || area.scrollTop <= bottom) ? 'older' : newer ? 'newer' : null;
-    if (busy || timer !== undefined || !page || !direction || page.loading
-        || area.clientHeight <= 0 || document.visibilityState === 'hidden') return;
+    if (page?.generation !== generation) { generation = page?.generation; resetRetry(); }
+    if (!page || page.loading || (!page.before && !page.after)) return;
+    if (isHiddenBox(area) || document.visibilityState === 'hidden') return;
+    const clientH = area.clientHeight;
+    if (clientH <= 0) return;
+    const top = area.scrollTop, height = area.scrollHeight, now = performance.now();
+    if (lastTop === null || lastHeight === null || height !== lastHeight) velocity = 0;
+    else velocity = top !== lastTop ? (top - lastTop) / Math.max(16, now - lastTime) : velocity * 0.5;
+    lastTop = top; lastHeight = height; lastTime = now;
+    const reach = (v: number) => Math.min(12_000, Math.max(1600, clientH * 2, Math.max(0, v) * latency * 1.5));
+    const bottom = height - clientH - top;
+    const older = !!page.before && top <= reach(-velocity);
+    const newer = !!page.after && bottom <= reach(velocity);
+    const direction: HistoryDirection | null = older && (!newer || velocity < 0 || top <= bottom) ? 'older' : newer ? 'newer' : null;
+    if (busy || timer !== undefined || !direction) return;
     busy = true;
     const started = performance.now();
-    // The data layer owns generation/head validation; this controller owns
-    // retries, including a successful response that made no cursor progress.
     void source.load(direction).catch(() => {}).finally(() => {
       busy = false;
-      lastTop = area.scrollTop; lastTime = performance.now(); velocity = 0;
-      latency = Math.min(5000, Math.max(250, (latency + performance.now() - started) / 2));
+      lastTop = isHiddenBox(area) ? null : area.scrollTop;
+      lastTime = performance.now(); velocity = 0;
+      latency = Math.min(5000, Math.max(250, (latency + lastTime - started) / 2));
       if (stopped) return;
       const next = source.read();
-      if (next?.loading) {
-        schedule();
-        return;
-      }
+      if (next?.loading) { schedule(); return; }
       if (next?.generation === page.generation
           && (next.error || (direction === 'older' ? next.before === page.before : next.after === page.after))) {
-        const delay = Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5));
-        timer = setTimeout(() => { timer = undefined; schedule(); }, delay);
-      } else {
-        failures = 0;
-        schedule();
-      }
+        timer = setTimeout(() => { timer = undefined; schedule(); }, Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)));
+      } else { failures = 0; schedule(); }
     });
   };
   const unsubscribe = source.subscribe(schedule);
-  // The observer reports after layout: the area's measures are read there,
-  // where layout is already done, rather than in the next frame's callback,
-  // where reading them lays the page out ahead of its frame. A pane that
-  // slides (a sidebar opening beside the chat) resizes the area in every
-  // frame of the move.
-  const resize = new ResizeObserver(() => {
+  const resize = new ResizeObserver((entries) => {
     if (stopped) return;
-    if (frame) { cancelAnimationFrame(frame); frame = 0; }
-    if (moving()) {
-      dirtyWhileMoving = true;
-      return;
-    }
+    clearPendingCheck();
+    const rect = entries?.[entries.length - 1]?.contentRect;
+    if (typeof rect?.height === 'number' && rect.height <= 0) return;
+    if (viewportMoving()) { dirtyWhileMoving = true; return; }
     check();
   });
   const onMotionEnd = () => {
-    if (stopped || moving() || !dirtyWhileMoving) return;
+    if (stopped || viewportMoving() || !dirtyWhileMoving) return;
     dirtyWhileMoving = false;
-    schedule();
+    clearPendingCheck();
+    // onViewportMotionSettle fires via afterNextPaint once layout is clean,
+    // avoiding pre-paint forced layout right after `data-width-settling` clears.
+    check();
   };
-  const offRail = onRailMotionChange(onMotionEnd);
-  const offCanvas = onCanvasMotionChange(onMotionEnd);
+  const offSettle = onViewportMotionSettle(onMotionEnd);
   resize.observe(area);
   area.addEventListener('scroll', schedule, { passive: true });
   document.addEventListener('visibilitychange', schedule);
-  const recover = () => {
-    if (document.visibilityState === 'hidden') return;
-    failures = 0;
-    clearTimeout(timer);
-    timer = undefined;
-    schedule();
-  };
-  window.addEventListener('online', recover);
-  window.addEventListener('op:browser-connection', recover);
-  schedule();
+  const recover = () => { if (document.visibilityState !== 'hidden') { resetRetry(); schedule(); } };
+  const netEvents = ['online', 'op:browser-connection'] as const;
+  for (const ev of netEvents) window.addEventListener(ev, recover);
+  if (hasEdge) schedule();
   return () => {
-    stopped = true;
-    offRail();
-    offCanvas();
-    unsubscribe();
-    resize.disconnect();
+    stopped = true; offSettle(); unsubscribe(); resize.disconnect();
     area.removeEventListener('scroll', schedule);
     document.removeEventListener('visibilitychange', schedule);
-    window.removeEventListener('online', recover);
-    window.removeEventListener('op:browser-connection', recover);
-    if (frame) cancelAnimationFrame(frame);
+    for (const ev of netEvents) window.removeEventListener(ev, recover);
+    clearPendingCheck();
     clearTimeout(timer);
   };
 }

@@ -420,6 +420,33 @@ def test_steps_and_words_of_another_device_come_as_they_happen(setting):
     assert phone.shown(CHAT)["turns"][-1][0]["text"] == "second question"
 
 
+def test_the_conversation_of_a_sub_agent_is_read_from_the_worker(setting, monkeypatch):
+    from openprogram.programs import get_agent_tool
+    from openprogram.state.facts import execution
+
+    # The scripted model has no prices, which the limits of a job ask for.
+    monkeypatch.setattr(execution, "current_job_resource_context", lambda: None)
+    lookup = setting.worker.tools.all()[:1]
+    monkeypatch.setattr(setting.worker.tools, "all", lambda: [*lookup, get_agent_tool("agent")])
+    phone, _ = setting.phone()
+    read(phone)
+    setting.model.reply(Call("agent", {"prompt": "Look around", "description": "Scout"}))
+    setting.model.reply(Call("lookup", {"target": "x"}))
+    setting.model.reply(Say("Nothing there."))
+    setting.begin(Say("It found nothing."))
+    assert shows(phone, "It found nothing.")
+
+    def agents() -> list[dict]:
+        phone.do("agents", chat=CHAT, turn=1)
+        return phone.until("agents")["steps"]
+
+    [step] = agents()
+    assert (step["tool"], step["said"]) == ("agent", "closed") and step["agent"]
+    phone.do("agent", chat=CHAT, agent=step["agent"])
+    assert phone.until("pressed")["message"] == ""
+    assert agents()[0]["said"] == [["Look around", []], ["Nothing there.", [{"tool": "lookup", "agent": "", "said": "closed"}]]]
+
+
 def test_a_reply_being_written_has_all_of_its_text_once_wherever_it_is_opened(setting):
     before, _ = setting.phone("before")
     read(before)
@@ -1071,7 +1098,7 @@ def chosen(phone: Phone, kind: str, value, chat: str | None = None) -> tuple[dic
 
 @pytest.mark.parametrize(("kind", "value", "other"), [
     ("effort", "high", "default"), ("web", True, False), ("fast", True, False), ("sandbox", True, False), ("unattended", True, False),
-    ("permission", "plan", "acceptEdits"), ("model", ["openai", "gpt-x"], ["anthropic", "claude-x"]),
+    ("permission", "plan", "acceptEdits"), ("model", ["openai", "gpt-x"], ["anthropic", "claude-x"]), ("model", ["auto", "auto"], ["openai", "gpt-x"]),
 ])
 def test_a_choice_is_shown_at_once_and_kept_by_the_computer(setting, kind, value, other):
     phone, _ = setting.phone()
@@ -1156,15 +1183,9 @@ def test_the_levels_are_those_of_the_model_of_the_chat(setting):
     phone, _ = setting.phone()
     read(phone)
     phone.do("efforts", chat=CHAT)
-    assert phone.until("efforts")["levels"] == ["off", "low", "medium", "high"]
-    setting._ask("/api/providers/vllm/models", {"id": "own/model", "name": "Own"}, setting.worker.token)
-    setting._ask("/api/providers/vllm/toggle", {"enabled": True}, setting.worker.token)
-    try:
-        phone.do("models", chat=CHAT)
-        assert "vllm:own/model" in phone.until("models", complete=True)["models"]
-    finally:
-        setting._ask("/api/providers/vllm/models/own/model", None, setting.worker.token, "DELETE")
-        setting._ask("/api/providers/vllm/toggle", {"enabled": False}, setting.worker.token)
+    assert phone.until("efforts")["levels"] == ["low", "medium", "high"]
+    phone.do("models", chat=CHAT)
+    assert phone.until("models", complete=True)["models"] == ["auto:auto", "live-worker:scripted-model"]
 
 
 # My devices: the phone and computers that prove their keys and hand on one list.

@@ -1,10 +1,10 @@
 "use client";
 
-import { useLayoutEffect, type RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 
 import { subscribeInterfaceView } from "@/lib/interface-view/store";
 import { isTouchPhone } from "@/lib/layout/phone";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const COMPACT_HYSTERESIS = 12;
 /** 0 full · 1 long labels capped, Local icon-only · 2 git branch names hidden
@@ -46,7 +46,7 @@ function observedInlineSize(entries: readonly ResizeObserverEntry[]): number | u
  * burst of them.
  */
 export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) {
-  useLayoutEffect(() => {
+  useEffect(() => {
     const row = ref.current;
     // A touch phone scrolls the row sideways instead: names folding into
     // icons as chips arrive read as the row changing under the finger.
@@ -119,9 +119,9 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
       const available = observedWidth ?? row.clientWidth;
       if (available <= 0) return;
       if (!needs) {
-        // Never toggle data-measuring + 3 synchronous forced layouts mid-rail
-        // motion; defer until the rail settles.
-        if (railsMoving()) {
+        // Never toggle data-measuring + 3 synchronous forced layouts mid-
+        // viewport motion; defer until motion settles post-paint.
+        if (viewportMoving()) {
           dirtyWhileMoving = true;
           return;
         }
@@ -133,7 +133,7 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
       apply(level);
     };
     const later = () => {
-      if (railsMoving()) {
+      if (viewportMoving()) {
         dirtyWhileMoving = true;
         return;
       }
@@ -171,10 +171,11 @@ export function useCompactEnvironmentRow(ref: RefObject<HTMLDivElement | null>) 
     measure();
     // The simple view leaves chips out by style alone.
     const stopFollowingView = subscribeInterfaceView(measure);
-    const offMotion = onRailMotionChange(() => {
-      if (railsMoving() || !dirtyWhileMoving) return;
+    const offMotion = onViewportMotionSettle(() => {
+      if (!dirtyWhileMoving) return;
       dirtyWhileMoving = false;
-      later();
+      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      fit();
     });
     return () => {
       offMotion();

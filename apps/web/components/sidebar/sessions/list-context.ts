@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext } from "react";
+import { createContext, useContext } from "react";
 import type { ConversationView } from "@/lib/session-store/conversation-views";
 import type { ConvSummary } from "@/lib/session-store/types";
 import type { ChatSelection } from "@/lib/sidebar/chat-selection";
@@ -39,16 +39,28 @@ export interface MoveTarget {
   machine_name?: string;
 }
 
-/** What the list's rows read beside their own conversation. A change here
- *  reaches the rows that are drawn; a change of a conversation goes to its
- *  row alone, through the run it is in. */
-export interface ListState {
+/** Windowing slice read only by `RowRun` and `ProjectRun`. Kept separate from
+ *  `ListContext` so flipping `windowed` across the 400px breakpoint never
+ *  invalidates every mounted `<SessionRow>` or `<ProjectSquares>`. */
+export interface ListWindowState {
   view: ConversationView;
   window: ListWindow;
   /** Only the rows near the view are drawn (list-window.ts). */
   windowed: boolean;
   /** Conversations drawn wherever they are. */
   keep: readonly string[];
+}
+
+/** What the list's rows read beside their own conversation. A change here
+ *  reaches the rows that are drawn; a change of a conversation goes to its
+ *  row alone, through the run it is in. */
+export interface ListState {
+  view?: ConversationView;
+  window?: ListWindow;
+  /** Only the rows near the view are drawn (list-window.ts). */
+  windowed?: boolean;
+  /** Conversations drawn wherever they are. */
+  keep?: readonly string[];
   currentId: string | null;
   selection: ChatSelection;
   running: ReadonlySet<string>;
@@ -70,3 +82,12 @@ export interface ListState {
 }
 
 export const ListContext = createContext<ListState>(null as unknown as ListState);
+export const ListWindowContext = createContext<ListWindowState | null>(null);
+
+/** Read the windowing slice, falling back to legacy combined `ListContext`
+ *  providers (e.g. isolated component tests). */
+export function useListWindowState(): ListWindowState {
+  const win = useContext(ListWindowContext);
+  const list = useContext(ListContext);
+  return win ?? (list as ListWindowState);
+}

@@ -165,16 +165,16 @@ def test_a_scheduled_runs_sub_agent_takes_only_its_owners_policy(monkeypatch, ch
 
     owner = local_owner_authority()
     monkeypatch.setattr(session_config, "conversation_permission",
-                        lambda session_id: {"permission_mode": "bypass", "permission_rules": None})
+                        lambda session_id, *, branch_id: {"permission_mode": "bypass", "permission_rules": None})
     job = SimpleNamespace(**{"source": "agent_spawn", "caller_session_id": None, "parent_session_id": "task",
                              **owner, **change})
-    token = shared.scheduled_caller.set({"session_id": "task", "principal_id": owner["principal_id"],
+    token = shared.scheduled_caller.set({"session_id": "task", "task_id": "t1", "principal_id": owner["principal_id"],
                                          "authority_tier": "owner"})
     try:
         snapshot = admission._scheduled_permission_snapshot(job)
     finally:
         shared.scheduled_caller.reset(token)
-    assert snapshot == ({"mode": "bypass", "rules": None} if inherits else None)
+    assert snapshot == ({"mode": "bypass", "rules": None, "sandbox_enabled": None} if inherits else None)
 
 
 def test_a_sub_agent_a_scheduled_run_starts_has_no_window_either():

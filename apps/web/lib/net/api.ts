@@ -5,6 +5,7 @@ import { writeCachedModelNames } from "@/lib/session-store/session-ui-snapshot";
 import type {
   Provider,
   Model,
+  RemoteCredentialMeta,
   Capability,
   ProviderConfig,
   TestResult,
@@ -50,6 +51,15 @@ interface RawModel {
   custom?: boolean;
   provider?: string;
   provider_label?: string;
+  remote_openprogram?: boolean;
+  remote_machine?: string;
+  remote_provider?: string;
+  remote_provider_label?: string;
+  remote_model_id?: string;
+  remote_local?: boolean;
+  remote_credentials?: RemoteCredentialMeta[];
+  remote_credential_strategy?: string;
+  remote_transport?: string;
 }
 
 function mapModel(m: RawModel, provider: string): Model {
@@ -68,6 +78,17 @@ function mapModel(m: RawModel, provider: string): Model {
     capabilities: caps,
     context: m.context_window,
     custom: m.custom,
+    ...(m.remote_openprogram ? {
+      remoteOpenProgram: true,
+      remoteMachine: m.remote_machine || m.provider_label || m.provider || provider,
+      remoteProvider: m.remote_provider,
+      remoteProviderLabel: m.remote_provider_label,
+      remoteModelId: m.remote_model_id,
+      remoteLocal: Boolean(m.remote_local),
+      remoteCredentials: Array.isArray(m.remote_credentials) ? m.remote_credentials : [],
+      remoteCredentialStrategy: m.remote_credential_strategy || "in_order",
+      ...(m.remote_transport ? { remoteTransport: m.remote_transport } : {}),
+    } : {}),
   };
 }
 

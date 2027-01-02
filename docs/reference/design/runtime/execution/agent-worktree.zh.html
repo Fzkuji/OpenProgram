@@ -11,12 +11,19 @@
 <tr><th scope="row"><code translate="no">worktree_merge</code></th><td><code translate="no">worktree_id</code>、<code translate="no">strategy</code> = <code translate="no">ff-only</code>（或 <code translate="no">squash</code>、<code translate="no">no-ff</code>、<code translate="no">auto</code>）、<code translate="no">delete_branch</code> = false</td><td>合并到 <code translate="no">source_repo</code>，删除目录，保留分支</td></tr>
 <tr><th scope="row"><code translate="no">worktree_discard</code></th><td><code translate="no">worktree_id</code>、<code translate="no">force</code> = false、<code translate="no">delete_branch</code> = true</td><td>不合并直接移除，记录保留。不带 <code translate="no">force</code> 时，有未提交的改动，或有没合并到任何地方的提交，都会拒绝，并说明有几个提交</td></tr>
 <tr><th scope="row"><code translate="no">worktree_keep</code></th><td><code translate="no">worktree_id</code></td><td>解除绑定，目录和分支留给用户</td></tr>
-<tr><th scope="row"><code translate="no">worktree_list</code></th><td><code translate="no">status_filter</code>、<code translate="no">scope</code> = <code translate="no">session</code></td><td>列出记录</td></tr>
+<tr><th scope="row"><code translate="no">worktree_list</code></th><td><code translate="no">status_filter</code>、<code translate="no">scope</code> = <code translate="no">session</code></td><td>列出本会话的记录。<code translate="no">all</code> 列出全部记录，并标出其他会话的</td></tr>
 <tr><th scope="row"><code translate="no">agent</code></th><td><code translate="no">isolation</code> = <code translate="no">"worktree"</code></td><td>派生的子代理在自己的工作树中运行（见<a href="#branches">分支与子代理</a>）</td></tr>
 </tbody>
 </table>
 
 <p class="note">其中只有丢弃需要审批。工具返回一行文本，或 <code translate="no">[tool error] code: detail</code>。WebSocket 提供 <code translate="no">session_worktrees</code>、<code translate="no">create_branch_worktree</code>、list、get、merge、discard、keep（<code translate="no">websocket_actions/worktree.py</code>）。没有切换工具：每条分支一个活动工作树，更多只能通过子代理和 Job。</p>
+
+<p>合并、丢弃和保留只作用于以下工作树（<code translate="no">parent_session</code>），其他 id 返回 <code translate="no">not_yours</code>：</p>
+<ul>
+<li>调用它的会话的工作树（不论属于哪条分支），以及该会话启动的 agent 的工作树。</li>
+<li>所有会话的工作树：由协调类 Agent（例如 Session Manager）在所有者的轮次中调用时。</li>
+<li>仅 <code translate="no">worktree_merge</code>：<a href="../collaboration/project-board.zh.html">项目看板</a>由协调 Agent 验收时，待验收任务的工作树。</li>
+</ul>
 
 <h2 id="states">状态</h2>
 <table class="stack">
@@ -78,7 +85,7 @@
 <p class="note">存于 <code translate="no">&lt;state&gt;/worktrees.json</code>。会话的轮次在其中运行的工作树，在会话存在期间一直保留。其他活动工作树，以及会话已被删除的工作树，满一天后既无提交也无改动时由 Worker 删除。</p>
 
 <h2 id="binding">工具在哪里运行</h2>
-<p>上下文变量 <code translate="no">_current_worktree_path</code>（<code translate="no">state/worktree/context.py</code>）携带路径，工具没有 cwd 参数。<code translate="no">worktree_create</code> 为本轮余下部分绑定。每轮按顺序绑定第一个存在的（<code translate="no">turn_context.py</code>、<code translate="no">runtime_location_for</code>）：</p>
+<p>上下文变量 <code translate="no">_current_worktree_path</code>（<code translate="no">state/worktree/context.py</code>）携带路径，工具没有 cwd 参数。<code translate="no">worktree_create</code> 让本轮余下部分在新工作树中运行（<code translate="no">move_worktree</code>）；合并、丢弃或保留本轮所在的工作树后，本轮余下部分回到该分支下一轮运行的位置。每轮按顺序绑定第一个存在的（<code translate="no">turn_context.py</code>、<code translate="no">runtime_location_for</code>）：</p>
 <ol>
 <li>本轮所属 Job 的工作树。</li>
 <li>本轮所在分支的工作树（<code translate="no">req.branch_id</code>；没有时用选中的分支，<code translate="no">store.current_branch_for</code>）。</li>
@@ -227,6 +234,7 @@
 <tr><th scope="row"><code translate="no">not_a_git_repo</code></th><td>不是仓库；先 <code translate="no">git init</code></td></tr>
 <tr><th scope="row"><code translate="no">source_repo_not_resolved</code></th><td>传绝对路径或设置工作目录</td></tr>
 <tr><th scope="row"><code translate="no">already_active</code></th><td>先合并、丢弃或保留当前活动的</td></tr>
+<tr><th scope="row"><code translate="no">not_yours</code></th><td>工作树属于其他会话；留给那个会话或用户处理</td></tr>
 <tr><th scope="row"><code translate="no">worktree_dirty</code></th><td>提交或暂存，或用 <code translate="no">force</code> 丢弃</td></tr>
 <tr><th scope="row"><code translate="no">unmerged_commits</code></th><td>合并或保留工作树，或用 <code translate="no">force</code> 丢弃</td></tr>
 <tr><th scope="row"><code translate="no">not_fast_forward</code></th><td>rebase 或换策略</td></tr>

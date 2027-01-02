@@ -16,10 +16,12 @@
  *   3. An expired probation_deadline is a failure: go to the fallback.
  *   4. The fallback is last_good, or previous_good when version == last_good.
  *      3 starts within 10 minutes (2 on probation) move the pointer to it.
+ *      Only starts of the worker (`... worker run`) count: a worker that runs
+ *      takes its line back, any other command never does.
  *   5. A missing versions/<version> uses the fallback.
  *   6. Compare the version with files.tsv. A difference runs the capture
  *      (bootstrap/restore_version.py); a failed capture uses the fallback.
- *   7. Append this start to boot/<version>.attempts.
+ *   7. Append a start of the worker to boot/<version>.attempts.
  *   8. macOS: dlopen the base's libpython in this process, so the signed
  *      helper keeps its privacy grants. Windows and Linux: start the venv's
  *      Python with the same arguments.
@@ -1157,6 +1159,11 @@ static void record_attempt(const char *root, const char *version) {
     append_text(path, line);
 }
 
+/* The guard is about a worker that keeps ending, so only its starts count. */
+static int starts_worker(int argc, char **argv) {
+    return argc >= 2 && strcmp(argv[argc - 2], "worker") == 0 && strcmp(argv[argc - 1], "run") == 0;
+}
+
 /* ---- developer mode ---------------------------------------------------- */
 
 static int json_string(const char *json, const char *key, char *out, size_t size) {
@@ -1346,7 +1353,7 @@ static int root_from_executable(char *out, size_t size) {
 
 int main(int argc, char **argv) {
     char root[OP_PATH], path[OP_PATH], why[OP_PATH];
-    int rest = 1, round, guard_moved = 0;
+    int rest = 1, round, guard_moved = 0, counts;
     Pointer pointer;
 #if defined(_WIN32)
     int wide_count = 0;
@@ -1382,6 +1389,7 @@ int main(int argc, char **argv) {
         return EXIT_SETUP;
     }
     apply_pending_rollback(root, &pointer);
+    counts = starts_worker(argc - rest, argv + rest);
 
     for (round = 0; round < 4; round++) {
         char version[OP_VALUE], base[OP_VALUE], version_dir[OP_PATH];
@@ -1397,7 +1405,7 @@ int main(int argc, char **argv) {
             const char *deadline = get(&pointer, "probation_deadline");
             if (on_probation && all_digits(deadline) && strtoll(deadline, NULL, 10) < (long long)time(NULL)) {
                 failure = "probation deadline passed";
-            } else if (count_recent_attempts(root, version) >= limit) {
+            } else if (counts && count_recent_attempts(root, version) >= limit) {
                 failure = on_probation ? "repeated abnormal ends on probation" : "repeated abnormal ends";
             }
         }
@@ -1406,18 +1414,18 @@ int main(int argc, char **argv) {
             warn("%s differs from its seal (%s); capturing", version, why);
             if (run_capture(root, version, base) != 0
                 || check_seal(version_dir, base, why, sizeof(why)) != 0) {
-                record_attempt(root, version);
+                if (counts) record_attempt(root, version);
                 failure = "direct-edit capture failed";
             }
         }
         if (!failure) {
-            record_attempt(root, version);
+            if (counts) record_attempt(root, version);
             return start_version(root, version, base, argc - rest, argv + rest);
         }
         if (!has_fallback(root, &pointer)) {
             if (directory_exists(version_dir) && strcmp(failure, "direct-edit capture failed") != 0) {
                 /* Nowhere to return to: starting it is the only way forward. */
-                record_attempt(root, version);
+                if (counts) record_attempt(root, version);
                 return start_version(root, version, base, argc - rest, argv + rest);
             }
             warn("%s cannot start (%s) and no fallback version exists", version, failure);

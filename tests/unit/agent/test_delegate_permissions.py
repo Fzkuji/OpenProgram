@@ -296,9 +296,9 @@ def test_a_sandbox_the_callers_project_turns_on_travels_with_the_snapshot(monkey
     monkeypatch.setattr(project_store, "load_project_settings",
                         lambda project_id: {"sandbox_mode": MODE_WORKSPACE_WRITE})
     values = {"sandbox_config_frozen": True, "sandbox_enabled": None}
-    snapshot = lifecycle._caller_sandbox(values, "p1")
+    snapshot = lifecycle.caller_sandbox(values, "p1")
     assert snapshot is True and calls == ["p1"]
-    assert lifecycle._caller_sandbox({"sandbox_config_frozen": True, "sandbox_enabled": False}, "p1") is False
+    assert lifecycle.caller_sandbox({"sandbox_config_frozen": True, "sandbox_enabled": False}, "p1") is False
 
 
 def test_a_forked_helpers_card_is_shown_in_its_callers_conversation():

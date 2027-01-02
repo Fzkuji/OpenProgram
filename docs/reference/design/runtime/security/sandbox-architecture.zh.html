@@ -93,7 +93,7 @@
 <tr><th scope="row"><code translate="no">danger-full-access</code></th><td>主机用户权限</td></tr>
 <tr><th scope="row">后端缺失</th><td>默认拒绝；显式 <code translate="no">warn</code> 是已确认的回退</td></tr>
 <tr><th scope="row">Sandbox 开关</th><td>分支覆盖，解析进不可变的轮次快照。变更影响之后的轮次，不影响当前进程、其他会话、定时任务或继承的子级策略。普通审批不会关闭它。</td></tr>
-<tr><th scope="row">定时命令和提示</th><td>触发时使用所属对话的设置</td></tr>
+<tr><th scope="row">定时命令和提示</th><td>触发时使用任务自己分支的设置；没有分支的任务（命令，或还没运行过的任务）使用所属对话选中分支的设置</td></tr>
 </tbody>
 </table>
 

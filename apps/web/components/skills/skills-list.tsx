@@ -325,17 +325,23 @@ export function SkillsList({
       n.children.forEach(walk);
     };
     walk(tree);
+    if (showOptional) walk(optionalTree);
     setExpanded(all);
   };
   const collapseAll = () => setExpanded(new Set());
 
   const rootChildren = sortedChildren(tree);
+  const optionalRootChildren = sortedChildren(optionalTree);
+  const hasBranches = rootChildren.some((c) => !(c.skill && c.children.size === 0))
+    || (showOptional && optionalRootChildren.some((c) => !(c.skill && c.children.size === 0)));
+  const showLocalSearch = externalFilter === undefined;
+  const showToolbar = skills.length > 0 && (showLocalSearch || showLocalBodyToggle || hasBranches);
 
   return (
     <div>
-      {skills.length > 0 && (
+      {showToolbar && (
       <div className="mb-3 flex items-center gap-2">
-        {externalFilter === undefined && (
+        {showLocalSearch && (
         <SearchInput
           className="min-w-0 flex-1"
           value={filter}
@@ -344,20 +350,24 @@ export function SkillsList({
         />
         )}
         {showLocalBodyToggle && (
-        <Button
-          type="button"
-          variant="elevated"
-          size={toolbarButtonSize}
-          onClick={toggleSearchBody}
-          aria-pressed={searchBody}
-          title={searchBody
+        <HoverTip
+          label={searchBody
             ? text("Searching name + description + body", "正在搜索名称、描述和正文")
             : text("Click to also search SKILL.md body", "点击后同时搜索 SKILL.md 正文")}
         >
-          <TextSearch size={toolbarButtonSize === "default" ? 16 : 14} aria-hidden />
-          {text("Search SKILL.md", "搜索 SKILL.md")}
-        </Button>
+          <Button
+            type="button"
+            variant="elevated"
+            size={toolbarButtonSize}
+            onClick={toggleSearchBody}
+            aria-pressed={searchBody}
+          >
+            <TextSearch size={toolbarButtonSize === "default" ? 16 : 14} aria-hidden />
+            {text("Search SKILL.md", "搜索 SKILL.md")}
+          </Button>
+        </HoverTip>
         )}
+        {hasBranches && (
         <div className="ml-auto flex items-center gap-1">
           <HoverTip label={text("Expand all", "全部展开")}>
             <Button
@@ -384,6 +394,7 @@ export function SkillsList({
             </Button>
           </HoverTip>
         </div>
+        )}
       </div>
       )}
       {projectSkills.length > 0 && (

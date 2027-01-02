@@ -11,8 +11,8 @@ Caches, trash, logs, locks/pids/ports, the web token, ``node_modules``,
 and browser profiles are all regenerated on next start and would only
 bloat the archive.
 
-Credentials are the one deliberate opt-out: ``auth/`` and ``mcp_tokens/``
-hold live secrets in file form and are skipped unless the user passes
+Credentials are the one deliberate opt-out: ``CREDENTIAL_ENTRIES`` and the
+secret fields of the files in ``INCLUDED`` are left out unless the user passes
 ``--include-credentials``, which prints a plaintext-credential warning.
 
 A conversation is archived as it is at one moment, its record with the files
@@ -110,7 +110,7 @@ INCLUDED: tuple[str, ...] = (
     "own-computers.json",  # what is shared with each paired computer, and what both had last
 )
 
-# Whole top-level credential trees included only with --include-credentials.
+# Whole top-level credential entries included only with --include-credentials, also named on that page.
 # plugin-options holds each plugin's settings, which can be its API keys;
 # web_push holds the key phones' notifications are signed with; gateway holds
 # the model gateway's key, which harness configs written for the terminal

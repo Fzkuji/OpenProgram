@@ -3,6 +3,7 @@
 <meta name="covers" content="openprogram/state/store/project/folder_trust.py openprogram/state/store/project/git_programs.py openprogram/state/store/project/kept_document.py apps/web/components/folder-trust apps/cli/src/screens/repl/panels/TrustPanel.tsx">
 <h1>文件夹带有的文件</h1>
 <p>他人的文件夹（例如克隆的仓库）可能带有会向 Agent 下达指令或运行程序的文件。开启<strong>查看新文件夹中的文件</strong>（<code translate="no">tools.review_new_folders</code>，默认关闭）后，OpenProgram 会在你查看并同意之前暂不使用这些文件。</p>
+<p><a href="hooks.zh.html#project">项目的 hook</a>（<code translate="no">.openprogram/hooks.json</code>）会自动运行程序，无论是否开启都等待你的决定。</p>
 
 <h2 id="answer">查看文件并作出决定</h2>
 <ol>
@@ -25,7 +26,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">使用者</th><th scope="col">文件</th></tr></thead>
 <tbody>
-<tr><th scope="row">OpenProgram</th><td><a href="agents-md.zh.html"><code translate="no">AGENTS.md</code></a>、<code translate="no">CLAUDE.md</code>、<code translate="no">.openprogram/commands/</code> 中的斜杠命令、<code translate="no">.claude/agents/</code> 和 <code translate="no">.agents/agents/</code> 中的 Agent、<code translate="no">.openprogram/plugins.json</code> 中的插件、<code translate="no">skills/</code> 中的<a href="skills.zh.html">技能</a>，以及其他 Agent 为新 worktree 准备的设置：<code translate="no">.cursor/worktrees.json</code>、<code translate="no">conductor.json</code>、<code translate="no">.codex/environments/</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td><a href="agents-md.zh.html"><code translate="no">AGENTS.md</code></a>、<code translate="no">CLAUDE.md</code>、<code translate="no">.openprogram/commands/</code> 中的斜杠命令、<code translate="no">.claude/agents/</code> 和 <code translate="no">.agents/agents/</code> 中的 Agent、<code translate="no">.openprogram/plugins.json</code> 中的插件、<code translate="no">skills/</code> 中的<a href="skills.zh.html">技能</a>，以及其他 Agent 为新 worktree 准备的设置：<code translate="no">.cursor/worktrees.json</code>、<code translate="no">conductor.json</code>、<code translate="no">.codex/environments/</code>；还有 <code translate="no">.openprogram/rules/</code> 中的规则和 <code translate="no">.openprogram/hooks.json</code> 中的 <a href="hooks.zh.html#project">hook</a></td></tr>
 <tr><th scope="row">外部 Agent，当对话由它运行时</th><td>它的设置、hook、权限、MCP 服务器、命令、技能和规则，例如 <code translate="no">.claude/settings.json</code>、<code translate="no">.mcp.json</code>、<code translate="no">.codex/config.toml</code> 或 <code translate="no">.cursor/mcp.json</code>；还包括下级文件夹中的指令文件、规则和技能，以及指令文件用 <code translate="no">@file</code> 导入的文件</td></tr>
 <tr><th scope="row">以上任何文件</th><td>它们指定运行的、位于该文件夹中的脚本，例如 hook 中的 <code translate="no">.claude/hooks/check.sh</code> 或 MCP 服务器的 <code translate="no">server.js</code></td></tr>
 </tbody>
@@ -53,8 +54,8 @@
 <tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td><code translate="no">/trust</code></td></tr>
 <tr><th scope="row">iPhone 应用</th><td>在对话中发送消息后，如果其文件夹中有等待查看的文件，应用会列出这些文件、显示内容并询问。<code translate="no">/trust</code> 可再次查看这些文件或已作出的决定。在那里作出的决定针对全部文件；要排除个别文件，请使用 App 或浏览器</td></tr>
 <tr><th scope="row">命令行</th><td>在文件夹中运行 <code translate="no">openprogram projects trust</code>；加上 <code translate="no">--yes</code>、<code translate="no">--always</code>、<code translate="no">--never</code> 或 <code translate="no">--reset</code> 则不再提问。<code translate="no">--yes --only FILE</code> 只使用该文件及其脚本，不使用其余文件。<code translate="no">--agent claude-code</code> 会加入外部 Agent 的文件，<code translate="no">--machine ID /folder</code> 指定另一台机器上的文件夹。查看结果下方列出项目的技能、命令、Agent 和<a href="../reference/output-styles.zh.html">输出风格</a>，并注明是否已信任；<code translate="no">openprogram projects trust FILE</code> 显示其中一个文件并询问，<code translate="no">--withdraw</code> 撤回对它的信任</td></tr>
-<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以开启或关闭此功能（默认关闭）。关闭时，文件夹中的所有文件——包括技能、命令、Agent 和输出风格——都无需逐个固定即可立即生效</td></tr>
+<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以开启或关闭此功能（默认关闭）。关闭时，文件夹中的所有文件——包括技能、命令、Agent 和输出风格——都无需逐个固定即可立即生效；只有其中的 <code translate="no">.openprogram/hooks.json</code> 仍等待你的决定，可在上述位置作出</td></tr>
 </tbody>
 </table>
 <p>开启文件夹审查后，<code translate="no">openprogram -p</code> 不使用未审查的文件，并在标准错误中列出它们。聊天渠道没有查看界面，请先在 App、浏览器或 iPhone 应用中作出决定。</p>
-<p>在每个文件夹都属于你的电脑上（例如构建服务器），可设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>，无论设置如何都关闭审查（包括项目的技能、命令、Agent 和输出风格）。</p>
+<p>在每个文件夹都属于你的电脑上（例如构建服务器），可设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>，无论设置如何都关闭审查（包括项目的技能、命令、Agent、输出风格和 hook）。</p>

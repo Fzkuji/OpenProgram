@@ -7,48 +7,114 @@ import {
 import { AT_LATEST_PX } from "@/lib/chat/history/chat-scroll";
 import { rowsInUse, watchRowsInUse } from "@/lib/chat/history/rows-in-use";
 import { measurePartsAgain } from "@/lib/chat/markdown/written-parts";
-import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { afterNextPaint } from "@/lib/nav/after-paint";
+import { onViewportMotionChange, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const WIDTH_SETTLE_MS = 120;
-/** How far the view moves before the rows follow it. The overscan covers
- *  the difference, so small moves, and a reply growing under a view that
- *  follows it, do not render the list. */
 const FOLLOW_SLACK_PX = 400;
-/** The widest the overscan gets, for a view thrown a long way. */
 const MAX_OVERSCAN_PX = 12_000;
-/** Set on the chat area while its width is changing. Rows off screen then
- *  keep their last laid-out size and skip layout (transcript.css), so a
- *  drag re-wraps only what is visible; everything re-wraps once at rest. */
+/** Set on the chat area while its width is changing so off-screen rows skip
+ *  layout under `content-visibility: auto` (transcript.css). */
 export const WIDTH_SETTLING_ATTR = "data-width-settling";
-const ROW_SELECTOR = ":scope > .msg-slot, :scope > .message, :scope > div[style*=contents] > .message";
+/** Matches transcript rows in both peer panes (direct `.msg-slot`/`.message`)
+ *  and main chat (`#messages-mount > .msg-slot`), matching `transcript.css`. */
+export const ROW_SELECTOR =
+  ":scope > .msg-slot, :scope > .message, :scope > #messages-mount > .msg-slot, :scope > div[style*=contents] > :is(.msg-slot, .message)";
 
 interface MeasuredView {
   key: string | null;
   place: ViewPlace;
   h: number;
   overscan: number;
-  /** Rows the reader is using, drawn wherever the view is (rows-in-use.ts). */
   inUse: readonly string[];
 }
 
-function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((id, at) => id === b[at]);
+type Plan = {
+  el: HTMLElement;
+  s: boolean;
+  c: boolean;
+  w: number;
+  h: number;
+  t: number;
+  sh: number;
+  a: { el: HTMLElement; top: number } | null;
+  d: number;
+  wr: (p: Plan) => void;
+  cm: (p: Plan) => void;
+};
+type PaneJob = () => Plan | null;
+
+const pendingSettle = new Set<PaneJob>();
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Locate the first row intersecting or below `top` in O(log N) rect reads,
+ *  falling back to linear scan if any zero-rect row breaks order. */
+export function findVisibleAnchor(list: HTMLElement, top: number): { el: HTMLElement; top: number } | null {
+  const rows = list.querySelectorAll<HTMLElement>(ROW_SELECTOR);
+  let lo = 0, hi = rows.length - 1, hit: { el: HTMLElement; top: number } | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1, row = rows[mid]!, box = row.getBoundingClientRect();
+    if (!(box.width || box.height || box.top || box.bottom)) {
+      for (let i = lo; i <= hi; i += 1) {
+        const b = rows[i]!.getBoundingClientRect();
+        if (b.bottom > top) return { el: rows[i]!, top: b.top };
+      }
+      break;
+    }
+    if (box.bottom > top) { hit = { el: row, top: box.top }; hi = mid - 1; }
+    else lo = mid + 1;
+  }
+  return hit;
 }
+
+function flushSettledPanes(): void {
+  settleTimer = undefined;
+  if (viewportMoving() || !pendingSettle.size) {
+    pendingSettle.clear();
+    return;
+  }
+  const plans: Plan[] = [];
+  pendingSettle.forEach((prep) => { const p = prep(); if (p) plans.push(p); });
+  pendingSettle.clear();
+  if (!plans.length) return;
+  for (const p of plans) if (p.s) p.el.removeAttribute(WIDTH_SETTLING_ATTR);
+  for (const p of plans) {
+    if (!p.s || !p.a?.el.isConnected) continue;
+    p.d = p.a.el.getBoundingClientRect().top - p.a.top;
+    if (p.c) p.sh = p.el.scrollHeight;
+  }
+  for (const p of plans) {
+    if (p.s) {
+      if (p.d) p.el.scrollTop += p.d;
+      measurePartsAgain(p.el);
+    }
+    if (p.c) p.wr(p);
+  }
+  for (const p of plans) if (p.c) p.cm(p);
+}
+
+const toggleSettle = (job: PaneJob, on: boolean) => {
+  if (on) {
+    pendingSettle.add(job);
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(flushSettledPanes, WIDTH_SETTLE_MS);
+  } else {
+    pendingSettle.delete(job);
+    if (!pendingSettle.size) { clearTimeout(settleTimer); settleTimer = undefined; }
+  }
+};
 
 /** Where the view stands in the transcript, kept as a place in a row, so it
  *  holds when turns join or leave the window at either end. */
 export function useMessageViewport(chatKey: string | null, nodes: readonly WindowNode[], paintRows: boolean, areaRef?: RefObject<HTMLElement | null>) {
   const nodesRef = useRef(nodes);
-  const [measured, setView] = useState<MeasuredView>(() => {
-    const h = typeof document !== "undefined"
-      ? document.getElementById("chatArea")?.clientHeight || 800
-      : 800;
-    return { key: null, place: null, h, overscan: OVERSCAN_PX, inUse: [] };
-  });
-  // The first render of a conversation has no measurement of its own, only
-  // the one left by the conversation shown before. It opens at the end, so
-  // that is where its rows are mounted.
+  const [measured, setView] = useState<MeasuredView>(() => ({
+    key: null,
+    place: null,
+    h: typeof document !== "undefined" ? document.getElementById("chatArea")?.clientHeight || 800 : 800,
+    overscan: OVERSCAN_PX,
+    inUse: [],
+  }));
   const view = measured.key === chatKey ? measured : { ...measured, place: null, inUse: [] };
   const viewRef = useRef(view);
   useLayoutEffect(() => {
@@ -56,13 +122,8 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     viewRef.current = view;
   });
   const measureGate = useRef(false);
-  // Counts the changes of measured heights the rows drawn depend on.
   const [measureGen, setMeasureGen] = useState(0);
-  // The area's box as its observer last reported it, with the client size
-  // read then. A scroll moves the view and never the size, and an area shown
-  // again (back from Settings) has the size it had: only a box that changed
-  // reads the size again, since reading it lays the page out.
-  const known = useRef<{ area: HTMLElement; boxWidth: number; boxHeight: number; width: number; height: number } | null>(null);
+  const known = useRef<{ area: HTMLElement; bw: number; bh: number; w: number; h: number } | null>(null);
   const notifyMeasured = useCallback(() => {
     if (measureGate.current) return;
     measureGate.current = true;
@@ -75,190 +136,141 @@ export function useMessageViewport(chatKey: string | null, nodes: readonly Windo
     if (!paintRows) return;
     const area = areaRef?.current ?? document.getElementById("chatArea");
     if (!area) return;
-    let raf = 0;
-    let repaintRaf = 0;
+    let raf = 0, repaintRaf = 0, repaintTargets: HTMLElement[] = [];
+    let cancelRepaint: (() => void) | null = null;
     let size = known.current?.area === area ? known.current : null;
-    let lastWidth = size?.width ?? area.clientWidth;
+    let lastWidth = size?.w ?? area.clientWidth;
     let widthChanged = false;
     let idle: ReturnType<typeof setTimeout> | undefined;
-    let widthSettle: ReturnType<typeof setTimeout> | undefined;
-    const panesMoving = () => canvasPanesMoving() || railsMoving();
-    // Chromium can keep a stale raster for one very tall text block (a
-    // multi-thousand-line reply) after a width change, leaving the view
-    // blank until the next scroll. Re-layering the list for one frame
-    // forces a fresh raster without touching scroll position.
-    const repaint = () => {
-      const list = area.querySelector<HTMLElement>("#chatMessages");
-      if (!list) return;
-      list.style.willChange = "transform";
+    const getList = () => area.querySelector<HTMLElement>(".chat-messages");
+    const clearRepaint = () => {
+      cancelRepaint?.();
       cancelAnimationFrame(repaintRaf);
-      repaintRaf = requestAnimationFrame(() => {
-        repaintRaf = requestAnimationFrame(() => { list.style.willChange = ""; });
+      repaintRaf = 0;
+      for (const b of repaintTargets) if (b.isConnected) b.style.willChange = "";
+      repaintTargets = [];
+    };
+    const scheduleRepaint = () => {
+      clearRepaint();
+      // Run post-paint after `data-width-settling` clears so `.chat-text`
+      // `offsetHeight` reads never unlock skipped off-screen `content-visibility`
+      // slots during Phase 1 or force a synchronous layout.
+      cancelRepaint = afterNextPaint(() => {
+        cancelRepaint = null;
+        if (!area.isConnected || viewportMoving() || area.hasAttribute(WIDTH_SETTLING_ATTR)) return;
+        const list = getList();
+        if (!list || list.scrollHeight <= 4000) return;
+        const tall = [...list.querySelectorAll<HTMLElement>(".chat-text")].filter((b) => b.offsetHeight > 4000);
+        if (!tall.length) return;
+        for (const b of (repaintTargets = tall)) b.style.willChange = "transform";
+        repaintRaf = requestAnimationFrame(() => {
+          repaintRaf = requestAnimationFrame(() => { repaintRaf = 0; clearRepaint(); });
+        });
       });
     };
     const beginSettling = () => {
+      clearRepaint();
       if (!area.hasAttribute(WIDTH_SETTLING_ATTR)) area.setAttribute(WIDTH_SETTLING_ATTR, "");
     };
-    // Rows above the viewport re-wrap when the attribute goes. The chat
-    // area has no native scroll anchoring, so hold the first visible row
-    // where it is, unless the view sits at the bottom (the stick hook
-    // keeps it there).
-    const endSettling = () => {
-      if (!area.hasAttribute(WIDTH_SETTLING_ATTR)) return;
-      const list = area.querySelector<HTMLElement>(".chat-messages");
-      const atBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 2;
-      let anchor: HTMLElement | null = null;
-      let before = 0;
-      if (list && !atBottom) {
-        const top = area.getBoundingClientRect().top;
-        for (const row of list.querySelectorAll<HTMLElement>(ROW_SELECTOR)) {
-          const box = row.getBoundingClientRect();
-          if (box.bottom > top) { anchor = row; before = box.top; break; }
-        }
-      }
-      area.removeAttribute(WIDTH_SETTLING_ATTR);
-      measurePartsAgain(area);
-      if (anchor?.isConnected) area.scrollTop += anchor.getBoundingClientRect().top - before;
-    };
-    // A new width changes every row's height. While a pane or window is
-    // being resized only the visible rows re-wrap (see beginSettling), and
-    // the remembered heights and the repaint layer wait until the width
-    // holds still instead of re-rendering the list each frame.
-    const settleWidth = () => {
-      widthSettle = undefined;
-      if (panesMoving()) return;
-      const changed = widthChanged;
-      widthChanged = false;
-      endSettling();
-      if (!changed) return;
-      const settledWidth = area.clientWidth;
-      if (settledWidth > 0) {
-        size = known.current = { area, boxWidth: settledWidth, boxHeight: area.clientHeight, width: settledWidth, height: area.clientHeight };
-        lastWidth = settledWidth;
-      }
-      syncView();
-      repaint();
-      if (chatKey && settledWidth > 0 && noteChatWidth(chatKey, settledWidth)) setMeasureGen((n) => n + 1);
-    };
-    const syncView = () => {
+    const syncView = (snap?: { h: number; top: number; sh: number }) => {
       if (!chatKey) return;
-      const h = size?.height ?? area.clientHeight;
+      const h = snap?.h ?? size?.h ?? area.clientHeight;
       if (h <= 0) return;
       const was = viewRef.current;
-      const top = area.scrollTop;
-      const end = area.scrollHeight - h;
+      const top = snap ? snap.top : area.scrollTop;
+      const end = (snap ? snap.sh : area.scrollHeight) - h;
       const heights = heightsFor(chatKey);
-      const stood = topOfPlace(nodesRef.current, heights, was.place) ?? end;
-      const moved = Math.abs(top - Math.min(stood, end));
+      const moved = Math.abs(top - Math.min(topOfPlace(nodesRef.current, heights, was.place) ?? end, end));
       const inUse = rowsInUse(area);
       if (was.key === chatKey && moved < FOLLOW_SLACK_PX && Math.abs(h - was.h) < FOLLOW_SLACK_PX
-        && sameIds(was.inUse, inUse)) return;
+        && was.inUse.length === inUse.length && was.inUse.every((id, i) => id === inUse[i])) return;
       const next: MeasuredView = {
         key: chatKey, h, inUse,
         place: end - top <= AT_LATEST_PX ? null : placeAt(nodesRef.current, heights, top),
         overscan: Math.min(MAX_OVERSCAN_PX, Math.max(OVERSCAN_PX, moved * 3)),
       };
-      // A view that left the drawn rows behind draws its own before this
-      // frame is painted, and the wider overscan, for where the throw may go
-      // on to, when there is time. Otherwise both can wait.
       if (moved > was.overscan) {
         viewRef.current = { ...next, overscan: OVERSCAN_PX };
         flushSync(() => setView(viewRef.current));
-        startTransition(() => setView((shown) => (shown.place === next.place && shown.key === next.key ? next : shown)));
+        startTransition(() => setView((s) => (s.place === next.place && s.key === next.key ? next : s)));
         return;
       }
       viewRef.current = next;
       setView(next);
     };
-    const noteWidth = (width: number) => {
-      if (width > 0 && width !== lastWidth) {
-        lastWidth = width;
-        widthChanged = true;
-        beginSettling();
-        clearTimeout(widthSettle);
-        widthSettle = panesMoving() ? undefined : setTimeout(settleWidth, WIDTH_SETTLE_MS);
-      } else if (!widthSettle && !panesMoving() && chatKey && width > 0 && noteChatWidth(chatKey, width)) {
-        setMeasureGen((n) => n + 1);
-      }
+    const wr = (p: Plan) => {
+      if (p.w) size = known.current = { area, bw: p.w, bh: p.h, w: (lastWidth = p.w), h: p.h };
+      scheduleRepaint();
     };
-    const sync = () => {
-      raf = 0;
-      syncView();
+    const cm = (p: Plan) => {
+      const top = p.d ? Math.max(0, Math.min(Math.max(0, p.sh - p.h), p.t + p.d)) : p.t;
+      syncView({ h: p.h, top, sh: p.sh });
+      if (chatKey && p.w && noteChatWidth(chatKey, p.w)) setMeasureGen((n) => n + 1);
     };
-    const schedule = () => { if (!raf) raf = requestAnimationFrame(sync); };
-    // Called where the observer reports, after layout, so the reads here
-    // do not lay the page out again.
-    const resized = (boxWidth: number, boxHeight: number) => {
-      const width = area.clientWidth;
-      size = known.current = { area, boxWidth, boxHeight, width, height: area.clientHeight };
-      noteWidth(width);
-      syncView();
+    const job: PaneJob = () => {
+      if (!area.isConnected) return null;
+      const s = area.hasAttribute(WIDTH_SETTLING_ATTR), c = widthChanged;
+      widthChanged = false;
+      if (!s && !c) return null;
+      const list = getList(), t = area.scrollTop, sh = area.scrollHeight, h = area.clientHeight;
+      const w = c ? area.clientWidth : (size?.w ?? lastWidth);
+      const a = s && list && sh - t - h >= 2 ? findVisibleAnchor(list, area.getBoundingClientRect().top) : null;
+      return { el: area, s, c, w, h, t, sh, a, d: 0, wr, cm };
     };
-    // Another conversation in an area of a known size: its heights are
-    // keyed by the width already read.
-    if (size && chatKey && size.width > 0 && noteChatWidth(chatKey, size.width)) setMeasureGen((n) => n + 1);
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; syncView(); }); };
+    if (size && chatKey && size.w && noteChatWidth(chatKey, size.w)) setMeasureGen((n) => n + 1);
     const onScroll = (event: Event) => {
-      // Width changes during a rail or canvas move re-wrap text and emit
-      // trusted scroll events; settleWidth() syncs the viewport once the move ends.
-      if (event.isTrusted && panesMoving()) return;
-      // The app announces a view it placed itself (restoreHistoryAnchor) with
-      // an event of its own, from a task: the rows there are drawn at once.
-      if (!event.isTrusted) syncView();
-      else schedule();
+      if (event.isTrusted) {
+        if (viewportMoving()) return;
+        schedule();
+      } else {
+        syncView();
+      }
       clearTimeout(idle);
-      idle = setTimeout(() => setView(prev => prev.overscan === OVERSCAN_PX ? prev : { ...prev, overscan: OVERSCAN_PX }), 180);
+      idle = setTimeout(() => setView((p) => (p.overscan === OVERSCAN_PX ? p : { ...p, overscan: OVERSCAN_PX })), 180);
     };
     area.addEventListener("scroll", onScroll, { passive: true });
     const offRowsInUse = watchRowsInUse(area, schedule);
     const ro = new ResizeObserver((entries) => {
-      const box = entries.findLast((entry) => entry.target === area)?.contentRect;
-      // An area under a hidden ancestor reports no box; it keeps its view.
+      const box = entries.findLast((e) => e.target === area)?.contentRect;
       if (box && !box.width && !box.height) return;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      // While a rail or canvas pane is moving, record width changes straight
-      // from the observer's contentRect without reading clientWidth/scrollHeight
-      // or scanning rowsInUse on every frame; settleWidth() catches up once.
-      if (panesMoving()) {
+      if (viewportMoving()) {
         beginSettling();
-        if (box && box.width > 0 && box.width !== lastWidth) {
-          lastWidth = box.width;
-          widthChanged = true;
-        }
+        if (box && box.width && box.width !== lastWidth) { lastWidth = box.width; widthChanged = true; }
         return;
       }
-      // The rows alone grew or shrank: the view may stand elsewhere in them.
-      if (!box || (size && size.boxWidth === box.width && size.boxHeight === box.height)) syncView();
-      else resized(box.width, box.height);
+      if (!box || (size && size.bw === box.width && size.bh === box.height)) { syncView(); return; }
+      const w = area.clientWidth;
+      size = known.current = { area, bw: box.width, bh: box.height, w, h: area.clientHeight };
+      if (w && w !== lastWidth) {
+        lastWidth = w;
+        widthChanged = true;
+        beginSettling();
+        toggleSettle(job, true);
+      } else if (!pendingSettle.has(job) && chatKey && w && noteChatWidth(chatKey, w)) {
+        setMeasureGen((n) => n + 1);
+      }
+      syncView();
     });
     ro.observe(area);
-    const column = area.querySelector<HTMLElement>(".chat-messages");
+    const column = getList();
     if (column) ro.observe(column);
-    // A canvas drag or rail resize/transition may resize this pane from its
-    // first frame on. Start settling with it rather than one frame late, and
-    // keep off-screen rows skipped until the move finishes.
-    const onMotion = () => {
-      if (panesMoving()) {
-        clearTimeout(widthSettle);
-        widthSettle = undefined;
-        beginSettling();
-      } else if (!widthSettle && area.hasAttribute(WIDTH_SETTLING_ATTR)) {
-        widthSettle = setTimeout(settleWidth, WIDTH_SETTLE_MS);
-      }
-    };
-    if (panesMoving()) beginSettling();
-    const offCanvasMotion = onCanvasMotionChange(onMotion);
-    const offRailMotion = onRailMotionChange(onMotion);
+    const offMotion = onViewportMotionChange(() => {
+      if (viewportMoving()) { toggleSettle(job, false); beginSettling(); }
+      else if ((!settleTimer || !pendingSettle.has(job)) && area.hasAttribute(WIDTH_SETTLING_ATTR)) toggleSettle(job, true);
+    });
+    if (viewportMoving()) beginSettling();
     return () => {
-      offCanvasMotion();
-      offRailMotion();
+      offMotion();
       offRowsInUse();
+      toggleSettle(job, false);
       area.removeAttribute(WIDTH_SETTLING_ATTR);
       area.removeEventListener("scroll", onScroll);
       ro.disconnect();
-      if (raf) cancelAnimationFrame(raf);
-      cancelAnimationFrame(repaintRaf);
+      cancelAnimationFrame(raf);
+      clearRepaint();
       clearTimeout(idle);
-      clearTimeout(widthSettle);
     };
   }, [chatKey, paintRows, areaRef]);
   return { view, measureGen, notifyMeasured };

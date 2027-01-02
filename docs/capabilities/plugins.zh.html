@@ -1,7 +1,7 @@
 <title>插件</title>
 <meta name="description" content="安装和管理声明式插件：技能、命令、Agent、hook、MCP 服务器和模型服务商。">
 <h1>插件</h1>
-<p>插件是一份清单，声明技能、斜杠命令、Agent、hook、MCP 服务器和模型服务商目录，格式沿用 Claude Code、Codex、OpenCode 或 Hermes。OpenProgram 自己挂载这些内容，不运行插件代码。要添加工具或自己的界面，用<a href="applications.zh.html">应用</a>。</p>
+<p>插件是一份清单，声明技能、斜杠命令、Agent、hook、MCP 服务器、语言服务器、输出风格和模型服务商目录，格式沿用 Claude Code、Codex、OpenCode 或 Hermes。OpenProgram 自己挂载这些内容，不运行插件代码。要添加工具或自己的界面，用<a href="applications.zh.html">应用</a>。</p>
 <h2 id="install-and-manage">命令</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
@@ -24,6 +24,8 @@
 <tr><th scope="row"><code translate="no">community</code></th><td>已安装插件的默认值，可直接启用。hook 命令只在操作系统沙箱里运行。没有 WSL2 的 Windows 上不运行这些命令，<code translate="no">"shell": "powershell"</code> 的命令在 Windows 上一律不运行；工具调用照常进行，插件的错误信息会说明。在其他系统上，或把 <code translate="no">sandbox.unavailable_policy</code> 设为 <code translate="no">refuse</code> 时，缺少沙箱会让门控 hook 拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">untrusted</code></th><td>不启用，因为 hook 和 MCP 服务器会运行命令。由显式降级设置，或在检查 npm、git 安装的插件时有发现后设置：此时启用插件会显示发现的内容并询问一次。</td></tr>
 </tbody></table>
+<p><code translate="no">install</code> 和从其他应用导入时，插件文件的 SHA-256 记录在 <code translate="no">~/.openprogram/extension-pins.json</code>；之后文件有改动时给出警告，设置 <code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=strict</code> 时不启用该插件。你自己放进 <code translate="no">~/.openprogram/plugins/</code> 的文件夹，以及项目的 <code translate="no">plugins.json</code> 指向的文件夹，没有这种记录，也不作比较。</p>
+<p>信任文件或 <code translate="no">extension-pins.json</code> 存在但无法读取时，不启用任何插件，插件的错误会写明是哪个文件：请恢复该文件，或将其删除以重新开始。</p>
 <p class="note">Web UI 通过插件路由使用同一套管理 API。</p>
 <h2 id="what-a-plugin-may-contain">内容</h2>
 <p>按此顺序查找清单：</p>
@@ -40,11 +42,13 @@
 <tr><th scope="row"><code translate="no">skills</code></th><td><code translate="no">SKILL.md</code> 技能目录</td></tr>
 <tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>，或带 front matter 的 <code translate="no">.md</code> 文件目录。名称与 OpenProgram 自己使用的相同时，命令或技能以 <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code> 输入</td></tr>
 <tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> 列表，或 <code translate="no">.md</code> Agent 目录。创建时 id 为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>，名称已被另一个 Agent 使用时也以它为名称；禁用时保留，因为删除 Agent 会删除它的对话。</td></tr>
-<tr><th scope="row"><code translate="no">hooks</code></th><td>事件触发的 shell 命令，内联或 <code translate="no">.json</code> 路径</td></tr>
+<tr><th scope="row"><code translate="no">hooks</code></th><td>事件发生时运行的内容，内联或 <code translate="no">.json</code> 路径</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td>内联 <code translate="no">{name: {command, args, env} | {url}}</code>，或 <code translate="no">.mcp.json</code> 路径。启用期间运行。</td></tr>
+<tr><th scope="row"><code translate="no">lspServers</code></th><td>语言服务器：内联 <code translate="no">{language: {command, args, extensions}}</code>，或 <code translate="no">.lsp.json</code> 路径</td></tr>
+<tr><th scope="row"><code translate="no">outputStyles</code></th><td><a href="../reference/output-styles.zh.html">输出风格</a>：<code translate="no">{name: text}</code>，或 <code translate="no">.md</code> 文件目录</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td>子目录各含一个 <code translate="no">provider.json</code> 的目录</td></tr>
 </tbody></table>
-<p>对 Claude Code 或 Codex 格式的插件，清单没有写明的内容在标准位置查找：<code translate="no">skills/</code>、<code translate="no">commands/</code>、<code translate="no">agents/</code>、<code translate="no">hooks/hooks.json</code>、<code translate="no">.mcp.json</code> 和 <code translate="no">.lsp.json</code>。一个键也可以是路径列表。这些应用已安装的插件可以<a href="../reference/session-import.zh.html#setup">导入</a>。</p>
+<p>对 Claude Code 或 Codex 格式的插件，清单没有写明的内容在标准位置查找：<code translate="no">skills/</code>、<code translate="no">commands/</code>、<code translate="no">agents/</code>、<code translate="no">output-styles/</code>、<code translate="no">hooks/hooks.json</code>、<code translate="no">.mcp.json</code> 和 <code translate="no">.lsp.json</code>。一个键也可以是路径列表。这些应用已安装的插件可以<a href="../reference/session-import.zh.html#setup">导入</a>。</p>
 <p class="note">所有内容通过 <code translate="no">plugin:&lt;name&gt;</code> 拥有的一个上下文挂载，<code translate="no">disable</code> 和 <code translate="no">reload</code> 全部移除。</p>
 <h3>Hook</h3>
 <p>OpenProgram 的形式（与 <code translate="no">config.json</code> 的 <code translate="no">hooks</code> 相同），然后是 Claude Code 的 <code translate="no">hooks/hooks.json</code>：</p>

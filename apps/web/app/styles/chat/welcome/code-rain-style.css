@@ -29,9 +29,9 @@
 }
 /* A green label's › is green too. The thinking row keeps no time of its
    own: like a tool group's row, its time shows under the finished reply. */
-.tl-toggle:has(> .code-rain-text) .tl-chev { color: var(--code-rain-ink); }
+.tl-toggle.has-code-rain .tl-chev { color: var(--code-rain-ink); }
 /* The failure note keeps its red but takes the green label's type. */
-.tl-toggle:has(> .code-rain-text) .tl-fail {
+.tl-toggle.has-code-rain .tl-fail {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: var(--fs-xs);
   letter-spacing: 0.3px;

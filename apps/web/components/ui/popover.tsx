@@ -43,7 +43,7 @@ PopoverAnchor.displayName = PopoverPrimitive.Anchor.displayName
 
 /** Nova's popover surface. */
 export const POPOVER_SURFACE =
-  "flex w-72 flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-fs-base text-popover-foreground shadow-(--popover-shadow) transition-shadow hover:shadow-(--popover-shadow-hover) ring-1 ring-(color:--popover-ring)"
+  "flex w-72 flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-fs-base text-popover-foreground shadow-(--popover-shadow) ring-1 ring-(color:--popover-ring)"
 
 const PopoverContent = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,

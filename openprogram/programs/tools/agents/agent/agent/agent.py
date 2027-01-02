@@ -498,7 +498,11 @@ def _create_standalone_session(
     spec: Any = None,
 ) -> tuple[str | None, str | None]:
     """Create a standalone managed session on ``parent_sid``'s store, returning
-    ``(new_session_id, error_text)``."""
+    ``(new_session_id, error_text)``.
+
+    It takes the model, effort, permission and Sandbox of the branch the
+    calling turn runs on, whichever branch is selected. A branch with no
+    record makes no session: its permission is not known."""
     import copy
     import os
     import uuid as _uuid
@@ -506,16 +510,18 @@ def _create_standalone_session(
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.harnesses import HARNESS_IDS, is_harness_provider, split_ref
     from openprogram.runtime.permissions.delegation import _rules_dict, intersect
+    from openprogram.state.facts.execution import turn_branch
     from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch
 
     db = default_db()
     parent_row = db.get_session(parent_sid) or {}
     try:
-        parent_cfg = config_for_branch(parent_row, parent_row.get("active_branch_id"))
+        parent_cfg = config_for_branch(parent_row, turn_branch(parent_sid) or parent_row.get("active_branch_id"))
     except BranchConfigConflict:
-        parent_cfg = dict(parent_row)
+        return None, ("[agent error] the settings of the branch this turn runs on are missing, so the permission "
+                      "and Sandbox of a new session are not known.")
 
-    session_fields: dict = {}
+    session_fields: dict = {"spawned_from_session": parent_sid}
     if parent_row.get("private"):
         # It is private as the conversation it comes from, and ends with it.
         session_fields.update(private=True, private_of=parent_sid, _user_titled=True)
@@ -541,12 +547,7 @@ def _create_standalone_session(
 
         raw_target = os.path.abspath(os.path.expanduser(working_dir))
         resolved = os.path.realpath(raw_target)
-        parent_sb = (
-            parent_cfg.get("sandbox_enabled")
-            if parent_cfg.get("sandbox_enabled") is not None
-            else parent_row.get("sandbox_enabled")
-        )
-        with _sandbox.turn_policy(session_enabled=parent_sb):
+        with _sandbox.turn_policy(session_enabled=parent_cfg.get("sandbox_enabled")):
             read_violation = _sandbox.validate_read_path(raw_target) or _sandbox.validate_read_path(resolved)
             if read_violation:
                 return (

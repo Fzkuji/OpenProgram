@@ -16,6 +16,19 @@
   min-width: 0;
   min-height: 0;
   position: relative;
+  /* Named inline-size container so the fluid gutter, narrow message-rail
+     hiding, and compact horizontal view-controls micro-pill respond to the
+     pane's own width (including split panes and wide sidebars). */
+  container-type: inline-size;
+  container-name: chat-pane;
+}
+
+/* Fluid side gutter driven by the pane's own inline size (`chat-pane`):
+   holds the exact 68px desktop gutter at >=756px and contracts smoothly
+   down to 16px at <=467px (+96px usable width in narrow panes). Declared
+   on direct children because a container cannot evaluate cqw on itself. */
+.center-pane-chat > * {
+  --chat-column-gutter: clamp(16px, calc(18cqw - 68px), 68px);
 }
 
 /* Branch strip — one wrapping row of pills above the canvas. Replaces
@@ -42,9 +55,10 @@
    deepening under the pointer as the composer's buttons do. */
 .chat-view-controls {
   position: absolute;
-  /* 画布上的浮动控件到边缘、彼此之间一律 16px。 */
+  /* 画布上的浮动控件到边缘、彼此之间一律 16px；640–756px 过渡区间随流体留白
+     平顺靠右至 8px，确保竖排控件与右侧正文永不重叠。 */
   top: 16px;
-  right: 16px;
+  right: clamp(8px, calc(18cqw - 120px), 16px);
   z-index: 20;
   display: flex;
   /* 竖排：视图切换在上，… 菜单在下。 */
@@ -58,7 +72,7 @@
   transition: box-shadow var(--motion-medium) var(--ease-standard);
 }
 .chat-view-controls:hover,
-.chat-view-controls:has([aria-expanded="true"]) { box-shadow: var(--shadow-raised-hover); }
+.chat-view-controls[data-menu-open="true"] { box-shadow: var(--shadow-raised-hover); }
 .chat-view-control-btn {
   display: flex;
   align-items: center;
@@ -77,6 +91,33 @@
 .chat-view-control-btn:hover {
   background: var(--bg-hover);
   color: var(--text-bright);
+}
+/* Below 640px pane width (narrow split panes and squeezed single panes),
+   tuck the controls into a horizontal 24px micro-pill in the top clearance
+   band at the top-right corner so they never overlap top-left split traffic
+   lights, the centered drag grip, or prose below. */
+@container chat-pane (width < 640px) {
+  .chat-view-controls {
+    top: 6px;
+    right: 12px;
+    flex-direction: row;
+    padding: 2px;
+    gap: 2px;
+    border-radius: var(--radius-md);
+  }
+  .chat-view-control-btn {
+    width: var(--ui-control-inline);
+    height: var(--ui-control-inline);
+    border-radius: var(--radius-sm);
+  }
+  .chat-view-control-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+  .chat-side-column {
+    top: 32px;
+    right: 4px;
+  }
 }
 /* No pressed colour: the toggle's icon already names the view (chat
    bubble ⇄ graph), and a dark icon among the grey ones read as a

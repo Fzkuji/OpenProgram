@@ -6,9 +6,9 @@ and its branch is archived, so it leaves list_agents and takes no more
 messages. Its history stays readable with read_conversation.
 
 ``target`` is the ``execution_id`` the agent tool or send_message gave
-back, or an address list_agents shows. Stopping is limited to work this
-conversation started (the ownership check ``job_output`` used); archiving
-an address works as ``archive_agent`` did.
+back, or an address list_agents shows. An agent closes the work, branches
+and conversations its own conversation started, directly or through one it
+started (``agent/_ownership.py``); an orchestrator Agent closes any.
 
 Design: docs/reference/design/runtime/collaboration/agent-collaboration.html.
 """
@@ -27,7 +27,8 @@ _DESCRIPTION = (
     "by default (`stop_only=false`), archives the branch or session so it leaves "
     "list_agents while keeping history readable via read_conversation. Pass "
     "`stop_only=true` to cancel a running turn without archiving, so you can "
-    "redirect it next with send_message."
+    "redirect it next with send_message. Reaches what this conversation started; "
+    "an orchestrator Agent reaches any."
 )
 
 
@@ -115,6 +116,29 @@ def _cancel_branch_jobs(
             _log.debug("notice consume skipped for stopped branch job %s", j.id, exc_info=True)
         stopped_count += 1
     return stopped_count, None
+
+
+def _started_branch(session_id: str, tip: str) -> bool:
+    """Whether ``session_id:tip`` is the branch of an agent the caller started there."""
+    from openprogram.programs.tools.agents.agent._ownership import check_job_ownership
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        _normalize_existing_target,
+    )
+    from openprogram.runtime.jobs.store import stored_jobs
+    from openprogram.runtime.jobs.types import own_message_ids
+
+    for job in stored_jobs(session_id).jobs:
+        if not job.creates_agent or job.parent_session_id != session_id:
+            continue
+        # Not the node it was forked from: that one is of the branch it left.
+        nodes = [node for node in (job.head_id, *own_message_ids(job.id)) if node]
+        if tip not in nodes and not any(
+            _normalize_existing_target(session_id, node) == ("ok", tip) for node in nodes
+        ):
+            continue
+        if check_job_ownership(job.id, "close_agent") is None:
+            return True
+    return False
 
 
 def _caller_active_branch_heads(db, cur: str) -> set[str]:
@@ -207,6 +231,10 @@ def _close_whole_session(session_row: dict, *, cur: str, stop_only: bool) -> str
             "[close_agent error] cannot close your own session — pass a child "
             "branch address or execution_id instead."
         )
+    from openprogram.programs.tools.agents.agent._ownership import check_session_ownership
+    denied = check_session_ownership(target_sid, "close_agent")
+    if denied:
+        return denied
     try:
         stopped_count = _cancel_session_work(target_sid)
     except Exception as exc:  # noqa: BLE001
@@ -242,6 +270,10 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
     from openprogram.programs.tools.agents.send_message.archive_agent.archive_agent import (
         _archive_agent_impl,
     )
+    from openprogram.programs.tools.agents.agent._ownership import (
+        check_job_ownership,
+        check_session_ownership,
+    )
     from openprogram.runtime.context.session_database import default_db
     ident = (target or "").strip()
     if not ident:
@@ -271,10 +303,15 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
                 "session instead."
             )
         sess = _session_meta(db, target_sid) or {}
-        is_side_branch = bool(sess.get("head_id") and tip != sess.get("head_id"))
+        denied = check_session_ownership(target_sid, "close_agent")
+        if denied and not _started_branch(target_sid, str(tip)):
+            return denied
+        # Only the whole conversation's work is stopped with its selected branch,
+        # and only by a caller that may close the conversation.
+        branch_only = bool(denied or target_sid == cur or (sess.get("head_id") and tip != sess.get("head_id")))
         if stop_only:
             try:
-                if target_sid == cur or is_side_branch:
+                if branch_only:
                     stopped_count, denied = _cancel_branch_jobs(target_sid, str(tip), reason=reason)
                     if denied:
                         return denied
@@ -289,15 +326,14 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
             return f"[close_agent] {target_sid}:{tip}: {state}."
         stopped = ""
         try:
-            if target_sid == cur or is_side_branch:
+            if branch_only:
                 branch_stopped, denied = _cancel_branch_jobs(target_sid, str(tip), reason=reason)
                 if denied:
                     return denied
                 if branch_stopped:
                     stopped = "stopped and "
-            elif not sess.get("head_id") or sess.get("head_id") == tip:
-                if _cancel_session_work(target_sid):
-                    stopped = "stopped and "
+            elif _cancel_session_work(target_sid):
+                stopped = "stopped and "
         except Exception:
             _log.debug("cancel before archive failed for %s:%s", target_sid, tip, exc_info=True)
         out = _archive_agent_impl(f"{target_sid}:{tip}", reason)
@@ -305,7 +341,6 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
             out = out.replace("[archive_agent] archived ", "[close_agent] stopped and archived ", 1)
         return out.replace("[archive_agent", "[close_agent", 1)
 
-    from openprogram.programs.tools.agents.agent._ownership import check_job_ownership
     denied = check_job_ownership(job.id, "close_agent")
     if denied:
         return denied
@@ -340,7 +375,8 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
                 f"readable with read_conversation(\"{job.id}\").")
     archived = ""
     tip = job.head_id or job_tip
-    if tip:
+    # A message sent to another conversation ran on a branch that is not the sender's to retire.
+    if tip and (job.creates_agent or check_session_ownership(job.parent_session_id, "close_agent") is None):
         out = _archive_agent_impl(f"{job.parent_session_id}:{tip}", reason)
         if not out.startswith("[archive_agent error]"):
             archived = "archived"

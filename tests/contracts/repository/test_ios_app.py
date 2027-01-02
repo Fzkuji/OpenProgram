@@ -4,7 +4,10 @@ The app itself needs Xcode and Telegram's source, so its build is not a test.
 """
 from __future__ import annotations
 
+import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -264,3 +267,80 @@ def test_the_apps_texts_are_in_the_language_of_telegrams() -> None:
     patches = [path.name for path in (IOS / "TelegramKit/Patches/Modules").glob("*.patch")
                if re.search(r"^\+.*Locale\.preferredLanguages", path.read_text(encoding="utf-8"), re.MULTILINE)]
     assert patches == ["ChatInputDictation.patch"]
+
+
+def test_devices_screen_offers_device_rename() -> None:
+    """Settings > Devices lets the person rename this phone and any paired or linked computer."""
+    settings = _patch("SettingsUI")
+    assert "OpenProgramDeviceHooks.canRename?" in settings
+    assert "OpenProgramDeviceHooks.rename?" in settings
+    assert "renamedTitle" in settings
+    hooks = (IOS / "TelegramKit/Replacements/SettingsUI/Sources/OpenProgramDeviceHooks.swift").read_text(encoding="utf-8")
+    assert "public static var canRename:" in hooks
+    assert "public static var rename:" in hooks
+    computers = (IOS / "OpenProgram/Backend/TelegramComputers.swift").read_text(encoding="utf-8")
+    assert "deviceModel: ThisPhone.name" in computers
+    setup = (IOS / "OpenProgram/Screens/OpenProgramHooksSetup.swift").read_text(encoding="utf-8")
+    assert "OpenProgramDeviceHooks.canRename =" in setup
+    assert "OpenProgramDeviceHooks.rename =" in setup
+
+
+def test_composer_exposes_turn_settings_chip() -> None:
+    """The chat composer shows a native model/harness chip and menu via OpenProgramTurnComposer."""
+    panel = _patch("ChatTextInputPanelNode")
+    assert "OpenProgramTurnComposer.isEnabled?" in panel
+    assert "OpenProgramTurnComposer.chip?" in panel
+    assert "OpenProgramTurnComposer.makeMenu?" in panel
+    assert "OpenProgramTurnComposer.changed" in panel
+    assert "OpenProgramComputers" not in panel
+    composer_hook = IOS / "TelegramKit/Replacements/ChatTextInputPanelNode/Sources/OpenProgramTurnComposer.swift"
+    assert composer_hook.is_file()
+    setup = (IOS / "OpenProgram/Screens/OpenProgramHooksSetup.swift").read_text(encoding="utf-8")
+    assert "OpenProgramTurnComposer.isEnabled =" in setup
+    assert "OpenProgramTurnComposer.chip =" in setup
+    assert "OpenProgramTurnComposer.makeMenu =" in setup
+    assert "EngineMessage.newTopicThreadId" in setup
+
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("rsync"), reason="typecheck.sh needs bash and rsync")
+def test_typecheck_reads_every_file_of_a_checkout_whose_path_has_spaces(tmp_path) -> None:
+    """swiftc splits a response file at unquoted spaces."""
+    mobile = tmp_path / 'my "check" out/apps/mobile'
+    module = mobile / "ios/TelegramKit/Replacements/Sample Module"
+    kept = tmp_path / "kept"
+    built = kept / "build/apps/mobile/ios/TelegramKit/Sources/Sample Module"
+    objects = (kept / "products/Build/Intermediates.noindex/OpenProgram.build/Debug-iphonesimulator"
+               / "OpenProgram.build/Objects-normal/arm64")
+    commands = tmp_path / "bin"
+    for folder in (mobile / "scripts", mobile / "ios/OpenProgram/Some Screens", module, built, objects, commands):
+        folder.mkdir(parents=True)
+    shutil.copy(ROOT / "apps/mobile/scripts/typecheck.sh", mobile / "scripts")
+    for source in (mobile / "ios/OpenProgram/App.swift", mobile / "ios/OpenProgram/Some Screens/List.swift",
+                   module / "Added.swift", built / "Built.swift"):
+        source.write_text("")
+    (objects / "arguments-1.resp").write_text("-I/kept/TelegramKit/Headers")
+    # Splits its response files as swiftc does, and fails on a file that is not there.
+    (tmp_path / "swiftc.py").write_text(f"""
+import pathlib, shlex, sys
+words = [word for argument in sys.argv[1:] for word in
+         (shlex.split(pathlib.Path(argument[1:]).read_text()) if argument.startswith("@") else [argument])]
+for word in words:
+    if word.startswith("/") and word.endswith(".swift"):
+        open(word).close()
+        print(pathlib.Path(word).name, file=open({str(tmp_path / "read")!r}, "a"))
+    elif word.endswith(".swift"):
+        sys.exit(f"error: no such file {{word}}")
+""")
+    (commands / "swiftc").write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(tmp_path / 'swiftc.py'))} \"$@\"\n")
+    (commands / "xcrun").write_text("#!/bin/sh\necho /sdk\n")
+    for command in commands.iterdir():
+        command.chmod(0o755)
+
+    done = subprocess.run(["bash", str(mobile / "scripts/typecheck.sh")], capture_output=True, text=True,
+                          env={**os.environ, "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+                               "OPENPROGRAM_IOS_BUILD": str(kept)})
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("2 files of the app compile")
+    assert sorted((tmp_path / "read").read_text().split()) == ["Added.swift", "App.swift", "Built.swift", "List.swift"]

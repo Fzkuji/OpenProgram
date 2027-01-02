@@ -764,7 +764,7 @@ test("useCompactControlsRow and useCompactEnvironmentRow defer expensive DOM-clo
   }
 });
 
-test("useChatAreaStick skips getComputedStyle, layout reads, and scrollTop writes on scroll & resize during railsMoving()/canvasPanesMoving() and snaps cleanly on settle", async () => {
+test("useChatAreaStick skips getComputedStyle & layout reads while keeping live bottom-pin during railsMoving()/canvasPanesMoving()/windowResizing() and snaps cleanly on settle", async () => {
   const token = Symbol("chat-stick-motion");
   let areaEl;
   let msgsEl;
@@ -825,17 +825,25 @@ test("useChatAreaStick skips getComputedStyle, layout reads, and scrollTop write
       areaEl.dispatchEvent(new window.Event("scroll"));
       setRect(areaEl, { width: 900 - i * 40, height: 600 });
       setRect(msgsEl, { width: 900 - i * 40, height: areaScrollHeight });
+      const writesBefore = scrollWrites;
       resizeObservers.trigger(areaEl);
       resizeObservers.trigger(msgsEl);
+      assert.equal(scrollWrites, writesBefore, "zero synchronous scrollTop writes inside ResizeObserver during railsMoving()");
+      await wait(0);
     }
     assert.equal(styleReads, 0, "useChatAreaStick performs zero getComputedStyle forced layouts during railsMoving()");
     assert.equal(layoutReads, 0, "useChatAreaStick performs zero clientHeight/scrollHeight/scrollTop layout reads inside ResizeObserver during railsMoving()");
-    assert.equal(scrollWrites, 0, "useChatAreaStick performs zero scrollTop writes during railsMoving()");
+    assert.equal(areaEl.style.overflowAnchor, "none", "bottom-pinned chat disables native overflow-anchor so live bottom-pin never fights top-line anchoring");
+    assert.equal(areaScrollTop, 1040, "bottom-pinned chat stays live glued at distFromBottom === 0 during railsMoving()");
+    assert.equal(scrollWrites, 6, "one clean post-RO scrollTop pin write per height-changing resize frame");
 
-    // Settling snaps the bottom-pinned view cleanly to the new latest (1640 - 600 = 1040).
+    // Settling coalesces onto the next animation frame (0 synchronous layout reads
+    // inside transitionend) and preserves the exact latest (1640 - 600 = 1040).
     setRailTransitioning(token, false);
     assert.equal(railsMoving(), false);
-    assert.equal(areaScrollTop, 1040, "bottom-pinned chat snaps cleanly to latest on rail settle");
+    assert.equal(layoutReads, 0, "useChatAreaStick performs zero synchronous clientHeight reads inside transitionend");
+    await view.act(async () => { await wait(25); });
+    assert.equal(areaScrollTop, 1040, "bottom-pinned chat stays cleanly at latest on rail settle");
 
     // Same zero-layout-read guarantee during canvasPanesMoving().
     layoutReads = 0;
@@ -848,7 +856,34 @@ test("useChatAreaStick skips getComputedStyle, layout reads, and scrollTop write
     assert.equal(layoutReads, 0, "zero layout reads during canvasPanesMoving()");
     assert.equal(scrollWrites, 0, "zero scrollTop writes during canvasPanesMoving()");
     setCanvasAnimating(false);
+    assert.equal(layoutReads, 0, "zero synchronous layout reads on canvas motion-end callback");
+    await view.act(async () => { await wait(25); });
     assert.equal(areaScrollTop, 1120, "bottom-pinned chat snaps cleanly to latest on canvas settle");
+
+    // Rapid stop -> restart -> stop before post-paint settle fires must preserve
+    // dirtyWhileMoving so the final settle still snaps even without a new RO event.
+    setRailTransitioning(token, true);
+    areaScrollHeight += 60;
+    setRect(areaEl, { width: 760, height: 600 });
+    resizeObservers.trigger(areaEl);
+    setRailTransitioning(token, false); // schedules post-paint settle
+    setRailTransitioning(token, true);  // cancels settle before it runs (no new RO event)
+    setRailTransitioning(token, false); // final settle must still run follow()
+    await view.act(async () => { await wait(25); });
+    assert.equal(areaScrollTop, 1180, "rapid stop -> restart -> stop preserves dirty flag and snaps on final settle");
+
+    // Same zero-layout-read guarantee during window resize (C1).
+    layoutReads = 0;
+    scrollWrites = 0;
+    window.dispatchEvent(new window.Event("resize"));
+    areaScrollHeight += 40;
+    areaEl.dispatchEvent(new window.Event("scroll"));
+    setRect(areaEl, { width: 680, height: 600 });
+    resizeObservers.trigger(areaEl);
+    assert.equal(layoutReads, 0, "zero layout reads during windowResizing()");
+    assert.equal(scrollWrites, 0, "zero scrollTop writes during windowResizing()");
+    await view.act(async () => { await wait(180); });
+    assert.equal(areaScrollTop, 1220, "bottom-pinned chat snaps cleanly to latest after window resize settles");
   } finally {
     setRailTransitioning(token, false);
     setCanvasAnimating(false);
@@ -858,15 +893,15 @@ test("useChatAreaStick skips getComputedStyle, layout reads, and scrollTop write
   }
 });
 
-test("center-tab-strip.tsx & message-rows.tsx wire railsMoving() gates cleanly without altering visual layout logic", () => {
+test("center-tab-strip.tsx & message-rows.tsx wire viewport/rail motion gates cleanly without altering visual layout logic", () => {
   const tabStripSrc = readFileSync(new URL("../../../components/center-tabs/strip/center-tab-strip.tsx", import.meta.url), "utf8");
   const msgRowsSrc = readFileSync(new URL("../../../components/chat/messages/list/rows/message-rows.tsx", import.meta.url), "utf8");
-  assert.match(tabStripSrc, /import \{ onRailMotionChange, railsMoving \} from "@\/lib\/tabs\/canvas\/rail-motion"/);
-  assert.match(tabStripSrc, /if \(railsMoving\(\)\)/);
+  assert.match(tabStripSrc, /import \{ onViewportMotionSettle, viewportMoving \} from "@\/lib\/tabs\/canvas\/rail-motion"/);
+  assert.match(tabStripSrc, /if \(viewportMoving\(\)\)/);
   assert.match(tabStripSrc, /availableWidthRef\.current = Math\.max\(0, availableWidthRef\.current \+ \(w - prevWidth\)\)/);
-  assert.match(msgRowsSrc, /import \{ onRailMotionChange, railsMoving \} from "@\/lib\/tabs\/canvas\/rail-motion"/);
+  assert.match(msgRowsSrc, /import \{ onViewportMotionChange, viewportMoving \} from "@\/lib\/tabs\/canvas\/rail-motion"/);
   assert.match(msgRowsSrc, /if \(moving\(\)\)/);
-  assert.match(msgRowsSrc, /onRailMotionChange\(onMotion\)/);
+  assert.match(msgRowsSrc, /onViewportMotionChange\(onMotion\)/);
 });
 
 test("useCompactEnvironmentRow & useCompactControlsRow read ResizeObserverEntry borderBoxSize without forcing row.clientWidth layouts", async () => {
@@ -1913,6 +1948,236 @@ test("MessageRail defers mount/switch sync post-paint, skips hidden panes and bo
   } finally {
     globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
     globalThis.cancelAnimationFrame = window.cancelAnimationFrame = origCancel;
+    window.HTMLElement.prototype.getBoundingClientRect = origRect;
+    await view.unmount();
+  }
+});
+
+test("useHistoryWindow defers startHistoryAutoload post-paint with 0 synchronous scrollTop/scrollHeight reads on chat switch", async () => {
+  const { useSessionHistory } = await import("../../../lib/chat/history/session-history.ts");
+  useSessionHistory.setState({
+    pages: {
+      "s-w3-a": { before: "cursor-a", after: null, head_id: "h1", generation: 1, loading: false, error: false },
+      "s-w3-b": { before: "cursor-b", after: null, head_id: "h2", generation: 1, loading: false, error: false },
+    },
+  });
+
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  const frames = new Map();
+  let nextId = 1;
+  globalThis.requestAnimationFrame = window.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = window.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+
+  let layoutReads = 0;
+  function Host({ sid }) {
+    const areaRef = useRef(null);
+    useHistoryWindow(sid, true, areaRef, sid);
+    return h(
+      "div",
+      { className: "center-pane-chat" },
+      h("div", {
+        id: "w3HistoryArea",
+        ref: (el) => {
+          areaRef.current = el;
+          if (el && !Object.getOwnPropertyDescriptor(el, "scrollHeight")) {
+            Object.defineProperties(el, {
+              scrollTop: { configurable: true, get: () => { layoutReads += 1; return 4000; } },
+              scrollHeight: { configurable: true, get: () => { layoutReads += 1; return 8000; } },
+              clientHeight: { configurable: true, get: () => { layoutReads += 1; return 600; } },
+            });
+          }
+        },
+      }),
+    );
+  }
+
+  const view = await render(h(Host, { sid: "s-w3-a" }));
+  try {
+    // 1. Mount & rapid chat switches perform 0 synchronous scrollTop/scrollHeight reads!
+    assert.equal(layoutReads, 0, "useHistoryWindow mount performs 0 synchronous scrollTop/scrollHeight reads");
+    await view.rerender(h(Host, { sid: "s-w3-b" }));
+    await view.rerender(h(Host, { sid: "s-w3-a" }));
+    assert.equal(layoutReads, 0, "rapid chat switches before paint cancel stale starts with 0 layout reads");
+
+    // 2. Flushing afterNextPaint attaches cleanly once layout is clean.
+    for (const cb of [...frames.values()]) cb(performance.now());
+    frames.clear();
+    await wait(15);
+    assert.ok(layoutReads > 0, "post-paint attach initializes history autoload cleanly");
+  } finally {
+    globalThis.requestAnimationFrame = window.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = window.cancelAnimationFrame = origCancel;
+    await view.unmount();
+  }
+});
+
+test("scrollbar suppresses DOM-swap and warm-reveal scroll-clamp forced layouts, shows immediately on wheel input, and shares one rect + cached track insets across uncapped scroll frames", async () => {
+  const outer = document.createElement("div");
+  const box = document.createElement("div");
+  outer.appendChild(box);
+  document.body.appendChild(outer);
+
+  let rectReads = 0;
+  let styleReads = 0;
+  Object.defineProperties(box, {
+    scrollHeight: { configurable: true, get: () => 2400 },
+    clientHeight: { configurable: true, get: () => 400 },
+    scrollWidth: { configurable: true, get: () => 800 },
+    clientWidth: { configurable: true, get: () => 400 },
+    scrollTop: { configurable: true, value: 0, writable: true },
+    scrollLeft: { configurable: true, value: 0, writable: true },
+  });
+  box.getBoundingClientRect = () => {
+    rectReads += 1;
+    return { top: 0, left: 0, right: 400, bottom: 400, width: 400, height: 400 };
+  };
+  outer.getBoundingClientRect = () => ({ top: 0, left: 0, right: 400, bottom: 400, width: 400, height: 400 });
+  const origGCS = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = window.getComputedStyle = (node) => {
+    if (node === outer) styleReads += 1;
+    return { borderTopRightRadius: "10px", borderBottomRightRadius: "10px", zIndex: "auto", position: "static", display: "block" };
+  };
+
+  const fireBoxResize = (width, height) => {
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(box)) {
+        obs.callback([{ target: box, contentRect: { width, height, left: 0, top: 0, right: width, bottom: height } }], obs);
+      }
+    }
+  };
+
+  const detach = attachOverlayScrollbar(box);
+  try {
+    // Wait past initial idle settlement so thumb is hidden.
+    await wait(160);
+    const thumb = document.querySelector(".overlay-thumb");
+    assert.equal(thumb.classList.contains("visible"), false);
+
+    // 1. DOM subtree swap (e.g. switching chat session) followed by synthetic scroll-clamp
+    //    keeps thumb quiet and defers layout reads past the immediate rAF frame.
+    rectReads = 0;
+    box.appendChild(document.createElement("div"));
+    await Promise.resolve(); // deliver MutationObserver microtask
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(25);
+    assert.equal(rectReads, 0, "mutation-induced scroll clamp performs 0 immediate rAF layout reads");
+    assert.equal(thumb.classList.contains("visible"), false, "synthetic clamp does not flash thumb");
+
+    // 2. Real user wheel input immediately overrides mutation suppression, shares 1 getBoundingClientRect
+    //    across both y & x axes, and caches ancestor track getComputedStyle across subsequent scroll frames.
+    rectReads = 0;
+    styleReads = 0;
+    box.dispatchEvent(new window.Event("wheel", { bubbles: true }));
+    box.scrollTop = 200;
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(25);
+    assert.equal(thumb.classList.contains("visible"), true, "user wheel scroll shows thumb immediately");
+    assert.equal(rectReads, 1, "both y and x axes share a single getBoundingClientRect() call per frame");
+    const initialStyleReads = styleReads;
+    assert.ok(initialStyleReads >= 1);
+
+    rectReads = 0;
+    styleReads = 0;
+    for (const y of [320, 440, 560]) {
+      box.scrollTop = y;
+      box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+      await wait(15);
+    }
+    assert.equal(styleReads, 0, "active uncapped scroll frames reuse cached track border-radius insets with 0 getComputedStyle reads");
+    assert.equal(rectReads, 3, "exactly 1 shared rect read per active scroll frame across both axes");
+
+    // 3. Warm tab reveal (hidden -> ResizeObserver visible) suppresses immediate reveal scroll-clamp.
+    outer.setAttribute("data-file-pane-hidden", "");
+    fireBoxResize(400, 400);
+    outer.removeAttribute("data-file-pane-hidden");
+    fireBoxResize(400, 400);
+    await wait(310); // expire prior userInputAt window
+    rectReads = 0;
+    // Hide and reveal again cleanly with fresh expired input window
+    outer.setAttribute("data-file-pane-hidden", "");
+    fireBoxResize(400, 400);
+    outer.removeAttribute("data-file-pane-hidden");
+    fireBoxResize(400, 400);
+    box.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+    await wait(25);
+    assert.equal(rectReads, 0, "warm-reveal synthetic scroll clamp stays quiet with 0 pre-paint layout reads");
+  } finally {
+    detach();
+    outer.remove();
+    if (origGCS) globalThis.getComputedStyle = window.getComputedStyle = origGCS;
+    else delete globalThis.getComputedStyle;
+  }
+});
+
+test("ListWindow.turned(true) during railsSizing() performs 0 synchronous useLayoutEffect getBoundingClientRect reads and settles cleanly on post-layout ResizeObserver", async () => {
+  const token = Symbol("list-window-turned-drag");
+  let scrollerEl;
+  let contentEl;
+  let rectReads = 0;
+  let measureCalls = 0;
+
+  function Host({ windowed }) {
+    const list = useListWindow(windowed);
+    const [runRef, shown] = useRun(
+      list,
+      "data-conv-row",
+      () => 10,
+      () => {
+        measureCalls += 1;
+        return () => ({ from: 0, to: 10 });
+      },
+      "flat",
+    );
+    return h(
+      "div",
+      { ref: (el) => { scrollerEl = el; }, className: "overflow-y-auto" },
+      h(
+        "div",
+        { ref: (el) => { contentEl = el; }, id: "convList" },
+        h(
+          "div",
+          { ref: list.scopeRef, className: "contents" },
+          h("div", { ref: runRef, "data-shown": `${shown.from}-${shown.to}` }),
+        ),
+      ),
+    );
+  }
+
+  const origRect = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    rectReads += 1;
+    if (this === scrollerEl) return { top: 0, bottom: 600, height: 600, left: 0, right: 280, width: 280 };
+    return origRect.call(this);
+  };
+
+  // Start wide (windowed: false)
+  const view = await render(h(Host, { windowed: false }));
+  try {
+    // Crossing wide -> narrow while actively dragging (railsSizing() === true):
+    // turned(true) must NOT force synchronous getBoundingClientRect() inside useLayoutEffect!
+    setRailSizing(token, true);
+    rectReads = 0;
+    measureCalls = 0;
+    await view.rerender(h(Host, { windowed: true }));
+    assert.equal(rectReads, 0, "ListWindow.turned(true) during railsSizing() performs 0 synchronous getBoundingClientRect reads in useLayoutEffect");
+    assert.equal(measureCalls, 0, "defers run measurement until post-layout ResizeObserver");
+
+    // Post-layout ResizeObserver fires on clean geometry -> settles immediately before paint!
+    for (const obs of resizeObservers.instances) {
+      if (obs.targets.has(scrollerEl)) {
+        obs.callback([{ target: scrollerEl, contentRect: { width: 280, height: 600, left: 0, top: 0, right: 280, bottom: 600 } }], obs);
+      }
+    }
+    assert.ok(measureCalls > 0, "post-layout ResizeObserver flushes deferred turned(true) settle before paint");
+  } finally {
+    setRailSizing(token, false);
     window.HTMLElement.prototype.getBoundingClientRect = origRect;
     await view.unmount();
   }

@@ -1002,6 +1002,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           }))} ${styles.actionBtn} ${showStop ? "" : styles.sendBtn}`}
           onClick={showStop ? stop : onSendButtonClick}
           data-composer-send=""
+          data-composer-send-btn={showStop ? undefined : ""}
           data-empty={!showStop && sendDisabled ? "" : undefined}
           disabled={isCancelling || (!showStop && sendDisabled)}
           data-fn-missing={

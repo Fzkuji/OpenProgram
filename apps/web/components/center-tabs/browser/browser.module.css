@@ -13,26 +13,26 @@
 }
 
 @container (min-width: 560px) {
-  .webChrome:has(> .bookmarkBar) {
+  .webChrome.hasBookmarks {
     --web-chrome-row: 30px;
     --web-chrome-gap: 4px;
     gap: var(--web-chrome-gap);
     padding: var(--web-chrome-gap) 0;
     border-bottom: 1px solid var(--border);
   }
-  .webChrome:has(> .bookmarkBar) .webToolbar,
-  .webChrome:has(> .bookmarkBar) .bookmarkBar {
+  .webChrome.hasBookmarks .webToolbar,
+  .webChrome.hasBookmarks .bookmarkBar {
     height: var(--web-chrome-row);
     padding: 0 10px;
     border-bottom: none;
   }
-  .webChrome:has(> .bookmarkBar) .webAddressBox,
-  .webChrome:has(> .bookmarkBar) .webToolbarBtn,
-  .webChrome:has(> .bookmarkBar) .bookmarkBarMoreSlot {
+  .webChrome.hasBookmarks .webAddressBox,
+  .webChrome.hasBookmarks .webToolbarBtn,
+  .webChrome.hasBookmarks .bookmarkBarMoreSlot {
     height: var(--ui-button-h-sm);
   }
-  .webChrome:has(> .bookmarkBar) .webToolbarBtn,
-  .webChrome:has(> .bookmarkBar) .bookmarkBarMoreSlot {
+  .webChrome.hasBookmarks .webToolbarBtn,
+  .webChrome.hasBookmarks .bookmarkBarMoreSlot {
     width: var(--ui-button-h-sm);
     flex-basis: var(--ui-button-h-sm);
   }

@@ -18,6 +18,7 @@ from openprogram.interfaces.server.routes.openai_compatible import (
     _actor_workspace_id,
     _authorize_v1,
 )
+from openprogram.models.usage.context import usage_scope
 from openprogram.state.api_batches import get_batch_job_store
 from openprogram.state.api_files import MAX_API_FILE_BYTES, get_api_file_store
 
@@ -101,7 +102,6 @@ def _make_default_batch_executor(authority: dict[str, Any] | None):
             body = {**body, "input": clean_inp}
             from openprogram.models.gateway import media
             from openprogram.models.gateway.conversion import GatewayError
-            from openprogram.models.usage.context import usage_scope
 
             principal = eff_auth.get("principal_id") if isinstance(eff_auth.get("principal_id"), str) else None
             tenant = eff_auth.get("tenant_id") if isinstance(eff_auth.get("tenant_id"), str) else None

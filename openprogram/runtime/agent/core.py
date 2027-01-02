@@ -8,6 +8,8 @@ from functools import partial, wraps
 from contextlib import contextmanager
 from typing import Any
 
+from openprogram.runtime.agent.invoke import agent_async, allm, llm
+from openprogram.runtime.agent.scopes.call import managed_function
 from openprogram.runtime.context import Context
 
 _UNSET = object()
@@ -176,8 +178,6 @@ class Agent:
         run what it picked, see ``agent(prompt, choices=...)`` (the model may
         work first) and ``openprogram.runtime.agent.decision.make``.
         """
-        from openprogram.runtime.agent.invoke import llm
-        from openprogram.runtime.agent.scopes.call import managed_function
         from openprogram.runtime.agent.scopes.site import bind_site
         menu = _choice_menu(options)
         site = self._role_site(sys._getframe(1), context)
@@ -198,8 +198,6 @@ class Agent:
                       model: str | None = None, effort: str | None = None,
                       timeout_s: float | None = None) -> str:
         """The awaitable ``choose``: the same options and result."""
-        from openprogram.runtime.agent.invoke import allm
-        from openprogram.runtime.agent.scopes.call import managed_function
         from openprogram.runtime.agent.scopes.site import bind_site
         menu = _choice_menu(options)
         site = self._role_site(sys._getframe(1), context)
@@ -240,7 +238,6 @@ class Agent:
 
     async def arun(self, prompt: str | list[dict], **overrides) -> Any:
         """Run one asynchronous agent call with explicit option overrides."""
-        from openprogram.runtime.agent.invoke import agent_async
         from openprogram.runtime.agent.scopes.agent import prepared_agent_call
         from openprogram.runtime.agent.scopes.site import bind_site
         context = overrides.pop("context", _UNSET)

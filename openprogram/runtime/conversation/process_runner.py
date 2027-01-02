@@ -419,6 +419,7 @@ def _child_entry(
     function_policy: Optional[str] = None,
     detached: bool = False,
     call_identity: Optional[dict] = None,
+    branch_id: Optional[str] = None,
 ) -> None:
     # A new interpreter: the tool's own commands start here.
     from openprogram.host._platform import process_launcher
@@ -626,6 +627,7 @@ def _child_entry(
         from openprogram.runtime.permissions.modes import global_default_permission
         req = TurnRequest(
             session_id=session_id,
+            branch_id=branch_id,
             user_text="",
             agent_id="main",
             source="web",
@@ -1050,6 +1052,7 @@ def run_agent_method_in_subprocess(
     permission_mode_snapshot: Optional[str] = None,
     detached: bool = False,
     call_identity: Optional[dict] = None,
+    branch_id: Optional[str] = None,
 ) -> dict:
     """Run a single Agent method tool in a spawned subprocess.
 
@@ -1070,6 +1073,9 @@ def run_agent_method_in_subprocess(
     ``call_identity`` (``tool_calls.identity.for_another_process``) says which
     call of a model this is, for the record the child writes of it; None when
     no model made it.
+
+    ``branch_id`` is the branch of the turn that made the call, whose settings
+    the sub-agents and conversations the tool starts take.
 
     ``timeout_seconds`` is the hard limit. ``budget_seconds`` is the budget
     the tool itself was given (see :func:`agentic_subprocess_limits`); it
@@ -1124,7 +1130,7 @@ def run_agent_method_in_subprocess(
          provider, model, eid, attempt_id, generation, model_setup_error,
          original_owner_input, permission_mode_snapshot,
          _link_registration_modules(), function_place, function_policy, detached,
-         call_identity),
+         call_identity, branch_id),
     )
     if given is None:
         shutil.rmtree(result_dir, ignore_errors=True)

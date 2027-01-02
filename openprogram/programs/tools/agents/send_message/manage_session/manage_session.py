@@ -500,7 +500,7 @@ def _action_create(
 
     cur = current_session_id()
     parent_row = (_lookup_session_meta(db, cur) or {}) if cur else {}
-    extra: dict[str, Any] = {}
+    extra: dict[str, Any] = {"spawned_from_session": cur} if cur else {}
     inherited_project_id: str | None = None
     if resolved_workdir is not None:
         extra["work_dir"] = resolved_workdir

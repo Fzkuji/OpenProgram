@@ -22,6 +22,7 @@ import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useToolPreparing } from "@/lib/chat/tool-preparing";
 import { useJobDoing } from "@/lib/chat/transcript/job-doing";
+import { isAgentQueued } from "@/lib/chat/transcript/model/row-status";
 import { subAgentChatKey } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { useNow } from "@/lib/clock/use-now";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
@@ -35,7 +36,6 @@ import { cn } from "@/lib/utils";
 
 import {
   collectActiveSubAgents,
-  isQueued,
   subAgentFleetStatusText,
   type ActiveSubAgent,
 } from "./subagent-fleet-model";
@@ -52,7 +52,7 @@ function FleetAgentRow({
 }) {
   const { text } = useTranslation();
   const cancelling = agent.status === "cancelling";
-  const running = !cancelling && !isQueued(agent);
+  const running = !cancelling && !isAgentQueued(agent.status);
   const chatKey = agent.targetSessionId ? subAgentChatKey(agent.targetSessionId, agent.key) : "";
   const replyId = useSessionStore((state) =>
     running && chatKey ? state.messageOrder[chatKey]?.at(-1) : undefined,
@@ -149,7 +149,7 @@ export function SubAgentFleetStrip({ sessionId }: { sessionId: string | null }) 
   // Completely invisible (0 DOM height) whenever no sub-agents are running.
   if (!sessionId || agents.length === 0) return null;
 
-  const queued = agents.filter(isQueued).length;
+  const queued = agents.filter((agent) => isAgentQueued(agent.status)).length;
   const active = agents.length - queued;
   const countLabel = [
     active ? text(`${active} active sub-agent${active === 1 ? "" : "s"}`, `${active} 个运行中的子 Agent`) : "",

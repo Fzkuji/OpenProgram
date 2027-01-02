@@ -1,7 +1,7 @@
 /* The second-level Activity page: one track, every line a left cell and a
-   right cell. Rows are level 1's row; the geometry variables --V --L --R
-   --track --P are written on .root by a ResizeObserver, so widening the
-   sidebar never re-renders. */
+   right cell. Rows are level 1's row; .sc establishes an inline-size container
+   so .track computes --V --L --R --track --P in pure CSS (0 per-pixel JS writes
+   while dragging the sidebar; data-both flips only at the 528px threshold). */
 .root { flex: 1; display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; padding: 0 8px; font-family: var(--font-sans); font-size: var(--fs-base); line-height: 20px; font-weight: 400; color: var(--text-secondary); }
 .fade { animation: fade .16s linear; }
 .opened > * { animation: fade .16s linear; }
@@ -23,21 +23,28 @@
 .named .bk svg { width: 16px; height: 16px; }
 .bkName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-bright); }
 
-.sc { flex: 1; min-height: 0; overflow: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding-bottom: 12px; }
+.sc { flex: 1; min-height: 0; overflow: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding-bottom: 12px; container-type: inline-size; contain: layout style; }
 .sc::-webkit-scrollbar { display: none; }
+.track { --V: 100cqi; --L: 100cqi; --R: 100cqi; --track: calc(200cqi + 16px); --P: calc(100cqi - 88px); width: var(--track); }
+.root[data-timeline="0"] .track { --L: 100cqi; --R: 0px; --track: 100cqi; --P: 0px; }
+.root[data-timeline="1"][data-both="1"] .track { --L: 256px; --R: min(416px, calc(100cqi - 272px)); --track: calc(272px + min(416px, calc(100cqi - 272px))); --P: calc(min(416px, calc(100cqi - 272px)) - 88px); }
 .snap { scroll-snap-align: start; }
 
 /* One line: .ln, laid out in activity-page-row.tsx. */
-.lc { width: var(--L); flex: none; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-start; gap: 10px; height: auto; min-height: 30px; padding: 7px 8px; border: 0; border-radius: var(--ui-list-radius); background: transparent; box-shadow: none; font: inherit; font-weight: 400; line-height: 1.4; color: inherit; text-align: left; white-space: normal; scroll-margin-top: 44px; transition: box-shadow .16s, background-color .16s; }
+.lc { position: relative; width: var(--L); flex: none; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-start; gap: 10px; height: auto; min-height: 30px; padding: 7px 8px; border: 0; border-radius: var(--ui-list-radius); background: transparent; box-shadow: none; font: inherit; font-weight: 400; line-height: 1.4; color: inherit; text-align: left; white-space: normal; scroll-margin-top: 44px; transition: background-color .16s; }
 .lc:hover { background: transparent; color: inherit; }
 .lc:disabled { opacity: 1; }
-.rc { position: relative; width: var(--R); flex: none; box-sizing: border-box; padding: 0 8px; border-radius: var(--ui-list-radius); display: flex; align-items: stretch; transition: box-shadow .16s, background-color .16s; }
+.rc { position: relative; width: var(--R); flex: none; box-sizing: border-box; padding: 0 8px; border-radius: var(--ui-list-radius); display: flex; align-items: stretch; transition: background-color .16s; }
 .ln[data-act] { cursor: pointer; }
 .ln[data-act] .lc:active { transform: translateY(1px); }
+.lc::after, .rc::after, .root[data-both="1"] .ln::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--composer-shadow-focus); opacity: 0; pointer-events: none; transition: opacity .16s; }
 .root:not([data-both="1"]) .ln[data-act]:hover .lc,
 .root:not([data-both="1"]) .ln[data-act]:not(.nor):hover .rc,
-.root[data-both="1"] .ln[data-act]:hover { background: var(--row-raised-bg); box-shadow: var(--composer-shadow-focus); }
-.root[data-both="1"] .ln { border-radius: var(--ui-list-radius); transition: box-shadow .16s, background-color .16s; }
+.root[data-both="1"] .ln[data-act]:hover { background: var(--row-raised-bg); }
+.root:not([data-both="1"]) .ln[data-act]:hover .lc::after,
+.root:not([data-both="1"]) .ln[data-act]:not(.nor):hover .rc::after,
+.root[data-both="1"] .ln[data-act]:hover::after { opacity: 1; }
+.root[data-both="1"] .ln { position: relative; border-radius: var(--ui-list-radius); transition: background-color .16s; }
 
 /* A page with no time axis has only the left half. */
 .root[data-timeline="0"] .gp, .root[data-timeline="0"] .rc { display: none; }
@@ -60,7 +67,7 @@
 
 /* The right cell: time, then the plot. */
 .tm { width: 64px; flex: none; margin-right: 8px; font-size: var(--fs-sm); line-height: 18.2px; align-self: center; color: var(--text-secondary); }
-.plot { position: relative; flex: none; width: calc(var(--P) + 1px); margin-right: -1px; min-height: 18px; background-image: repeating-linear-gradient(to right, color-mix(in srgb, var(--text-primary) 6%, transparent) 0 1px, transparent 1px var(--g, 100%)); }
+.plot { --g: calc(var(--P) / var(--axis-divisions, 1)); position: relative; flex: none; width: calc(var(--P) + 1px); margin-right: -1px; min-height: 18px; background-image: repeating-linear-gradient(to right, color-mix(in srgb, var(--text-primary) 6%, transparent) 0 1px, transparent 1px var(--g, 100%)); }
 .gbar, .tick { position: absolute; top: 50%; margin-right: 1px; transform: translateY(-50%); background: var(--text-muted); }
 .gbar { height: 6px; border-radius: var(--radius-full); min-width: 3px; }
 .gbar[data-flat] { border-radius: var(--radius-full) 0 0 var(--radius-full); }

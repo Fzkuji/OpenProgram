@@ -14,6 +14,7 @@
 </table>
 <p>The next message can start while a writer waits for a model. Jobs run in order for each session. If the queue fills or the Worker restarts, the idle watcher can recover pending messages from the session store.</p>
 <p>The default batch target is <code translate="no">memory.writer.trigger_tokens</code> (8,000, 16,000 default, or 32,000), or 32,000 tokens when draining a compacted backlog. In <code translate="no">auto</code> and <code translate="no">tokens</code> modes, a check can also process a shorter non-trivial batch whose newest message has been idle for <code translate="no">memory.writer.idle_minutes</code> (default 20).</p>
+<p>In <code translate="no">auto</code>, a turn before <code translate="no">memory.writer.trigger_turns</code> reads the branch backwards from its end to the last written message, and stops once the tokens suffice; only then does it take the write path.</p>
 <p class="note">The writer reads eligible user messages and assistant replies through <code translate="no">get_branch</code>. It skips empty messages, tool calls and results, and automated turns, including reminders with owner permissions. Imported messages require <code translate="no">memory.writer.imported_sessions</code>, off by default.</p>
 
 <h2 id="steps">Five write steps</h2>

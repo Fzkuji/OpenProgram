@@ -15,6 +15,11 @@ export function randomGlyph(): string {
   return CODE_RAIN_GLYPHS[Math.floor(Math.random() * CODE_RAIN_GLYPHS.length)];
 }
 
+/** Frame-rate-independent per-frame chance matching `p60` at 60 Hz. */
+export function swapChance(p60: number, dt: number): number {
+  return 1 - (1 - p60) ** (dt * 60);
+}
+
 export type CodeRainPalette = { dark: boolean; tail: string; head: string };
 
 /** The resolved light/dark mode the theme bootstrap writes on <html>.

@@ -115,7 +115,7 @@ class SendResult:
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">文件</th><td>每个（渠道、账号）一个 <code translate="no">access.json</code>：按稳定平台用户 id 的 <code translate="no">allowlist</code>，最多三个 <code translate="no">pending</code>。准入始终是配对；旧的 <code translate="no">policy: "open"</code> 被忽略。</td></tr>
-<tr><th scope="row">配对码</th><td>8 位大写字符，不含 <code translate="no">0O1I</code>，有效 1 小时。这一小时内不再提示同一发送者；超额请求静默忽略。</td></tr>
+<tr><th scope="row">配对码</th><td>8 位大写字符，不含 <code translate="no">0O1I</code>，有效 1 小时。这一小时内不再提示同一发送者；超额请求静默忽略。每个新请求由 <code translate="no">interface_link.tell_owner</code> 通知所有者，不含配对码。</td></tr>
 <tr><th scope="row">门禁</th><td>在路由前运行；未配对发送者到不了 <code translate="no">dispatch_inbound</code>。</td></tr>
 <tr><th scope="row">修改</th><td><code translate="no">approve</code>、<code translate="no">approve_user</code>、<code translate="no">revoke</code> 只能在本地 CLI 和回环 Web UI 中使用。入站路径只读取和生成配对码，渠道消息无法批准任何人。</td></tr>
 </tbody>

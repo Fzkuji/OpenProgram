@@ -13,7 +13,7 @@ import re
 import shutil
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +145,10 @@ def install(
         return {"success": False, "log": (
             "pip packages are Python code, and plugins carry no code. Package it as an "
             "application (application.json) and run `openprogram programs install <dir>`.")}
+    from . import trust
+    if problem := trust.problem():
+        # Before a file is touched: an update that could not be recorded would be taken back with the plugin.
+        return {"success": False, "log": said(problem)}
     if source == "npm":
         return _install_npm(spec)
     if source == "git":
@@ -179,7 +183,7 @@ def _install_npm(spec: str) -> dict[str, Any]:
                 found = check_and_pin(mf.name if mf is not None else name, pkg_dir, "npm")
             except Exception as exc:
                 _run_npm("uninstall", package=name)
-                return {"success": False, "log": f"{log}\npin failed: {exc}"}
+                return {"success": False, "log": f"{log}\npin failed: {said(exc)}"}
             log = "\n".join(filter(None, (log, found)))
     return {"success": ok, "log": log}
 
@@ -241,7 +245,7 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
             found = check_and_pin(mf.name if mf is not None else name, dest, "git")
         except Exception as exc:
             return {"success": False,
-                    "log": "\n".join(filter(None, (log, f"pin failed: {exc}", _remove(dest))))}
+                    "log": "\n".join(filter(None, (log, f"pin failed: {said(exc)}", _remove(dest))))}
         log = "\n".join(filter(None, (log, found)))
     return {"success": ok, "log": log}
 
@@ -281,7 +285,7 @@ def _install_path(abs_path: str) -> dict[str, Any]:
             get_extension_supply_chain_store().record_pin("plugin", mf.name, digest, source="link")
             return None
         except Exception as exc:
-            return str(exc)
+            return said(exc)
 
     if is_directory_link(link) and link.resolve() == target:
         pin_err = _record_link_pin()
@@ -296,7 +300,7 @@ def _install_path(abs_path: str) -> dict[str, Any]:
         return {"success": False, "log": f"cannot link {link} to {target}: {exc}"}
     # The owner pointed at this directory: trust it unless they ruled otherwise.
     from . import trust
-    if mf.name not in trust._load():
+    if mf.name not in trust.known():
         trust.set_trust(mf.name, "community")
     pin_err = _record_link_pin()
     if pin_err is not None:
@@ -321,12 +325,21 @@ def uninstall(name: str) -> dict[str, Any]:
     paths.sanitize_name(name)
     result = _uninstall_files(name)
     if result["success"]:
-        get_extension_supply_chain_store().remove_pin("plugin", name)
-        trust.forget(name)
-        kept = [problem for problem in (_delete_settings(name), _set_data_aside(name)) if problem]
+        kept = [_drop(lambda: get_extension_supply_chain_store().remove_pin("plugin", name), "pin"),
+                _drop(lambda: trust.forget(name), "trust level"), _delete_settings(name), _set_data_aside(name)]
+        kept = [problem for problem in kept if problem]
         if kept:
             return {"success": False, "log": "\n".join(filter(None, (result["log"], *kept)))}
     return result
+
+
+def _drop(forget: Callable[[], object], what: str) -> str:
+    """Why the ``what`` of a removed plugin is still recorded, ``""`` when it is not."""
+    try:
+        forget()
+    except OSError as exc:
+        return f"The plugin is removed. Its {what} is not: {said(exc)}"
+    return ""
 
 
 def _delete_settings(name: str) -> str:

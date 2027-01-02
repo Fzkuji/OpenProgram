@@ -54,8 +54,6 @@ from openprogram.state.files.text_encoding import read_text, text_or_none, text_
 
 _log = logging.getLogger(__name__)
 
-SOURCES = ("builtin", "remote-cache", "plugin", "user", "project")
-
 # Discovery listings quote at most this much of a description. Long
 # SKILL.md descriptions run to several hundred words; the listing only
 # has to be enough for the model to decide whether to load the skill.

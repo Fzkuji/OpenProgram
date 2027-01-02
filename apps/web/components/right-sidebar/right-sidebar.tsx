@@ -63,6 +63,7 @@ import {
   VIEW_CONTEXT,
   VIEW_DETAIL,
 } from "./detail-panel";
+import { SidebarNotice } from "./sidebar-notice";
 
 // View IDs that round-trip through the `data-view` attribute — e.g.
 // "detail" picks `<div data-view="detail">`.
@@ -73,6 +74,7 @@ const VIEW_RESOURCES = "resources";
 
 // Mirrors the left sidebar's narrow-viewport overlay breakpoint (layout.css).
 const NARROW_QUERY = "(max-width: 900px)";
+const FLIP_X_STYLE = { transform: "scaleX(-1)" } as const;
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches === true;
@@ -167,7 +169,7 @@ export const RightSidebar = memo(function RightSidebar() {
   // Keyboard toggle parity with left sidebar: Cmd+Alt+B (macOS) / Ctrl+Alt+B.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.shiftKey || !event.altKey) return;
+      if (event.defaultPrevented || event.repeat || event.shiftKey || !event.altKey) return;
       const mod = isMac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
       if (!mod || event.code !== "KeyB") return;
       event.preventDefault();
@@ -370,19 +372,19 @@ export const RightSidebar = memo(function RightSidebar() {
               ref={toggleIconRef}
               size={20}
               className="rail-toggle-close"
-              style={{ transform: "scaleX(-1)" }}
+              style={FLIP_X_STYLE}
             />
             <PanelLeftOpenIcon
               ref={toggleOpenIconRef}
               size={20}
               className="rail-toggle-open"
-              style={{ transform: "scaleX(-1)" }}
+              style={FLIP_X_STYLE}
             />
           </span>
         </button>
       </div>
 
-      <div className="flex flex-col gap-px shrink-0 px-[8px] pt-[8px]">
+      <div className="flex flex-col gap-px shrink-0 px-[8px] pt-[8px] isolate">
         {/* Detail / Context 不进图标轨：图标轨是并列的顶层入口，而这两个
             是 DAG 节点的从属面板。选中 DAG 节点时它们自己弹出，彼此之间
             靠 <SessionViewSwitch /> 切换。 */}
@@ -402,7 +404,7 @@ export const RightSidebar = memo(function RightSidebar() {
           aria-label={text("Project files", "项目文件")}
           data-rail-tip={text("Files", "文件")}
         >
-          {view === VIEW_FILES ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
+          {view === VIEW_FILES ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-selected" /> : null}
           <span className={sidebarNavIconClass}>
             <FolderOpenIcon ref={filesIconRef} size={20} />
           </span>
@@ -424,7 +426,7 @@ export const RightSidebar = memo(function RightSidebar() {
           aria-label={text("Session overview", "对话概览")}
           data-rail-tip={text("Overview", "概览")}
         >
-          {view === VIEW_OVERVIEW ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
+          {view === VIEW_OVERVIEW ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-selected" /> : null}
           <span className={sidebarNavIconClass}>
             <CompassIcon ref={overviewIconRef} size={20} />
           </span>
@@ -447,7 +449,7 @@ export const RightSidebar = memo(function RightSidebar() {
           aria-label={text("Agents and programs in this conversation", "当前对话的 Agent 和程序")}
           data-rail-tip={text("Activity", "运行记录")}
         >
-          {view === VIEW_RUNNING ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
+          {view === VIEW_RUNNING ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-selected" /> : null}
           <span className={sidebarNavIconClass}>
             <ActivityIcon ref={runningIconRef} size={20} />
           </span>
@@ -472,7 +474,7 @@ export const RightSidebar = memo(function RightSidebar() {
           aria-expanded={open && view === VIEW_RESOURCES}
           aria-controls="sessionResourcesPanel"
           data-rail-tip={text("Resources", "资源")}>
-          {view === VIEW_RESOURCES ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
+          {view === VIEW_RESOURCES ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-selected" /> : null}
           <span className={sidebarNavIconClass}><BoxIcon ref={resourcesIconRef} size={20} /></span>
           <span className={sidebarNavLabelClass}>{text("Resources", "资源")}</span>
         </div>
@@ -487,17 +489,13 @@ export const RightSidebar = memo(function RightSidebar() {
         {/* Files view — the default: a plain project file tree. */}
         <div className="right-view" data-view={VIEW_FILES} style={resolvingFrom ? { contentVisibility: "hidden" } : undefined}>
           {treeProjectId && !filesReadable ? (
-            <div
-              style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}
-            >
+            <SidebarNotice>
               {text("This project's files live on its remote machine.", "该项目的文件夹位于远程机器上。")}
-            </div>
+            </SidebarNotice>
           ) : !treeProjectId && !resolvingFrom ? (
-            <div
-              style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}
-            >
+            <SidebarNotice>
               {text("Bind a project to browse files", "绑定项目后可浏览文件")}
-            </div>
+            </SidebarNotice>
           ) : null}
           {mountedTreeProjectId ? (
             <div className="right-file-tree-host" data-hidden={treeHostHidden ? "" : undefined} aria-hidden={treeHostHidden ? true : undefined}>
@@ -522,11 +520,11 @@ export const RightSidebar = memo(function RightSidebar() {
             HTML used; the AppShell's /chat-route reset re-applies it. */}
         <div id="detailPanel" className="right-view" data-view={VIEW_DETAIL}>
           <SessionViewSwitch current={VIEW_DETAIL} />
-          <DetailPanel />
+          <DetailPanel active={open && visible && view === VIEW_DETAIL} />
         </div>
         <div id="commitsPanel" className="right-view" data-view={VIEW_CONTEXT}>
           <SessionViewSwitch current={VIEW_CONTEXT} />
-          <ContextCommitTimeline />
+          <ContextCommitTimeline active={open && visible && view === VIEW_CONTEXT} />
         </div>
       </div>
       </div>

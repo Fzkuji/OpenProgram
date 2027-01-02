@@ -110,6 +110,23 @@ test("/trust shows what holds and changes it, also with nothing waiting", async 
   } finally { await view.unmount(); }
 });
 
+test("without a review of new folders the hooks of the project are still answered for", async () => {
+  api.shown = review({ folder: "/hooks", by: "setting", pending: [file(".openprogram/hooks.json", { kind: "settings" })] });
+  const view = await open(h(FolderNotice));
+  try {
+    await press(view, "Review Files");
+    await press(view, "Use These Files");
+    assert.deepEqual(api.posts.at(-1).files, { ".openprogram/hooks.json": "sha-.openprogram/hooks.json" });
+  } finally { await view.unmount(); }
+  for (const [over, said] of [[{ pending: [file(".openprogram/hooks.json")] }, /hooks, which wait for your review/],
+    [{ agreed: [".openprogram/hooks.json"] }, /hooks as you agreed/], [{ state: "off", declined: [".openprogram/hooks.json"] }, /hooks, as you chose/],
+    [{ state: "all" }, /the files of every folder are used\./]]) {
+    api.shown = review({ by: "setting", ...over });
+    const row = await open(h(FolderTrustRow, { target: { project_id: "p" } }));
+    try { assert.match(row.container.textContent, said); } finally { await row.unmount(); }
+  }
+});
+
 test("the project's page says what holds, and nothing for a folder without such files", async () => {
   api.shown = review({ pending: [file("AGENTS.md")] });
   const view = await open(h(FolderTrustRow, { target: { project_id: "p" } }));

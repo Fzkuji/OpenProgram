@@ -461,7 +461,6 @@ test('open-only parts fade by opacity alone, with no display switch', () => {
   const collapsed = declarations('.rail-shell.collapsed :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text)');
   assert.deepEqual(Object.fromEntries(collapsed), { opacity: '0' });
   assert.deepEqual(Object.fromEntries(declarations('.sidebar.collapsed .user-menu-footer-info')), { opacity: '0' });
-  assert.deepEqual(Object.fromEntries(declarations('.sidebar.collapsed .user-menu-footer-chevron')), { opacity: '0' });
   // Laid out at the open width in both states, against the edge that stays put.
   assert.equal(declarations('.rail-shell').get('--rail-open-card-w'), 'calc(var(--rail-open-w) - 4 * var(--spacing))');
   assert.equal(declarations('.rail-shell').get('--rail-row-pad-l'), 'calc((var(--rail-collapsed-card-w) - 2 * var(--rail-card-pad) - 2px - 16px) / 2)');
@@ -509,7 +508,7 @@ test('a stored closed sidebar paints collapsed in the first frame, with nothing 
   const shell = declarations('html[data-sidebar-closed] #sidebar');
   assert.equal(shell.get('width'), 'var(--rail-collapsed-w) !important');
   assert.equal(shell.get('transition'), 'none !important');
-  const parts = declarations('html[data-sidebar-closed] #sidebar :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info, .user-menu-footer-chevron)');
+  const parts = declarations('html[data-sidebar-closed] #sidebar :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info)');
   assert.deepEqual(Object.fromEntries(parts), { opacity: '0', transition: 'none' });
   // Out of reach before hydration, as `data-rail-hidden` keeps it after.
   assert.deepEqual(Object.fromEntries(declarations('html[data-sidebar-closed] #sidebar .rail-open-only')), { 'content-visibility': 'hidden' });
@@ -525,7 +524,7 @@ test('a stored closed sidebar paints collapsed in the first frame, with nothing 
 test('the narrow layout fades the drawer shadow and returns a rail to the flow only once a close has settled', () => {
   const css = readFileSync(new URL('../../../app/styles/base/layout.css', import.meta.url), 'utf8');
   assert.match(css, /\.sidebar > \[data-slot="sidebar-inner"\] \{\s*transition: box-shadow var\(--rail-move-duration\) var\(--rail-move-easing\);/);
-  assert.match(css, /\.app:has\(> \.center-col\[data-split\]\) \.sidebar\[data-rail-closed\] \{\s*position: relative;/);
+  assert.match(css, /\.app\[data-split\] \.sidebar\[data-rail-closed\] \{\s*position: relative;/);
 });
 
 /** The last compound of a selector: what follows its last combinator

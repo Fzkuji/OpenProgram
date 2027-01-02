@@ -121,7 +121,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
     ),
     "interface": (
         "application_windows", "changes_since", "client_language", "framework_interface_register",
-        "framework_interface_result",
+        "framework_interface_result", "office_live_register", "office_live_result",
     ),
     "embedded_window": (
         "embedded_window_attach", "embedded_window_detach", "embedded_window_input",

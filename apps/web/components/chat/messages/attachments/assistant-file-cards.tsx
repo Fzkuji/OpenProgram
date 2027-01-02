@@ -88,7 +88,7 @@ function FileCard({ file, kind, meta, sessionId, project, open }: { file: FileOu
   const actions = <span className={`${styles.actions} flex shrink-0 items-center gap-[6px]`}>
     {openable ? <Button type="button" variant="elevated" size="xs" onClick={open}><ArrowUpRight aria-hidden />{text("Open", "打开")}</Button> : download}
     {here && canRevealFiles()
-      ? <Button type="button" variant="elevated" size="xs" title={revealLabel(text)} onClick={() => void reveal()}><Folder aria-hidden /><span className={styles.words}>{revealLabel(text)}</span></Button>
+      ? <Button type="button" variant="elevated" size="xs" data-tip={revealLabel(text)} onClick={() => void reveal()}><Folder aria-hidden /><span className={styles.words}>{revealLabel(text)}</span></Button>
       : openable && download}
   </span>;
   // A preview stays clean: the name is one quiet line under the card and

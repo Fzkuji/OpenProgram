@@ -9,7 +9,7 @@ EXPECTED_SOURCES = {
     "files": {
         # changing is no tool: the tools that change files go through it.
         "apply_patch", "bash", "changing", "edit", "glob", "grep", "list",
-        "read", "terminal_use", "translate_document", "worktree", "write", "write_stdin",
+        "office_live", "read", "terminal_use", "translate_document", "worktree", "write", "write_stdin",
     },
     "web": {
         "dependency_docs", "image_analyze", "image_generate", "project_preview",

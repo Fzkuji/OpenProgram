@@ -50,17 +50,32 @@
 }
 /* The window overview turns the centre card into open page, like the
    desktop in Mission Control: no card edge or shadow around the cards.
-   It stays open page while a merge's canvas grows out of its card. */
-.app .center-col:is([data-canvas-overview-open], [data-canvas-landing]) {
+   It stays open page while a merge's canvas grows out of its card, and
+   while a 2-pane split dissolves to a lone pane so the 8px card gap and
+   card shadows remain intact without changing `.center-col`'s margin box. */
+.app .center-col:is([data-canvas-overview-open], [data-canvas-landing], [data-canvas-leaving-split]) {
   background: var(--bg-secondary);
   box-shadow: none;
 }
-.app .center-col:is([data-split], [data-canvas-overview-open], [data-canvas-landing])::after {
+.app .center-col:is([data-split], [data-canvas-overview-open], [data-canvas-landing], [data-canvas-leaving-split])::after {
   content: none;
 }
-.app .center-col[data-split] .center-canvas-content {
+.app .center-col:is([data-split], [data-canvas-leaving-split]) .center-canvas-content {
   background: var(--bg-primary);
   box-shadow: var(--composer-shadow);
+}
+.app .center-col[data-canvas-leaving-split] .center-canvas-content {
+  border-radius: var(--radius-lg);
+}
+/* Reserve a uniform 22px top clearance on split-pane page surfaces so the
+   centered traffic-light handle never overlaps Browser, Terminal, Bookmarks,
+   History, Downloads, Review, or DocumentWindow headers. While a split
+   dissolves, only the surfaces that leave keep it. */
+.app .center-col[data-split] .center-canvas-content[data-page-surface],
+.app .center-col[data-canvas-leaving-split] :is([data-canvas-ghost], [data-file-pane-leaving])[data-page-surface] {
+  --split-handle-clearance: 22px;
+  box-sizing: border-box;
+  padding-top: var(--split-handle-clearance);
 }
 /* Non-chat routes hide the right rail, whose gutter otherwise gives the
    centre card its right-hand gap; keep the same 8px from the window. */
@@ -423,7 +438,7 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
   /* A split canvas is the exception: like macOS sidebars beside tiled
      windows, the collapsed rails keep their own columns so they never
      cover a pane. An expanded sidebar still slides over as a drawer. */
-  .app:has(> .center-col[data-split]) .sidebar[data-rail-closed] {
+  .app[data-split] .sidebar[data-rail-closed] {
     position: relative;
   }
 }

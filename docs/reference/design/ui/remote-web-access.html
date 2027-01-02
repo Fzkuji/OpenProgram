@@ -206,7 +206,7 @@
 <thead><tr><th scope="col">Peer</th><th scope="col">How another device signs in</th><th scope="col">Taken</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="https://github.com/pingdotgg/t3code">T3 Code</a></th><td><code translate="no">t3 pair</code> prints a QR of a one-time link with the secret in the fragment; the device keeps a session listed and revocable under Sharing &amp; access; unused 30 days, it pairs again. LAN, Tailscale HTTPS, SSH, or its hosted T3 Connect relay</td><td>Fragment link, one-time code, 30-day idle expiry, revoke list. Not the hosted relay or scoped grants</td></tr>
-<tr><th scope="row">DSH Mobile (DeepSeek Harness plugin)</th><td>QR, link or key pairing; device tokens go only to their exact origin; private LAN CA pinned; Tailscale Funnel or tunnels for remote; Web Push for the home-screen PWA</td><td>Credential bound to one origin (host-only cookie). LAN TLS and push are later steps</td></tr>
+<tr><th scope="row">DSH Mobile (DeepSeek Harness plugin)</th><td>QR, link or key pairing; device tokens go only to their exact origin; private LAN CA pinned; Tailscale Funnel or tunnels for remote; Web Push for the home-screen PWA</td><td>Credential bound to one origin (host-only cookie). Web Push from this computer, also taken. LAN TLS is a later step</td></tr>
 <tr><th scope="row">pi remote extensions</th><td>QR to a LAN or tailnet WebSocket, or a self-hosted end-to-end encrypted relay</td><td>Confirms LAN and tailnet as the default routes</td></tr>
 <tr><th scope="row">Claude Code Remote Control, Codex remote control</th><td>The vendor's service relays between the computer and the phone</td><td>Not taken: OpenProgram runs no service</td></tr>
 </tbody>
@@ -415,7 +415,7 @@ server {
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
 <tr><th scope="row">Implemented</th><td>Everything above, except the items below</td></tr>
-<tr><th scope="row">Not started</th><td>Web Push for paired phones; the desktop App opening another computer's server as its own window. Settings → Devices (one list with paired phones, Add device with a pairing QR, rename, revoke, Same Wi-Fi and Anywhere) is in place: <a href="../integrations/remote-openprogram.html#ways-in">Remote OpenProgram machines</a></td></tr>
+<tr><th scope="row">Not started</th><td>The desktop App opening another computer's server as its own window. Settings → Devices (one list with paired phones, Add device with a pairing QR, rename, revoke, Same Wi-Fi and Anywhere) is in place: <a href="../integrations/remote-openprogram.html#ways-in">Remote OpenProgram machines</a></td></tr>
 <tr><th scope="row">Partial</th><td>Browser-driven audit that no exported asset or navigation path embeds dynamic data; server-side tests cover responses and rendered HTML</td></tr>
 <tr><th scope="row">Partial</th><td>nginx and Caddy HTTPS, WebSocket and SSE smoke deployments; a real-listener origin matrix covers <code translate="no">X-Forwarded-Proto</code> and <code translate="no">X-Forwarded-Host</code></td></tr>
 </tbody>

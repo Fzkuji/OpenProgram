@@ -78,6 +78,7 @@ export function ProjectSnapshotsSection() {
             label={text("Record files around commands", "记录命令前后的文件")}
             value={page.mode}
             options={modes}
+            className="w-auto min-w-48 max-w-64"
             onChange={(mode) => void choose(mode)}
           />
         ) : null}

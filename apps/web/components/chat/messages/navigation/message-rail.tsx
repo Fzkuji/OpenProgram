@@ -39,8 +39,7 @@ import { revealTask } from "@/lib/chat/transcript/use-row-tasks";
 import { fileName } from "@/lib/files/prose-file-paths";
 import { useTranslation } from "@/lib/i18n";
 import { afterNextPaint } from "@/lib/nav/after-paint";
-import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
-import { onRailMotionChange, railsMoving } from "@/lib/tabs/canvas/rail-motion";
+import { onViewportMotionSettle, viewportMoving } from "@/lib/tabs/canvas/rail-motion";
 
 const BASE_W = 9; // 静息宽度 px
 const MAX_EXTRA_W = 27; // 放大最多再加的宽度 px：最长 36，和右上角控件竖条同宽
@@ -388,7 +387,6 @@ export function MessageRail({
     let raf = 0;
     let cancelInit: (() => void) | null = null;
     let dirtyWhileMoving = false;
-    const moving = () => railsMoving() || canvasPanesMoving();
     const cssEsc = (value: string) => (window.CSS && CSS.escape ? CSS.escape(value) : value);
     const measureAt = (index: number): number | null => {
       const m = msgs[index];
@@ -403,9 +401,9 @@ export function MessageRail({
     const update = () => {
       raf = 0;
       cancelInit = null;
-      // Width-reflow scroll clamping during rail/canvas moves must not force
-      // layout reads mid-flight; sync once motion settles instead.
-      if (moving()) {
+      // Width-reflow scroll clamping during rail/canvas/window moves must not
+      // force layout reads mid-flight; sync once motion settles post-paint.
+      if (viewportMoving()) {
         dirtyWhileMoving = true;
         return;
       }
@@ -457,27 +455,26 @@ export function MessageRail({
     const onScroll = () => {
       hoverGeometryRef.current = null;
       if (cancelInit) { cancelInit(); cancelInit = null; }
-      if (moving()) {
+      if (viewportMoving()) {
         dirtyWhileMoving = true;
         return;
       }
       if (!raf) raf = requestAnimationFrame(update);
     };
-    const onMotionEnd = () => {
-      if (moving() || !dirtyWhileMoving) return;
-      dirtyWhileMoving = false;
-      if (!raf) raf = requestAnimationFrame(update);
-    };
     // Defer initial / chat-switch sync post-paint when Blink's layout tree is
     // already clean, avoiding 10-72ms synchronous forced layouts on tab switch.
-    if (moving()) dirtyWhileMoving = true;
+    if (viewportMoving()) dirtyWhileMoving = true;
     else cancelInit = afterNextPaint(update);
     area.addEventListener("scroll", onScroll, { passive: true });
-    const offRail = onRailMotionChange(onMotionEnd);
-    const offCanvas = onCanvasMotionChange(onMotionEnd);
+    const offSettle = onViewportMotionSettle(() => {
+      if (!dirtyWhileMoving) return;
+      dirtyWhileMoving = false;
+      if (cancelInit) { cancelInit(); cancelInit = null; }
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      update();
+    });
     return () => {
-      offRail();
-      offCanvas();
+      offSettle();
       area.removeEventListener("scroll", onScroll);
       if (cancelInit) cancelInit();
       if (raf) cancelAnimationFrame(raf);
@@ -500,7 +497,7 @@ export function MessageRail({
     let lastIaH = -1;
     let lastRailH = -1;
     let fitDirty = false;
-    const moving = () => railsMoving() || canvasPanesMoving();
+    let fadeDirty = false;
     const syncFade = () => {
       if (isHiddenArea(area)) return;
       hoverGeometryRef.current = null;
@@ -532,15 +529,10 @@ export function MessageRail({
       rail.classList.toggle("fade-bottom", top + Math.min(scrollH, nextMaxPx) < scrollH - 1);
     };
     const requestFit = () => {
-      if (moving()) {
+      if (viewportMoving()) {
         fitDirty = true;
         return;
       }
-      fit();
-    };
-    const onMotionEnd = () => {
-      if (moving() || !fitDirty) return;
-      fitDirty = false;
       fit();
     };
     // Rely on post-layout ResizeObserver delivery (never force synchronous
@@ -567,17 +559,27 @@ export function MessageRail({
         }
       }
       if (areaOrIaChanged) requestFit();
-      else if (railChanged && !moving()) syncFade();
+      else if (railChanged) {
+        if (viewportMoving()) fadeDirty = true;
+        else syncFade();
+      }
     });
     ro.observe(area);
     ro.observe(ia);
     ro.observe(rail);
     rail.addEventListener("scroll", syncFade, { passive: true });
-    const offRail = onRailMotionChange(onMotionEnd);
-    const offCanvas = onCanvasMotionChange(onMotionEnd);
+    // Flush post-paint so fit()/syncFade() never force a synchronous full-tree
+    // UpdateLayoutTree inside fullscreen l.onfinish or drag release.
+    const offSettle = onViewportMotionSettle(() => {
+      if (!fitDirty && !fadeDirty) return;
+      const needFit = fitDirty;
+      fitDirty = false;
+      fadeDirty = false;
+      if (needFit) fit();
+      else syncFade();
+    });
     return () => {
-      offRail();
-      offCanvas();
+      offSettle();
       ro.disconnect();
       rail.removeEventListener("scroll", syncFade);
     };

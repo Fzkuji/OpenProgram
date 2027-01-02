@@ -41,6 +41,8 @@ from typing import Any, AsyncIterator
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from openprogram.models.usage.context import usage_scope
+
 _log = logging.getLogger(__name__)
 
 #: The ``source`` of a turn this endpoint starts.
@@ -921,8 +923,6 @@ def _start(
         if attachments:
             extra_kwargs["attachments"] = attachments
         if call_kind is not None or cost_multiplier is not None:
-            from openprogram.models.usage.context import usage_scope
-
             ws = authority.get("workspace_id") if isinstance(authority.get("workspace_id"), str) else None
             org = authority.get("org_id") if isinstance(authority.get("org_id"), str) else None
             principal = authority.get("principal_id") if isinstance(authority.get("principal_id"), str) else None
@@ -2071,7 +2071,6 @@ def register(app) -> None:
         from fastapi.responses import Response
         from openprogram.models.gateway import media
         from openprogram.models.gateway.conversion import GatewayError
-        from openprogram.models.usage.context import usage_scope
 
         try:
             body = await request.json()

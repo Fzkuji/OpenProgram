@@ -1,0 +1,18 @@
+/* Session Overview panel containment and off-screen row skipping.
+   Every overview row is a single-line .ui-list-item (height: var(--ui-list-h)),
+   so contain-intrinsic-size matches the laid-out height exactly — preventing
+   scrollbar jitter while letting Blink skip layout, pre-paint, paint, and
+   layerization for off-screen rows and their Lucide SVGs during rail drags
+   and toggles. */
+.scroller {
+  contain: layout style;
+}
+
+.sectionList {
+  contain: layout style;
+}
+
+.row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--ui-list-h, 32px);
+}

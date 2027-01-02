@@ -153,7 +153,7 @@ def test_the_tick_checks_a_watch_instead_of_running_the_task(scheduler_env, monk
                       cron="*/5 * * * *", watch="gh pr list")
     assert watched["execution"]["watch"] == "gh pr list"
     outputs = iter(["PR 1\n", "PR 1\n", "PR 1\nPR 2\n"])
-    monkeypatch.setattr(worker, "_run_watch", lambda spec: (True, next(outputs)))
+    monkeypatch.setattr(worker, "_run_watch", lambda spec, _task_id: (True, next(outputs)))
     started = []
     monkeypatch.setattr(worker, "_spawn", lambda entry, log_dir, event=None: started.append(event) or SimpleNamespace(pid=1))
 
@@ -266,7 +266,7 @@ def test_a_change_seen_during_a_run_comes_back_at_the_next_check(scheduler_env, 
     watched = _create(scheduler_env, task_type="recurring", prompt="x", cron="*/5 * * * *", watch="gh pr list")
     monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter(["one\n", "two\n", "two\n", "two\n"])
-    monkeypatch.setattr(worker, "_run_watch", lambda spec: (True, next(outputs)))
+    monkeypatch.setattr(worker, "_run_watch", lambda spec, _task_id: (True, next(outputs)))
     answers = iter([worker.PREVIOUS_RUN_ACTIVE, SimpleNamespace(pid=1)])
     started = []
     monkeypatch.setattr(worker, "_spawn", lambda entry, log_dir, event=None: started.append(event) or next(answers))
@@ -282,7 +282,7 @@ def test_watch_check_failures_count_and_a_working_check_clears_them(scheduler_en
     watched = _create(scheduler_env, task_type="recurring", prompt="x", cron="*/5 * * * *", watch="gh pr list")
     monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter([(False, "exit 1: no auth"), (True, "one\n"), (False, "exit 1: no auth")])
-    monkeypatch.setattr(worker, "_run_watch", lambda spec: next(outputs))
+    monkeypatch.setattr(worker, "_run_watch", lambda spec, _task_id: next(outputs))
     worker._check_watch(watched, "logs")
     assert task_runs.recent(watched["id"])[0]["text"] == "exit 1: no auth"
     worker._check_watch(watched, "logs")
@@ -298,7 +298,7 @@ def test_a_working_check_takes_back_failed_checks_but_not_failed_runs(scheduler_
     watched = _create(scheduler_env, task_type="recurring", prompt="x", cron="*/5 * * * *", watch="gh pr list")
     monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter([(True, "one\n"), (False, "exit 1: no auth"), (True, "one\n")])
-    monkeypatch.setattr(worker, "_run_watch", lambda spec: next(outputs))
+    monkeypatch.setattr(worker, "_run_watch", lambda spec, _task_id: next(outputs))
     worker._check_watch(watched, "logs")
     task_runs.record(watched["id"], task_runs.FAILED, "the run broke")
     worker._check_watch(watched, "logs")
@@ -311,7 +311,7 @@ def test_a_command_that_cannot_start_at_the_tick_is_one_failed_run(scheduler_env
     from openprogram.runtime.scheduler import task_runs
 
     task = _create(scheduler_env, task_type="recurring", command="echo hi", cron="* * * * *")
-    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: (["/bin/sh", "-c", command], False, None, False))
+    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command, _task_id: (["/bin/sh", "-c", command], False, None, False))
     monkeypatch.setattr(worker.subprocess, "Popen", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError("no cwd")))
     state = {}
     assert worker._tick(state, now=datetime(2026, 10, 31, 9, 0, tzinfo=timezone.utc)) == 0
@@ -328,8 +328,8 @@ def test_a_watch_whose_run_cannot_start_is_one_failed_run(scheduler_env, monkeyp
     watched = _create(scheduler_env, task_type="recurring", command="echo hi", cron="*/5 * * * *", watch="gh pr list")
     monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter([(True, "one\n"), (True, "two\n")])
-    monkeypatch.setattr(worker, "_run_watch", lambda spec: next(outputs))
-    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: (["/bin/sh", "-c", command], False, None, False))
+    monkeypatch.setattr(worker, "_run_watch", lambda spec, _task_id: next(outputs))
+    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command, _task_id: (["/bin/sh", "-c", command], False, None, False))
     monkeypatch.setattr(worker.subprocess, "Popen", lambda *_a, **_k: (_ for _ in ()).throw(OSError("fork failed")))
     worker._check_watch(watched, str(scheduler_env / "logs"))
     worker._check_watch(watched, str(scheduler_env / "logs"))
@@ -348,7 +348,7 @@ def test_a_command_task_records_how_it_exited(scheduler_env, monkeypatch, script
     shell = shutil.which("sh")
     if shell is None:
         pytest.skip("no POSIX shell here")
-    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: ([shell, "-c", command], False, None, False))
+    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command, _task_id: ([shell, "-c", command], False, None, False))
     worker._spawn(task, str(scheduler_env / "logs"), event=None).wait(timeout=10)
     # The exit is recorded by a thread that waits for the command.
     assert wait_until(lambda: task_runs.recent(task["id"]))

@@ -4665,8 +4665,8 @@
    },
    "page_code_root": {
     "script_bytes": {
-     "most": 188523,
-     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
+     "most": 189458,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
       "@tanstack/query-core": 30867,
       "tailwind-merge": 28306,
@@ -4679,34 +4679,34 @@
    },
    "page_code_shell": {
     "script_bytes": {
-     "most": 3988017,
-     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
+     "most": 4028423,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
       "katex": 267807,
-      "@pierre/trees": 229745,
+      "@pierre/trees": 229741,
       "components/solar-icons/bodies.ts": 161831,
       "@codemirror/view": 152869,
-      "next": 129702,
+      "next": 129720,
       "motion-dom": 95180
      }
     },
     "style_bytes": {
-     "most": 125598,
-     "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
+     "most": 126070,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
-      "components/center-tabs/strip/tab-strip.module.css": 15702,
-      "components/sidebar/sidebar.module.css": 15104,
+      "components/center-tabs/strip/tab-strip.module.css": 15880,
+      "components/sidebar/sidebar.module.css": 15372,
       "components/center-tabs/browser/browser.module.css": 12289,
       "components/files/files-panel.module.css": 11220,
       "components/chat/composer/composer.module.css": 10400,
-      "components/center-tabs/canvas/canvas-controls.module.css": 8478
+      "components/center-tabs/canvas/canvas-controls.module.css": 8518
      }
     }
    },
    "page_code_on_demand": {
     "script_bytes": {
-     "most": 12900250,
-     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
+     "most": 12974005,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
       "@sparkjsdev/spark": 2797789,
       "mermaid": 1670389,
@@ -4717,10 +4717,10 @@
      }
     },
     "style_bytes": {
-     "most": 183390,
-     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
+     "most": 183784,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
-      "components/agents/agents-page.module.css": 43302,
+      "components/agents/agents-page.module.css": 43292,
       "components/memory/memory-page.module.css": 9504,
       "components/programs/programs-page.module.css": 9321,
       "components/center-tabs/pages/launchpad/launchpad.module.css": 8304,
@@ -4731,11 +4731,11 @@
    },
    "page_open": {
     "commits": {
-     "most": 56,
+     "most": 55,
      "reason": "each answer of the start is drawn as it arrives, the composer's controls most often, the shell itself nine times",
      "from": {
       "Composer": 14,
-      "Page": 11,
+      "Page": 10,
       "MessageList": 9,
       "Sidebar": 9,
       "RightSidebar": 8,
@@ -4743,22 +4743,22 @@
      }
     },
     "components": {
-     "most": 5313,
+     "most": 4170,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "Sidebar: MenuProvider": 134,
-      "Sidebar: (unnamed)": 132,
       "MessageList: ActionButton": 100,
       "MessageList: HoverTip": 100,
       "MessageList: Slot.Slot": 100,
-      "MessageList: (unnamed)": 83
+      "MessageList: (unnamed)": 83,
+      "Composer: Presence": 79,
+      "Composer: (unnamed)": 77
      }
     },
     "dom_nodes": {
-     "most": 2808,
+     "most": 2664,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2808
+      "the document": 2664
      }
     },
     "requests": {
@@ -4795,11 +4795,11 @@
    },
    "page_open_10n": {
     "commits": {
-     "most": 56,
+     "most": 55,
      "reason": "as with a tenth of the data: nothing is drawn once for each conversation",
      "from": {
       "Composer": 14,
-      "Page": 11,
+      "Page": 10,
       "MessageList": 9,
       "Sidebar": 9,
       "RightSidebar": 8,
@@ -4807,10 +4807,10 @@
      }
     },
     "components": {
-     "most": 7380,
+     "most": 6240,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "CenterTabStrip: (unnamed)": 313,
+      "CenterTabStrip: (unnamed)": 312,
       "CenterTabStrip: TabIcon": 300,
       "CenterTabStrip: TabItemView": 300,
       "CenterTabStrip: X": 300,
@@ -4819,10 +4819,10 @@
      }
     },
     "dom_nodes": {
-     "most": 6229,
+     "most": 6085,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 6229
+      "the document": 6085
      }
     },
     "requests": {
@@ -4879,10 +4879,10 @@
      }
     },
     "dom_nodes": {
-     "most": 2888,
+     "most": 2744,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2888
+      "the document": 2744
      }
     },
     "requests": {
@@ -4929,10 +4929,10 @@
      }
     },
     "dom_nodes": {
-     "most": 3154,
+     "most": 3010,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 3154
+      "the document": 3010
      }
     }
    },
@@ -4957,10 +4957,10 @@
      }
     },
     "dom_nodes": {
-     "most": 3156,
+     "most": 3011,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 3156
+      "the document": 3011
      }
     }
    },
@@ -4985,10 +4985,10 @@
      }
     },
     "dom_nodes": {
-     "most": 3156,
+     "most": 3011,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 3156
+      "the document": 3011
      }
     },
     "storage_bytes": {
@@ -5013,7 +5013,7 @@
      }
     },
     "components": {
-     "most": 1742,
+     "most": 1693,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "MessageList: ActionButton": 60,
@@ -5021,14 +5021,14 @@
       "MessageList: Slot.Slot": 60,
       "Sidebar: SessionRow": 60,
       "MessageList: (unnamed)": 56,
-      "MessageList: MenuProvider": 36
+      "Composer: (unnamed)": 36
      }
     },
     "dom_nodes": {
-     "most": 2415,
+     "most": 2271,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2415
+      "the document": 2271
      }
     },
     "requests": {
@@ -5077,7 +5077,7 @@
      }
     },
     "components": {
-     "most": 2415,
+     "most": 2379,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
       "MessageList: ActionButton": 138,
@@ -5089,10 +5089,10 @@
      }
     },
     "dom_nodes": {
-     "most": 2965,
+     "most": 2820,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2965
+      "the document": 2820
      }
     },
     "requests": {
@@ -5122,10 +5122,10 @@
    },
    "page_idle": {
     "dom_nodes": {
-     "most": 2965,
+     "most": 2820,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 2965
+      "the document": 2820
      }
     }
    },
@@ -5138,7 +5138,7 @@
      }
     },
     "components": {
-     "most": 2154,
+     "most": 2134,
      "reason": "every row of the chart is built again each time: 2,448 of them for the clock alone",
      "from": {
       "RightSidebar: Button": 402,
@@ -5150,10 +5150,10 @@
      }
     },
     "dom_nodes": {
-     "most": 5104,
+     "most": 4959,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 5104
+      "the document": 4959
      }
     },
     "requests": {
@@ -5185,29 +5185,29 @@
      }
     },
     "dom_nodes": {
-     "most": 5104,
+     "most": 4959,
      "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
      "from": {
-      "the document": 5104
+      "the document": 4959
      }
     }
    },
    "page_code_phone": {
     "script_bytes": {
-     "most": 4245000,
-     "reason": "archived and queued messages, paired computers, single-file undo and channel states add to the page; dev was already over this budget",
+     "most": 4264662,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
-      "framework7": 553529,
+      "framework7": 553500,
       "katex": 267807,
       "@pierre/trees": 227484,
-      "swiper": 186157,
+      "swiper": 186120,
       "components/solar-icons/bodies.ts": 161831,
       "@codemirror/view": 152881
      }
     },
     "style_bytes": {
-     "most": 71213,
-     "reason": "each device's window is loaded without the other's, what waits for the first screen draws alone, and the composer reads no skill list the commands already hold",
+     "most": 71278,
+     "reason": "Wave 3 uncapped rAF, motion-pause gating, zero-FrcL settles, and cold Office/tab prewarm added ~1% to shell script_bytes while locking in lower page_open/page_switch component and DOM budgets",
      "from": {
       "components/center-tabs/browser/browser.module.css": 12281,
       "components/chat/composer/composer.module.css": 10377,

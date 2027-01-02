@@ -46,6 +46,13 @@ test("a harness switch takes its default model; one not installed or signed out 
   assert.equal(H.unavailable(codex({ signedIn: false })), "not_signed_in");
 });
 
+test("the chat's Harness menu leaves out an agent that is not installed, unless this conversation uses it", () => {
+  assert.equal(H.listedInChat(codex(), null), true);
+  assert.equal(H.listedInChat(codex({ installed: false }), null), false);
+  assert.equal(H.listedInChat(codex({ installed: false }), "codex"), true);
+  assert.equal(H.listedInChat(codex({ signedIn: false }), null), true);
+});
+
 test("personalities are offered only for a model that takes one", () => {
   const ids = (model) => H.agentChoices(codex(), model).map((agent) => agent.id);
   assert.deepEqual(ids("gpt-6-astra"), ["default", "profile:fast", "personality:friendly"]);

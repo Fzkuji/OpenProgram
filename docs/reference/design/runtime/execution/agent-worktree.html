@@ -11,12 +11,19 @@
 <tr><th scope="row"><code translate="no">worktree_merge</code></th><td><code translate="no">worktree_id</code>, <code translate="no">strategy</code> = <code translate="no">ff-only</code> (or <code translate="no">squash</code>, <code translate="no">no-ff</code>, <code translate="no">auto</code>), <code translate="no">delete_branch</code> = false</td><td>Merges into <code translate="no">source_repo</code>, removes the directory, keeps the branch</td></tr>
 <tr><th scope="row"><code translate="no">worktree_discard</code></th><td><code translate="no">worktree_id</code>, <code translate="no">force</code> = false, <code translate="no">delete_branch</code> = true</td><td>Removes without merging; the record stays. Without <code translate="no">force</code> it refuses uncommitted changes and commits that are merged nowhere, and says how many commits</td></tr>
 <tr><th scope="row"><code translate="no">worktree_keep</code></th><td><code translate="no">worktree_id</code></td><td>Detaches; directory and branch stay for the user</td></tr>
-<tr><th scope="row"><code translate="no">worktree_list</code></th><td><code translate="no">status_filter</code>, <code translate="no">scope</code> = <code translate="no">session</code></td><td>Lists records</td></tr>
+<tr><th scope="row"><code translate="no">worktree_list</code></th><td><code translate="no">status_filter</code>, <code translate="no">scope</code> = <code translate="no">session</code></td><td>Lists the conversation's records. <code translate="no">all</code> lists every record and marks those of other conversations</td></tr>
 <tr><th scope="row"><code translate="no">agent</code></th><td><code translate="no">isolation</code> = <code translate="no">"worktree"</code></td><td>The spawned sub-agent runs in a worktree of its own (see <a href="#branches">Branches and sub-agents</a>)</td></tr>
 </tbody>
 </table>
 
 <p class="note">Of these, only discard asks for approval. Tools return one text line, or <code translate="no">[tool error] code: detail</code>. The WebSocket offers <code translate="no">session_worktrees</code>, <code translate="no">create_branch_worktree</code>, list, get, merge, discard and keep (<code translate="no">websocket_actions/worktree.py</code>). No switch tool: one active worktree per branch, and more only through sub-agents and jobs.</p>
+
+<p>Merge, discard and keep act on the worktrees of these (<code translate="no">parent_session</code>); any other id gets <code translate="no">not_yours</code>:</p>
+<ul>
+<li>The calling conversation, whichever of its branches the worktree belongs to, and the agents it started.</li>
+<li>Every conversation, when an orchestrator Agent such as Session Manager calls in a turn of the owner.</li>
+<li>For <code translate="no">worktree_merge</code> only: a task that waits to be accepted, on a <a href="../collaboration/project-board.html">project board</a> whose coordinator accepts tasks.</li>
+</ul>
 
 <h2 id="states">States</h2>
 <table class="stack">
@@ -78,7 +85,7 @@
 <p class="note">Stored in <code translate="no">&lt;state&gt;/worktrees.json</code>. A worktree whose conversation's turns run in it stays as long as the conversation exists. Any other active one, or one whose conversation was deleted, is removed by the Worker after a day when it holds neither a commit nor a change.</p>
 
 <h2 id="binding">Where tools run</h2>
-<p>The <code translate="no">_current_worktree_path</code> context variable (<code translate="no">state/worktree/context.py</code>) carries the path; no tool has a cwd argument. <code translate="no">worktree_create</code> binds it for the rest of its own turn. Each turn binds the first of these (<code translate="no">turn_context.py</code>, <code translate="no">runtime_location_for</code>):</p>
+<p>The <code translate="no">_current_worktree_path</code> context variable (<code translate="no">state/worktree/context.py</code>) carries the path; no tool has a cwd argument. <code translate="no">worktree_create</code> moves the rest of its own turn into the new worktree (<code translate="no">move_worktree</code>); merging, discarding or keeping the worktree a turn works in moves the rest of it to where the branch's next turn works. Each turn binds the first of these (<code translate="no">turn_context.py</code>, <code translate="no">runtime_location_for</code>):</p>
 <ol>
 <li>The worktree of the job it runs for.</li>
 <li>The worktree of its own branch (<code translate="no">req.branch_id</code>; without one, the selected branch, <code translate="no">store.current_branch_for</code>).</li>
@@ -227,6 +234,7 @@
 <tr><th scope="row"><code translate="no">not_a_git_repo</code></th><td>Not a repository; run <code translate="no">git init</code> first</td></tr>
 <tr><th scope="row"><code translate="no">source_repo_not_resolved</code></th><td>Pass an absolute path or set the workdir</td></tr>
 <tr><th scope="row"><code translate="no">already_active</code></th><td>Merge, discard or keep the active one first</td></tr>
+<tr><th scope="row"><code translate="no">not_yours</code></th><td>The worktree belongs to another conversation; leave it to that one or to the user</td></tr>
 <tr><th scope="row"><code translate="no">worktree_dirty</code></th><td>Commit or stash, or discard with <code translate="no">force</code></td></tr>
 <tr><th scope="row"><code translate="no">unmerged_commits</code></th><td>Merge or keep the worktree, or discard with <code translate="no">force</code></td></tr>
 <tr><th scope="row"><code translate="no">not_fast_forward</code></th><td>Rebase or use another strategy</td></tr>

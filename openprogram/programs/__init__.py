@@ -212,6 +212,8 @@ DEFAULT_TOOLS: list[str] = [
     "project_preview",
     # A whole document in another language, in parts. Deferred below; asked for rarely.
     "translate_document",
+    # Safe, undo-integrated live commands on open ONLYOFFICE documents. Deferred below.
+    "office_live_edit",
     # CLM-Epoch curation, mid-epoch staging, epoch commits, and lossless archive zoom-in.
     # Deferred below: zero prefix-token overhead on short conversations; loaded via
     # tool_search when context grows or archive recall is needed, then carried stably.
@@ -231,6 +233,8 @@ DEFAULT_TOOLS: list[str] = [
 DEFERRED_DEFAULT_TOOLS: set = {
     # A document in another language is asked for rarely; its catalog line says when.
     "translate_document",
+    # Live ONLYOFFICE editor commands; loaded on demand when editing an open document.
+    "office_live_edit",
     "scheduler",
     # 644 tok。只在 plan mode 内有意义；plan 提示块已指名要调它。
     "exit_plan_mode",

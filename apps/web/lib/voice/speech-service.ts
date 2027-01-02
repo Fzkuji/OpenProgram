@@ -23,6 +23,8 @@ export interface VoiceStatus {
   resolved_engine?: string | null;
   engines?: RecognizerRow[];
   speech?: { provider?: string; engines?: { id: string; available: boolean }[] };
+  cloud_policy?: string;
+  cloud_approved_providers?: string[];
 }
 
 export const VOICE_SETTINGS = "/settings/voice";
@@ -82,6 +84,18 @@ export function recognizerProblem(status: VoiceStatus, text: Text, mayDownload =
     ),
     href: FEATURE_SETTINGS,
   };
+}
+
+/** The cloud services among `ids` that `ask_before_cloud` has to ask about first. */
+export function unapprovedServices(status: VoiceStatus | null | undefined, ...ids: (string | null | undefined)[]): string[] {
+  if (status?.cloud_policy !== "ask_before_cloud") return [];
+  const approved = status.cloud_approved_providers ?? [];
+  return [...new Set(ids)].filter((id): id is string => !!id && id in SERVICES && !approved.includes(id));
+}
+
+/** "OpenAI", or "Groq and ElevenLabs". */
+export function serviceNames(ids: string[], text: Text): string {
+  return ids.map((id) => SERVICES[id] ?? id).join(text(" and ", " 和 "));
 }
 
 interface Failure { error?: unknown; detail?: unknown; code?: unknown; service?: unknown }

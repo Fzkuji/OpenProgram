@@ -64,7 +64,7 @@ _CLIENT_STANDIN_SOURCES = ("main", "StandIns", "TelegramApi")
 _CLIENT_BACKEND_SOURCES = (
     "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers",
     "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten",
-    "TelegramTurnChoices", "TelegramLive", "TelegramWaiting", "TelegramArrangement", "TelegramSearch", "TelegramDemo",
+    "TelegramTurnChoices", "TelegramPermissionModes", "TelegramWorktrees", "TelegramSubAgents", "TelegramLive", "TelegramWaiting", "TelegramArrangement", "TelegramSearch", "TelegramDemo",
     "Computers", "ComputerReach", "MyDevices", "TelegramWorld", "TelegramTranscript", "TelegramKept",
     "TelegramToolResults", "TelegramSettings", "TelegramToolWords", "TelegramApproval", "TelegramWaitItem",
     "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramProjects", "TelegramFileLinks",
@@ -280,7 +280,14 @@ class Worker:
         self.outputs: list[dict] = []
         # What the phone said of itself.
         self.introduced: list[dict] = []
-        self.models: dict | None = None
+        # The models enabled on it, as it lists them.
+        self.models: list[dict] = []
+        # The worktrees of every chat, and the repository their folder is in.
+        self.worktrees: list[dict] = []
+        self.source_repo: str | None = None
+        # The turns of each sub-agent, by its job, and which were read and closed.
+        self.agent_turns: dict[str, list[dict]] = {}
+        self.agent_views: list[tuple[str, str]] = []
         self.output: dict = {}
         self._late: set[asyncio.Task] = set()
         self._ready = threading.Event()
@@ -292,7 +299,7 @@ class Worker:
         from websockets.asyncio.server import serve
 
         self._loop, self._stop = asyncio.get_running_loop(), asyncio.Event()
-        # The phone's HTTP calls, for the agents and a chat's questions, find nothing but ``agents``.
+        # The phone's HTTP calls find nothing but ``agents`` and ``models``.
         async def other_paths(ws, request):
             asked = request.path.partition("?")[0]
             self.requests[asked] += 1
@@ -307,6 +314,8 @@ class Worker:
                 return ws.respond(self.session, "") if self.session != 204 else None
             if path == "/api/agents" and self.agents is not None:
                 return ws.respond(200, json.dumps({"agents": self.agents}))
+            if path == "/api/models/enabled":
+                return ws.respond(200, json.dumps({"models": self.models, "providers": {}}))
             if path == "/api/auth/session":
                 session = self.session
                 while not self.answers.is_set():
@@ -402,11 +411,11 @@ class Worker:
                  "enabled": True, "connection": {"kind": "openprogram"}} for passage, linked in self.linked.items()]}}]
         if action == "list_sessions":
             row = {"title": "Chat", "created_at": 1.0, "updated_at": 2.0}
-            begun = dict.fromkeys(chat["session_id"] for chat in self.chats)
+            begun = dict.fromkeys([*(chat["session_id"] for chat in self.chats), *self.rows])
             return [{"type": "sessions_list", "request_id": cmd.get("request_id"), "data": [item for item in (
                 {"id": "c", **row, **self.rows.get("c", {})},
                 {"id": "far", "machine_id": "m2", **row, **self.rows.get("far", {})},
-                *({"id": id_, **row} for id_ in begun if id_ not in ("c", "far", *self.unlisted))) if item["id"] not in self.deleted]}]
+                *({"id": id_, **row, **self.rows.get(id_, {})} for id_ in begun if id_ not in ("c", "far", *self.unlisted))) if item["id"] not in self.deleted]}]
         if action == "load_session" and self.unread is None and "history_before" in cmd:
             end = [turn["id"] for turn in self.turns].index(cmd["history_before"])
             start = max(0, end - self.newest)
@@ -440,11 +449,19 @@ class Worker:
         if action in ("rename_session", "update_session_flags", "delete_session"):
             self.changes.append(cmd)
             return self._change(cmd)
-        if action == "list_models" and self.models is not None:
-            return [{"type": "models_list", "data": self.models}]
+        if action == "load_sub_agent_transcript":
+            turns = self.agent_turns.get(cmd["job_id"], [])
+            self.agent_views.append(("read", cmd["job_id"]))
+            return [{"type": "sub_agent_transcript", "data": {
+                **{name: cmd[name] for name in ("action", "request_id", "session_id", "job_id", "head_id")}, "view": f"{cmd['session_id']}#sub-agent:{cmd['job_id']}",
+                "turns": turns, "window": {"start": 0, "total": len(turns), "revision": 1} if turns else None}}]
+        if action == "close_view" and cmd["view"] != cmd["session_id"]:
+            self.agent_views.append(("closed", cmd["view"].partition("#sub-agent:")[2]))
+        if action == "session_worktrees":
+            return [{"type": "session_worktrees", "data": {"session_id": cmd["session_id"], "source_repo": self.source_repo, "worktrees": self.worktrees}}]
         if action == "list_harnesses":
             self.harnesses.append(cmd.get("harness"))
-            rows = [{"id": name, "label": name, "installed": True, "provider": name, "models": [{"id": "m"}]} for name in ("codex", "claude-code")]
+            rows = [{"id": name, "label": name, "installed": True, "provider": name, "models": [{"id": "m"}]} for name in ("codex", "claude-code", "cursor")]
             return [{"type": "harnesses_list", "data": {"action": action, "request_id": cmd["request_id"], "harnesses": [row for row in rows if cmd.get("harness") in (None, row["id"])]}}]
         if action == "get_run_state":
             self.asked += 1
@@ -1071,6 +1088,87 @@ def test_the_rest_of_a_long_tool_input_is_shown_in_steps(connect):
     assert not server.outputs
 
 
+def agent_call(row: str, job: str, block: str | None = "b0") -> dict:
+    """A reply that began the sub-agent of ``job``, by a call or without one."""
+    return {"id": row, "role": "assistant", "rowKind": "assistant", "content": "", "status": "done", "timestamp": 6.0,
+            "blocks": [{"id": "b0", "type": "tool", "tool": "agent", "tool_call_id": f"call-{job}", "input": {"prompt": "Look"}, "result": "ok"}],
+            "attachCards": [
+                {"id": f"{job}-card", "rowKind": "sub_agent_step", "blockId": block, "attach": {"job_id": job, "head_id": f"{job}-head", "prompt": "Look"}},
+                {"id": "other", "rowKind": "external_reference", "blockId": None, "attach": {"session_id": "d", "head_id": "x"}}]}
+
+
+def agent_turn(*rows: dict) -> list[dict]:
+    return [{"id": "s1", "rows": [{"id": "s-u", "role": "user", "rowKind": "spawned_root", "timestamp": 5.0,
+                                   "content": "[task from main] reply when done\n\nLook around"}, *rows]}]
+
+
+def test_the_conversation_of_a_sub_agent_opens_under_its_call_and_goes_on(connect):
+    def shown() -> dict:
+        phone.do("agents", chat="c")
+        return phone.until("agents")
+
+    def press(agent: str) -> str:
+        phone.do("agent", chat="c", agent=agent)
+        return phone.until("pressed")["message"]
+
+    def step(agent: str, said) -> dict:
+        return {"tool": "agent", "agent": agent, "said": said}
+
+    phone, server = connect(lambda cmd, number: [], turns=[{"id": "t1", "rows": [agent_call("a1", "j")]}], revision=1)
+    closed = shown()
+    assert closed["steps"] == [step("j", "closed")]
+    assert "not written anything" in press("j")
+
+    # It is at a passage of its own and began an agent itself.
+    writing = {"id": "s-a", "role": "assistant", "content": "So far", "status": "running", "timestamp": 7.0,
+               "blocks": [{"id": "s-b", "type": "text", "text": "So far"}]}
+    server.agent_turns = {"j": agent_turn(agent_call("s-c", "k"), writing), "k": agent_turn()}
+    assert press("j") == ""
+    opened = shown()
+    assert opened["steps"] == [step("j", [["Look around", []], ["", [step("k", "closed")]], ["So far", []]])]
+    assert opened["mark"] != closed["mark"]
+
+    # What it writes comes to its own rows, and the chat's are as they were.
+    server.push({"type": "chat_response", "data": {"session_id": "c", "type": "stream_event", "event": {"type": "text", "text": ", so good"},
+                                                   "row_id": "s-a", "item_id": "s-b", "item_index": 0, "offset": 6}})
+    assert wait_until(lambda: shown()["steps"][0]["said"][-1] == ["So far, so good", []])
+    server.push({"type": "transcript_update", "data": {"session_id": "c", "view": "c#sub-agent:j", "previous": 1, "revision": 2, "changes": [
+        {"kind": "row_upsert", "turnId": "s1", "row": {**writing, "content": "Done.", "status": "done", "blocks": [{"id": "s-b", "type": "text", "text": "Done."}]}}]}})
+    assert wait_until(lambda: shown()["steps"][0]["said"][-1] == ["Done.", []])
+
+    assert press("k") == ""
+    assert shown()["steps"][0]["said"][1] == ["", [step("k", [["Look around", []]])]]
+
+    # A change of it that was missed is read again.
+    server.push({"type": "transcript_update", "data": {"session_id": "c", "view": "c#sub-agent:k", "previous": 7, "revision": 8, "changes": []}})
+    assert wait_until(lambda: server.agent_views.count(("read", "k")) == 2)
+    assert press("j") == ""
+    assert shown()["steps"] == [step("j", "closed")]
+    assert ("closed", "j") in server.agent_views
+
+
+def test_a_sub_agent_without_a_call_has_a_step_of_its_own(connect):
+    phone, _ = connect(lambda cmd, number: [], turns=[{"id": "t1", "rows": [agent_call("a1", "j", None)]}], revision=1)
+    phone.do("agents", chat="c")
+    assert [item["agent"] for item in phone.until("agents")["steps"]] == ["", "j"]
+
+
+def test_an_opened_sub_agent_is_read_again_after_a_lost_connection(connect):
+    phone, server = connect(lambda cmd, number: [], turns=[{"id": "t1", "rows": [agent_call("a1", "j")]}], revision=1)
+    server.agent_turns = {"j": agent_turn()}
+    phone.do("open", chat="c")
+    phone.do("agent", chat="c", agent="j")
+    assert phone.until("pressed")["message"] == ""
+    server.agent_turns = {"j": agent_turn({"id": "s-a", "role": "assistant", "content": "Done.", "status": "done", "timestamp": 7.0, "blocks": []})}
+    server.drop()
+
+    def said() -> list:
+        phone.do("agents", chat="c")
+        return phone.until("agents")["steps"][0]["said"]
+
+    assert wait_until(lambda: said() == [["Look around", []], ["Done.", []]], timeout=30)
+
+
 def setting_result(key: str, **fields) -> dict:
     return {"type": "setting_result", "data": {"key": key, **fields}}
 
@@ -1372,7 +1470,7 @@ def test_the_phones_frames_follow_the_wire_definition(connect):
                             "wait_id": "w1", "generation": 2, "answer": {"answer": "approve", "scope": "once"}}}
     assert declined == {**named, "action": "execution.wait.decline", "command_id": declined["command_id"],
                         "expected_version": 5, "payload": {
-                            "wait_id": "w2", "generation": 2, "reason": "declined"}}
+                            "wait_id": "w2", "generation": 2}}
 
     assert wait_until(lambda: waits() == ["Approved", "Declined"])
 
@@ -3206,6 +3304,31 @@ def test_a_reply_of_the_same_second_is_another_message_after_the_app_was_closed(
     assert not [number for number in pushed(phone)["gone"] if number in before.values()]
 
 
+def test_a_later_reply_comes_after_those_written_faster_than_one_a_second(connect, again):
+    """Messages are numbered by the second. Faster ones have numbers ahead of the clock, and the
+    list's line left some free before them when it moved, which an app started again may give."""
+    begun = 1577836900.0
+
+    def told(after: int, text: str) -> None:
+        server.rows["n0"] = {"title": "Read", "created_at": begun, "updated_at": begun + after, "last": {"role": "assistant", "text": text}}
+        server.push({"type": "session_updated", "data": {"id": "n0", **server.rows["n0"]}})
+
+    phone, server = connect(lambda cmd, number: [], turns=[reply(number, f"answer {number}") for number in range(3)], revision=1)
+    for after in range(4):
+        told(after, f"line {after}")
+        assert wait_until(lambda: "gone" not in phone.shown("n0") and list(numbers(phone, "n0")) == [f"line {after}"])
+    told(3, "answer 2")
+    visited(phone, "n0")
+    before = numbers(phone, "n0")
+    assert len(before) == 6
+    phone.close()
+
+    told(4, "later")
+    phone = again(server.origin)
+    assert wait_until(lambda: "gone" not in phone.shown("n0") and list(numbers(phone, "n0")) == ["later"])
+    assert numbers(phone, "n0")["later"] > max(before.values())
+
+
 def test_a_result_of_the_same_length_is_another_one(connect):
     def used(result: str) -> dict:
         turn = reply(0, "answer")
@@ -3707,22 +3830,79 @@ def test_a_choice_without_an_answer_goes_back_and_is_not_sent_later(connect):
     assert len([text for text in phone.alerts() if "did not confirm" in text]) == 2
 
 
-def test_the_models_come_as_they_are_read(connect):
+def model(provider: str, name: str, *levels: str) -> dict:
+    return {"provider": provider, "provider_label": provider.title(), "id": name, "name": name.upper(), "thinking_levels": list(levels)}
+
+
+def test_the_models_are_auto_and_the_enabled_ones(connect):
     phone, server = connect(lambda cmd, number: [], speed=10)
-    server.models = {"provider": "used", "models": ["a", "used:b"]}
+    server.models = [model("used", "a", "off", "high", "low"), model("other", "b")]
     phone.do("models", chat="c")
-    assert phone.until("models")["models"] in ([], ["used:a", "used:b"])
-    assert phone.until("models", complete=True)["models"] == ["used:a", "used:b"]
+    found = phone.until("models", complete=True)
+    assert found["models"] == ["auto:auto", "used:a", "other:b"]
+    assert found["efforts"] == {"auto:auto": ["low", "medium", "high"], "used:a": ["low", "high"], "other:b": []}
+    assert not any(path.startswith("/api/providers") for path in server.requests)
 
 
-def test_the_models_of_a_chat_in_an_outside_agent_come_from_that_agent_alone(connect):
+def test_no_model_is_offered_while_none_is_enabled(connect):
+    phone, _ = connect(lambda cmd, number: [], speed=10)
+    phone.do("models", chat="c")
+    assert phone.until("models", complete=True)["models"] == []
+
+
+@pytest.mark.parametrize(("harness", "models"), [
+    ("codex", ["codex:m", "codex:openprogram:used/a"]),
+    ("cursor", ["cursor:m"]),
+])
+def test_the_models_of_a_chat_in_an_outside_agent_come_from_that_agent_alone(connect, harness, models):
+    """Codex runs the enabled ones itself, through the gateway."""
     phone, server = connect(lambda cmd, number: [], speed=10)
-    server.models = {"provider": "used", "models": ["a"]}
-    server.push({"type": "session_updated", "data": {"id": "c", "harness": "codex", "title": "Outside"}})
+    server.models = [model("used", "a")]
+    server.push({"type": "session_updated", "data": {"id": "c", "harness": harness, "title": "Outside"}})
     assert wait_until(lambda: phone.shown("c")["title"] == "Outside")
     phone.do("models", chat="c")
-    assert phone.until("models", complete=True)["models"] == ["codex:m", "used:a"]
-    assert server.harnesses == ["codex"]
+    assert phone.until("models", complete=True)["models"] == models
+    assert server.harnesses == [harness]
+
+
+@pytest.mark.parametrize(("harness", "current", "shown", "names"), [
+    ("", "", "", ["Bypass permissions", "Auto", "Manual", "Plan"]),
+    ("", "ask", "Manual", ["Bypass permissions", "Auto", "Manual", "Plan"]),
+    ("", "acceptEdits", "Accept edits", ["Bypass permissions", "Auto", "Manual", "Plan", "Accept edits"]),
+    ("codex", "plan", "Read only", ["Full access", "Auto", "Ask for approval", "Read only"]),
+    ("claude-code", "ask", "Ask", ["Bypass permissions", "Auto", "Accept edits", "Ask", "Plan"]),
+    ("grok", "auto", "Ask", ["Full access", "Ask"]),
+    ("antigravity", "ask", "As set in Antigravity", ["As set in Antigravity", "Plan"]),
+])
+def test_the_permission_modes_are_those_of_the_web_composer(connect, harness, current, shown, names):
+    phone, _ = connect(lambda cmd, number: [])
+    phone.do("permission modes", harness=harness, current=current)
+    said = phone.until("permission modes")
+    assert (said["shown"], said["names"]) == (shown, names)
+
+
+def test_the_composer_says_which_worktree_the_branch_runs_in(connect):
+    def worktree(name: str, branch: str | None, **more) -> dict:
+        return {"id": name, "worktree_path": f"/w/{name}", "branch_name": f"op/{name}", "source_repo": "/repo", "status": "active",
+                "parent_session": "c", "parent_branch": branch, "parent_job": None, "created_at": 1.0, **more}
+
+    def shown() -> list[str]:
+        phone.do("worktree", chat="c")
+        return phone.until("worktree")["worktree"]
+
+    phone, server = connect(lambda cmd, number: [], branch="A")
+    phone.do("open", chat="c")
+    assert shown() == []  # its folder is in no repository
+
+    server.source_repo = "/repo"
+    changed = {"type": "worktree_status", "data": {"worktree_id": "x", "status": "active", "parent_session": "c"}}
+    server.push(changed)
+    assert wait_until(lambda: shown() == ["", "", "", "/repo"])
+
+    server.worktrees = [worktree("old", "A", status="merged", created_at=9.0), worktree("other", "B"),
+                        worktree("agent", "A", parent_job="j", created_at=8.0), worktree("mine", "A"), worktree("whole", None)]
+    server.push(changed)
+    assert wait_until(lambda: shown() == ["mine", "/w/mine", "op/mine", "/repo"])
 
 
 @pytest.mark.parametrize("answer_to_retry", ["request_admitted", "branch_config_conflict"])
@@ -4448,5 +4628,322 @@ def test_ios_messages_transcribe_audio_rpc_and_isolation(again):
             loop.call_soon_threadsafe(ev.set)
         proxy_thread.join(5)
         worker.close()
+
+
+def test_computer_custom_name_persists_across_pair_learn_link_and_clears(offline):
+    """Renaming a computer locally survives re-pair, host learn, and linked updates; clearing restores default."""
+    phone = offline()
+    phone.do("list", change="pair", id="mac-1", name="MacBook", addresses=["http://127.0.0.1:18100"], host="host-mac")
+    phone.until("list")
+    phone.do("list rename", id="mac-1", name="  Studio Mac  ")
+    renamed = phone.until("list rename")
+    assert renamed["updated"] == "Studio Mac"
+    assert renamed["computers"][0]["displayName"] == "Studio Mac"
+    assert renamed["computers"][0]["customName"] == "Studio Mac"
+
+    # Re-pairing, learning server host name, and linking preserve the user's custom name.
+    phone.do("list", change="pair", id="mac-1", name="MacBook-Renamed-On-Server", addresses=["http://127.0.0.1:18100"], host="host-mac")
+    phone.until("list")
+    phone.do("list", change="learn", id="mac-1", host="host-mac", key="key-mac")
+    phone.until("list")
+    phone.do("list rename", id="mac-1", name="Studio Mac")
+    after_learn = phone.until("list rename")
+    assert after_learn["computers"][0]["displayName"] == "Studio Mac"
+
+    # Clearing restores the server-reported default name.
+    phone.do("list rename", id="mac-1", name="   ")
+    cleared = phone.until("list rename")
+    assert cleared["updated"] == "MacBook-Renamed-On-Server"
+    assert cleared["computers"][0]["displayName"] == "MacBook-Renamed-On-Server"
+    assert cleared["computers"][0]["customName"] == ""
+
+
+def test_new_chat_draft_turn_choices_carry_into_first_message_and_reset_on_switch(client_binary, tmp_path):
+    """Composer choices on a New Chat tab update TelegramGlance, carry into the first chat frame, and reset on computer switch."""
+    one = Worker(lambda cmd, n: [ack(cmd)], host={"id": "host-one", "name": "One"})
+    two = Worker(lambda cmd, n: [ack(cmd)], host={"id": "host-two", "name": "Two"})
+    one.same_as = "shared-repo"
+    two.same_as = "shared-repo"
+    phone = Phone(client_binary, [one.origin, two.origin], tmp_path)
+    try:
+        phone.until("ready")
+        assert wait_until(lambda: one.reads["list_sessions"] >= 1 and two.reads["list_sessions"] >= 1)
+
+        # Renaming computer "one" updates project/tab marks immediately.
+        phone.do("rename computer", id="one", name="Workstation")
+        assert phone.until("renamed computer")["name"] == "Workstation"
+
+        def has_workstation_tab() -> bool:
+            phone.do("tabs")
+            return any(t["title"] == "Workstation" for t in phone.until("tabs")["tabs"])
+
+        assert wait_until(has_workstation_tab)
+
+        phone.do("rows")
+        channel = phone.until("rows")["rows"][0]["channel"]
+
+        # Target computer "one" and make draft composer choices on the New Chat tab.
+        phone.do("choose", on="one", channel=channel)
+        phone.do("draft open", on="one", channel=channel)
+        phone.until("draft opened")
+        phone.do("draft set", on="one", channel=channel, kind="harness", value=["claude-code", "claude-code-harness", "claude-opus-4-6", "low", "high", "max"])
+        state = phone.until("draft state")
+        assert state["harness"] == "claude-code"
+        assert state["model"] == ["claude-code-harness", "claude-opus-4-6"]
+        assert state["glance"]["harness"] == "claude-code"
+        assert state["glance"]["model"] == "claude-opus-4-6"
+
+        phone.do("draft set", on="one", channel=channel, kind="effort", value="max")
+        state = phone.until("draft state")
+        assert state["effort"] == "max"
+        assert state["glance"]["effort"] == "max"
+
+        phone.do("draft set", on="one", channel=channel, kind="permission", value="acceptEdits")
+        state = phone.until("draft state")
+        assert state["permission"] == "acceptEdits"
+
+        phone.do("draft set", on="one", channel=channel, kind="web", value=True)
+        phone.until("draft state")
+        phone.do("draft set", on="one", channel=channel, kind="fast", value=True)
+        phone.until("draft state")
+        phone.do("draft set", on="one", channel=channel, kind="sandbox", value=True)
+        phone.until("draft state")
+
+        # Switching target computer clears stale draft choices from the previous computer.
+        phone.do("choose", on="two", channel=channel)
+        phone.do("draft state", on="two", channel=channel)
+        switched = phone.until("draft state")
+        assert switched["harness"] == ""
+        assert switched["effort"] == "default"
+        assert switched["permission"] == ""
+
+        # Choose again on computer "two" and send the first message on the New Chat tab.
+        phone.do("draft set", on="two", channel=channel, kind="model", value=["anthropic", "claude-sonnet-4-6", "medium", "high"])
+        phone.until("draft state")
+        phone.do("draft set", on="two", channel=channel, kind="effort", value="high")
+        phone.until("draft state")
+        phone.do("draft set", on="two", channel=channel, kind="permission", value="plan")
+        phone.until("draft state")
+        phone.do("draft set", on="two", channel=channel, kind="web", value=True)
+        phone.until("draft state")
+
+        phone.do("write", on="two", text="Start with draft settings", **{"as": "first"})
+        assert phone.until("written", **{"as": "first"})["error"] == ""
+        assert wait_until(lambda: len(two.chats) == 1)
+        sent = two.chats[0]
+        assert sent["turn_model"] == "anthropic/claude-sonnet-4-6"
+        assert sent["thinking_effort"] == "high"
+        assert sent["permission_mode"] == "plan"
+        assert sent["web_search"] is True
+
+        # Draft choices are consumed once the chat begins, so the next New Chat starts fresh.
+        phone.do("draft state", on="two", channel=channel)
+        after_send = phone.until("draft state")
+        assert after_send["effort"] == "default"
+        assert after_send["permission"] == ""
+        assert after_send["web"] is False
+    finally:
+        phone.close()
+        one.close()
+        two.close()
+
+
+def test_composer_defaults_sync_harness_effort_preservation_and_agent_rename_push(client_binary, tmp_path):
+    """Covers Spec Review invariants:
+    - defaultSettings loads on connect and clears stale fields on null agent_settings_changed;
+    - agent_settings_changed with empty data refreshes open existing chats;
+    - New Chat draft harness + effort replays thinking_effort after POST /harness;
+    - Built-in OpenProgram harness on New Chat still loads thinking options from /api/agent_settings;
+    - Renaming a computer live-pushes disambiguated agent user names via updateUserStatus.
+    """
+    agent_settings_payload: dict = {
+        "chat": {
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-6",
+            "harness": None,
+            "thinking": {"options": [{"value": "low"}, {"value": "high"}, {"value": "max"}]},
+        }
+    }
+    branch_values: dict = {
+        "provider_override": "anthropic",
+        "model_override": "claude-sonnet-4-6",
+        "harness": None,
+        "thinking_effort": "low",
+        "web_search": False,
+        "service_tier": "default",
+        "sandbox_enabled": False,
+    }
+    http_calls: list[tuple[str, str, dict]] = []
+
+    def make_proxy(worker: Worker, agents: list[dict], *, handle_settings: bool = False):
+        inner_port = int(worker.origin.rsplit(":", 1)[1])
+        stop_box: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        async def handle_conn(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+            except asyncio.IncompleteReadError:
+                writer.close()
+                return
+            first_line = head.split(b"\r\n", 1)[0].decode("latin1")
+            parts = first_line.split()
+            method = parts[0] if parts else ""
+            path = parts[1] if len(parts) > 1 else ""
+            if path == "/api/agents" or (handle_settings and (
+                path.startswith("/api/agent_settings")
+                or "/branch_settings" in path
+                or path.endswith("/harness")
+            )):
+                headers = {}
+                for line in head.split(b"\r\n")[1:]:
+                    if b": " in line:
+                        k, v = line.split(b": ", 1)
+                        headers[k.lower()] = v
+                length = int(headers.get(b"content-length", b"0"))
+                raw_body = await reader.readexactly(length) if length else b""
+                body = json.loads(raw_body) if raw_body else {}
+                http_calls.append((method, path, body))
+                if path == "/api/agents":
+                    payload = {"agents": agents}
+                elif path.startswith("/api/agent_settings"):
+                    payload = agent_settings_payload
+                elif path.endswith("/harness"):
+                    target_h = body.get("harness") or "openprogram"
+                    payload = {"chat": {"harness": None if target_h == "openprogram" else target_h, "provider": f"{target_h}-harness" if target_h != "openprogram" else "anthropic", "model": body.get("model") or "claude-opus-4-6"}}
+                elif "/branch_settings" in path and method == "POST":
+                    payload = {"values": dict(body)}
+                else:
+                    payload = {"values": dict(branch_values)}
+                encoded = json.dumps(payload).encode("utf-8")
+                writer.write(
+                    f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(encoded)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + encoded
+                )
+                await writer.drain()
+                writer.close()
+                return
+            upstream_r, upstream_w = await asyncio.open_connection("127.0.0.1", inner_port)
+            upstream_w.write(head)
+            await upstream_w.drain()
+
+            async def pipe(src, dst):
+                try:
+                    while chunk := await src.read(65536):
+                        dst.write(chunk)
+                        await dst.drain()
+                except OSError:
+                    pass
+                dst.close()
+
+            await asyncio.gather(pipe(reader, upstream_w), pipe(upstream_r, writer))
+
+        def run_loop():
+            async def runner():
+                srv = await asyncio.start_server(handle_conn, "127.0.0.1", 0)
+                port_box.append(srv.sockets[0].getsockname()[1])
+                ev = asyncio.Event()
+                stop_box.append((asyncio.get_running_loop(), ev))
+                ready.set()
+                await ev.wait()
+                srv.close()
+                await srv.wait_closed()
+            asyncio.run(runner())
+
+        t = threading.Thread(target=run_loop, daemon=True)
+        t.start()
+        ready.wait(10)
+        return f"http://127.0.0.1:{port_box[0]}", stop_box, t
+
+    one = Worker(lambda cmd, n: [ack(cmd)], host={"id": "host-one", "name": "One"})
+    two = Worker(lambda cmd, n: [ack(cmd)], host={"id": "host-two", "name": "Two"})
+    one_origin, one_stop, one_thread = make_proxy(one, [{"id": "rev", "name": "Reviewer", "about": ""}], handle_settings=True)
+    two_origin, two_stop, two_thread = make_proxy(two, [{"id": "rev", "name": "Reviewer", "about": ""}], handle_settings=False)
+    phone = Phone(client_binary, [one_origin, two_origin], tmp_path, retry="0.05")
+    try:
+        phone.until("ready")
+        assert wait_until(lambda: one.reads["list_sessions"] >= 1 and two.reads["list_sessions"] >= 1)
+
+        phone.do("rows")
+        rows = phone.until("rows")["rows"]
+        one_channel = next(r["channel"] for r in rows if r["computers"] == ["one"])
+
+        # 1. Opening a New Chat tab loads defaultSettings, and dropping/reconnecting reloads it while open.
+        phone.do("draft open", on="one", channel=one_channel)
+        phone.until("draft opened")
+        assert wait_until(lambda: any(p.startswith("/api/agent_settings") for _, p, _ in http_calls))
+        assert wait_until(lambda: (phone.do("draft state", on="one", channel=one_channel), phone.until("draft state"))[1]["model"] == ["anthropic", "claude-sonnet-4-6"])
+
+        agent_settings_payload["chat"] = {
+            "provider": "openai",
+            "model": "gpt-5.4",
+            "harness": None,
+            "thinking": {"options": [{"value": "low"}, {"value": "high"}, {"value": "max"}]},
+        }
+        one.drop()
+        assert wait_until(lambda: (phone.do("draft state", on="one", channel=one_channel), phone.until("draft state"))[1]["model"] == ["openai", "gpt-5.4"])
+
+        # 2. Empty agent_settings_changed refreshes both open existing chat AND defaultSettings (clearing nulls).
+        phone.do("open", on="one", chat="c")
+        agent_settings_payload["chat"] = {"provider": None, "model": None, "harness": None, "thinking": {"options": [{"value": "low"}, {"value": "high"}, {"value": "max"}]}}
+        branch_values["thinking_effort"] = "high"
+        branch_values["model_override"] = "claude-opus-4-6"
+        one.push({"type": "agent_settings_changed", "data": {}})
+
+        def chat_c_refreshed() -> bool:
+            phone.do("settings", on="one", chat="c")
+            st = phone.until("settings")
+            return st["effort"] == "high" and st["model"] == ["anthropic", "claude-opus-4-6"]
+
+        assert wait_until(chat_c_refreshed)
+
+        def draft_cleared() -> bool:
+            phone.do("draft state", on="one", channel=one_channel)
+            st = phone.until("draft state")
+            return st["model"] == ["", ""] and st["harness"] == ""
+
+        assert wait_until(draft_cleared)
+
+        # 3. Built-in OpenProgram harness on New Chat still loads thinking options from /api/agent_settings.
+        phone.do("draft set", on="one", channel=one_channel, kind="harness", value=["openprogram", "", ""])
+        phone.until("draft state")
+        phone.do("draft efforts", on="one", channel=one_channel)
+        assert phone.until("draft efforts")["levels"] == ["low", "high", "max"]
+
+        # 4. New Chat draft harness + effort replays thinking_effort after POST /api/sessions/{id}/harness.
+        phone.do("draft set", on="one", channel=one_channel, kind="harness", value=["claude-code", "claude-code-harness", "claude-opus-4-6", "low", "high", "max"])
+        phone.until("draft state")
+        phone.do("draft set", on="one", channel=one_channel, kind="effort", value="max")
+        phone.until("draft state")
+        http_calls.clear()
+        phone.do("write", on="one", text="Run with harness and max effort", **{"as": "h1"})
+        assert phone.until("written", **{"as": "h1"})["error"] == ""
+        assert wait_until(lambda: any(m == "POST" and p.endswith("/harness") and b.get("harness") == "claude-code" for m, p, b in http_calls))
+        assert wait_until(lambda: any(m == "POST" and p.endswith("/branch_settings") and b.get("thinking_effort") == "max" for m, p, b in http_calls))
+        harness_idx = next(i for i, (m, p, b) in enumerate(http_calls) if m == "POST" and p.endswith("/harness"))
+        effort_idx = next(i for i, (m, p, b) in enumerate(http_calls) if m == "POST" and p.endswith("/branch_settings") and b.get("thinking_effort") == "max")
+        assert effort_idx > harness_idx
+
+        # 5. Renaming a computer live-pushes disambiguated agent user names via updateUserStatus.
+        phone.do("rename computer", id="one", name="Studio")
+        assert phone.until("renamed computer")["name"] == "Studio"
+        assert wait_until(lambda: any("Reviewer · Studio" in ev.get("names", []) for ev in phone.events if ev.get("event") == "users updated"))
+
+        # 6. Removing a computer clears its stale draft glance immediately.
+        phone.do("draft set", on="one", channel=one_channel, kind="effort", value="max")
+        assert phone.until("draft state")["glance"]["effort"] == "max"
+        phone.do("forget", id="one")
+        assert wait_until(lambda: (phone.do("draft state", on="two", channel=one_channel), phone.until("draft state"))[1]["glance"]["effort"] == "")
+    finally:
+        phone.close()
+        for stop_box, t in ((one_stop, one_thread), (two_stop, two_thread)):
+            if stop_box:
+                loop, ev = stop_box[0]
+                loop.call_soon_threadsafe(ev.set)
+            t.join(5)
+        one.close()
+        two.close()
+
 
 

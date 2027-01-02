@@ -8,14 +8,18 @@
 <tbody>
 <tr><th scope="row">Web UI and desktop</th><td><strong>Settings</strong> › <strong>Hooks</strong>: add, edit, switch off, delete</td></tr>
 <tr><th scope="row">Any conversation, terminal chat included</th><td><code translate="no">/hooks</code> lists them; <code translate="no">/hooks off 2</code>, <code translate="no">/hooks on 2</code>, <code translate="no">/hooks remove 2</code>, <code translate="no">/hooks test PreToolUse bash</code></td></tr>
-<tr><th scope="row">File</th><td><code translate="no">hooks</code> in <code translate="no">~/.openprogram/config.json</code> (<code translate="no">openprogram config set hooks '{…}'</code> writes it), or project-scoped <code translate="no">&lt;project&gt;/.openprogram/hooks.json</code> for explicitly trusted projects</td></tr>
+<tr><th scope="row">File</th><td><code translate="no">hooks</code> in <code translate="no">~/.openprogram/config.json</code> (<code translate="no">openprogram config set hooks '{…}'</code> writes it), or <code translate="no">&lt;project&gt;/.openprogram/hooks.json</code> for one project, used <a href="#project">once you trust it</a></td></tr>
 <tr><th scope="row">From another app</th><td><a href="../reference/session-import.html#setup">Import</a> brings over those of Claude Code, Codex and Cursor</td></tr>
 </tbody>
 </table>
-<p class="note">A change applies within seconds, to every conversation OpenProgram answers. A conversation run by Claude Code or Codex uses the hooks of that program.</p>
+<p class="note">A change in Settings or <code translate="no">config.json</code> applies within seconds, to every conversation OpenProgram answers. A conversation run by Claude Code or Codex uses the hooks of that program.</p>
 <pre translate="no" tabindex="0"><code>{"hooks": {
   "tool.before": [{"matcher": "Bash", "if": "Bash(git push *)", "command": "~/hooks/check-push.sh"}],
   "tool.finished": [{"matcher": "Edit|Write", "command": "npx prettier --check .", "timeout": 30}]}}</code></pre>
+
+<h2 id="project">Hooks of a project</h2>
+<p><code translate="no">&lt;project&gt;/.openprogram/hooks.json</code> has the same entries and runs them only for conversations in that project's repository. Because the file can come with a cloned repository, it waits for your trust, also while <a href="folder-trust.html">folder review</a> is off: a notice above the message box names it, and <code translate="no">/trust</code> or <code translate="no">openprogram projects trust</code> shows it with the scripts it names and asks.</p>
+<p>Trust and changes count from the next message on. A changed file, or a changed script that it names, waits again, unless you chose to always trust the folder. These commands get no credentials from the environment, and <code translate="no">headers</code> do not read it.</p>
 
 <h2 id="events">Events</h2>
 <table class="stack">
@@ -51,11 +55,11 @@
 <tr><th scope="row"><code translate="no">"type": "http"</code></th><td>Posts the event to <code translate="no">url</code>; <code translate="no">headers</code> may name an environment variable, <code translate="no">"Bearer $TOKEN"</code></td></tr>
 <tr><th scope="row"><code translate="no">"type": "prompt"</code></th><td>The last used model decides by the rule in <code translate="no">prompt</code>; <code translate="no">$ARGUMENTS</code> stands for the event. Only for an event whose answer is read; Settings does not save it for another</td></tr>
 <tr><th scope="row"><code translate="no">"type": "agent"</code></th><td>Runs a bounded, read-only verifier sub-agent (no write, shell, or delegation tools) with <code translate="no">prompt</code>, optional <code translate="no">max_turns</code> (1–10, default 5), <code translate="no">timeout</code> (default 60s), and <code translate="no">model</code>, returning structured JSON (<code translate="no">ok</code>, <code translate="no">decision</code>, <code translate="no">reason</code>)</td></tr>
-<tr><th scope="row"><code translate="no">matcher</code></th><td>The tools it is for: <code translate="no">Edit|Write</code>, or a regular expression. Claude Code's names and OpenProgram's both match. On <code translate="no">session.context</code> the source (<code translate="no">startup</code>, <code translate="no">resume</code>, <code translate="no">compact</code>), on <code translate="no">notification.emit</code> the kind (<code translate="no">permission_prompt</code>, <code translate="no">agent_needs_input</code>)</td></tr>
-<tr><th scope="row"><code translate="no">if</code></th><td>One permission rule in Claude Code's notation, on tool events: <code translate="no">Bash(git *)</code>, <code translate="no">Edit(src/**)</code></td></tr>
+<tr><th scope="row"><code translate="no">matcher</code></th><td>The tools it is for: <code translate="no">Edit|Write</code>, or a regular expression. Claude Code's names and OpenProgram's both match. On <code translate="no">session.context</code> the source (<code translate="no">startup</code>, <code translate="no">resume</code>, <code translate="no">compact</code>), on <code translate="no">notification.emit</code> the kind (<code translate="no">permission_prompt</code>, <code translate="no">agent_needs_input</code>), on <code translate="no">file.changed</code> the file's name or path</td></tr>
+<tr><th scope="row"><code translate="no">if</code></th><td>One permission rule in Claude Code's notation, on <code translate="no">tool.*</code> events and <code translate="no">permission.request</code>: <code translate="no">Bash(git *)</code>, <code translate="no">Edit(src/**)</code></td></tr>
 <tr><th scope="row"><code translate="no">timeout</code></th><td>Seconds, 60 when left out, 300 at most</td></tr>
 <tr><th scope="row"><code translate="no">async</code></th><td><code translate="no">true</code>: runs in the background and decides nothing</td></tr>
-<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>: refuse when the hook cannot run, fails, takes too long or, for a rule, when the model gives no usable answer. Otherwise the action goes ahead. It has no effect on <code translate="no">turn.stop</code>, where a refusal starts another reply</td></tr>
+<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>: refuse when the hook cannot run, fails, takes too long or, for a rule, when the model gives no usable answer. Otherwise the action goes ahead. It has no effect on <code translate="no">turn.stop</code>, where a refusal starts another reply, and on <code translate="no">session.context</code>, where nothing can be refused</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code>: kept and not run</td></tr>
 </tbody>
 </table>

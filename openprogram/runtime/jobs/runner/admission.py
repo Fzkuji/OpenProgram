@@ -38,11 +38,14 @@ def _scheduled_permission_snapshot(job: shared.Job) -> dict[str, shared.Any] | N
 
     The run's turn lives in its own process, so the Worker has no row to read.
     What it verified when it started that process says whose run this is, and
-    the conversation's settings are where the run took its own policy from.
+    the record of the task's branch is where the run took its own policy from.
     """
+    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation_link import conversation_permission
+    from openprogram.runtime.permissions.approvals.lifecycle import caller_sandbox
     from openprogram.runtime.permissions.modes import VALID_PERMISSION
     from openprogram.state.authority import normalize_authority
+    from openprogram.state.store.session.branch_config import config_for_branch, task_branch_id
 
     scheduled = shared.scheduled_caller.get()
     if (scheduled is None or job.source != "agent_spawn"
@@ -53,12 +56,18 @@ def _scheduled_permission_snapshot(job: shared.Job) -> dict[str, shared.Any] | N
             or scheduled["authority_tier"] != "owner" or not scheduled["principal_id"]
             or authority.get("principal_id") != scheduled["principal_id"]):
         return None
-    permission = conversation_permission(scheduled["session_id"])
+    session_id = scheduled["session_id"]
+    session = default_db().get_session(session_id) or {}
+    branch_id = task_branch_id(session, scheduled["task_id"])
+    settings = config_for_branch(session, branch_id)  # refuses a run whose branch has no record
+    permission = conversation_permission(session_id, branch_id=branch_id)
     if permission["permission_mode"] not in VALID_PERMISSION:
         return None
     rules = permission["permission_rules"]
     return {"mode": permission["permission_mode"],
-            "rules": dataclasses.asdict(rules) if dataclasses.is_dataclass(rules) else rules}
+            "rules": dataclasses.asdict(rules) if dataclasses.is_dataclass(rules) else rules,
+            "sandbox_enabled": caller_sandbox({"sandbox_config_frozen": True,
+                                               "sandbox_enabled": settings["sandbox_enabled"]}, session_id)}
 
 
 def _started_by_detached_turn() -> bool:

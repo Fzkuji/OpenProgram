@@ -17,6 +17,7 @@ import {
   type DesktopTerminalApi,
 } from "@/lib/desktop/desktop-bridge";
 import { Button } from "@/components/ui/button";
+import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { LOCAL_ID, ensureMachines, findMachine, projectFolderHere, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
@@ -407,21 +408,31 @@ export function TerminalPage({ preset, tab, shell }: {
           ? <span className={styles.terminalError} aria-live="polite">{errorText}</span>
           : <span className={styles.terminalPath}>{pathLabel}</span>}
         <div className={styles.terminalActions} aria-label={text("Terminal actions", "终端操作")}>
-          <Button type="button" variant="ghost" size="icon-sm" onClick={copyTerminal} disabled={!hasSelection} aria-label={text("Copy selection", "复制选择内容")} title={text("Copy selection", "复制选择内容")}>
-            <Copy className="size-4" aria-hidden="true" />
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" onClick={pasteTerminal} disabled={status !== "running"} aria-label={text("Paste", "粘贴")} title={text("Paste", "粘贴")}>
-            <ClipboardPaste className="size-4" aria-hidden="true" />
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" onClick={clearTerminal} disabled={!terminalRef.current} aria-label={text("Clear terminal", "清屏")} title={text("Clear terminal", "清屏")}>
-            <Eraser className="size-4" aria-hidden="true" />
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" onClick={restartTerminal} disabled={status === "starting" || startCwd === undefined} aria-label={text("Restart process", "重启进程")} title={text("Restart process", "重启进程")}>
-            <RotateCcw className="size-4" aria-hidden="true" />
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" onClick={stopTerminal} disabled={status !== "running"} aria-label={text("Stop process", "停止进程")} title={text("Stop process", "停止进程")}>
-            <Square className="size-4" aria-hidden="true" />
-          </Button>
+          <HoverTip label={text("Copy selection", "复制选择内容")} side="bottom">
+            <Button type="button" variant="ghost" size="icon-sm" onClick={copyTerminal} disabled={!hasSelection} aria-label={text("Copy selection", "复制选择内容")}>
+              <Copy className="size-4" aria-hidden="true" />
+            </Button>
+          </HoverTip>
+          <HoverTip label={text("Paste", "粘贴")} side="bottom">
+            <Button type="button" variant="ghost" size="icon-sm" onClick={pasteTerminal} disabled={status !== "running"} aria-label={text("Paste", "粘贴")}>
+              <ClipboardPaste className="size-4" aria-hidden="true" />
+            </Button>
+          </HoverTip>
+          <HoverTip label={text("Clear terminal", "清屏")} side="bottom">
+            <Button type="button" variant="ghost" size="icon-sm" onClick={clearTerminal} disabled={!terminalRef.current} aria-label={text("Clear terminal", "清屏")}>
+              <Eraser className="size-4" aria-hidden="true" />
+            </Button>
+          </HoverTip>
+          <HoverTip label={text("Restart process", "重启进程")} side="bottom">
+            <Button type="button" variant="ghost" size="icon-sm" onClick={restartTerminal} disabled={status === "starting" || startCwd === undefined} aria-label={text("Restart process", "重启进程")}>
+              <RotateCcw className="size-4" aria-hidden="true" />
+            </Button>
+          </HoverTip>
+          <HoverTip label={text("Stop process", "停止进程")} side="bottom">
+            <Button type="button" variant="ghost" size="icon-sm" onClick={stopTerminal} disabled={status !== "running"} aria-label={text("Stop process", "停止进程")}>
+              <Square className="size-4" aria-hidden="true" />
+            </Button>
+          </HoverTip>
         </div>
       </div>
       <TerminalContextMenu terminal={() => terminalRef.current} onPaste={pasteTerminal}
